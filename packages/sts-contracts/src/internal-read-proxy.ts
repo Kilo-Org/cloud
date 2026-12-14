@@ -3,6 +3,9 @@ import type { AuditEvent } from './audit';
 import {
   InternalReadProxyR2AllowedBucketsSchema,
   InternalReadProxyR2AllowedGrantsSchema,
+  InternalReadProxyR2BucketSchema,
+  InternalReadProxyR2PrefixSchema,
+  MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
   requireInternalReadProxyR2BucketBinding,
   requireInternalReadProxyR2TokenBinding,
 } from './internal-read-proxy-r2-buckets';
@@ -436,8 +439,17 @@ const TokenIssuedAttrsSchema = z
     permissionGeneration: InternalReadProxyGenerationSchema,
     expiresAt: z.iso.datetime(),
     allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
-    /** Flat `<bucket>:<prefix>` specs for v2 prefix-scoped R2 grants (matches AuditEvent string[] attributes). */
-    allowedGrantSpecs: z.array(z.string().min(1).max(320)).min(1).max(512).optional(),
+    /**
+     * Flat `<bucket>:<prefix>` specs for v2 prefix-scoped R2 grants (`AuditEvent` string[]
+     * attributes cap each entry at 256 chars; the entry count is capped well below
+     * `AuditEventSchema`'s 256 so a worst-case event stays under the audit outbox's
+     * 50,000-byte synchronous limit).
+     */
+    allowedGrantSpecs: z
+      .array(z.string().min(1).max(256))
+      .min(1)
+      .max(MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS)
+      .optional(),
   })
   .superRefine((value, ctx) => {
     if (value.service !== 'r2') {
@@ -463,6 +475,42 @@ const TokenIssuedAttrsSchema = z
         path: ['allowedBuckets'],
         message: 'Select at least one R2 bucket',
       });
+      return;
+    }
+    if (value.allowedGrantSpecs !== undefined) {
+      const allowedBuckets = new Set<string>(value.allowedBuckets);
+      const specBuckets = new Set<string>();
+      value.allowedGrantSpecs.forEach((spec, index) => {
+        const separator = spec.indexOf(':');
+        const bucket = separator === -1 ? spec : spec.slice(0, separator);
+        specBuckets.add(bucket);
+        const prefix = separator === -1 ? undefined : spec.slice(separator + 1);
+        if (
+          prefix === undefined ||
+          !InternalReadProxyR2BucketSchema.safeParse(bucket).success ||
+          !allowedBuckets.has(bucket) ||
+          !InternalReadProxyR2PrefixSchema.safeParse(prefix).success
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['allowedGrantSpecs', index],
+            message: 'allowedGrantSpecs entries must be `<allowedBucket>:<prefix>` specs',
+          });
+        }
+      });
+      // Exact bucket-set equality: specs are already checked as a subset above, so
+      // every allowed bucket must also be named by at least one spec — an audit
+      // event must never omit a bucket the token was allowed to read.
+      if (
+        specBuckets.size !== allowedBuckets.size ||
+        [...allowedBuckets].some(bucket => !specBuckets.has(bucket))
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['allowedGrantSpecs'],
+          message: 'allowedGrantSpecs must name exactly the allowedBuckets',
+        });
+      }
     }
   });
 

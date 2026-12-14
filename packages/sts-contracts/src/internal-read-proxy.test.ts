@@ -17,6 +17,11 @@ import {
   isValidInternalReadProxyStreamRest,
   serviceResultHttpStatus,
 } from './internal-read-proxy';
+import {
+  INTERNAL_READ_PROXY_R2_BUCKETS,
+  MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
+  MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET,
+} from './internal-read-proxy-r2-buckets';
 
 function sampleEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
   return {
@@ -142,6 +147,136 @@ describe('internal-read-proxy contracts', () => {
         eventWith('ai.kilo.internal_read_proxy.token.revoked', {
           service: 'db',
           reason: 'caller_all',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('validates token.issued grant specs against AuditEvent bounds and allowedBuckets', () => {
+    const issued = (attributes: AuditEvent['data']['attributes']) =>
+      eventWith('ai.kilo.internal_read_proxy.token.issued', {
+        service: 'r2',
+        tokenId: '22222222-2222-4222-8222-222222222222',
+        ttlDays: 7,
+        permissionGeneration: 1,
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        ...attributes,
+      });
+    const buckets: AuditEvent['data']['attributes'] = { allowedBuckets: ['kilocode-sessions'] };
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({
+          ...buckets,
+          allowedGrantSpecs: ['kilocode-sessions:sessions/org-1/', 'kilocode-sessions:'],
+        })
+      )
+    ).toBe(true);
+    // A spec naming a bucket outside allowedBuckets (or with an invalid prefix) is refused.
+    for (const spec of [
+      'cloud-agent-runtime:sessions/',
+      'kilocode-sessions:ab',
+      'kilocode-sessions',
+      ':sessions/',
+      'unknown-bucket:sessions/',
+    ]) {
+      expect(isInternalReadProxyAuditEvent(issued({ ...buckets, allowedGrantSpecs: [spec] }))).toBe(
+        false
+      );
+    }
+    // AuditEvent string attributes cap each string at 256 chars: the longest bucket plus a
+    // maximum-length prefix fits exactly, one char more does not.
+    const maxSpec = `cloud-agent-workspace-artifacts:${'a'.repeat(223)}/`;
+    expect(maxSpec).toHaveLength(256);
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({
+          allowedBuckets: ['cloud-agent-workspace-artifacts'],
+          allowedGrantSpecs: [maxSpec],
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({
+          ...buckets,
+          allowedGrantSpecs: [`kilocode-sessions:${'a'.repeat(240)}/`],
+        })
+      )
+    ).toBe(false);
+    // The grant-spec array is capped so a worst-case event fits the audit
+    // outbox's 50,000-byte synchronous limit (see the worst-case test below).
+    const atCap = Array.from(
+      { length: MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS },
+      (_, index) => `kilocode-sessions:p${index}/`
+    );
+    expect(isInternalReadProxyAuditEvent(issued({ ...buckets, allowedGrantSpecs: atCap }))).toBe(
+      true
+    );
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({ ...buckets, allowedGrantSpecs: [...atCap, 'kilocode-sessions:extra/'] })
+      )
+    ).toBe(false);
+  });
+
+  it('keeps a worst-case max-size R2 grant mint token.issued event well under 50,000 bytes', () => {
+    const buckets = Object.keys(INTERNAL_READ_PROXY_R2_BUCKETS);
+    // Every bucket, the maximum prefixes per bucket, each prefix at the 224-char cap.
+    const maxPrefix = (index: number) => `${'a'.repeat(219)}${String(index).padStart(4, '0')}/`;
+    const allowedGrants = buckets.map(bucket => ({
+      bucket,
+      prefixes: Array.from({ length: MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET }, (_, index) =>
+        maxPrefix(index)
+      ),
+    }));
+    const mint = InternalReadProxyMintRequestSchema.parse({
+      name: 'R2 CLI',
+      permissionGeneration: 1,
+      service: 'r2',
+      allowedGrants,
+    });
+    expect(mint.allowedGrants).toHaveLength(buckets.length);
+
+    const allowedGrantSpecs = (mint.allowedGrants ?? []).flatMap(grant =>
+      grant.prefixes.map(prefix => `${grant.bucket}:${prefix}`)
+    );
+    expect(allowedGrantSpecs).toHaveLength(MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS);
+    const event = eventWith('ai.kilo.internal_read_proxy.token.issued', {
+      service: 'r2',
+      tokenId: '22222222-2222-4222-8222-222222222222',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      expiresAt: '2026-12-17T00:00:00.000Z',
+      allowedBuckets: buckets,
+      allowedGrantSpecs,
+    });
+    expect(isInternalReadProxyAuditEvent(event)).toBe(true);
+    // `MAX_SYNC_EVENT_BYTES` in services/internal-read-proxy/src/audit-outbox.ts.
+    expect(new TextEncoder().encode(JSON.stringify(event)).byteLength).toBeLessThan(50_000);
+  });
+
+  it('rejects token.issued grant specs that omit an allowed bucket', () => {
+    const issued = (attributes: AuditEvent['data']['attributes']) =>
+      eventWith('ai.kilo.internal_read_proxy.token.issued', {
+        service: 'r2',
+        tokenId: '22222222-2222-4222-8222-222222222222',
+        ttlDays: 7,
+        permissionGeneration: 1,
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        ...attributes,
+      });
+    const allowedBuckets = ['kilocode-sessions', 'cloud-agent-runtime'];
+    // Specs naming only one of the two allowed buckets omit the other: rejected.
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({ allowedBuckets, allowedGrantSpecs: ['kilocode-sessions:sessions/'] })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({
+          allowedBuckets,
+          allowedGrantSpecs: ['kilocode-sessions:sessions/', 'cloud-agent-runtime:releases/'],
         })
       )
     ).toBe(true);

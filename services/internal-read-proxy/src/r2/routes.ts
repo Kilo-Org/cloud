@@ -47,7 +47,7 @@ function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
         env,
         deps.fetch ?? fetch,
         body.bucket,
-        principal.token.allowedBuckets,
+        principal.token.allowedGrants,
         { waitUntil }
       );
       if ('status' in client) return client;

@@ -80,11 +80,13 @@ const INVALID_PREFIX_CHAR = /[\u0000-\u0020\u007f\ud800-\udfff\\]/u;
  * A bucket-relative key prefix: `''` (the whole bucket) or a path ending in `/` whose every
  * segment is non-empty and neither `.` nor `..`. The trailing slash keeps a grant from bleeding
  * across a segment boundary (`ab/` never matches `abc/…`); the segment checks keep `..` from
- * escaping the granted subtree.
+ * escaping the granted subtree. The 224-char cap keeps every audit `allowedGrantSpecs` entry
+ * (`<bucket>:<prefix>`) inside `AuditEvent`'s 256-char string limit: the longest bucket name
+ * is 31 chars, so 31 + 1 (`:`) + 224 = 256.
  */
 export const InternalReadProxyR2PrefixSchema = z
   .string()
-  .max(256)
+  .max(224)
   .refine(
     prefix =>
       prefix === '' ||
@@ -99,12 +101,22 @@ export const InternalReadProxyR2PrefixSchema = z
   );
 export type InternalReadProxyR2Prefix = z.infer<typeof InternalReadProxyR2PrefixSchema>;
 
+/**
+ * Caps chosen so a worst-case `token.issued` audit event always fits the audit
+ * outbox's 50,000-byte synchronous limit (`MAX_SYNC_EVENT_BYTES` in
+ * `services/internal-read-proxy/src/audit-outbox.ts`): at most 112 flat grant
+ * specs of at most 256 chars each encode to under 112 * 260 = 29,120 JSON bytes,
+ * plus allowedBuckets and the remaining attributes stay well under 50,000.
+ */
+export const MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET = 16;
+export const MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS = 112;
+
 export const InternalReadProxyR2GrantSchema = z.strictObject({
   bucket: InternalReadProxyR2BucketSchema,
   prefixes: z
     .array(InternalReadProxyR2PrefixSchema)
     .min(1)
-    .max(32)
+    .max(MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET)
     .transform(prefixes => [...new Set(prefixes)]),
 });
 export type InternalReadProxyR2Grant = z.infer<typeof InternalReadProxyR2GrantSchema>;
@@ -114,6 +126,14 @@ export const InternalReadProxyR2AllowedGrantsSchema = z
   .min(1)
   .max(16)
   .superRefine((grants, ctx) => {
+    const totalSpecs = grants.reduce((total, grant) => total + grant.prefixes.length, 0);
+    if (totalSpecs > MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `at most ${MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS} R2 grant specs in total`,
+      });
+      return;
+    }
     const seen = new Set<string>();
     for (const grant of grants) {
       if (seen.has(grant.bucket)) {
@@ -190,6 +210,14 @@ export function requireInternalReadProxyR2TokenBinding(
       code: 'custom',
       path: ['allowedBuckets'],
       message: 'Select at least one R2 bucket',
+    });
+    return;
+  }
+  if (hasGrants && !hasBuckets) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['allowedBuckets'],
+      message: 'allowedBuckets is required with allowedGrants',
     });
     return;
   }

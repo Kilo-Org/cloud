@@ -1013,7 +1013,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
       const storedBinding = readStoredR2Binding(row);
       const allowedBuckets =
         storedBinding === undefined ? undefined : allowedBucketsFromGrants(storedBinding.grants);
-      if (row.service === 'r2' && allowedBuckets === undefined) {
+      // Fail closed: an R2 token without a parseable binding (hence without grants) is refused.
+      if (row.service === 'r2' && storedBinding === undefined) {
         return { status: 'unauthorized' };
       }
       this.#bindStream(input.service);
@@ -1044,9 +1045,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         createdAt: row.createdAt,
         expiresAt: row.expiresAt,
         ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
-        ...(storedBinding !== undefined && storedBinding.version === 2
-          ? { allowedGrants: storedBinding.grants }
-          : {}),
+        ...(storedBinding === undefined ? {} : { allowedGrants: storedBinding.grants }),
       };
       if (input.admittedEvent !== undefined) {
         this.#outbox.appendSync(input.admittedEvent);
@@ -1076,7 +1075,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
       const storedBinding = readStoredR2Binding(row);
       const allowedBuckets =
         storedBinding === undefined ? undefined : allowedBucketsFromGrants(storedBinding.grants);
-      if (row.service === 'r2' && allowedBuckets === undefined) {
+      // Fail closed: an R2 token without a parseable binding (hence without grants) is refused.
+      if (row.service === 'r2' && storedBinding === undefined) {
         return { status: 'unauthorized' };
       }
       // Bind before this transaction writes anything, so a mismatch commits nothing.
@@ -1106,9 +1106,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         createdAt: row.createdAt,
         expiresAt: row.expiresAt,
         ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
-        ...(storedBinding !== undefined && storedBinding.version === 2
-          ? { allowedGrants: storedBinding.grants }
-          : {}),
+        ...(storedBinding === undefined ? {} : { allowedGrants: storedBinding.grants }),
       };
     });
     if (revokedForGap) this.#scheduleRelay(now);

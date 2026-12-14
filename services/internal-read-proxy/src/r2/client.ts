@@ -8,6 +8,7 @@ import {
   type InternalReadProxyR2Bucket,
   type InternalReadProxyR2GetRequest,
   type InternalReadProxyR2GetResult,
+  type InternalReadProxyR2Grant,
   type InternalReadProxyR2HeadRequest,
   type InternalReadProxyR2HeadResult,
   type InternalReadProxyR2ListRequest,
@@ -85,16 +86,32 @@ function readError(
   return kind === 'unavailable' ? UPSTREAM_UNAVAILABLE : { status: kind };
 }
 
+const PREFIX_NOT_ALLOWED: InternalReadProxyServiceError = {
+  status: 'forbidden',
+  reason: 'prefix_not_allowed',
+};
+
+/**
+ * A key (or list prefix) is inside a token's grant for its bucket only when it starts with a
+ * granted prefix; the whole-bucket prefix `''` admits every key. Ancestor prefixes fail this
+ * test, so a scoped token can never list above its grant and leak sibling prefixes.
+ */
+export function isKeyAllowedByPrefixes(key: string, prefixes: readonly string[]): boolean {
+  return prefixes.some(prefix => prefix === '' || key.startsWith(prefix));
+}
+
 export async function connectR2(
   env: Env,
   fetchImpl: typeof fetch,
   bucket: InternalReadProxyR2Bucket,
-  allowedBuckets: readonly InternalReadProxyR2Bucket[] | undefined,
+  allowedGrants: readonly InternalReadProxyR2Grant[] | undefined,
   ctx: SecretsExecutionContext
 ): Promise<R2Client | RouteConnectionRefusal> {
   // Restricted export/audit buckets are denied on the ordinary path even for a token minted
-  // before their exclusion and even if `allowedBuckets` still names one.
-  if (isInternalReadProxyR2RestrictedBucket(bucket) || !allowedBuckets?.includes(bucket)) {
+  // before their exclusion and even if a grant still names one. A token without grants
+  // (absent binding) fails closed as an ungranted bucket.
+  const grant = allowedGrants?.find(candidate => candidate.bucket === bucket);
+  if (isInternalReadProxyR2RestrictedBucket(bucket) || grant === undefined) {
     return { status: 'forbidden', reason: 'bucket_not_allowed', target: bucket };
   }
   try {
@@ -110,7 +127,8 @@ export async function connectR2(
     return new R2Client(
       awsClientForCredentials(accessKey.value, secretKey.value),
       fetchImpl,
-      `${ORIGINS[INTERNAL_READ_PROXY_R2_BUCKETS[bucket].jurisdiction]}/${bucket}`
+      `${ORIGINS[INTERNAL_READ_PROXY_R2_BUCKETS[bucket].jurisdiction]}/${bucket}`,
+      grant.prefixes
     );
   } catch {
     return UPSTREAM_UNAVAILABLE;
@@ -121,7 +139,8 @@ export class R2Client {
   constructor(
     private readonly signer: AwsClient,
     private readonly fetchImpl: typeof fetch,
-    private readonly bucketUrl: string
+    private readonly bucketUrl: string,
+    private readonly allowedPrefixes: readonly string[]
   ) {}
 
   private async request<Result>(
@@ -173,6 +192,11 @@ export class R2Client {
     body: InternalReadProxyR2ListRequest,
     deadlineMs: number
   ): Promise<InternalReadProxyR2ListResult> {
+    // Refuse before any upstream fetch: an absent or ancestor prefix would enumerate
+    // siblings outside the grant.
+    if (!isKeyAllowedByPrefixes(body.prefix ?? '', this.allowedPrefixes)) {
+      return PREFIX_NOT_ALLOWED;
+    }
     const start = Date.now();
     const url = new URL(this.bucketUrl);
     const limit = body.limit ?? DEFAULT_R2_LIST_LIMIT;
@@ -185,10 +209,19 @@ export class R2Client {
       const read = await readBoundedResponse(response, MAX_R2_LIST_BYTES, deadlineMs);
       if (!read.ok) return readError(read.kind);
       const listing = parseR2ListXml(decoder.decode(read.bytes), limit);
+      // Filter skew/evil upstream rows (and cursor replays) to the grant: the requested
+      // prefix check alone cannot stop a continuation page from widening scope.
       return {
         status: 'ok' as const,
         bucket: body.bucket,
-        ...listing,
+        objects: listing.objects.filter(object =>
+          isKeyAllowedByPrefixes(object.key, this.allowedPrefixes)
+        ),
+        prefixes: listing.prefixes.filter(prefix =>
+          isKeyAllowedByPrefixes(prefix, this.allowedPrefixes)
+        ),
+        nextCursor: listing.nextCursor,
+        truncated: listing.truncated,
         durationMs: Date.now() - start,
       };
     });
@@ -198,6 +231,9 @@ export class R2Client {
     body: InternalReadProxyR2HeadRequest,
     deadlineMs: number
   ): Promise<InternalReadProxyR2HeadResult> {
+    if (!isKeyAllowedByPrefixes(body.key, this.allowedPrefixes)) {
+      return PREFIX_NOT_ALLOWED;
+    }
     const start = Date.now();
     return await this.request(
       this.bucketUrl + objectPath(body.key),
@@ -227,6 +263,9 @@ export class R2Client {
     body: InternalReadProxyR2GetRequest,
     deadlineMs: number
   ): Promise<InternalReadProxyR2GetResult> {
+    if (!isKeyAllowedByPrefixes(body.key, this.allowedPrefixes)) {
+      return PREFIX_NOT_ALLOWED;
+    }
     const start = Date.now();
     const offset = body.offset ?? 0;
     const length = body.length ?? INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH;

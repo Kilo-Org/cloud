@@ -958,6 +958,17 @@ describe('TokenLedgerDO', () => {
     if (listed.status !== 'listed') throw new Error('expected listed');
     expect(listed.tokens[0]?.allowedBuckets).toEqual(['cloud-agent-runtime']);
     expect(listed.tokens[0]).not.toHaveProperty('allowedGrants');
+
+    // The data-plane principal still carries whole-bucket grants derived from the v1 row.
+    const auth = await stub.authenticateAndConsumeRate({
+      tokenHash: await sha256Hex(minted.token),
+      service: 'r2',
+      nowMs: now + 1000,
+    });
+    expect(auth.status).toBe('ok');
+    if (auth.status !== 'ok') throw new Error('expected ok');
+    expect(auth.allowedBuckets).toEqual(['cloud-agent-runtime']);
+    expect(auth.allowedGrants).toEqual([{ bucket: 'cloud-agent-runtime', prefixes: [''] }]);
   });
 
   it('refuses mints binding both allowedBuckets and allowedGrants, or grants on non-R2 services', async () => {

@@ -76,9 +76,12 @@ describe('R2 read proxy contracts', () => {
     ).toBe(false);
   });
 
-  it.each(['', 'sessions/org-1/', 'a/', 'a-b_c.d/e/'])('accepts valid R2 prefix %j', prefix => {
-    expect(InternalReadProxyR2PrefixSchema.parse(prefix)).toBe(prefix);
-  });
+  it.each(['', 'sessions/org-1/', 'a/', 'a-b_c.d/e/', `${'a'.repeat(223)}/`])(
+    'accepts valid R2 prefix %j',
+    prefix => {
+      expect(InternalReadProxyR2PrefixSchema.parse(prefix)).toBe(prefix);
+    }
+  );
 
   it.each([
     'ab',
@@ -94,6 +97,7 @@ describe('R2 read proxy contracts', () => {
     'a\nb/',
     'a b/',
     'a\\b/',
+    `${'a'.repeat(224)}/`,
     `${'a'.repeat(256)}/`,
   ])('rejects invalid R2 prefix %j', prefix => {
     expect(InternalReadProxyR2PrefixSchema.safeParse(prefix).success).toBe(false);
@@ -189,6 +193,14 @@ describe('R2 read proxy contracts', () => {
         ...summary,
         service: 'r2',
         allowedBuckets: [bucket],
+        allowedGrants,
+      }).success
+    ).toBe(false);
+    // Grants-only summaries are refused: v2 summaries must also carry the derived buckets.
+    expect(
+      InternalReadProxyTokenSummarySchema.safeParse({
+        ...summary,
+        service: 'r2',
         allowedGrants,
       }).success
     ).toBe(false);

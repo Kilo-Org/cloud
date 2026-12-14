@@ -20,7 +20,6 @@ import { SquareUserRound } from 'lucide-react';
 import React from 'react';
 import type { SignInFormInitialState } from '@/hooks/useSignInFlow';
 import { OAuthProviderIds } from '@/lib/auth/provider-metadata';
-import { useClaudeSignInConfigured } from '@/lib/auth/claude/use-claude-sign-in-configured';
 import { buildEnterpriseSsoHref, buildNormalSignInHref } from '@/lib/auth/sign-in-navigation';
 import { SIGNUP_STEP_UP_METHODS_PARAM } from '@/lib/auth/redirect-urls';
 import type { SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
@@ -69,10 +68,7 @@ export function SignInForm({
     isSignUp,
     storybookInitialState,
   });
-  const claudeConfigured = useClaudeSignInConfigured();
-  const offeredOAuthProviderIds = OAuthProviderIds.filter(
-    id => id !== 'claude' || claudeConfigured
-  );
+  const offeredOAuthProviderIds = OAuthProviderIds.filter(id => id !== 'claude');
 
   // An Enterprise SSO request for a different address than the signed-in
   // session cannot proceed; offer the one-tap switch before any normal
@@ -164,7 +160,7 @@ export function SignInForm({
         {errorNotification}
         <ProviderSelectView
           email={flow.email}
-          providers={flow.availableProviders}
+          providers={flow.availableProviders.filter(provider => provider !== 'claude')}
           onProviderSelect={flow.handleProviderSelect}
           onBack={flow.handleBack}
           purpose={flow.isNewUser ? 'sign-up' : 'sign-in'}
@@ -250,8 +246,7 @@ export function SignInForm({
 
                 // The remembered provider is the whole list; "see other
                 // sign-in methods" below opens the full group.
-                const displayedProviders =
-                  lastAuthMethod === 'claude' && !claudeConfigured ? [] : [lastAuthMethod];
+                const displayedProviders = lastAuthMethod === 'claude' ? [] : [lastAuthMethod];
 
                 return (
                   <div className="mx-auto max-w-md space-y-4">

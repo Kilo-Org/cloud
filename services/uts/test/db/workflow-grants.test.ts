@@ -380,7 +380,7 @@ describe('uts.mint_workflow_token', () => {
     expect((await mint(accountId, personalGrant)).outcome).toBe('issued');
   });
 
-  it('backfills the creation-session SSO proof for a legacy Bitbucket git-forge grant', async () => {
+  it('backfills only the creation transaction consent for a legacy Bitbucket git-forge grant', async () => {
     const org = randomUUID();
     const accountId = await insertAccount(owner);
     authorityFixture.member(accountId, org, 'owner');
@@ -395,6 +395,13 @@ describe('uts.mint_workflow_token', () => {
     await owner.query(
       "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
       [session.sessionId, connectionId, workosOrganization, connection.selectedSsoActivation]
+    );
+    const otherSession = await sessionFor(accountId);
+    const otherConnectionId = `conn_${randomUUID()}`;
+    const otherWorkosOrganization = `org_${randomUUID()}`;
+    await owner.query(
+      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3 WHERE id = $1",
+      [otherSession.sessionId, otherConnectionId, otherWorkosOrganization]
     );
     const scopes = Object.values(BITBUCKET_CODE_REVIEW_SCOPES).sort();
     const createLegacyGrant = async () => {
@@ -415,12 +422,44 @@ describe('uts.mint_workflow_token', () => {
       );
       return created.grantId;
     };
+    const copyCreationEvent = async (grantId: string, sessionId: string, at: 'later' | 'same') => {
+      await owner.query(
+        `INSERT INTO uts.audit_events (event_id, event_type, account_id, event, created_at)
+         SELECT event_id, event_type, account_id,
+           jsonb_set(event, '{data,attributes,sessionId}', to_jsonb($3::text)),
+           CASE WHEN $4 = 'same' THEN created_at ELSE now() + interval '1 minute' END
+         FROM uts.audit_events
+         WHERE account_id = $1 AND event_type = 'ai.kilo.uts.workflow_grant.created'
+           AND event -> 'data' -> 'attributes' ->> 'grantId' = $2
+         LIMIT 1`,
+        [accountId, grantId, sessionId, at]
+      );
+    };
     const grantId = await createLegacyGrant();
     const noConsentGrantId = await createLegacyGrant();
-    // The second grant loses the creation event that proves its consent: the backfill must skip it.
+    const ambiguousGrantId = await createLegacyGrant();
+    const malformedGrantId = await createLegacyGrant();
+    // A later transaction's event names a different session and cannot supply or replace consent.
+    await copyCreationEvent(grantId, otherSession.sessionId, 'later');
+    await copyCreationEvent(noConsentGrantId, otherSession.sessionId, 'later');
+    // Two events at the grant's own timestamp are ambiguous and must not be backfilled.
+    await copyCreationEvent(ambiguousGrantId, otherSession.sessionId, 'same');
+    // Remove only the original, exact-timestamp event of the no-consent grant.
     await owner.query(
-      "DELETE FROM uts.audit_events WHERE account_id = $1 AND event_type = 'ai.kilo.uts.workflow_grant.created' AND event -> 'data' -> 'attributes' ->> 'grantId' = $2",
+      `DELETE FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.workflow_grant.created'
+         AND event -> 'data' -> 'attributes' ->> 'grantId' = $2::text
+         AND created_at = (SELECT created_at FROM uts.workflow_grants WHERE id = $2::uuid)`,
       [accountId, noConsentGrantId]
+    );
+    // A malformed session reference is a non-match, not a reason to abort the migration.
+    await owner.query(
+      `UPDATE uts.audit_events
+       SET event = jsonb_set(event, '{data,attributes,sessionId}', to_jsonb('not-a-uuid'::text))
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.workflow_grant.created'
+         AND event -> 'data' -> 'attributes' ->> 'grantId' = $2::text
+         AND created_at = (SELECT created_at FROM uts.workflow_grants WHERE id = $2::uuid)`,
+      [accountId, malformedGrantId]
     );
 
     const migration = await readFile(
@@ -451,6 +490,14 @@ describe('uts.mint_workflow_token', () => {
       sso_connection_id: null,
       sso_organization_id: null,
     });
+    expect(await proofOf(ambiguousGrantId)).toEqual({
+      sso_connection_id: null,
+      sso_organization_id: null,
+    });
+    expect(await proofOf(malformedGrantId)).toEqual({
+      sso_connection_id: null,
+      sso_organization_id: null,
+    });
 
     const pullRequestMint = {
       scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
@@ -458,6 +505,12 @@ describe('uts.mint_workflow_token', () => {
     };
     expect((await mint(accountId, grantId, pullRequestMint)).outcome).toBe('issued');
     expect((await mint(accountId, noConsentGrantId, pullRequestMint)).outcome).toBe(
+      'membership_denied'
+    );
+    expect((await mint(accountId, ambiguousGrantId, pullRequestMint)).outcome).toBe(
+      'membership_denied'
+    );
+    expect((await mint(accountId, malformedGrantId, pullRequestMint)).outcome).toBe(
       'membership_denied'
     );
 

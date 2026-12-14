@@ -11,6 +11,9 @@ export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
 /** A bundle older than two refresh intervals is served marked stale, whatever its flag says. */
 export const STALE_AFTER_MS = 2 * REFRESH_INTERVAL_MS;
 
+/** A retained last-good value stops serving after this long; its name is served missing instead. */
+export const RETAINED_LAST_GOOD_MAX_MS = 24 * 60 * 60 * 1000;
+
 /**
  * A stored manager read this young fills an empty bundle object without a new read. One minute
  * above the cadence covers an alarm that runs a little late.

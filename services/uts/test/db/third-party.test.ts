@@ -1240,6 +1240,54 @@ function exchangeInput(
 }
 
 describe('client metadata cache', () => {
+  it('reads the same grant defaults fresh from a save as cached from the stored document', async () => {
+    const cases = [
+      { grantTypes: undefined, authorizationCode: true, deviceGrant: false },
+      {
+        grantTypes: [UTS_GRANT_TYPES.authorizationCode],
+        authorizationCode: true,
+        deviceGrant: false,
+      },
+      {
+        grantTypes: [UTS_GRANT_TYPES.deviceCode],
+        authorizationCode: false,
+        deviceGrant: true,
+      },
+      {
+        grantTypes: [UTS_GRANT_TYPES.authorizationCode, UTS_GRANT_TYPES.deviceCode],
+        authorizationCode: true,
+        deviceGrant: true,
+      },
+    ] as const;
+    for (const { grantTypes, authorizationCode, deviceGrant } of cases) {
+      const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+      const fresh = await thirdParty.saveClient({
+        clientId,
+        metadata: {
+          client_id: clientId,
+          client_name: 'Example MCP client',
+          redirect_uris:
+            grantTypes?.includes(UTS_GRANT_TYPES.authorizationCode) === false &&
+            grantTypes !== undefined
+              ? []
+              : ['https://client.example.com/callback'],
+          ...(grantTypes !== undefined ? { grant_types: [...grantTypes] } : {}),
+        },
+        etag: '"v1"',
+        cacheSeconds: 600,
+        expectedFetchedAt: null,
+      });
+      expect(fresh).toMatchObject({
+        status: 'active',
+        record: { authorizationCode, deviceGrant },
+      });
+      expect(await thirdParty.readClient(clientId)).toMatchObject({
+        status: 'active',
+        record: { authorizationCode, deviceGrant },
+      });
+    }
+  });
+
   it('stores and refreshes an active client, and keeps a blocked one blocked with its old copy', async () => {
     const clientId = await client();
     expect(await thirdParty.readClient(clientId)).toMatchObject({

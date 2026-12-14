@@ -62,6 +62,7 @@ import {
 } from '../../src/scopes/policy';
 import { importClosure } from './import-graph';
 import { firstPartyClientProblems, scopeRegistryProblems } from './scope-registry';
+import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 
 /** The scope registry as code (design 5.3), checked against its rules. */
 
@@ -94,6 +95,7 @@ describe('the UTS scope registry', () => {
 
   it('uses the same organization roles as the authority contract', () => {
     expect(UTS_ORG_ROLES).toEqual(OrgRoleSchema.options);
+    expect(ORGANIZATION_ROLES).toEqual(OrgRoleSchema.options);
   });
 
   it('keeps the UTS step-up on the key removal and leaves the recovery clear to the Web action', () => {

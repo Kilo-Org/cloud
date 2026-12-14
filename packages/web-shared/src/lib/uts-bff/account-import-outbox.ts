@@ -1,6 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, exists, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   kilocode_users,
   user_deletion_requests,
@@ -26,6 +26,32 @@ import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-ke
 import { webCopySubject } from './account-import-marker';
 import type { SourceRefusal } from './account-snapshot';
 import { webAuthorityEnabled } from './web-authority-events';
+
+/**
+ * The outbox half of the pending-effects predicate: non-retired user effects outside membership
+ * for `subject`. Internal to this module; callers outside it use
+ * {@link hasPendingWebAuthorityEffectsSql}.
+ */
+function pendingWebAuthorityOutboxEffectsSql(subject: SQL): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM ${uts_web_authority_outbox}
+    WHERE ${uts_web_authority_outbox.stream} = 'user'
+      AND ${uts_web_authority_outbox.subject} = ${subject}
+      AND ${uts_web_authority_outbox.kind} <> 'membership'
+      AND ${uts_web_authority_outbox.dead_reason} IS NULL
+  )`;
+}
+
+/**
+ * Whether any authority effect is pending for `subject`: a prepared intent, or a non-retired
+ * non-membership outbox row. The sign-in resolve/settle reads compose this same fragment.
+ */
+export function hasPendingWebAuthorityEffectsSql(subject: SQL): SQL {
+  return sql`(EXISTS (
+      SELECT 1 FROM ${uts_web_authority_intents}
+      WHERE ${uts_web_authority_intents.subject} = ${subject}
+    ) OR ${pendingWebAuthorityOutboxEffectsSql(subject)})`;
+}
 
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
@@ -91,13 +117,7 @@ export async function acknowledgeImmediateUtsAccountImport(
           SELECT 1 FROM ${uts_web_authority_intents}
           WHERE ${uts_web_authority_intents.subject} = ${userId}
         )`,
-        sql`NOT EXISTS (
-          SELECT 1 FROM ${uts_web_authority_outbox}
-          WHERE ${uts_web_authority_outbox.stream} = 'user'
-            AND ${uts_web_authority_outbox.subject} = ${userId}
-            AND ${uts_web_authority_outbox.kind} <> 'membership'
-            AND ${uts_web_authority_outbox.dead_reason} IS NULL
-        )`
+        sql`NOT ${pendingWebAuthorityOutboxEffectsSql(sql`${userId}`)}`
       )
     )
     .returning({ status: outbox.status });

@@ -64,6 +64,7 @@ function fakeManager(options: {
   layout: () => Layout | undefined;
   queued: boolean;
   dataLength?: () => number;
+  engagedIncludes?: () => boolean;
 }): FakeManager {
   const scrollTo = vi.fn<(params: ScrollToParams) => void>();
   const scrollToEnd = vi.fn<(params: { animated?: boolean }) => void>();
@@ -74,12 +75,21 @@ function fakeManager(options: {
   const data = Array.from({ length: 10 }, (_, index) => ({ key: `row-${index}` }));
   const tryGetLayout = () => options.layout();
   const fake = {
-    props: { horizontal: false, data },
+    props: {
+      horizontal: false,
+      // A shrinking fake shrinks its rows too, so `scrollToEnd` targets the
+      // new last index, as it does when the real list loses rows.
+      get data() {
+        return data.slice(0, options.dataLength?.() ?? data.length);
+      },
+    },
     firstItemOffset: 0,
     getDataLength: () => options.dataLength?.() ?? data.length,
-    // The last row always reads as engaged, so `scrollToEnd` settles on its
-    // own 0ms timer instead of starting a nested scrollToIndex.
-    getEngagedIndices: () => ({ includes: () => true }),
+    // By default the last row reads as engaged, so `scrollToEnd` settles on
+    // its own 0ms timer instead of starting a nested scrollToIndex.
+    getEngagedIndices: () => ({
+      includes: () => options.engagedIncludes?.() ?? true,
+    }),
     setOffsetProjectionEnabled,
     setScrollDirection: vi.fn(),
     getLayout: (index: number) => {
@@ -431,6 +441,58 @@ describe('FlashList scrollToIndex bound (KILO-APP-6VT)', () => {
     expect(fake.setOffsetProjectionEnabled).toHaveBeenLastCalledWith(true);
     expect(fake.updateScrollOffset.mock.calls.length).toBe(1);
     expect(fake.scrollTo.mock.calls.length).toBe(0);
+  });
+
+  it('keeps the nested scroll pause when the data shrinks below the index', async () => {
+    let dataLength = 10;
+    const fake = fakeManager({
+      layout: () => ({ x: 0, y: 1000, width: 320, height: 50 }),
+      queued: true,
+      dataLength: () => dataLength,
+      // The last row is not engaged, so scrollToEnd starts a nested
+      // scrollToIndex to the new last row instead of settling alone.
+      engagedIncludes: () => false,
+    });
+    const harness = mountFake(fake);
+
+    const state = { done: false };
+    const captured: { promise?: Promise<void> } = {};
+    act(() => {
+      captured.promise = handlerMethods(harness).scrollToIndex({
+        index: 8,
+        animated: false,
+      });
+    });
+    if (!captured.promise) {
+      throw new Error('scrollToIndex promise was not captured');
+    }
+    const tracked = trackSettled(captured.promise, state);
+    expect(fake.updateScrollOffset.mock.calls.length).toBe(1);
+
+    // Shrink below index 8, then run the queued step: the branch restores
+    // correction, then scrollToEnd synchronously starts the nested scroll
+    // to row 4, which pauses correction again.
+    dataLength = 5;
+    flushQueued(harness, 1);
+    await act(async () => {
+      await tracked;
+    });
+
+    expect(state.done).toBe(true);
+    // Outer start, restore before scrollToEnd, nested start. Restoring
+    // after scrollToEnd would leave the last call `true` here, undoing
+    // the nested scroll's pause while it is still in flight.
+    expect(fake.setOffsetProjectionEnabled.mock.calls).toEqual([[false], [true], [false]]);
+    expect(fake.updateScrollOffset.mock.calls.length).toBe(2);
+
+    // The nested scroll then runs to its own finish and re-enables.
+    flushQueued(harness, 8);
+    await vi.waitFor(() => {
+      expect(fake.setOffsetProjectionEnabled).toHaveBeenLastCalledWith(true);
+    });
+
+    expect(fake.updateScrollOffset.mock.calls.length).toBe(6);
+    expect(fake.scrollTo.mock.calls.length).toBe(1);
   });
 
   it('does not re-enable offset correction from a superseded finish timer', async () => {

@@ -619,44 +619,38 @@ describe('AWS compute settings', () => {
 describe('AWS architecture explainer', () => {
   const markup = () => renderToStaticMarkup(createElement(AwsComputeArchitecture));
 
-  it('places the controller role inside the AWS boundary and opens no inbound ports', () => {
+  it('shows Kilo starting sandboxes that reach the internet only through the proxy', () => {
     const html = markup();
 
-    expect(html).toContain('KILO');
-    expect(html).toContain('Control Plane');
-    expect(html).toContain('Chat &amp; Approvals');
-    expect(html).toContain('Sandbox Scheduler');
-    expect(html).toContain('Connection Checks');
-    expect(html).toContain('STS AssumeRole');
-    expect(html).toContain('Outbound TLS');
-    expect(html).toContain('connects outbound over TLS to the Kilo control plane');
-    expect(html).toContain('No public inbound ports');
-    expect(html).toContain('Your Account (Isolated VPC)');
-    expect(html).toContain('Stack Proxy');
-    expect(html).toContain('Static Egress IP');
-    expect(html).toContain('Private EC2 VMs');
-    expect(html).toContain('1 VM per workspace');
-    expect(html).toContain('Private subnet only');
-    expect(html).toContain('Controller Role');
-    expect(html).toContain('Created by stack');
-    expect(html).toContain('Encrypted Data');
-    expect(html).toContain('EBS workspace disks');
-    expect(html).toContain('Stays in your AWS account');
-    expect(html).toContain('Handled by Kilo');
-
-    const awsBox = html.indexOf('Your Account (Isolated VPC)');
-    expect(awsBox).toBeGreaterThan(html.indexOf('Control Plane'));
-    expect(html.indexOf('Controller Role')).toBeGreaterThan(awsBox);
+    for (const label of [
+      'KILO · CONTROL PLANE',
+      'Starts sandboxes',
+      'starts 1 VM per workspace',
+      'YOUR AWS ACCOUNT',
+      'PRIVATE · NO INTERNET',
+      'placeholder token',
+      'no AWS access',
+      'Swaps tokens',
+      'Controls egress',
+      'Elastic IP',
+      'Network secrets',
+      'Your KMS key',
+      'Git tokens',
+    ]) {
+      expect(html).toContain(label);
+    }
+    expect(html.match(/>Sandbox</g)).toHaveLength(3);
+    expect(html.match(/>Disk</g)).toHaveLength(3);
   });
 
-  it('shows only example network values, with no fixed size or region claim', () => {
+  it('makes no fixed size, region or S3 encryption claim', () => {
     const html = markup();
 
-    expect(html).toContain('203.0.113.10');
     expect(html).not.toContain('2 vCPUs');
     expect(html).not.toContain('8 GiB');
     expect(html).not.toContain('us-east-1');
     expect(html).not.toContain('N. Virginia');
+    expect(html).not.toContain('S3 artifacts');
   });
 });
 

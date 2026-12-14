@@ -27,7 +27,7 @@ test('scanSourceForDirectFirewallUsage catches multiline, dynamic, and re-export
   assert.deepEqual(
     scanSourceForDirectFirewallUsage(
       'apps/web/src/ok.ts',
-      `// from '@vercel/firewall'\n/* import('@vercel/firewall') */\nexport const x = 1;`
+      `// from '@vercel/firewall'\n/* import('@vercel/firewall') */\nconst doc = "do not import '@vercel/firewall' or call checkRateLimit('x')";\nexport const x = doc;`
     ),
     []
   );

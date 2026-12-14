@@ -23,8 +23,11 @@ const NON_PROD_FILE =
 // Match static, side-effect, dynamic `import(...)`, and `require(...)` specifiers,
 // then decode JS string escapes (\xHH, \uHHHH, \u{...}, etc.). Zero-dependency so
 // this guard runs inside the no-install `plugin-contract` CI job.
-const MODULE_SPECIFIER_RE =
-  /\b(?:from\s*|import\s*|(?:import|require)\s*\(\s*)(['"`])((?:\\[\s\S]|(?!\1)[^\\\n])*)\1/g;
+// Single-pass left-to-right scanner: matches code-level import/require specifiers
+// first, and consumes any other string/template literal whole so quoted import
+// examples inside diagnostic strings never false-positive.
+const CODE_OR_STRING_RE =
+  /\b(?:from\s*|import\s*|(?:import|require)\s*\(\s*)(['"`])((?:\\[\s\S]|(?!\1)[^\\\n])*)\1|(['"`])(?:\\[\s\S]|(?!\3)[^\\\n])*\3/g;
 const DIRECT_CALL_RE = /\bcheckRateLimit\s*\(/g;
 
 function decodeJsStringLiteral(raw) {
@@ -83,10 +86,10 @@ export function listTrackedProductionFiles(repoRoot) {
 export function scanSourceForDirectFirewallUsage(file, source) {
   const cleaned = stripCommentsPreservingLines(source);
   const violations = [];
-  MODULE_SPECIFIER_RE.lastIndex = 0;
+  CODE_OR_STRING_RE.lastIndex = 0;
   let match;
-  while ((match = MODULE_SPECIFIER_RE.exec(cleaned)) !== null) {
-    if (decodeJsStringLiteral(match[2]) === '@vercel/firewall') {
+  while ((match = CODE_OR_STRING_RE.exec(cleaned)) !== null) {
+    if (match[2] !== undefined && decodeJsStringLiteral(match[2]) === '@vercel/firewall') {
       const line = cleaned.slice(0, match.index).split('\n').length;
       violations.push({ file, line, text: match[0].replace(/\s+/g, ' ').trim() });
     }

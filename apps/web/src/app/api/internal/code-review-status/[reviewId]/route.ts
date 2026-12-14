@@ -71,6 +71,7 @@ import {
   GitLabCredentialResolutionError,
   type GitLabCredentialBrokerStatus,
 } from '@/lib/integrations/platforms/gitlab/credential-errors';
+import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { sanitizeGitLabErrorName } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
@@ -1264,12 +1265,27 @@ function describeGitLabSummaryLookupFailure(
   if (error instanceof GitLabCredentialResolutionError) {
     return { gitlabCall: 'credential', credentialStatus: error.brokerStatus };
   }
-  if (error instanceof GitLabListingTimeoutError) {
+  // A listing budget aborts with its own error class, while a single request
+  // deadline rejects with an error or DOMException named TimeoutError.
+  if (
+    error instanceof GitLabListingTimeoutError ||
+    sanitizeGitLabErrorName(error) === 'TimeoutError'
+  ) {
     return { gitlabCall: step, errorCategory: 'timeout' };
   }
-  if (error instanceof TypeError) {
-    return { gitlabCall: step, errorCategory: 'network' };
+  if (error instanceof GitLabInstanceUrlError) {
+    // Name resolution is the one transport failure this observation names. An
+    // invalid or disallowed URL is a policy answer, not a network one.
+    return error.transient
+      ? { gitlabCall: 'instance', errorCategory: 'network' }
+      : {
+          gitlabCall: 'instance',
+          errorCategory: 'other',
+          errorName: sanitizeGitLabErrorName(error),
+        };
   }
+  // A TypeError alone does not identify a transport failure: the same class
+  // covers a malformed value. Report it by name instead of guessing network.
   return { gitlabCall: step, errorCategory: 'other', errorName: sanitizeGitLabErrorName(error) };
 }
 

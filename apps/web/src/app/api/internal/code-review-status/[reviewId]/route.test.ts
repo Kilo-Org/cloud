@@ -38,6 +38,7 @@ import {
   GitLabCommitStatusPermissionError,
   GitLabNotesObservationError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
+import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
   GITHUB_CHECK_RUN_UPDATE_REQUEST,
@@ -6831,6 +6832,109 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
       expect(mockAddReactionToMR).not.toHaveBeenCalled();
       expect(mockSetCommitStatus).not.toHaveBeenCalled();
+    });
+
+    it('reports a per-request deadline as a timeout, not as an unknown category', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(
+        new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'observation',
+          errorCategory: 'timeout',
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('reports a plain TypeError by name instead of guessing a network failure', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(new TypeError('invalid note payload'));
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'observation',
+          errorCategory: 'other',
+          errorName: 'TypeError',
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('reports a transient instance resolution failure as a network category', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(
+        new GitLabInstanceUrlError('GitLab instance URL host could not be resolved.', {
+          transient: true,
+        })
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'instance',
+          errorCategory: 'network',
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('reports the notes request status when the notes list is refused', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(new GitLabNotesObservationError('notes', 500));
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'notes',
+          gitlabStatus: 500,
+          finalDelivery: false,
+        })
+      );
     });
 
     it('completes with publication unknown on the last delivery when the GitLab note read fails', async () => {

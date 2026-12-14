@@ -56,7 +56,7 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 export const FeedHeadPayloadSchema = z.looseObject({
   iat: z.number().int().nonnegative(),
   list_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  rev: z.number().int().nonnegative().optional(),
+  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
 });
 
 /** The list as UTS serves it: UTF-8 JSON. Times are JWT NumericDates in seconds. */
@@ -221,8 +221,10 @@ export function createRevocationFeed(
 
   /**
    * Takes `opened` as the copy unless its head does not count: over 30 s old, more than 5 s in the
-   * future, older than the held head, or signed in the same second as the held head over another
-   * list. `iat` has one-second resolution and two feed objects sign heads, so of two lists signed
+   * future, older than the held head, signed in the same second as the held head over another
+   * list, at a lower `rev` than the held head, or rev-less while the held head carries a `rev`.
+   * At equal `rev` over the same list only a head at least as fresh counts, so `headAt` never
+   * regresses. `iat` has one-second resolution and two feed objects sign heads, so of two lists signed
    * in one second neither is known to be the newer; the held one stays until a later head comes.
    */
   function adopt(opened: OpenedFeed, at: number): boolean {
@@ -233,14 +235,16 @@ export function createRevocationFeed(
     if (copy !== null) {
       const heldRev = copy.head.rev;
       const candidateRev = opened.head.rev;
-      if (heldRev !== undefined && candidateRev !== undefined) {
+      if (heldRev !== undefined) {
+        // A rev-less candidate never downgrades a rev-bearing head, however fresh its `iat`.
+        if (candidateRev === undefined) return false;
         if (candidateRev < heldRev) return false;
-        if (
-          candidateRev === heldRev &&
-          opened.head.listHash !== copy.head.listHash &&
-          opened.head.issuedAt <= copy.head.issuedAt
-        ) {
-          return false;
+        if (candidateRev === heldRev) {
+          if (opened.head.listHash === copy.head.listHash) {
+            if (opened.head.issuedAt < copy.head.issuedAt) return false;
+          } else if (opened.head.issuedAt <= copy.head.issuedAt) {
+            return false;
+          }
         }
       } else if (
         opened.head.issuedAt < copy.head.issuedAt ||

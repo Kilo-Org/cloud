@@ -59,7 +59,7 @@ export type HeadSigner = { kid: string; signingKey: CryptoKey };
 
 export type SignedHead = { compact: string; listHash: string; issuedAt: number; rev: number };
 
-/** One good backfill: its entries and the global `max(feed_seq)` read with them (`0` when none). */
+/** One good backfill: its entries and the sequence `rev` read with them (`0` when none yet issued). */
 export type BackfillResult = { entries: readonly FeedEntry[]; rev: number };
 
 /** `refused`: the object holds no fresh backfill, or more entries than the cap. */

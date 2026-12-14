@@ -5,7 +5,8 @@ import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntrySchema } from './entri
 
 /**
  * The feed objects' backfill read (design 5.6): the live entries of `uts.revocations`, as the app
- * login, which holds SELECT on the table. Each read is one statement.
+ * login, which holds SELECT on the table. Each read runs in one repeatable-read read-only
+ * transaction, so the sequence `rev` and the entries share one snapshot.
  * * `recent` reads the entries revoked at or after `since` (the last 20 minutes) through
  *   `revocations_revoked_at_idx`.
  * * `all` reads every entry still in the feed through `revocations_feed_expires_idx`; a feed
@@ -95,22 +96,32 @@ export async function readFeedEntries(
   read: FeedEntriesRead
 ): Promise<FeedEntriesResult> {
   const limit = FEED_MAX_ENTRIES + 1;
-  // Read `rev` first: entries committed after it can ride in the list (a superset is safe),
-  // while the signed `rev` never claims an entry the read below did not see.
-  const { rows, rev } = await store.drizzle(async db => {
-    const maxRows = await db
-      .select({ rev: sql<number>`coalesce(max(${revocations.feedSeq}), 0)::float8` })
-      .from(revocations);
-    const entryRows = await selectEntries(db)
-      .where(
-        and(
-          gt(revocations.feedExpiresAt, sql`now()`),
-          read.kind === 'recent' ? gte(revocations.revokedAt, read.since.toISOString()) : undefined
+  // One REPEATABLE READ read-only transaction: the singleton `rev` and the entries share one
+  // snapshot, so the signed `rev` never claims an entry the read did not see. `rev` is the
+  // `uts.revocation_feed_meta` counter the stamp trigger increments in the revoking transaction
+  // itself, so an uncommitted revocation's bump is invisible to this snapshot exactly like its
+  // row: `rev` and its entries commit together, strictly serialized on the singleton row.
+  // Never `max(feed_seq)` over purgeable rows, so maintenance deletes of expired revocations
+  // cannot regress it.
+  const { rows, rev } = await store.transaction(
+    async db => {
+      const revRows = await db.execute<{ rev: number }>(
+        sql`SELECT rev::float8 AS rev FROM uts.revocation_feed_meta WHERE id = 1`
+      );
+      const entryRows = await selectEntries(db)
+        .where(
+          and(
+            gt(revocations.feedExpiresAt, sql`now()`),
+            read.kind === 'recent'
+              ? gte(revocations.revokedAt, read.since.toISOString())
+              : undefined
+          )
         )
-      )
-      .limit(limit);
-    return { rows: entryRows, rev: maxRows[0]?.rev ?? 0 };
-  });
+        .limit(limit);
+      return { rows: entryRows, rev: revRows.rows[0]?.rev ?? 0 };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
   if (rows.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
   return { status: 'read', entries: rows.map(row => StoredFeedEntrySchema.parse(row)), rev };
 }

@@ -13,7 +13,7 @@ import {
 } from '../src/index';
 import { MAX_WAITERS_PER_DEPENDENCY, newCallScope } from '../src/flight';
 import { importKeySet } from '../src/jwks';
-import { createRevocationFeed } from '../src/revocation';
+import { createRevocationFeed, FeedHeadPayloadSchema } from '../src/revocation';
 import {
   SCOPE,
   UTS_FEED_KID,
@@ -636,7 +636,7 @@ describe('signed feed revision (rev)', () => {
     expect(held.list.revokedSids.has('grant-1')).toBe(true);
   });
 
-  it('dual-accepts a fresher head that omits rev while a rev head is held', async () => {
+  it('refuses a fresher rev-less head while a rev head is held, never downgrading to it', async () => {
     const { feed, revocation } = await revFeed();
     feed.rev = 10;
     feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
@@ -644,9 +644,58 @@ describe('signed feed revision (rev)', () => {
     advance(2_000);
     feed.rev = null;
     feed.list = emptyList();
-    const read = await revocation.read(newCallScope(), true);
-    if (read.status !== 'ok') throw new Error(read.status);
-    expect(read.list.revokedSids.size).toBe(0);
+    expect(await revocation.read(newCallScope(), true)).toMatchObject({
+      status: 'unavailable',
+    });
+    const held = revocation.held();
+    if (held.status !== 'ok') throw new Error(held.status);
+    expect(held.list.revokedSids.has('grant-1')).toBe(true);
+  });
+
+  it('refuses a rev-less candidate installed over a rev-bearing head', () => {
+    const revocation = createRevocationFeed(h.feed.source, () => null);
+    const at = Date.now();
+    const issuedAt = Math.floor(at / 1000);
+    const heldList = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    expect(
+      revocation.install(
+        { head: { issuedAt, listHash: 'A'.repeat(43), rev: 10 }, list: heldList },
+        at
+      )
+    ).toBe(true);
+    expect(
+      revocation.install(
+        { head: { issuedAt: issuedAt + 5, listHash: 'B'.repeat(43) }, list: emptyList() },
+        at + 5_000
+      )
+    ).toBe(false);
+    const held = revocation.held();
+    if (held.status !== 'ok') throw new Error(held.status);
+    expect(held.list.revokedSids.has('grant-1')).toBe(true);
+  });
+
+  it('refuses a signed head whose rev exceeds Number.MAX_SAFE_INTEGER', async () => {
+    expect(
+      FeedHeadPayloadSchema.safeParse({
+        iat: 1,
+        list_hash: 'A'.repeat(43),
+        rev: Number.MAX_SAFE_INTEGER + 1,
+      }).success
+    ).toBe(false);
+    expect(
+      FeedHeadPayloadSchema.safeParse({
+        iat: 1,
+        list_hash: 'A'.repeat(43),
+        rev: Number.MAX_SAFE_INTEGER,
+      }).success
+    ).toBe(true);
+    const { feed, revocation } = await revFeed();
+    feed.rev = Number.MAX_SAFE_INTEGER + 1;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    expect(await revocation.read(newCallScope(), true)).toMatchObject({
+      status: 'unavailable',
+    });
+    expect(revocation.cold()).toBe(true);
   });
 
   it('at equal rev accepts only the same list or a strictly later iat', () => {
@@ -672,6 +721,44 @@ describe('signed feed revision (rev)', () => {
         at + 1000
       )
     ).toBe(true);
+  });
+
+  it('at equal rev over the same list accepts only an iat at least the held iat', () => {
+    const revocation = createRevocationFeed(h.feed.source, () => null);
+    const at = Date.now();
+    const issuedAt = Math.floor(at / 1000);
+    const heldList = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    expect(
+      revocation.install(
+        { head: { issuedAt, listHash: 'A'.repeat(43), rev: 10 }, list: heldList },
+        at
+      )
+    ).toBe(true);
+    // Same rev, same list, older iat: adopting it would regress `headAt`.
+    expect(
+      revocation.install(
+        { head: { issuedAt: issuedAt - 1, listHash: 'A'.repeat(43), rev: 10 }, list: heldList },
+        at
+      )
+    ).toBe(false);
+    expect(revocation.held()).toMatchObject({ status: 'ok', headAt: issuedAt * 1000 });
+    // Same rev, same list, equal iat refreshes; a later iat refreshes too.
+    expect(
+      revocation.install(
+        { head: { issuedAt, listHash: 'A'.repeat(43), rev: 10 }, list: heldList },
+        at
+      )
+    ).toBe(true);
+    expect(
+      revocation.install(
+        { head: { issuedAt: issuedAt + 1, listHash: 'A'.repeat(43), rev: 10 }, list: heldList },
+        at + 1000
+      )
+    ).toBe(true);
+    expect(revocation.held()).toMatchObject({
+      status: 'ok',
+      headAt: (issuedAt + 1) * 1000,
+    });
   });
 });
 

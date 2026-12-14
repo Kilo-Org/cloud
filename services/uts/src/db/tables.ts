@@ -201,15 +201,6 @@ export const webauthnCeremony = uts.enum('webauthn_ceremony', [
   'step_up',
 ]);
 
-export const revocationFeedSeq = uts.sequence('revocation_feed_seq', {
-  startWith: '1',
-  increment: '1',
-  minValue: '1',
-  maxValue: '9223372036854775807',
-  cache: '1',
-  cycle: false,
-});
-
 export const refreshGrantsWidgetRevisionSeq = uts.sequence('refresh_grants_widget_revision_seq', {
   startWith: '1',
   increment: '1',
@@ -1252,6 +1243,19 @@ CASE kind
 END`
     ),
   ]
+);
+
+/**
+ * The transactional counter behind the revocation feed revision: the one row the stamp trigger
+ * increments inside the revoking transaction, so `rev` commits or rolls back with its entry.
+ */
+export const revocationFeedMeta = uts.table(
+  'revocation_feed_meta',
+  {
+    id: smallint('id').primaryKey().notNull().default(1),
+    rev: bigint('rev', { mode: 'number' }).notNull().default(0),
+  },
+  () => [check('revocation_feed_meta_singleton', sql`(id = 1)`)]
 );
 
 export const auditRelayWatermarks = uts.table(

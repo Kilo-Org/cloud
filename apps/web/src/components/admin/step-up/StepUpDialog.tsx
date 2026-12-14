@@ -248,7 +248,15 @@ export function StepUpCeremonyContent({
         return;
       }
       if (result.code === 'NOT_ENROLLED') {
-        enrollment.start();
+        if (utsStepUp !== null) {
+          void queryClient.cancelQueries({ queryKey: statusQueryOptions.queryKey });
+          queryClient.setQueryData(statusQueryOptions.queryKey, prev =>
+            prev !== undefined ? { ...prev, enrolled: false, passkeyCount: 0 } : prev
+          );
+          setError(errorMessage(result.code));
+        } else {
+          enrollment.start();
+        }
       } else if (result.code === 'SESSION_UNBOUND' || result.code === 'REAUTH_REQUIRED') {
         setSignInRefusal(result.code);
         setError(errorMessage(result.code));

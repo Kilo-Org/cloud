@@ -691,12 +691,18 @@ function OrphanVolumesSection() {
                         />
                       </TableCell>
                       <TableCell>
-                        <Link
-                          href={`/admin/users/${encodeURIComponent(volume.user_id)}`}
-                          className="text-blue-600 hover:underline"
-                        >
-                          {volume.user_email || volume.user_id}
-                        </Link>
+                        {bulkInProgress || scanInProgress || destroyOrphanVolume.isPending ? (
+                          <span aria-disabled="true" className="text-muted-foreground">
+                            {volume.user_email || volume.user_id}
+                          </span>
+                        ) : (
+                          <Link
+                            href={`/admin/users/${encodeURIComponent(volume.user_id)}`}
+                            className="text-blue-600 hover:underline"
+                          >
+                            {volume.user_email || volume.user_id}
+                          </Link>
+                        )}
                         <div className="text-muted-foreground font-mono text-xs">
                           {volume.sandbox_id}
                         </div>
@@ -1082,12 +1088,18 @@ export function KiloclawOrphansTab() {
                   {scanResult.orphans.map(orphan => (
                     <TableRow key={orphan.id}>
                       <TableCell>
-                        <Link
-                          href={`/admin/users/${encodeURIComponent(orphan.user_id)}`}
-                          className="text-blue-600 hover:underline"
-                        >
-                          {orphan.user_email || orphan.user_id}
-                        </Link>
+                        {detectOrphans.isPending || destroyOrphan.isPending ? (
+                          <span aria-disabled="true" className="text-muted-foreground">
+                            {orphan.user_email || orphan.user_id}
+                          </span>
+                        ) : (
+                          <Link
+                            href={`/admin/users/${encodeURIComponent(orphan.user_id)}`}
+                            className="text-blue-600 hover:underline"
+                          >
+                            {orphan.user_email || orphan.user_id}
+                          </Link>
+                        )}
                         <div className="text-muted-foreground font-mono text-xs">{orphan.id}</div>
                       </TableCell>
                       <TableCell>

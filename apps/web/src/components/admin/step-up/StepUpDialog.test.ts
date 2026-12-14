@@ -605,6 +605,46 @@ describe('StepUpDialog', () => {
     );
   });
 
+  it('offers the UTS fallback instead of auto-starting enrollment when local step-up returns NOT_ENROLLED on a UTS session', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ error: 'NOT_ENROLLED' }),
+    });
+    mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/users', search: '', assign },
+    });
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['step-up-status'] });
+    const updater = mockSetQueryData.mock.calls[0]?.[1];
+    expect(typeof updater).toBe('function');
+    if (typeof updater === 'function') {
+      expect(updater({ enrolled: true, passkeyCount: 1 })).toMatchObject({
+        enrolled: false,
+        passkeyCount: 0,
+      });
+    }
+    expect(mounted!.container.querySelector('[role="alert"]')?.textContent).toContain(
+      'No passkey is enrolled'
+    );
+    expect(button('Verify with UTS passkey')).toBeDefined();
+
+    act(() => button('Verify with UTS passkey')?.click());
+    await flush();
+
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fusers&session_id=${sessionId}`
+    );
+  });
+
   it('still redirects to UTS when an unenrolled admin clicks Verify with existing passkey on an ordinary admin page', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
     mockStatus.enrolled = false;

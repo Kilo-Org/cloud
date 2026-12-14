@@ -725,9 +725,9 @@ export function AccountCredentialsCard({
                       <legend className="text-sm font-medium">Scopes</legend>
                       <div className="grid gap-2 sm:grid-cols-2">
                         {CREDENTIAL_SCOPE_OPTIONS.map(option => {
-                        const isSandbox = SANDBOX_SCOPE_SET.has(option);
-                        const disabled = pending || (isSandbox && !selectedContextSandboxEnabled);
-                        const checked = effectiveScopes.includes(option);
+                          const isSandbox = SANDBOX_SCOPE_SET.has(option);
+                          const disabled = pending || (isSandbox && !selectedContextSandboxEnabled);
+                          const checked = effectiveScopes.includes(option);
                           return (
                             <label
                               key={option}

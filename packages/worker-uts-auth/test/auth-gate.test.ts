@@ -230,6 +230,7 @@ describe('createUtsAuthGate', () => {
   it('verifies interactive JWTs through the exact same gate and enforces live org + SSO policy', async () => {
     const { fixture, gate, env, orgChecks, setOrgDecision, waitUntil } = await setup();
     const jwt = await fixture.mint({
+      sub: 'user-1',
       aud: AUDIENCE,
       scope: USE,
       org: ORG_A,

@@ -3,6 +3,7 @@ import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub, LEGACY_DRAIN_RETRY_MS } from '../src/dos/StreamDO';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
 import { archiveObjectKey, gzipJson } from '../src/relay/archive';
@@ -254,6 +255,20 @@ describe('StreamDO legacy drain', () => {
     expect(view.hot).toEqual([]);
     const after = new Uint8Array(await (await env.AUDIT_ARCHIVE.get(legacyKey))!.arrayBuffer());
     expect(after).toEqual(before);
+    // The hot lane records the same content receipt the direct path records: the canonical
+    // digest of the batch under its legacy archive key.
+    const receipt = await runInDurableObject(
+      getRegistryDOStub(env),
+      async (_instance, state) =>
+        await state.storage.get<{ digest: string; key: string; ackedAt: number }>(
+          `axiom_receipt:${stream}:${batch.fromSeq}:${batch.toSeq}`
+        )
+    );
+    expect(receipt).toEqual({
+      digest: await sha256Hex(canonicalJson(batch)),
+      key: legacyKey,
+      ackedAt: expect.any(Number),
+    });
     // Axiom was the only sink owed: no direct R2 copy of the legacy range is written.
     expect(await listObjectKeys(directBatchPrefix(stream))).toEqual([]);
     expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(

@@ -91,6 +91,25 @@ type AxiomAckState = {
   baselineSeeded: boolean;
 };
 
+/** The content receipt for one acked range: the canonical digest and archive key Axiom proved. */
+export type AxiomAckReceipt = { digest: string; key: string; ackedAt: number };
+
+/**
+ * A range was already acked with a different content digest. Thrown inside the ack's
+ * transaction, so neither the watermark fold nor the stored receipt changes: the caller must
+ * quarantine the conflicting delivery instead of acking it as a duplicate.
+ */
+export class AckConflictError extends Error {
+  constructor(
+    readonly stream: string,
+    readonly fromSeq: number,
+    readonly toSeq: number
+  ) {
+    super(`axiom ack conflict for ${stream} ${fromSeq}..${toSeq}`);
+    this.name = 'AckConflictError';
+  }
+}
+
 /**
  * Notes one Axiom-acked batch in the registry. Failures PROPAGATE: the caller must not
  * settle the delivery while its ack receipt is unpersisted — the queue retries the
@@ -100,9 +119,13 @@ export async function noteAxiomAcked(
   env: Pick<Env, 'AUDIT_REGISTRY'>,
   stream: string,
   fromSeq: number,
-  toSeq: number
+  toSeq: number,
+  receipt?: AxiomAckReceipt
 ): Promise<void> {
-  await getRegistryDOStub(env).noteAxiomAcked(stream, fromSeq, toSeq);
+  const outcome = await getRegistryDOStub(env).noteAxiomAcked(stream, fromSeq, toSeq, receipt);
+  if (outcome === 'conflict') {
+    throw new AckConflictError(stream, fromSeq, toSeq);
+  }
 }
 
 /**
@@ -178,21 +201,51 @@ export class RegistryDO extends DurableObject<Env> {
    * 0 (custody stays pending) until [1, 9] is acked. It never seeds from the acked
    * batch itself.
    */
-  async noteAxiomAcked(stream: string, fromSeq: number, toSeq: number): Promise<void> {
+  async noteAxiomAcked(
+    stream: string,
+    fromSeq: number,
+    toSeq: number,
+    receipt?: AxiomAckReceipt
+  ): Promise<'ok' | 'conflict'> {
     if (
       !Number.isSafeInteger(fromSeq) ||
       !Number.isSafeInteger(toSeq) ||
       fromSeq < 1 ||
       toSeq < fromSeq
     ) {
-      return;
+      return 'ok';
+    }
+    if (
+      receipt !== undefined &&
+      (typeof receipt.digest !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(receipt.digest) ||
+        typeof receipt.key !== 'string' ||
+        receipt.key === '' ||
+        typeof receipt.ackedAt !== 'number' ||
+        !Number.isFinite(receipt.ackedAt))
+    ) {
+      throw new TypeError('invalid axiom ack receipt');
     }
     const key = `axiom_acked:${stream}`;
     const floor = await this.legacyFloor(stream);
     // One synchronous storage turn: a concurrent custody seed can never overwrite a
     // receipt that landed while its remote calls were in flight (and vice versa).
-    this.ctx.storage.transactionSync(() => {
+    return this.ctx.storage.transactionSync((): 'ok' | 'conflict' => {
       const kv = this.ctx.storage.kv;
+      // The content receipt is checked and written in this same turn as the fold: a range
+      // already acked with other content returns 'conflict' before any write, so the watermark
+      // and the original receipt both stay exactly as they were. Legacy callers pass no receipt
+      // and keep the fold-only behaviour.
+      const receiptKey =
+        receipt === undefined ? null : `axiom_receipt:${stream}:${fromSeq}:${toSeq}`;
+      const existingReceipt = receiptKey === null ? undefined : kv.get<AxiomAckReceipt>(receiptKey);
+      if (
+        receipt !== undefined &&
+        existingReceipt !== undefined &&
+        existingReceipt.digest !== receipt.digest
+      ) {
+        return 'conflict';
+      }
       const current = kv.get<AxiomAckState>(key) ?? {
         through: floor,
         ahead: [],
@@ -203,7 +256,16 @@ export class RegistryDO extends DurableObject<Env> {
       // A row written before the override floor was honored can sit below it: the floor
       // raises the fold start, so contiguous ahead ranges fold in instead of trapping.
       const startThrough = Math.max(current.through, floor);
-      if (toSeq <= startThrough && current.ahead.length === 0) return;
+      if (toSeq <= startThrough && current.ahead.length === 0) {
+        if (receipt !== undefined && receiptKey !== null && existingReceipt === undefined) {
+          kv.put(receiptKey, {
+            digest: receipt.digest,
+            key: receipt.key,
+            ackedAt: receipt.ackedAt,
+          });
+        }
+        return 'ok';
+      }
       const { through, ahead } = foldAck(startThrough, [
         ...current.ahead,
         [fromSeq, toSeq] as [number, number],
@@ -212,6 +274,9 @@ export class RegistryDO extends DurableObject<Env> {
       // fail the delivery so the queue retries after an earlier ack closes a gap.
       if (ahead.length > MAX_AHEAD_RANGES) {
         throw new Error('axiom ack ahead buffer full');
+      }
+      if (receipt !== undefined && receiptKey !== null && existingReceipt === undefined) {
+        kv.put(receiptKey, { digest: receipt.digest, key: receipt.key, ackedAt: receipt.ackedAt });
       }
       // Real receipts reaching the baseline retire the warm-up immediately: the whole
       // pre-rollout range is now proven by receipts, not by age.
@@ -224,6 +289,7 @@ export class RegistryDO extends DurableObject<Env> {
         baselineAt: baselineReached ? 0 : (current.baselineAt ?? 0),
         baselineSeeded: current.baselineSeeded ?? false,
       });
+      return 'ok';
     });
   }
 

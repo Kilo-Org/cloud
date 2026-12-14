@@ -98,8 +98,9 @@ type LegacyDrained = { stream: string; at: number };
  *   owed. Each is delivered from its original chain archive object, which is read but never
  *   rewritten or deleted. `hot_copy_parked:` rows are a manual-resend record of the previous
  *   build: they are left exactly as stored and never resent here.
- * - dead-letter backup rows already held, drained to their existing immutable keys by
- *   `stream/dead-letter-backup`. No new backup is admitted.
+ * - dead-letter backup rows, drained to their existing immutable keys by
+ *   `stream/dead-letter-backup`. New rows are admitted only through `holdDeadLetterBackup`,
+ *   the queue's final-DLQ-attempt handoff when no sink yet has custody.
  *
  * Failures are logged and retried from the alarm; nothing here pages, orders, or stores a new
  * batch. The class keeps its name so every existing actor, including streams no registry lists,
@@ -447,7 +448,11 @@ export class StreamDO extends DurableObject<Env> {
       // Axiom only: the range is already archived in its legacy chain object, and no new R2
       // object is written for it.
       await deliverAxiom(this.env, batch);
-      await noteAxiomAcked(this.env, batch.stream, batch.fromSeq, batch.toSeq);
+      await noteAxiomAcked(this.env, batch.stream, batch.fromSeq, batch.toSeq, {
+        digest: await sha256Hex(canonicalJson(batch)),
+        key: archiveObjectKey(batch.stream, batch.toSeq),
+        ackedAt: Date.now(),
+      });
       await this.ctx.storage.delete(key);
       console.log(
         JSON.stringify({
@@ -524,6 +529,25 @@ export class StreamDO extends DurableObject<Env> {
       return invalid('identity');
     }
     return batch;
+  }
+
+  /**
+   * Admits one final-attempt dead letter into backup custody (see
+   * `stream/dead-letter-backup.hold`): the queue calls this only when its last DLQ delivery
+   * proved no R2 write, and acks only on a `held` outcome. On admission this actor remembers
+   * the stream and arms an immediate alarm, so the shared drain writes the exact bytes to R2.
+   */
+  holdDeadLetterBackup(
+    input: backup.DeadLetterBackupInput
+  ): Promise<backup.DeadLetterBackupAdmission> {
+    return this.serialised(async () => {
+      const outcome = await backup.hold(this.backupContext(), input);
+      if (outcome.kind === 'held') {
+        if (input.owner !== null) await this.noteStream(input.owner);
+        await this.armAt(Date.now());
+      }
+      return outcome;
+    });
   }
 
   /**

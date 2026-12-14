@@ -1,11 +1,11 @@
 import { createScheduledController, runInDurableObject } from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
-import { getRegistryDOStub } from '../src/dos/RegistryDO';
+import { AckConflictError, getRegistryDOStub, noteAxiomAcked } from '../src/dos/RegistryDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { getVerifierDOStub } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
-import { deliverBatch, writeDirectBatch } from '../src/relay/direct-archive';
+import { deliverBatch, directBatchKey, writeDirectBatch } from '../src/relay/direct-archive';
 import type { HoleScanState } from '../src/relay/holes';
 import {
   auditBatch,
@@ -190,6 +190,59 @@ it('an out-of-order first ack never seeds the watermark from its own range', asy
   await expect(readAck()).resolves.toMatchObject({ through: 0, ahead: [[10, 12]] });
   await registry.noteAxiomAcked(stream, 1, 9);
   await expect(readAck()).resolves.toMatchObject({ through: 12, ahead: [] });
+});
+
+it('stores a content receipt and rejects a different digest for the same range without folding', async () => {
+  const stream = uniqueStream('custody-receipt');
+  const registry = getRegistryDOStub(env);
+  const batch = auditBatch(1, 2, stream);
+  const written = await writeDirectBatch(env.AUDIT_ARCHIVE, batch);
+  expect(written).toEqual({
+    archive: 'written',
+    key: await directBatchKey(stream, batch),
+    digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+  const readState = () =>
+    runInDurableObject(registry, async (_instance, state) => ({
+      ack: await state.storage.get<{ through: number }>(`axiom_acked:${stream}`),
+      receipt: await state.storage.get<{ digest: string; key: string; ackedAt: number }>(
+        `axiom_receipt:${stream}:1:2`
+      ),
+    }));
+  await registry.noteAxiomAcked(stream, 1, 2, {
+    digest: written.digest,
+    key: written.key,
+    ackedAt: 123,
+  });
+  expect(await readState()).toEqual({
+    ack: expect.objectContaining({ through: 2 }),
+    receipt: { digest: written.digest, key: written.key, ackedAt: 123 },
+  });
+  // Same range, different content: the typed conflict leaves the fold and receipt untouched,
+  // both through the instance and through the RPC stub the queue uses.
+  const conflict = { digest: '0'.repeat(64), key: written.key, ackedAt: 456 };
+  await expect(
+    runInDurableObject(registry, async instance => instance.noteAxiomAcked(stream, 1, 2, conflict))
+  ).resolves.toBe('conflict');
+  await expect(registry.noteAxiomAcked(stream, 1, 2, conflict)).resolves.toBe('conflict');
+  await expect(noteAxiomAcked(env, stream, 1, 2, conflict)).rejects.toThrow(AckConflictError);
+  expect(await readState()).toEqual({
+    ack: expect.objectContaining({ through: 2 }),
+    receipt: { digest: written.digest, key: written.key, ackedAt: 123 },
+  });
+  // The same digest redelivered is a duplicate, not a conflict, and keeps the first receipt.
+  await expect(
+    registry.noteAxiomAcked(stream, 1, 2, {
+      digest: written.digest,
+      key: written.key,
+      ackedAt: 999,
+    })
+  ).resolves.toBe('ok');
+  expect((await readState()).receipt).toEqual({
+    digest: written.digest,
+    key: written.key,
+    ackedAt: 123,
+  });
 });
 
 it('refuses an ack it cannot keep instead of dropping it from the ahead buffer', async () => {

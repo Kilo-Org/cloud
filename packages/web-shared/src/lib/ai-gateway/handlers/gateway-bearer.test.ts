@@ -40,6 +40,11 @@ jest.mock('@kilocode/worker-utils/organization-sso', () => ({
   findEffectiveOrganizationSsoStatus: jest.fn(),
 }));
 
+const mockVerifyGatewayUtsBearer = jest.fn();
+jest.mock('./gateway-uts-verifier', () => ({
+  verifyGatewayUtsBearer: (...args: unknown[]) => mockVerifyGatewayUtsBearer(...args),
+}));
+
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: jest.fn() }));
 
@@ -55,9 +60,25 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  GATEWAY_CI_BOTS,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+} from '@kilocode/uts-contracts';
+import { createVerifier } from '@kilocode/verify';
+import { utsEnvironmentTransportFor } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import {
+  UTS_FIXTURE_RESOURCE,
+  createUtsFixture,
+  emptyRevocationList,
+} from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { verifyGatewayUtsAccess, type GatewayChatContext } from './gateway-uts-access';
 import {
   getGatewayCatalogAuth,
   getGatewayUserFromAuth,
+  resolveGatewayBearer,
   type GatewayBearer,
 } from './gateway-bearer';
 
@@ -82,6 +103,7 @@ function interactiveBearer(amr: readonly string[] | undefined = undefined): Gate
 beforeEach(() => {
   access.mockReset();
   mockOrgBotRows.mockReset();
+  mockVerifyGatewayUtsBearer.mockReset();
   mockFindUserById.mockReset().mockResolvedValue({
     id: SUBJECT,
     google_user_email: 'gateway-sso@example.test',
@@ -592,6 +614,115 @@ describe('gateway organization bot payer', () => {
     await expect(auth.authFailedResponse?.json()).resolves.toEqual({
       success: false,
       error: 'access_denied',
+    });
+  });
+});
+
+describe('gateway system-one route bearer policy', () => {
+  async function createSignedBotBearer(
+    subject: string,
+    workload: string,
+    lifetimeSeconds = 900
+  ): Promise<string> {
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
+    expect(config.status).toBe('configured');
+    if (config.status !== 'configured') {
+      throw new Error('Expected configured development UTS transport');
+    }
+    const fixture = await createUtsFixture([]);
+    const transport = fixture.transport({ list: emptyRevocationList(), available: true });
+    const verifier = createVerifier({
+      audience: KILO_GATEWAY_AUDIENCE,
+      environment: 'development',
+      resourceMetadataUrl: `${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource`,
+      uts: {
+        issuer: transport.issuer,
+        jwks: transport.jwks,
+        revocation: transport.revocation,
+        bootstrap: transport.bootstrap,
+        scopeRegistry: config.transport.scopeRegistry,
+      },
+    });
+    mockVerifyGatewayUtsBearer.mockImplementation(
+      async (authorization: unknown, _ip: unknown, chat?: GatewayChatContext) =>
+        verifyGatewayUtsAccess(
+          String(authorization),
+          verifier,
+          { waitUntil: promise => void promise.catch(() => {}) },
+          chat
+        )
+    );
+    const issuedAt = Math.floor(Date.now() / 1000);
+    return fixture.token({
+      sub: subject,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      client_id: workload,
+      req: workload,
+      org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      bot_user: true,
+      iat: issuedAt,
+      exp: issuedAt + lifetimeSeconds,
+    });
+  }
+
+  test('admits KWF internal bot grants on system-one while refusing them without an inference route', async () => {
+    const token = await createSignedBotBearer('bot-internal-kwf-publisher', 'kwf-publisher');
+    const headers = new Headers({
+      authorization: `Bearer ${token}`,
+      [ORGANIZATION_ID_HEADER]: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+    });
+
+    const systemOne = await resolveGatewayBearer(headers, 'system-one');
+    expect(systemOne).toEqual({
+      kind: 'uts-internal-bot',
+      subject: 'bot-internal-kwf-publisher',
+      organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+    });
+    expect(mockVerifyGatewayUtsBearer).toHaveBeenLastCalledWith(
+      `Bearer ${token}`,
+      null,
+      expect.objectContaining({
+        allowInternalBot: true,
+        allowBot: false,
+        allowBotRuntime: false,
+        allowCi: false,
+        allowCiBot: false,
+        allowBenchmarkBot: false,
+        watch: false,
+      })
+    );
+
+    const noRoute = await resolveGatewayBearer(headers);
+    expect(noRoute).toMatchObject({
+      kind: 'refused',
+      auth: { authFailedResponse: expect.objectContaining({ status: 403 }) },
+    });
+  });
+
+  test('keeps non-KWF CI bot grants refused on system-one', async () => {
+    const ci = GATEWAY_CI_BOTS['ci-kilocode-docs-sync'];
+    const token = await createSignedBotBearer(
+      ci.accountId,
+      'ci-kilocode-docs-sync',
+      ci.lifetimeSeconds
+    );
+    const headers = new Headers({
+      authorization: `Bearer ${token}`,
+      [ORGANIZATION_ID_HEADER]: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+    });
+
+    const ciChat = await resolveGatewayBearer(headers, 'ci-chat');
+    expect(ciChat).toEqual({
+      kind: 'uts-ci-bot',
+      subject: ci.accountId,
+      organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+    });
+
+    const systemOne = await resolveGatewayBearer(headers, 'system-one');
+    expect(systemOne).toMatchObject({
+      kind: 'refused',
+      auth: { authFailedResponse: expect.objectContaining({ status: 403 }) },
     });
   });
 });

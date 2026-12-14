@@ -450,6 +450,182 @@ describe('UTS CLI relay authorization', () => {
     }
   });
 
+  it('repeats a personal lineage read once when it fails at the transport and delivers the frame', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          if (reads === 1) throw new Error('Connection terminated unexpectedly');
+          return { rows: [{ id: 'personal', parent: null, root: 'personal' }] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: {},
+        })
+      );
+
+      expect(reads).toBe(2);
+      expect(allSent(web)).toContainEqual(
+        expect.objectContaining({ type: 'event', sessionId: 'personal' })
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'db_operation_retry',
+          attempt: 1,
+          operation: 'relay_lineage_read',
+          reason: 'connection_lost',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('refuses the event frame when both personal lineage read attempts fail', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          throw new Error('Connection terminated unexpectedly');
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: {},
+        })
+      );
+
+      expect(reads).toBe(2);
+      expect(allSent(web).some(message => message.type === 'event')).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        'Relay lineage lookup failed',
+        expect.objectContaining({
+          attempt: 2,
+          operation: 'relay_lineage_read',
+          sqlState: null,
+          reason: 'connection_lost',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('does not repeat a personal lineage read that fails at the statement', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          throw Object.assign(new Error('Failed query'), { cause: { code: '57014' } });
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: {},
+        })
+      );
+
+      expect(reads).toBe(1);
+      expect(allSent(web).some(message => message.type === 'event')).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        'Relay lineage lookup failed',
+        expect.objectContaining({
+          attempt: 1,
+          operation: 'relay_lineage_read',
+          sqlState: '57014',
+          reason: 'statement_timeout',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
   it('routes a grandchild to its verified root and drops sends after an owner transfer', async () => {
     const { doInstance, mockCtx, ctx } = setup(databaseEnv());
     const db = drizzle(async () => ({ rows: [] }));

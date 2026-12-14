@@ -39,7 +39,7 @@ import {
   WebOutboundMessageSchema,
   WorkspaceUpdateIdsSchema,
 } from '../types/user-connection-protocol';
-import { dbFailureFields } from '../util/db-failure';
+import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from './websocket-close';
@@ -49,6 +49,14 @@ const MAX_RELAY_BATCH_FRAMES = 64;
 const MAX_RELAY_BATCH_BYTES = 2 * 1024 * 1024;
 const oversizedInteractionIdentity = z.object({ id: z.string().min(1).max(256) });
 const RELAY_BATCH_DELAY_MS = 5;
+/**
+ * A terminated backend connection fails the statement it was running, and the
+ * next attempt opens a fresh pool and connection. One repeat absorbs a fast
+ * connection fault, so a personal relay socket does not drop a batch of frames
+ * for it. A fault that survives the repeat still refuses the frame: the read is
+ * an authorization check, and a repeated read must not deliver a frame twice.
+ */
+const PERSONAL_LINEAGE_READ_ATTEMPTS = 2;
 type CliRelaySender = { ws: WebSocket; attachment: CliAttachment };
 type CliRelayBatch = {
   frames: { frame: CliRelayFrame; sender: CliRelaySender }[];
@@ -3544,15 +3552,28 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private async readPersonalRelaySessions(attachment: CliAttachment, ids: string[]) {
     if (!attachment.kiloUserId) return undefined;
-    try {
-      return await readPersonalRelayLineage(
-        getWorkerDb(this.env.HYPERDRIVE.connectionString),
-        attachment.kiloUserId,
-        ids
-      );
-    } catch (error) {
-      console.warn('Relay lineage lookup failed', { errorClass: errorClass(error) });
-      return undefined;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await readPersonalRelayLineage(
+          getWorkerDb(this.env.HYPERDRIVE.connectionString),
+          attachment.kiloUserId,
+          ids
+        );
+      } catch (error) {
+        if (attempt < PERSONAL_LINEAGE_READ_ATTEMPTS && isRetryableTransportFailure(error)) {
+          console.warn({
+            event: 'db_operation_retry',
+            attempt,
+            ...dbFailureFields('relay_lineage_read', error),
+          });
+          continue;
+        }
+        console.warn('Relay lineage lookup failed', {
+          attempt,
+          ...dbFailureFields('relay_lineage_read', error),
+        });
+        return undefined;
+      }
     }
   }
 

@@ -341,16 +341,28 @@ describe('offline check', () => {
 
   it('normalizes malformed resolver replies into 503 unavailable with backoff instead of crashing or negative-caching', async () => {
     const malformed = createPatString();
-    const badLookup = {
-      ...fakeLookup(),
-      lookup: async () => ({ status: 'unexpected_status' }) as unknown as PatLookupResult,
-    };
-    const badInstance = await instance(badLookup, shared);
+    let calls = 0;
+    const badInstance = await harness({
+      pat: {
+        workload: 'session-ingest',
+        lookup: async () => {
+          calls++;
+          return { status: 'unexpected_status' } as unknown as PatLookupResult;
+        },
+      },
+    });
     expect(await verify(malformed, {}, badInstance)).toMatchObject({
       ok: false,
       status: 503,
       reason: 'pat_lookup_unavailable',
     });
+    // Backoff suppresses an immediate retry (not negative-cached as 401 pat_not_found).
+    expect(await verify(malformed, {}, badInstance)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'pat_lookup_unavailable',
+    });
+    expect(calls).toBe(1);
   });
 });
 

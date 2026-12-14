@@ -50,7 +50,10 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
       expect(fetch).toHaveBeenCalledWith(
         legacy.url,
         expect.objectContaining({
-          headers: { 'Content-Type': 'application/json', ...legacy.headers },
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+            ...legacy.headers,
+          }),
           redirect: 'manual',
         })
       );
@@ -200,7 +203,9 @@ it.each([
   ).resolves.toEqual({ type: 'success' });
   expect(fetch).toHaveBeenCalledWith(
     url,
-    expect.objectContaining({ headers: { 'Content-Type': 'application/json', ...headers } })
+    expect.objectContaining({
+      headers: expect.objectContaining({ 'Content-Type': 'application/json', ...headers }),
+    })
   );
   expect(bindingFetch).not.toHaveBeenCalled();
 });

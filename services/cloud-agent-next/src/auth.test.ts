@@ -27,21 +27,26 @@ describe('preview session token', () => {
   } as const;
 
   it('round-trips its claims and organization', () => {
-    const token = mintPreviewSessionToken({ ...claims, organizationId: 'org-1' }, secret);
+    const now = Math.floor(Date.now() / 1000);
+    const token = mintPreviewSessionToken({ ...claims, organizationId: 'org-1' }, secret, now);
     expect(validatePreviewSessionToken(token, secret)).toEqual({
       success: true,
       claims: { ...claims, organizationId: 'org-1' },
+      expiresAt: now + 3600,
     });
   });
 
   it('round-trips a workspace target', () => {
+    const now = Math.floor(Date.now() / 1000);
     const token = mintPreviewSessionToken(
       { userId: 'user-1', worktreeId: WORKTREE_ID, port: 5173, ...FENCE },
-      secret
+      secret,
+      now
     );
     expect(validatePreviewSessionToken(token, secret)).toEqual({
       success: true,
       claims: { userId: 'user-1', worktreeId: WORKTREE_ID, port: 5173, ...FENCE },
+      expiresAt: now + 3600,
     });
   });
 

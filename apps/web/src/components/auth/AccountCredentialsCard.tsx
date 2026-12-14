@@ -509,7 +509,8 @@ export function AccountCredentialsCard({
         )}
         {(load.status === 'sign_in' ||
           (load.status === 'ready' &&
-            (changeState.status === 'reauth' || changeState.status === 'sso_required'))) && (
+            (changeState.status === 'reauth' ||
+              (changeState.status === 'sso_required' && changeState.orgId === tokenAccount)))) && (
           <div className="space-y-2">
             <p role="status">
               {canSignIn
@@ -693,6 +694,7 @@ export function AccountCredentialsCard({
                       Context (personal or organization)
                     </Label>
                     <Select
+                      disabled={pending}
                       value={accountValid ? tokenAccount : 'personal'}
                       onValueChange={handleAccountChange}
                     >
@@ -723,9 +725,9 @@ export function AccountCredentialsCard({
                       <legend className="text-sm font-medium">Scopes</legend>
                       <div className="grid gap-2 sm:grid-cols-2">
                         {CREDENTIAL_SCOPE_OPTIONS.map(option => {
-                          const isSandbox = SANDBOX_SCOPE_SET.has(option);
-                          const disabled = isSandbox && !selectedContextSandboxEnabled;
-                          const checked = effectiveScopes.includes(option);
+                        const isSandbox = SANDBOX_SCOPE_SET.has(option);
+                        const disabled = pending || (isSandbox && !selectedContextSandboxEnabled);
+                        const checked = effectiveScopes.includes(option);
                           return (
                             <label
                               key={option}

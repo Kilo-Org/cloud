@@ -991,6 +991,41 @@ describe('sandbox v1 preview entry', () => {
       proof.mockRestore();
     }
   });
+
+  it('rejects pre-rollout v1 preview cookies carrying allocationGeneration without a parent credential', async () => {
+    const legacyV1Cookie = mintPreviewSessionToken(
+      {
+        userId: 'user-1',
+        worktreeId: WORKTREE_ID,
+        port: 5173,
+        allocationGeneration: generation,
+        ...FENCE,
+      },
+      SECRET
+    );
+    const cookiePair = `${PREVIEW_COOKIE_NAME}=${legacyV1Cookie}`;
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const httpRes = await handlePreviewRequest(
+      new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+      env,
+      deps
+    );
+    expect(httpRes.status).toBe(401);
+    const wsRes = await handlePreviewRequest(
+      new Request(`${WORKTREE_ORIGIN}/ws`, {
+        headers: {
+          cookie: cookiePair,
+          origin: WORKTREE_ORIGIN,
+          upgrade: 'websocket',
+          connection: 'Upgrade',
+        },
+      }),
+      env,
+      deps
+    );
+    expect(wsRes.status).toBe(401);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
 });
 
 describe('preview open hop on the worker host', () => {

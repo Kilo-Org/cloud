@@ -622,6 +622,9 @@ async function handleProxy(
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
     claims = session.claims;
+    if (claims.allocationGeneration !== undefined && claims.credential === undefined) {
+      return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    }
     if (claims.credential !== undefined) {
       const boundExpiresAtMs = Math.min(session.expiresAt, claims.credential.exp) * 1000;
       if (boundExpiresAtMs <= Date.now()) {

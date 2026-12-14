@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import { format, subDays } from 'date-fns';
 import Link from 'next/link';
 import { AlertTriangle, HardDrive, Loader2, Search, Trash2 } from 'lucide-react';
@@ -257,12 +257,16 @@ function VolumeClassificationBadge({
   );
 }
 
+type BulkProgress = { done: number; total: number } | null;
+
 function OrphanVolumesSection({
+  bulkProgress,
+  setBulkProgress,
   navigationDisabled,
-  onBusyChange,
 }: {
+  bulkProgress: BulkProgress;
+  setBulkProgress: Dispatch<SetStateAction<BulkProgress>>;
   navigationDisabled: boolean;
-  onBusyChange: (busy: boolean) => void;
 }) {
   const trpc = useTRPC();
 
@@ -281,7 +285,6 @@ function OrphanVolumesSection({
   const [showErrors, setShowErrors] = useState(false);
   const [selectedVolumeIds, setSelectedVolumeIds] = useState<Set<string>>(new Set());
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
-  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
   const [isContinuingScan, setIsContinuingScan] = useState(false);
 
   const findOrphanVolumes = useMutation(
@@ -375,16 +378,6 @@ function OrphanVolumesSection({
   );
 
   const bulkInProgress = bulkProgress !== null;
-  const sectionBusy =
-    bulkInProgress ||
-    bulkDestroyVolume.isPending ||
-    scanInProgress ||
-    destroyOrphanVolume.isPending;
-
-  useEffect(() => {
-    onBusyChange(sectionBusy);
-    return () => onBusyChange(false);
-  }, [onBusyChange, sectionBusy]);
 
   const handleScan = () => {
     if (!destroyedAfterInput || !destroyedBeforeInput) {
@@ -707,7 +700,7 @@ function OrphanVolumesSection({
                         />
                       </TableCell>
                       <TableCell>
-                        {navigationDisabled || sectionBusy ? (
+                        {navigationDisabled ? (
                           <span aria-disabled="true" className="text-muted-foreground">
                             {volume.user_email || volume.user_id}
                           </span>
@@ -924,7 +917,7 @@ export function KiloclawOrphansTab() {
   } | null>(null);
   const [selectedSandboxId, setSelectedSandboxId] = useState<string | null>(null);
   const [destroyTarget, setDestroyTarget] = useState<OrphanRow | null>(null);
-  const [volumesBusy, setVolumesBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<BulkProgress>(null);
 
   const detectOrphans = useMutation(
     trpc.admin.kiloclawInstances.detectOrphans.mutationOptions({
@@ -966,7 +959,18 @@ export function KiloclawOrphansTab() {
     })
   );
 
-  const navigationDisabled = detectOrphans.isPending || destroyOrphan.isPending || volumesBusy;
+  const volumeScansPending = useIsMutating({
+    mutationKey: trpc.admin.kiloclawInstances.findOrphanVolumes.mutationKey(),
+  });
+  const volumeDestroysPending = useIsMutating({
+    mutationKey: trpc.admin.kiloclawInstances.destroyOrphanVolume.mutationKey(),
+  });
+  const navigationDisabled =
+    detectOrphans.isPending ||
+    destroyOrphan.isPending ||
+    bulkProgress !== null ||
+    volumeScansPending > 0 ||
+    volumeDestroysPending > 0;
 
   const summary = useMemo(() => {
     return {
@@ -1185,7 +1189,11 @@ export function KiloclawOrphansTab() {
         </CardContent>
       </Card>
 
-      <OrphanVolumesSection navigationDisabled={navigationDisabled} onBusyChange={setVolumesBusy} />
+      <OrphanVolumesSection
+        bulkProgress={bulkProgress}
+        setBulkProgress={setBulkProgress}
+        navigationDisabled={navigationDisabled}
+      />
 
       <TroubleshootingEventsDialog
         sandboxId={selectedSandboxId}

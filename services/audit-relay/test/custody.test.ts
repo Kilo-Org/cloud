@@ -1,7 +1,12 @@
 import { createScheduledController, runInDurableObject } from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
-import { AckConflictError, getRegistryDOStub, noteAxiomAcked } from '../src/dos/RegistryDO';
+import {
+  AckConflictError,
+  getRegistryDOStub,
+  noteAxiomAcked,
+  RECEIPT_RETENTION_MS,
+} from '../src/dos/RegistryDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { getVerifierDOStub } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
@@ -243,6 +248,100 @@ it('stores a content receipt and rejects a different digest for the same range w
     key: written.key,
     ackedAt: 123,
   });
+});
+
+it('prunes folded receipts older than the retention window on the next ack', async () => {
+  const stream = uniqueStream('receipt-prune');
+  const registry = getRegistryDOStub(env);
+  const now = RECEIPT_RETENTION_MS + 10_000;
+  const old = 'a'.repeat(64);
+  const recent = 'b'.repeat(64);
+  const ahead = 'c'.repeat(64);
+  const fresh = 'd'.repeat(64);
+  await runInDurableObject(registry, async (_instance, state) => {
+    await state.storage.put({
+      // Folded (toSeq 2) and older than the retention window at `now`: pruned.
+      [`axiom_receipt:${stream}:1:2`]: { digest: old, key: 'old-key', ackedAt: 0 },
+      // Folded but acked recently relative to `now`: kept.
+      [`axiom_receipt:${stream}:3:4`]: {
+        digest: recent,
+        key: 'recent-key',
+        ackedAt: now - 1_000,
+      },
+      // Old, but still ahead of the watermark this ack folds to (4): kept.
+      [`axiom_receipt:${stream}:9:10`]: { digest: ahead, key: 'ahead-key', ackedAt: 0 },
+    });
+  });
+
+  await registry.noteAxiomAcked(stream, 1, 4, { digest: fresh, key: 'fresh-key', ackedAt: now });
+
+  const receipts = await runInDurableObject(registry, async (_instance, state) => {
+    const entries = await state.storage.list<{ digest: string; ackedAt: number }>({
+      prefix: `axiom_receipt:${stream}:`,
+    });
+    return {
+      through: (await state.storage.get<{ through: number }>(`axiom_acked:${stream}`))?.through,
+      keys: [...entries.keys()].sort(),
+      digests: [...entries.values()].map(value => value.digest).sort(),
+    };
+  });
+  expect(receipts.through).toBe(4);
+  expect(receipts.keys).toEqual([
+    `axiom_receipt:${stream}:1:4`,
+    `axiom_receipt:${stream}:3:4`,
+    `axiom_receipt:${stream}:9:10`,
+  ]);
+  expect(receipts.digests).toEqual([recent, ahead, fresh].sort());
+});
+
+it('wraps the receipt prune cursor past the lexicographically last key instead of stalling', async () => {
+  const stream = uniqueStream('receipt-prune-cursor-wrap');
+  const registry = getRegistryDOStub(env);
+  const ackedAt = 10_000;
+  const digest = 'e'.repeat(64);
+  const cursorKey = `axiom_receipt_prune_cursor:${stream}`;
+  // Exactly one full 64-entry scan page. Keys `1:1`..`64:64` sort lexicographically,
+  // so `9:9` is the last key a full scan lands its cursor on.
+  await runInDurableObject(registry, async (_instance, state) => {
+    const rows: Record<string, unknown> = {
+      [`axiom_acked:${stream}`]: {
+        through: 64,
+        ahead: [],
+        baselineSeq: 0,
+        baselineAt: 0,
+        baselineSeeded: false,
+      },
+    };
+    for (let seq = 1; seq <= 64; seq += 1) {
+      rows[`axiom_receipt:${stream}:${seq}:${seq}`] = { digest, key: `k${seq}`, ackedAt };
+    }
+    await state.storage.put(rows);
+  });
+  const ack = (at: number) =>
+    registry.noteAxiomAcked(stream, 9, 9, { digest, key: 'k9', ackedAt: at });
+  const readPruneState = () =>
+    runInDurableObject(registry, async (_instance, state) => ({
+      cursor: await state.storage.get<string>(cursorKey),
+      receiptCount: (await state.storage.list({ prefix: `axiom_receipt:${stream}:` })).size,
+    }));
+
+  // Recent receipts: a full page is scanned, nothing is pruned, and the cursor
+  // lands on the lexicographically last key.
+  await ack(ackedAt + 1_000);
+  await expect(readPruneState()).resolves.toEqual({
+    cursor: `axiom_receipt:${stream}:9:9`,
+    receiptCount: 64,
+  });
+
+  // The next scan starts after `9:9` and is empty: the cursor is cleared (wraps)
+  // instead of stalling there forever, and still nothing recent is pruned.
+  await ack(ackedAt + 1_000);
+  await expect(readPruneState()).resolves.toEqual({ cursor: undefined, receiptCount: 64 });
+
+  // Once the receipts age past retention, the wrapped cursor rescans from the
+  // beginning and prunes them all.
+  await ack(ackedAt + RECEIPT_RETENTION_MS + 1_000);
+  await expect(readPruneState()).resolves.toEqual({ cursor: undefined, receiptCount: 0 });
 });
 
 it('refuses an ack it cannot keep instead of dropping it from the ahead buffer', async () => {

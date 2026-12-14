@@ -308,6 +308,49 @@ describe('StreamDO legacy drain', () => {
     expect(marked.drained).toMatchObject({ stream });
   });
 
+  it('parks a hot-copy row acked with different content instead of re-posting it every alarm', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-hot-conflict');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(1, 2, stream);
+    // The range was already acked in the registry with a different content digest, so the
+    // legacy row's Axiom post lands but its ack note conflicts.
+    await runInDurableObject(getRegistryDOStub(env), async (_instance, state) => {
+      await state.storage.put(`axiom_receipt:${stream}:1:2`, {
+        digest: '0'.repeat(64),
+        key: archiveObjectKey(stream, 2),
+        ackedAt: Date.now(),
+      });
+    });
+    await seedHotCopy(stub, batch);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    expect(view.hot).toEqual([]);
+    expect(view.parked).toEqual([
+      {
+        stream,
+        fromSeq: 1,
+        toSeq: 2,
+        reason: 'axiom_unavailable',
+        recordedAt: expect.any(String),
+      },
+    ]);
+    expect(logs.events()).toContain('audit_relay.legacy_hot_copy_ack_conflict');
+    expect(logs.events()).not.toContain('audit_relay.legacy_hot_copy_failed');
+    // Axiom saw the conflicting post exactly once; a later alarm must not post it again.
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    expect((await storageView(stub)).parked).toHaveLength(1);
+  });
+
   it('resumeLegacyDrain re-arms an actor whose alarm was lost, and is a no-op once drained', async () => {
     const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);

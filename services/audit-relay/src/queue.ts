@@ -161,7 +161,16 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
     if (error instanceof AckConflictError || errorName(error) === 'AckConflictError') {
       // This range was already acked with different content: retrying can never reconcile
       // the digests, so quarantine the conflicting body and ack it as settled evidence.
-      await quarantine(message, queue, auditBatch, 'ack_conflict', env, false);
+      const finalDlqAttempt = queue.endsWith(DLQ_SUFFIX) && message.attempts >= FINAL_DLQ_ATTEMPT;
+      const proven = await quarantine(message, queue, auditBatch, 'ack_conflict', env, false, {
+        retryOnFailure: !finalDlqAttempt,
+      });
+      if (!proven && finalDlqAttempt) {
+        // The quarantine R2 write failed on the final DLQ attempt: the queue will never
+        // offer this body again, so preserve its exact bytes durably (R2 dead-letter key,
+        // else the StreamDO backup) instead of dropping the conflicting evidence.
+        await preserveFinalDeadLetter(message, queue, auditBatch, env, error);
+      }
       return;
     }
     if (
@@ -318,8 +327,9 @@ async function quarantine(
   auditBatch: AuditBatch | null,
   reason: string,
   env: Env,
-  metadataOnly: boolean
-): Promise<void> {
+  metadataOnly: boolean,
+  options?: { retryOnFailure?: boolean }
+): Promise<boolean> {
   const log = {
     queue,
     stream: metadataOnly ? null : (auditBatch?.stream ?? null),
@@ -364,8 +374,10 @@ async function quarantine(
         error,
       })
     );
-    message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
-    return;
+    if (options?.retryOnFailure !== false) {
+      message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
+    }
+    return false;
   }
 
   message.ack();
@@ -380,6 +392,7 @@ async function quarantine(
       acked: true,
     })
   );
+  return true;
 }
 
 /** The body as stored bytes: producers send bytes; a string is kept as text, anything else as JSON. */

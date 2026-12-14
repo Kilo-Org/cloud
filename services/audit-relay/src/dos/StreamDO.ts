@@ -6,7 +6,7 @@ import type { Env } from '../env';
 import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
-import { noteAxiomAcked, noteCustodyStream } from './RegistryDO';
+import { AckConflictError, noteAxiomAcked, noteCustodyStream } from './RegistryDO';
 import { errorName } from '../relay/error-name';
 import * as backup from './stream/dead-letter-backup';
 
@@ -464,6 +464,36 @@ export class StreamDO extends DurableObject<Env> {
       );
       return true;
     } catch (error) {
+      if (error instanceof AckConflictError || errorName(error) === 'AckConflictError') {
+        // This range was already acked with different content: re-posting it to Axiom on
+        // every alarm can never reconcile the digests. Park the row exactly as stored
+        // under `hot_copy_parked:` (never resent, keeper of its evidence) and delete it
+        // from the live retry lane, so the alarm stops re-posting it forever.
+        try {
+          await this.ctx.storage.put(hotCopyParkedKey(row.toSeq), row);
+          await this.ctx.storage.delete(key);
+        } catch (parkError) {
+          console.error(
+            JSON.stringify({
+              event: 'audit_relay.legacy_hot_copy_failed',
+              stream: row.stream,
+              fromSeq: row.fromSeq,
+              toSeq: row.toSeq,
+              error: errorName(parkError),
+            })
+          );
+          return false;
+        }
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.legacy_hot_copy_ack_conflict',
+            stream: row.stream,
+            fromSeq: row.fromSeq,
+            toSeq: row.toSeq,
+          })
+        );
+        return true;
+      }
       console.error(
         JSON.stringify({
           event: 'audit_relay.legacy_hot_copy_failed',
@@ -682,6 +712,11 @@ function pendingKey(fromSeq: number): string {
 /** One owed hot-copy row's key, keyed by its `toSeq` as the previous build wrote it. */
 function hotCopyKey(toSeq: number): string {
   return `${HOT_COPY_PREFIX}${String(toSeq).padStart(12, '0')}`;
+}
+
+/** One parked hot-copy row's key, keyed by its `toSeq` like the live row it replaces. */
+function hotCopyParkedKey(toSeq: number): string {
+  return `${HOT_COPY_PARKED_PREFIX}${String(toSeq).padStart(12, '0')}`;
 }
 
 /** 30 s, 60 s, 120 s … capped at 15 minutes, each scaled by a jitter in [0.5, 1). */

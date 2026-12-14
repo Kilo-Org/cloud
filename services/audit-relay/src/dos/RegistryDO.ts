@@ -77,6 +77,17 @@ const MAX_AHEAD_RANGES = 64;
 export const ROLLOUT_BASELINE_WARMUP_MS = 744 * 60 * 60 * 1000;
 
 /**
+ * How long a folded content receipt is kept: once its range sits at or below the ack
+ * watermark and its `ackedAt` is older than this (744 h), the receipt is pruned. This
+ * bounds the singleton registry's `axiom_receipt:<stream>:` storage, which otherwise
+ * grows by one key per acked batch forever.
+ */
+export const RECEIPT_RETENTION_MS = ROLLOUT_BASELINE_WARMUP_MS;
+
+/** Receipts one `noteAxiomAcked` call may inspect while pruning, so the scan stays bounded. */
+const RECEIPT_PRUNE_SCAN_LIMIT = 64;
+
+/**
  * Per-stream Axiom ingestion watermark: contiguous `through`, plus ahead ranges.
  * `baselineSeq`/`baselineAt` record a one-time rollout seed for a pre-existing stream:
  * sequences at or below the baseline predate ack tracking, so they are trusted only
@@ -125,6 +136,9 @@ export async function noteAxiomAcked(
   const outcome = await getRegistryDOStub(env).noteAxiomAcked(stream, fromSeq, toSeq, receipt);
   if (outcome === 'conflict') {
     throw new AckConflictError(stream, fromSeq, toSeq);
+  }
+  if (outcome !== 'ok') {
+    throw new Error('unexpected noteAxiomAcked outcome');
   }
 }
 
@@ -228,10 +242,55 @@ export class RegistryDO extends DurableObject<Env> {
     }
     const key = `axiom_acked:${stream}`;
     const floor = await this.legacyFloor(stream);
+    // The prune clock is the incoming receipt's own ack time (when a caller supplies
+    // one, as every direct delivery does); a fold-only legacy call prunes by wall clock.
+    const now = receipt?.ackedAt ?? Date.now();
     // One synchronous storage turn: a concurrent custody seed can never overwrite a
     // receipt that landed while its remote calls were in flight (and vice versa).
     return this.ctx.storage.transactionSync((): 'ok' | 'conflict' => {
       const kv = this.ctx.storage.kv;
+      // Bounded receipt pruning, in this same turn as the fold: up to
+      // RECEIPT_PRUNE_SCAN_LIMIT of the stream's receipts (rotating past a stored
+      // cursor so later slices are reached on later calls) whose range has folded
+      // (`toSeq <= through`) and whose ack is older than the retention window are
+      // deleted. Ahead receipts and recent receipts are never touched.
+      const pruneExpiredReceipts = (foldedThrough: number): void => {
+        const prefix = `axiom_receipt:${stream}:`;
+        const cursorKey = `axiom_receipt_prune_cursor:${stream}`;
+        const cursor = kv.get<string>(cursorKey);
+        const scanned = [
+          ...kv.list<AxiomAckReceipt>({
+            prefix,
+            limit: RECEIPT_PRUNE_SCAN_LIMIT,
+            ...(cursor === undefined ? {} : { startAfter: cursor }),
+          }),
+        ];
+        if (scanned.length === 0) {
+          // The cursor sits on (or past) the lexicographically last receipt key:
+          // clear it so the next call rescans from the beginning instead of stalling.
+          if (cursor !== undefined) kv.delete(cursorKey);
+          return;
+        }
+        const cutoff = now - RECEIPT_RETENTION_MS;
+        for (const [storedKey, stored] of scanned) {
+          const suffix = storedKey.slice(prefix.length);
+          const storedToSeq = Number(suffix.slice(suffix.lastIndexOf(':') + 1));
+          if (
+            Number.isSafeInteger(storedToSeq) &&
+            storedToSeq <= foldedThrough &&
+            typeof stored?.ackedAt === 'number' &&
+            stored.ackedAt < cutoff
+          ) {
+            kv.delete(storedKey);
+          }
+        }
+        const lastScanned = scanned[scanned.length - 1]?.[0];
+        if (lastScanned !== undefined && scanned.length >= RECEIPT_PRUNE_SCAN_LIMIT) {
+          kv.put(cursorKey, lastScanned);
+        } else {
+          kv.delete(cursorKey);
+        }
+      };
       // The content receipt is checked and written in this same turn as the fold: a range
       // already acked with other content returns 'conflict' before any write, so the watermark
       // and the original receipt both stay exactly as they were. Legacy callers pass no receipt
@@ -264,6 +323,7 @@ export class RegistryDO extends DurableObject<Env> {
             ackedAt: receipt.ackedAt,
           });
         }
+        pruneExpiredReceipts(startThrough);
         return 'ok';
       }
       const { through, ahead } = foldAck(startThrough, [
@@ -289,6 +349,7 @@ export class RegistryDO extends DurableObject<Env> {
         baselineAt: baselineReached ? 0 : (current.baselineAt ?? 0),
         baselineSeeded: current.baselineSeeded ?? false,
       });
+      pruneExpiredReceipts(through);
       return 'ok';
     });
   }

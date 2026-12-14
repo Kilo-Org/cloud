@@ -487,6 +487,61 @@ describe('audit-relay direct hot path', () => {
     });
   });
 
+  it('final DLQ ack_conflict with the quarantine write down holds the conflicting bytes in StreamDO backup', async () => {
+    const stream = uniqueStream('ack-conflict-final-backup');
+    const first = auditBatch(1, 2, stream);
+    const second = auditBatch(1, 2, stream);
+    expect(canonicalJson(second)).not.toBe(canonicalJson(first));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const logs = captureLogs();
+
+    const firstRun = await runDelivery('kilo-audit', [{ body: await encoded(first), attempts: 1 }]);
+    expect(firstRun.result.explicitAcks).toHaveLength(1);
+
+    // R2 refuses only the dead-letter writes: the direct write and Axiom still land, so the
+    // delivery reaches the ack-conflict quarantine, whose write then fails on the final attempt.
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async (...args: Parameters<R2Bucket['put']>) => {
+          if (typeof args[0] === 'string' && args[0].startsWith('dead-letter/')) {
+            throw new Error('r2 down');
+          }
+          return env.AUDIT_ARCHIVE.put(...args);
+        },
+      },
+    };
+    const secondBody = await encoded(second);
+    const secondRun = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body: secondBody, attempts: 101 }],
+      failing
+    );
+    // Settled by preservation, never retried past the DLQ limit and never dropped silently.
+    expect(secondRun.result.explicitAcks).toEqual([secondRun.batch.messages[0].id]);
+    expect(secondRun.result.retryMessages).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.dead_letter_write_failed');
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
+    expect(logs.events()).not.toContain('audit_relay.batch_delivery_lost');
+
+    const heldBytes = await runInDurableObject(
+      getStreamDOStub(env, stream),
+      async (_instance, state) => {
+        const rows = [
+          ...(
+            await state.storage.list<{ bytes: Uint8Array }>({
+              prefix: 'dead_letter_backup:',
+            })
+          ).values(),
+        ];
+        return rows.map(row => row.bytes);
+      }
+    );
+    expect(heldBytes).toEqual([new Uint8Array(secondBody)]);
+  });
+
   it('final DLQ attempt with R2 down holds exact bytes in StreamDO backup and the alarm flushes them', async () => {
     const stream = uniqueStream('final-backup');
     const body = await encoded(auditBatch(1, 1, stream));

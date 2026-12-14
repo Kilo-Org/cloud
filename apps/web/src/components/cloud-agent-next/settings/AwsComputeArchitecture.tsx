@@ -1,308 +1,248 @@
 'use client';
+import { Lock } from 'lucide-react';
 import { useId } from 'react';
 
-/**
- * Where Cloud Agent sessions run, with only the placement that the deployed architecture verifies:
- * Kilo schedules sessions and checks connections; the customer account runs the stack proxy, one
- * private EC2 VM per workspace, the controller role and encrypted storage. The stack connects out,
- * so no public inbound ports open.
- */
-export function AwsComputeArchitecture() {
-  const id = useId();
-  const titleId = `${id}-title`;
-  const arrowId = `${id}-arrow`.replace(/[^a-zA-Z0-9_-]/g, '');
+const SANDBOX_TOPS = [188, 260, 332] as const;
+const SANDBOX_HEIGHT = 60;
+
+type ArrowColor = 'primary' | 'blue' | 'purple';
+
+const ARROW_FILL: Record<ArrowColor, string> = {
+  primary: 'fill-primary',
+  blue: 'fill-blue-400',
+  purple: 'fill-purple-400',
+};
+
+type CardLine = { text: string; className?: string };
+
+type CardProps = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title: string;
+  lines?: readonly CardLine[];
+  className: string;
+};
+
+function Card({ x, y, width, height, title, lines = [], className }: CardProps) {
+  const top = y + (height - 16 - 14 * lines.length) / 2;
   return (
-    <div className="space-y-3">
-      <div className="overflow-x-auto">
-        <div className="min-w-[560px]">
-          <svg
-            viewBox="0 0 600 212"
-            role="img"
-            aria-labelledby={titleId}
-            className="bg-background block w-full rounded-lg border border-border"
-          >
-            <title id={titleId}>
-              An isolated VPC in your AWS account connects outbound over TLS to the Kilo control
-              plane. No public inbound ports open.
-            </title>
-            <defs>
-              <marker
-                id={arrowId}
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" className="fill-primary" />
-              </marker>
-            </defs>
+    <g>
+      <rect x={x} y={y} width={width} height={height} rx="8" className={className} />
+      <text x={x + 12} y={top + 12} fontSize="13" fontWeight="600" className="fill-foreground">
+        {title}
+      </text>
+      {lines.map((line, index) => (
+        <text
+          key={line.text}
+          x={x + 12}
+          y={top + 27 + 14 * index}
+          fontSize="11"
+          className={line.className ?? 'fill-muted-foreground'}
+        >
+          {line.text}
+        </text>
+      ))}
+    </g>
+  );
+}
 
-            <rect
-              x="12"
-              y="14"
-              width="174"
-              height="184"
-              rx="9"
-              strokeWidth="1.2"
-              className="fill-card stroke-primary/40"
-            />
-            <rect x="24" y="25" width="40" height="17" rx="4" className="fill-primary/15" />
-            <text
-              x="44"
-              y="37"
-              textAnchor="middle"
-              fontSize="9.5"
-              fontWeight="600"
-              className="fill-primary"
+function Sandbox({ top }: { top: number }) {
+  const middle = top + SANDBOX_HEIGHT / 2;
+  return (
+    <g>
+      <rect
+        x="28"
+        y={middle - 20}
+        width="64"
+        height="40"
+        rx="6"
+        className="fill-card stroke-border-strong"
+      />
+      <Lock x={38} y={middle - 6} size={12} strokeWidth={2.4} className="text-muted-foreground" />
+      <text x="56" y={middle + 4} fontSize="12" fontWeight="600" className="fill-foreground">
+        Disk
+      </text>
+      <path d={`M92 ${middle} H100`} strokeWidth="2" className="stroke-foreground/40" />
+      <Card
+        x={100}
+        y={top}
+        width={136}
+        height={SANDBOX_HEIGHT}
+        title="Sandbox"
+        lines={[
+          { text: 'placeholder token', className: 'fill-purple-300' },
+          { text: 'no AWS access' },
+        ]}
+        className="fill-card stroke-border-strong"
+      />
+      <path d={`M236 ${middle} H264`} strokeWidth="2" className="stroke-blue-400" />
+    </g>
+  );
+}
+
+/** The claims here follow `services/cloud-agent-next/deploy/aws/template.ec2.json`; change both together. */
+export function AwsComputeArchitecture() {
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const titleId = `${id}-title`;
+  const marker = (color: ArrowColor) => `url(#${id}-arrow-${color})`;
+  return (
+    <div className="overflow-x-auto">
+      <svg
+        viewBox="0 0 608 480"
+        role="img"
+        aria-labelledby={titleId}
+        className="bg-background block w-full min-w-[560px] rounded-lg border border-border"
+      >
+        <title id={titleId}>
+          Kilo is the control plane and starts one VM per workspace in your AWS account. Each
+          sandbox has its own encrypted disk, holds only placeholder tokens and has no AWS access.
+          Sandboxes sit in a private subnet with no internet route; the proxy is their only way out.
+          The proxy swaps in real secrets from your account and Git tokens from Kilo, controls
+          egress and sends traffic from one Elastic IP.
+        </title>
+        <defs>
+          {(Object.keys(ARROW_FILL) as ArrowColor[]).map(color => (
+            <marker
+              key={color}
+              id={`${id}-arrow-${color}`}
+              viewBox="0 0 10 10"
+              refX="6"
+              refY="5"
+              markerWidth="8"
+              markerHeight="8"
+              markerUnits="userSpaceOnUse"
+              orient="auto"
             >
-              KILO
-            </text>
-            <text x="72" y="37.5" fontSize="11.5" fontWeight="600" className="fill-foreground">
-              Control Plane
-            </text>
+              <path d="M0 0 L10 5 L0 10 z" className={ARROW_FILL[color]} />
+            </marker>
+          ))}
+        </defs>
 
-            <rect
-              x="24"
-              y="52"
-              width="150"
-              height="38"
-              rx="5"
-              className="fill-secondary stroke-border"
-            />
-            <text x="34" y="68" fontSize="11" fontWeight="500" className="fill-foreground">
-              Chat &amp; Approvals
-            </text>
-            <text x="34" y="81" fontSize="9.5" className="fill-muted-foreground">
-              Session UI &amp; model calls
-            </text>
+        <rect
+          x="12"
+          y="12"
+          width="200"
+          height="96"
+          rx="10"
+          className="fill-primary/5 stroke-primary/35"
+        />
+        <rect
+          x="12"
+          y="156"
+          width="584"
+          height="312"
+          rx="10"
+          className="fill-foreground/2 stroke-border-strong"
+        />
+        <rect
+          x="20"
+          y="172"
+          width="232"
+          height="252"
+          rx="8"
+          strokeDasharray="4 3"
+          className="fill-black/20 stroke-foreground/20"
+        />
 
-            <rect
-              x="24"
-              y="98"
-              width="150"
-              height="38"
-              rx="5"
-              className="fill-secondary stroke-border"
-            />
-            <text x="34" y="114" fontSize="11" fontWeight="500" className="fill-foreground">
-              Sandbox Scheduler
-            </text>
-            <text x="34" y="127" fontSize="9.5" className="fill-muted-foreground">
-              Start, stop &amp; lifecycle
-            </text>
+        <g fill="none" strokeWidth="2">
+          <path d="M168 96 V184" className="stroke-primary" markerEnd={marker('primary')} />
+          <path
+            d="M200 68 H364 V246"
+            strokeDasharray="4 3"
+            className="stroke-purple-400"
+            markerEnd={marker('purple')}
+          />
+          <path
+            d={`M264 ${SANDBOX_TOPS[0] + SANDBOX_HEIGHT / 2} V${SANDBOX_TOPS[2] + SANDBOX_HEIGHT / 2}`}
+            className="stroke-blue-400"
+          />
+          <path d="M264 290 H292" className="stroke-blue-400" markerEnd={marker('blue')} />
+          <path d="M432 290 H464" className="stroke-blue-400" markerEnd={marker('blue')} />
+          <path d="M526 262 V100" className="stroke-blue-400" markerEnd={marker('blue')} />
+          <path
+            d="M364 376 V334"
+            strokeDasharray="4 3"
+            className="stroke-purple-400"
+            markerEnd={marker('purple')}
+          />
+        </g>
 
-            <rect
-              x="24"
-              y="144"
-              width="150"
-              height="42"
-              rx="5"
-              strokeDasharray="3 3"
-              className="fill-background stroke-border"
-            />
-            <text x="34" y="161" fontSize="10.5" fontWeight="500" className="fill-foreground">
-              Connection Checks
-            </text>
-            <text x="34" y="175" fontSize="9" className="fill-muted-foreground font-mono">
-              STS AssumeRole
-            </text>
+        <Card
+          x={24}
+          y={40}
+          width={176}
+          height={56}
+          title="Control plane"
+          lines={[{ text: 'Starts sandboxes' }]}
+          className="fill-card stroke-primary/40"
+        />
+        <Card
+          x={456}
+          y={40}
+          width={140}
+          height={56}
+          title="Internet"
+          className="fill-background stroke-border-strong [stroke-dasharray:4_3]"
+        />
+        {SANDBOX_TOPS.map(top => (
+          <Sandbox key={top} top={top} />
+        ))}
+        <Card
+          x={296}
+          y={250}
+          width={136}
+          height={80}
+          title="Proxy"
+          lines={[{ text: 'Swaps tokens' }, { text: 'Controls egress' }]}
+          className="fill-card stroke-blue-400/50"
+        />
+        <Card
+          x={468}
+          y={262}
+          width={116}
+          height={56}
+          title="Elastic IP"
+          lines={[{ text: 'One static IP' }]}
+          className="fill-card stroke-blue-400/50"
+        />
+        <Card
+          x={296}
+          y={376}
+          width={136}
+          height={52}
+          title="Secrets"
+          lines={[{ text: 'Your KMS key' }]}
+          className="fill-card stroke-purple-400/40"
+        />
 
-            <line
-              x1="312"
-              y1="88"
-              x2="194"
-              y2="88"
-              strokeWidth="1.8"
-              markerEnd={`url(#${arrowId})`}
-              className="stroke-primary"
-            />
-            <line
-              x1="190"
-              y1="110"
-              x2="314"
-              y2="110"
-              strokeWidth="1.2"
-              strokeDasharray="4 3"
-              className="stroke-foreground/20"
-            />
-            <rect
-              x="208"
-              y="58"
-              width="86"
-              height="21"
-              rx="10.5"
-              className="fill-popover stroke-primary/40"
-            />
-            <text
-              x="251"
-              y="72"
-              textAnchor="middle"
-              fontSize="9.5"
-              fontWeight="600"
-              className="fill-primary"
-            >
-              Outbound TLS
-            </text>
-            <rect
-              x="193"
-              y="120"
-              width="116"
-              height="20"
-              rx="4"
-              className="fill-status-success-surface stroke-status-success-border"
-            />
-            <text
-              x="251"
-              y="133.5"
-              textAnchor="middle"
-              fontSize="8.8"
-              fontWeight="500"
-              className="fill-status-success"
-            >
-              No public inbound ports
-            </text>
-
-            <rect
-              x="316"
-              y="14"
-              width="272"
-              height="184"
-              rx="9"
-              strokeWidth="1.2"
-              className="fill-card stroke-border-strong"
-            />
-            <rect x="328" y="25" width="36" height="17" rx="4" className="fill-secondary" />
-            <text
-              x="346"
-              y="37"
-              textAnchor="middle"
-              fontSize="9.5"
-              fontWeight="600"
-              className="fill-muted-foreground"
-            >
-              AWS
-            </text>
-            <text x="372" y="37.5" fontSize="11.5" fontWeight="600" className="fill-foreground">
-              Your Account (Isolated VPC)
-            </text>
-
-            <rect
-              x="328"
-              y="52"
-              width="116"
-              height="68"
-              rx="5"
-              className="fill-secondary stroke-border"
-            />
-            <text x="338" y="69" fontSize="11" fontWeight="600" className="fill-foreground">
-              Stack Proxy
-            </text>
-            <text x="338" y="83" fontSize="9.5" className="fill-muted-foreground">
-              Static Egress IP
-            </text>
-            <rect
-              x="338"
-              y="93"
-              width="90"
-              height="18"
-              rx="4"
-              className="fill-background stroke-border"
-            />
-            <text
-              x="383"
-              y="105"
-              textAnchor="middle"
-              fontSize="9"
-              className="fill-foreground font-mono"
-            >
-              203.0.113.10
-            </text>
-
-            <rect
-              x="452"
-              y="52"
-              width="124"
-              height="68"
-              rx="5"
-              className="fill-secondary stroke-border"
-            />
-            <text x="462" y="69" fontSize="11" fontWeight="600" className="fill-foreground">
-              Private EC2 VMs
-            </text>
-            <text x="462" y="84" fontSize="9.5" className="fill-muted-foreground">
-              1 VM per workspace
-            </text>
-            <text x="462" y="99" fontSize="9.5" className="fill-muted-foreground">
-              Private subnet only
-            </text>
-            <line
-              x1="444"
-              y1="86"
-              x2="452"
-              y2="86"
-              strokeWidth="1.4"
-              className="stroke-foreground/30"
-            />
-
-            <rect
-              x="328"
-              y="130"
-              width="116"
-              height="56"
-              rx="5"
-              className="fill-background stroke-border-strong"
-            />
-            <text x="338" y="148" fontSize="10.5" fontWeight="500" className="fill-foreground">
-              Controller Role
-            </text>
-            <text x="338" y="162" fontSize="9" className="fill-muted-foreground">
-              Scoped IAM role
-            </text>
-            <text x="338" y="175" fontSize="8.5" className="fill-muted-foreground font-mono">
-              Created by stack
-            </text>
-
-            <rect
-              x="452"
-              y="130"
-              width="124"
-              height="56"
-              rx="5"
-              className="fill-background stroke-border"
-            />
-            <text x="462" y="148" fontSize="10.5" fontWeight="500" className="fill-foreground">
-              Encrypted Data
-            </text>
-            <text x="462" y="162" fontSize="9" className="fill-muted-foreground">
-              EBS workspace disks
-            </text>
-            <text x="462" y="175" fontSize="9" className="fill-muted-foreground">
-              S3 artifacts · KMS
-            </text>
-          </svg>
-        </div>
-      </div>
-
-      <div className="grid gap-2 sm:grid-cols-2">
-        <div className="bg-background rounded-md border p-3">
-          <p className="text-xs font-semibold">Stays in your AWS account</p>
-          <ul className="text-muted-foreground mt-1 list-disc space-y-0.5 pl-4 text-xs">
-            <li>Private EC2 VM per workspace and encrypted EBS, S3 and KMS</li>
-            <li>Stack proxy with one static egress Elastic IP</li>
-            <li>Scoped controller IAM role created by the stack</li>
-          </ul>
-        </div>
-        <div className="bg-background rounded-md border p-3">
-          <p className="text-xs font-semibold">Handled by Kilo</p>
-          <ul className="text-muted-foreground mt-1 list-disc space-y-0.5 pl-4 text-xs">
-            <li>Session messages, approvals and model calls</li>
-            <li>VM lifecycle through STS AssumeRole into your stack role</li>
-            <li>No public inbound ports: the stack connects outbound</li>
-          </ul>
-        </div>
-      </div>
+        <g fontSize="10" fontWeight="600" className="tracking-[0.08em]">
+          <text x="24" y="31" className="fill-primary">
+            KILO · CONTROL PLANE
+          </text>
+          <text x="24" y="455" className="fill-foreground">
+            YOUR AWS ACCOUNT
+          </text>
+          <text x="32" y="413" className="fill-muted-foreground">
+            PRIVATE · NO INTERNET
+          </text>
+        </g>
+        <g fontSize="11">
+          <text x="180" y="136" className="fill-primary">
+            starts 1 VM per workspace
+          </text>
+          <text x="246" y="52" className="fill-purple-300">
+            Git tokens
+          </text>
+          <text x="538" y="136" className="fill-blue-300">
+            egress
+          </text>
+          <text x="376" y="357" className="fill-purple-300">
+            secrets
+          </text>
+        </g>
+      </svg>
     </div>
   );
 }

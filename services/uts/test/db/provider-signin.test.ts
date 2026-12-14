@@ -1522,7 +1522,7 @@ describe('WorkOS SSO', () => {
     const subject = randomUUID();
     await seedMethod(accountId, 'workos', subject, undefined, importedConnection);
 
-    let admission: 'member' | 'pending_workos_invite' | 'not_member' | 'unavailable' = 'not_member';
+    let admission: 'member' | 'invited' | 'denied' | 'unavailable' = 'denied';
     const restoreStore = identityStoreProviderSignIn(new IdentityStore(app), authorityFixture.sso, {
       freshSso: authorityFixture.sso,
       orgs: authorityFixture.orgs,
@@ -1566,7 +1566,7 @@ describe('WorkOS SSO', () => {
     expect(refused.result.outcome).toBe('sso_required');
     expect(await sessionSso(refused.sessionToken)).toBeUndefined();
 
-    admission = 'pending_workos_invite';
+    admission = 'invited';
     const admitted = await runAttempt();
     expect(admitted.result).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
     const rows = await auditRows(accountId);

@@ -528,7 +528,11 @@ export async function handleLlmProxyRequest(
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
 
   const requestCostLimit = request.headers.get('x-kilo-max-cost-microdollars');
-  const providerMetadataCapture = createAiProviderMetadataCapture(usageId, headers.vercelRequestId);
+  const providerMetadataCapture = createAiProviderMetadataCapture(
+    usageId,
+    headers.vercelRequestId,
+    getMaxTokens(requestBodyParsed)
+  );
   providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
   const providerPolicy = await resolveProviderAndPolicy({
     request: requestBodyParsed,
@@ -594,7 +598,6 @@ export async function handleLlmProxyRequest(
     is_free: route.isFree,
     custom_llm_pricing: route.customLlmPricing ?? customLlm?.definition.pricing ?? null,
     promptInfo,
-    max_tokens: getMaxTokens(requestBodyParsed),
     reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
     isStreaming: requestBodyParsed.body.stream === true,
     user_byok: !!route.userByok,

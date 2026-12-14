@@ -114,7 +114,6 @@ export type JustTheCostsUsageStats = {
 export type MicrodollarUsageStats = NotYetCostedUsageStats & JustTheCostsUsageStats;
 
 export type PromptInfo = {
-  system_prompt_length: number;
   /** The client guessed from the full system prompt; null when unsure. */
   system_prompt_kind: SystemPromptKind | null;
 };
@@ -125,7 +124,6 @@ export type PromptInfo = {
  * cannot land in one shape only.
  */
 export type SharedUsageRecordFields = {
-  max_tokens: number | null;
   status_code: number | null;
   editor_name: string | null;
   machine_id: string | null;
@@ -296,7 +294,6 @@ export type UsageMetaData = SharedUsageRecordFields &
     http_x_vercel_ip_city: string | null;
     http_x_vercel_ip_country: string | null;
     http_x_vercel_ja4_digest: string | null;
-    system_prompt_length: number | null;
     http_user_agent: string | null;
     finish_reason: string | null;
     latency: number | null;

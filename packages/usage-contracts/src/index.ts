@@ -79,9 +79,7 @@ const UsageMetadataSchema = z.object({
   http_x_vercel_ip_city: z.string().nullable(),
   http_x_vercel_ip_country: z.string().nullable(),
   http_x_vercel_ja4_digest: z.string().nullable(),
-  system_prompt_length: z.number().int().nullable(),
   http_user_agent: z.string().nullable(),
-  max_tokens: z.number().int().nullable(),
   status_code: z.number().int().nullable(),
   finish_reason: z.string().nullable(),
   latency: z.number().nullable(),
@@ -156,7 +154,8 @@ export type BouncerUsageEventEnqueue = z.infer<typeof BouncerUsageEventEnqueueSc
  *   senders no longer put them on the wire. A record from an older sender that
  *   still carries them, such as one already queued or stored for retry, parses
  *   with them stripped and they are never persisted.
- *   The same holds for the keys in `RETIRED_USAGE_KEYS`, except that senders
+ *   The same holds for the keys in `RETIRED_USAGE_KEYS`, including
+ *   `metadata.system_prompt_length` and `metadata.max_tokens`, except that senders
  *   still put them on the wire through `toUsageRecordWireBody` until every
  *   receiver runs this schema. That includes `metadata.message_id`: the upstream
  *   response id is archived in R2 and never persisted, so a receiver that still
@@ -199,6 +198,8 @@ const RETIRED_USAGE_KEYS = {
     has_middle_out_transform: null,
     upstream_id: null,
     moderation_latency: null,
+    system_prompt_length: null,
+    max_tokens: null,
     // A string, unlike the null keys above: older receivers declare `message_id: z.string()`, so
     // null would fail their parse.
     message_id: '<missing>',

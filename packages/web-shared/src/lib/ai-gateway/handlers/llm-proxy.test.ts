@@ -2631,13 +2631,13 @@ describe('POST /api/v1/chat/completions request handling', () => {
     }
 
     it.each([false, true])(
-      'answers with the usage id and archives the upstream id, stream=%s',
+      'answers with the usage id and archives the upstream id and token limit, stream=%s',
       async stream => {
         upstream(stream);
         const { handleLlmProxyRequest } = await import('./llm-proxy');
 
         const response = await handleLlmProxyRequest(
-          makeRequest({ ...makeBody(), stream }) as never
+          makeRequest({ ...makeBody(), stream, max_completion_tokens: 4096 }) as never
         );
         const body = await readBody(response);
         await runAfterTasks();
@@ -2657,8 +2657,9 @@ describe('POST /api/v1/chat/completions request handling', () => {
           usage_id: usageId,
           created_at: expect.any(String),
           ...decision,
-          kilo: { upstream_id: UPSTREAM_ID },
+          kilo: { upstream_id: UPSTREAM_ID, max_tokens: 4096 },
         });
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0][1]).not.toHaveProperty('max_tokens');
       }
     );
 
@@ -2827,7 +2828,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
   });
 
-  it('archives only the routing decision when the selected provider rejects the API kind', async () => {
+  it('archives the routing decision and token limit when the selected provider rejects the API kind', async () => {
     const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
       '@kilocode/web-shared/lib/r2/create-client'
     );
@@ -2898,6 +2899,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       usage_id: key?.split('/').at(-1)?.replace('.json', ''),
       created_at: expect.any(String),
       ...decision,
+      kilo: { max_tokens: 100 },
     });
     expect(archived).not.toHaveProperty('vercel');
   });

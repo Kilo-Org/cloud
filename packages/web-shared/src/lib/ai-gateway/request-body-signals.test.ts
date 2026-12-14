@@ -1,7 +1,6 @@
 import { describe, it, expect } from '@jest/globals';
 import type { VercelProviderConfig } from './providers/openrouter/types';
 import {
-  extractEmbeddingPromptInfo,
   extractReasoningSetting,
   extractInferenceRegion,
   lastUserPromptText,
@@ -174,15 +173,6 @@ describe('extractReasoningSetting', () => {
     },
   ])('$name', ({ body, expected }) => {
     expect(extractReasoningSetting(body)).toBe(expected);
-  });
-});
-
-describe('extractEmbeddingPromptInfo', () => {
-  it('should always return a zero system_prompt_length', () => {
-    expect(extractEmbeddingPromptInfo()).toEqual({
-      system_prompt_length: 0,
-      system_prompt_kind: null,
-    });
   });
 });
 

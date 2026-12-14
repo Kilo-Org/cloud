@@ -462,8 +462,7 @@ describe('countAndStoreFimUsage', () => {
       kiloUserId: 'user-fim-test',
       provider: 'mistral',
       requested_model: 'mistralai/codestral-2508',
-      promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
-      max_tokens: 100,
+      promptInfo: { system_prompt_kind: null },
       fraudHeaders: {},
       isStreaming: false,
       organizationId: undefined,
@@ -978,7 +977,6 @@ describe.each<{
     status_code: 200,
     usageId: 'usage-recovery-id',
     organizationId: 'usage-organization',
-    promptInfo: { system_prompt_length: 14, system_prompt_kind: null },
   });
 
   const validPayload = {

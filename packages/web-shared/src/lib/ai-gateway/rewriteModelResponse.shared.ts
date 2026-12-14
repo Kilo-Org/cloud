@@ -70,9 +70,10 @@ export function rewriteResponseId(value: { id?: unknown }, ids: ResponseIdRewrit
 export function archivedResponseIds(
   usageId: string,
   vercelRequestId: string | null,
-  upstreamIdFallback?: Promise<string | null | undefined>
+  upstreamIdFallback?: Promise<string | null | undefined>,
+  maxTokens?: number
 ): ResponseIdRewrite {
-  const archive = createUpstreamIdArchive(usageId, vercelRequestId);
+  const archive = createUpstreamIdArchive(usageId, vercelRequestId, maxTokens);
   if (upstreamIdFallback) archive?.captureUpstreamIdFallback(upstreamIdFallback);
   return { usageId, onUpstreamId: id => archive?.captureUpstreamId(id) };
 }

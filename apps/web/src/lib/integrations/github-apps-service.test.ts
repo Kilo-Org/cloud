@@ -6,6 +6,12 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchGitHubBranches: jest.fn(),
   fetchGitHubRepositories: jest.fn(),
 }));
+const mockUninstallExclusiveGitHubInstallation = jest.fn();
+jest.mock('@/lib/integrations/db/github-installations', () => ({
+  ...(jest.requireActual('@/lib/integrations/db/github-installations') as object),
+  uninstallExclusiveGitHubInstallation: (...args: unknown[]) =>
+    mockUninstallExclusiveGitHubInstallation(...args),
+}));
 import {
   github_app_installations,
   kilocode_users,
@@ -27,6 +33,8 @@ import {
   FORGE_FIXTURE_INSTALLATION_IDS_ENV,
   GitHubAppInstallationProtectedError,
 } from '@/lib/integrations/platforms/github/protected-installation';
+import { GitHubAppInstallationNotFoundError } from '@/lib/integrations/db/github-installations';
+import type * as GitHubInstallationsModule from '@/lib/integrations/db/github-installations';
 import {
   getIntegrationForOrganization,
   getIntegrationForOwner,
@@ -774,6 +782,17 @@ describe('uninstallApp', () => {
 
   beforeEach(() => {
     mockDeleteGitHubInstallation.mockReset();
+    mockUninstallExclusiveGitHubInstallation.mockReset();
+    // Default to the real transaction; a test overrides it with a one-shot
+    // rejection to simulate the row disappearing mid-uninstall.
+    mockUninstallExclusiveGitHubInstallation.mockImplementation(async (...args: unknown[]) => {
+      const actual = jest.requireActual('@/lib/integrations/db/github-installations') as {
+        uninstallExclusiveGitHubInstallation: (typeof GitHubInstallationsModule)['uninstallExclusiveGitHubInstallation'];
+      };
+      return actual.uninstallExclusiveGitHubInstallation(
+        args[0] as Parameters<typeof actual.uninstallExclusiveGitHubInstallation>[0]
+      );
+    });
   });
 
   it('returns a fixed message when the provider rejects the deletion', async () => {
@@ -873,6 +892,34 @@ describe('uninstallApp', () => {
     } finally {
       if (previous === undefined) delete process.env[FORGE_FIXTURE_INSTALLATION_IDS_ENV];
       else process.env[FORGE_FIXTURE_INSTALLATION_IDS_ENV] = previous;
+      await cleanup(user.id, [installationId]);
+    }
+  });
+
+  it('answers NOT_FOUND when the installation disappears inside the uninstall transaction', async () => {
+    const installationId = installationNumber();
+    const { user, row } = await insertWorkflowIntegration(installationId);
+    mockUninstallExclusiveGitHubInstallation.mockRejectedValueOnce(
+      new GitHubAppInstallationNotFoundError()
+    );
+
+    try {
+      await expect(
+        uninstallApp(
+          { type: 'user', id: user.id },
+          row.id,
+          'user-for-uninstall-test',
+          'user@example.com',
+          'Test User'
+        )
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'GitHub App installation not found',
+      });
+      expect(mockDeleteGitHubInstallation).not.toHaveBeenCalled();
+      // The mocked transaction never ran, so the association is untouched.
+      expect(await readRow(row.id)).toEqual({ id: row.id });
+    } finally {
       await cleanup(user.id, [installationId]);
     }
   });

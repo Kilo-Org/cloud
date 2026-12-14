@@ -49,6 +49,7 @@ import {
   connectVerifiedGitHubInstallation,
   GITHUB_INSTALLATION_DELIVERY_STALE_CLAIM_MS,
   getGitHubInstallationDeliveryStatus,
+  GitHubAppInstallationNotFoundError,
   lockGitHubInstallationIdentity,
   materializeGitHubInstallationIdentity,
   disconnectGitHubInstallation,
@@ -1520,6 +1521,23 @@ describe('GitHub installation persistence', () => {
     } finally {
       delete process.env.GITHUB_FORGE_INSTALLATION_IDS;
     }
+  });
+
+  test('throws GitHubAppInstallationNotFoundError when the installation row is already gone', async () => {
+    const organization = await createTestOrganization('Missing uninstall GitHub', ownerId, 0);
+    let deleteUpstreamCalled = false;
+
+    const uninstall = uninstallExclusiveGitHubInstallation({
+      owner: { type: 'org', id: organization.id },
+      integrationId: crypto.randomUUID(),
+      deleteUpstream: async () => {
+        deleteUpstreamCalled = true;
+      },
+    });
+
+    await expect(uninstall).rejects.toBeInstanceOf(GitHubAppInstallationNotFoundError);
+    await expect(uninstall).rejects.toThrow(/GitHub connection not found/);
+    expect(deleteUpstreamCalled).toBe(false);
   });
 
   test('serializes upstream uninstall against a concurrent shared attach', async () => {

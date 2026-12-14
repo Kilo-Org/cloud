@@ -18,7 +18,10 @@ import {
   updateIntegrationMetadataForOwner,
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
-import { uninstallExclusiveGitHubInstallation } from '@/lib/integrations/db/github-installations';
+import {
+  GitHubAppInstallationNotFoundError,
+  uninstallExclusiveGitHubInstallation,
+} from '@/lib/integrations/db/github-installations';
 import { ownerCondition } from '@/lib/integrations/db/predicates';
 import {
   deleteGitHubInstallation,
@@ -217,6 +220,13 @@ export async function uninstallApp(
       },
     });
   } catch (error) {
+    if (error instanceof GitHubAppInstallationNotFoundError) {
+      throw new TRPCError({
+        code: 'NOT_FOUND',
+        message: 'GitHub App installation not found',
+        cause: error,
+      });
+    }
     if (error instanceof GitHubAppInstallationProtectedError) {
       throw new TRPCError({ code: 'CONFLICT', message: error.message, cause: error });
     }

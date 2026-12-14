@@ -7,7 +7,9 @@ import {
   diagnosticDetail,
   isAgentBoardStartupDiagnostic,
   isProjectableControlDiagnostic,
+  isQuietDrainInventoryDiagnostic,
   nativeConnectionPhases,
+  quietDrainInventoryStatuses,
 } from './control-diagnostics.js';
 
 describe('control diagnostic schema compatibility', () => {
@@ -348,6 +350,99 @@ describe('control diagnostic schema compatibility', () => {
         1
       )?.fields
     ).toMatchObject({ phase: 'session_outcome', outcomeReason: 'no_progress' });
+  });
+
+  it('accepts the quiet-drain inventory record and selects only that record', () => {
+    const bounded = {
+      phase: 'background_inventory',
+      sessionId: 'workspace_1',
+      kiloSessionId: 'ses_1',
+      messageId: 'message_fixture_1',
+      attemptId: '11111111-1111-4111-8111-111111111111',
+      observation: 'best_effort',
+      runningJobs: 2,
+      shellJobs: 1,
+      subagentJobs: 1,
+      sessionsInTree: 2,
+      waits: 1,
+      atLimit: true,
+    } as const;
+    const records = quietDrainInventoryStatuses.map(status =>
+      createControlDiagnosticRecord('session.execution', { status, ...bounded }, 20)
+    );
+    expect(
+      records.every(record => record !== undefined && isQuietDrainInventoryDiagnostic(record))
+    ).toBe(true);
+    expect(
+      records.every(
+        record =>
+          controlLogBatchSchema.safeParse({
+            version: 1,
+            sequence: 0,
+            droppedRecords: 0,
+            records: [record],
+          }).success
+      )
+    ).toBe(true);
+
+    const outcome = createControlDiagnosticRecord(
+      'session.execution',
+      { phase: 'session_outcome', status: 'completed' },
+      20
+    );
+    expect(outcome).toBeDefined();
+    expect(isQuietDrainInventoryDiagnostic(outcome!)).toBe(false);
+    const otherEvent = createControlDiagnosticRecord(
+      'control.request',
+      { phase: 'status', status: 'ok' },
+      20
+    );
+    expect(otherEvent).toBeDefined();
+    expect(isQuietDrainInventoryDiagnostic(otherEvent!)).toBe(false);
+
+    expect(
+      createControlDiagnosticRecord(
+        'session.execution',
+        { ...bounded, status: 'ok', runningJobs: -1 },
+        20
+      )
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord(
+        'session.execution',
+        { ...bounded, status: 'ok', attemptId: '' },
+        20
+      )
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord(
+        'session.execution',
+        { ...bounded, status: 'ok', attemptId: 'private attempt text' },
+        20
+      )
+    ).toBeUndefined();
+
+    const filtered = createControlDiagnosticRecord(
+      'session.execution',
+      { ...bounded, status: 'ok', prompt: 'private prompt', command: 'private command' },
+      20
+    );
+    expect(filtered?.fields).not.toHaveProperty('prompt');
+    expect(filtered?.fields).not.toHaveProperty('command');
+    expect(
+      controlLogBatchSchema.safeParse({
+        version: 1,
+        sequence: 0,
+        droppedRecords: 0,
+        records: [
+          {
+            timestamp: 20,
+            event: 'session.execution',
+            fields: { phase: 'background_inventory', status: 'ok', command: 'private command' },
+          },
+        ],
+      }).success
+    ).toBe(false);
   });
 
   it('drops free-text prompts and unknown secret fields from a diagnostic record', () => {

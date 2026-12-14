@@ -60,9 +60,12 @@ function renderDialog(node: ReactNode) {
 function expectRetentionStates(document: Document) {
   const retentionCells = [...document.querySelectorAll('tbody tr td:nth-child(6)')];
   expect(retentionCells.map(cell => cell.textContent)).toEqual(['Safety only', 'Yes', 'No']);
+  expect(document.body.textContent).toContain('Prompt retention: “Yes”');
+  expect(document.body.textContent).toContain('“Safety only”: abuse monitoring.');
   expect(document.body.textContent).toContain(
-    'exceptions for abuse prevention or legal obligations'
+    '“No”: reported zero retention, with legal exceptions.'
   );
+  expect(document.body.textContent).toContain('Based on public sources. Not verified by Anaconda.');
 }
 
 it('shows model retention by provider in the model details dialog', () => {

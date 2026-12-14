@@ -9,8 +9,15 @@ export const BYOK_ONLY_DESCRIPTION =
 export const RETAINS_PROMPTS_DESCRIPTION =
   'Routinely stores prompts or responses after processing. “No” means zero data retention, which may still allow keeping them to prevent abuse or meet legal obligations.';
 
-export const MODEL_RETENTION_DESCRIPTION =
-  '“Yes” means prompts or responses may be stored routinely. “Safety only” limits storage to abuse monitoring. “No” means zero data retention, with possible exceptions for abuse prevention or legal obligations.';
+export function PromptRetentionLegend() {
+  return (
+    <p className="text-muted-foreground text-xs">
+      <strong>Prompt retention:</strong> “Yes”: routine storage of prompts or responses. “Safety
+      only”: abuse monitoring. “No”: reported zero retention, with legal exceptions. Based on public
+      sources. Not verified by Anaconda.
+    </p>
+  );
+}
 
 type PolicyPillProps =
   | { value: boolean; variant: 'trains' }

@@ -1,7 +1,9 @@
 import {
   THIRD_PARTY_CLIENTS,
   UTS_ENDPOINTS,
+  UtsAudienceSchema,
   UtsPatLookupResultSchema,
+  UtsScopeSchema,
   audienceOfScope,
   feedReaderSources,
   resourceOriginOf,
@@ -33,7 +35,7 @@ import {
   type UserBearerEnv,
   type UtsAccessTokenClaims,
   type UtsFeedBinding,
-} from './index';
+} from './shared';
 
 const NO_STORE = { 'cache-control': 'no-store' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -94,6 +96,12 @@ export type UtsAuthPatConfig<Env extends UserBearerEnv> = {
   lookup: (env: Env, hash: string, signal: AbortSignal) => Promise<unknown>;
   /** Workload name used for `@kilocode/verify` PAT cache keying. Defaults to the derived audience. */
   workload?: string;
+  /**
+   * Stable key identifying the trusted PAT lookup authority behind `env` when multiple authorities
+   * can share one feed binding and environment label. Defaults to `'default'` (one issuer per
+   * environment, matching `UTS_ENDPOINTS[environment].issuer`).
+   */
+  authorityKey?: (env: Env) => string;
 };
 
 type BaseAuthGateConfig<
@@ -259,9 +267,14 @@ function resolveAudience(
   if (firstScope === undefined) {
     throw new Error('createUtsAuthGate requires at least one route scope');
   }
+  for (const scope of allScopes) {
+    if (!UtsScopeSchema.safeParse(scope).success) {
+      throw new Error(`route scope ${scope} is not a valid <audience>:<capability> scope`);
+    }
+  }
   const derived = explicit ?? audienceOfScope(firstScope);
-  if (derived === null) {
-    throw new Error(`route scope ${firstScope} carries no audience prefix`);
+  if (!UtsAudienceSchema.safeParse(derived).success) {
+    throw new Error(`gate audience ${derived} is not a valid UTS audience`);
   }
   for (const scope of allScopes) {
     if (audienceOfScope(scope) !== derived) {
@@ -311,11 +324,16 @@ export function createUtsAuthGate<
     };
   }
 
-  const verifiersByFeed = new WeakMap<UtsFeedBinding, Map<UtsEnvironment, Verifier<boolean>>>();
+  const verifiersByFeed = new WeakMap<UtsFeedBinding, Map<string, Verifier<boolean>>>();
 
-  function verifierFor(environment: UtsEnvironment, feed: UtsFeedBinding): Verifier<boolean> {
-    let byEnv = verifiersByFeed.get(feed);
-    const held = byEnv?.get(environment);
+  function verifierFor(
+    environment: UtsEnvironment,
+    feed: UtsFeedBinding,
+    authority = 'default'
+  ): Verifier<boolean> {
+    const partitionKey = `${environment}|${authority}`;
+    let byPartition = verifiersByFeed.get(feed);
+    const held = byPartition?.get(partitionKey);
     if (held !== undefined) return held;
     const sources = feedReaderSources(feed);
     const origin = originOf(environment);
@@ -341,11 +359,11 @@ export function createUtsAuthGate<
         ...(pat === undefined ? {} : { pat }),
       },
     }) as Verifier<boolean>;
-    if (byEnv === undefined) {
-      byEnv = new Map();
-      verifiersByFeed.set(feed, byEnv);
+    if (byPartition === undefined) {
+      byPartition = new Map();
+      verifiersByFeed.set(feed, byPartition);
     }
-    byEnv.set(environment, verifier);
+    byPartition.set(partitionKey, verifier);
     return verifier;
   }
 
@@ -460,7 +478,8 @@ export function createUtsAuthGate<
         );
       }
 
-      const verifier = verifierFor(environment, env.feed);
+      const authority = config.pat?.authorityKey?.(env) ?? 'default';
+      const verifier = verifierFor(environment, env.feed, authority);
 
       if (isPat) {
         if (route.allowPat !== true || config.pat === undefined) {
@@ -603,7 +622,8 @@ export function createUtsAuthGate<
       if (environment === null || env.feed === undefined) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return await verifierFor(environment, env.feed).checkUtsTokenRecord(record, {
+      const authority = config.pat?.authorityKey?.(env) ?? 'default';
+      return await verifierFor(environment, env.feed, authority).checkUtsTokenRecord(record, {
         waitUntil,
         feed,
       });
@@ -614,7 +634,8 @@ export function createUtsAuthGate<
       if (environment === null || env.feed === undefined) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return await verifierFor(environment, env.feed).checkUtsPatRecord(record, {
+      const authority = config.pat?.authorityKey?.(env) ?? 'default';
+      return await verifierFor(environment, env.feed, authority).checkUtsPatRecord(record, {
         waitUntil,
         feed,
       });

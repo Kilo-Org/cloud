@@ -107,6 +107,14 @@ describe('createUtsAuthGate', () => {
         },
       })
     ).toThrow(/does not belong to audience/);
+
+    expect(() =>
+      createUtsAuthGate({
+        routes: {
+          bad: { scopes: ['gateway'], tenant: 'personal' },
+        },
+      })
+    ).toThrow(/not a valid <audience>:<capability> scope/);
   });
 
   it('requires authorizeOrg at compile time whenever any route allows org context', () => {
@@ -567,5 +575,67 @@ describe('createUtsAuthGate', () => {
     expect(
       await gate.decide({ authorization: `Bearer ${spoofedJwt}` }, 'read', env, () => {})
     ).toMatchObject({ kind: 'refused', status: 403, reason: 'client_not_allowed' });
+  });
+
+  it('isolates PAT lookup caches across distinct lookup authorities sharing one feed and environment', async () => {
+    const fixture = await createUtsFixture();
+    type AuthEnv = UserBearerEnv & { authority: 'auth-a' | 'auth-b' };
+    const token = createPatString();
+    const tokenHash = await hashPat(token);
+
+    const gate = createUtsAuthGate<
+      {
+        readonly read: {
+          readonly scopes: readonly [typeof READ];
+          readonly tenant: 'personal';
+          readonly allowPat: true;
+        };
+      },
+      AuthEnv
+    >({
+      resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
+      routes: { read: { scopes: [READ], tenant: 'personal', allowPat: true } },
+      pat: {
+        authorityKey: env => env.authority,
+        lookup: async (env, hash) => {
+          if (env.authority === 'auth-a' && hash === tokenHash) {
+            return {
+              status: 'found',
+              record: {
+                patId: 'pat-auth-a',
+                subject: 'user-a',
+                audience: AUDIENCE,
+                scope: READ,
+                scopes: [READ],
+                org: null,
+                ssoOrg: null,
+                expiresAt: Math.floor(Date.now() / 1000) + 3600,
+              },
+            };
+          }
+          return { status: 'not_found' };
+        },
+      },
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
+      }),
+    });
+
+    const admittedA = await gate.decide(
+      { authorization: `Bearer ${token}`, clientAddress: '203.0.113.20' },
+      'read',
+      { environment: 'development', feed: fixture.feed, authority: 'auth-a' },
+      () => {}
+    );
+    expect(admittedA).toMatchObject({ kind: 'admitted', principal: { userId: 'user-a' } });
+
+    // Same token, same feed, same environment, different lookup authority: must NOT read auth-a's cache.
+    const refusedB = await gate.decide(
+      { authorization: `Bearer ${token}`, clientAddress: '203.0.113.20' },
+      'read',
+      { environment: 'development', feed: fixture.feed, authority: 'auth-b' },
+      () => {}
+    );
+    expect(refusedB).toMatchObject({ kind: 'refused', status: 401, reason: 'pat_not_found' });
   });
 });

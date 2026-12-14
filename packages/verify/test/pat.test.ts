@@ -319,11 +319,37 @@ describe('offline check', () => {
       reason: 'audience',
     });
     const missingScope = createPatString();
-    lookup.records.set(await hashPat(missingScope), record({ scopes: [OTHER_SCOPE] }));
+    lookup.records.set(
+      await hashPat(missingScope),
+      record({ scope: OTHER_SCOPE, scopes: [OTHER_SCOPE] })
+    );
     expect(await verify(missingScope, { scope: SCOPE })).toMatchObject({
       ok: false,
       status: 403,
       reason: 'scope_mismatch',
+    });
+
+    // Inconsistent record where primary `scope` is absent from `scopes` fails closed with 503.
+    const inconsistent = createPatString();
+    lookup.records.set(await hashPat(inconsistent), record({ scopes: [OTHER_SCOPE] }));
+    expect(await verify(inconsistent, { scope: OTHER_SCOPE })).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'pat_lookup_unavailable',
+    });
+  });
+
+  it('normalizes malformed resolver replies into 503 unavailable with backoff instead of crashing or negative-caching', async () => {
+    const malformed = createPatString();
+    const badLookup = {
+      ...fakeLookup(),
+      lookup: async () => ({ status: 'unexpected_status' }) as unknown as PatLookupResult,
+    };
+    const badInstance = await instance(badLookup, shared);
+    expect(await verify(malformed, {}, badInstance)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'pat_lookup_unavailable',
     });
   });
 });

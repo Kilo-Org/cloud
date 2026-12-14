@@ -58,16 +58,23 @@ export const MAX_TRACKED_ADDRESSES = 10_000;
  * What UTS holds for an active PAT (`expiresAt` in seconds). `scopes` and `ssoOrg` are optional
  * so readers accept both legacy single-scope answers and expanded multi-scope / SSO-proven answers.
  */
-export const PatRecordSchema = z.strictObject({
-  patId: z.string().min(1),
-  subject: z.string().min(1),
-  audience: AudienceSchema,
-  scope: ScopeSchema,
-  scopes: z.array(ScopeSchema).min(1).optional(),
-  org: z.string().min(1).nullable(),
-  ssoOrg: z.string().min(1).nullable().optional(),
-  expiresAt: z.number().int().nonnegative(),
-});
+export const PatRecordSchema = z
+  .strictObject({
+    patId: z.string().min(1),
+    subject: z.string().min(1),
+    audience: AudienceSchema,
+    scope: ScopeSchema,
+    scopes: z.array(ScopeSchema).min(1).optional(),
+    org: z.string().min(1).nullable(),
+    ssoOrg: z.string().min(1).nullable().optional(),
+    expiresAt: z.number().int().nonnegative(),
+  })
+  .refine(
+    record =>
+      record.scope.startsWith(`${record.audience}:`) &&
+      (record.scopes === undefined || record.scopes.includes(record.scope)),
+    { message: 'PAT scope must match audience and be included in scopes when scopes is present' }
+  );
 export type PatRecord = z.infer<typeof PatRecordSchema>;
 
 /** Effective scopes carried by a PAT record, normalizing legacy single-scope records. */
@@ -472,8 +479,12 @@ export function createCredentialResolver<R>(
         answered();
         return;
       }
-      if (result.status === 'rate_limited' || result.status === 'unavailable') {
-        fail(hash, started, now, result.retryAfterSeconds);
+      if (result.status !== 'found' && result.status !== 'not_found') {
+        const retryHint =
+          result.status === 'rate_limited' || result.status === 'unavailable'
+            ? result.retryAfterSeconds
+            : 0;
+        fail(hash, started, now, retryHint);
         answered();
         return;
       }
@@ -499,7 +510,7 @@ export function createCredentialResolver<R>(
           PAT_POSITIVE_TTL_MS,
           request.waitUntil
         );
-      } else if (result.status === 'not_found') {
+      } else {
         const expiresAt = now + PAT_NEGATIVE_TTL_MS;
         store(hash, { kind: 'not_found', expiresAt, attemptStartedAt: started.startedAt });
         answered();
@@ -509,9 +520,6 @@ export function createCredentialResolver<R>(
           PAT_NEGATIVE_TTL_MS,
           request.waitUntil
         );
-      } else {
-        fail(hash, started, now, 0);
-        answered();
       }
     });
     return started;

@@ -1500,7 +1500,7 @@ describe('BYOK private providers', () => {
             internal_id: 'gpt',
             context_length: 1000,
             max_completion_tokens: 100,
-            extra_headers: { 'x-title': 'Acme' },
+            extra_headers: { 'openai-organization': 'org-2' },
           },
         ],
       });
@@ -1525,7 +1525,7 @@ describe('BYOK private providers', () => {
       expect(bodyOf(upstream.calls[0])).toMatchObject({ temperature: 0.2 });
       expect(bodyOf(upstream.calls[0])).not.toHaveProperty('max_tokens');
       const second = headersOf(upstream.calls[1]);
-      expect(second.get('x-title')).toBe('Acme');
+      expect(second.get('openai-organization')).toBe('org-2');
       expect(second.get('openai-project')).toBeNull();
     });
 

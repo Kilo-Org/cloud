@@ -3713,12 +3713,9 @@ export const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = [
   'x-goog-user-project',
 ] as const;
 
-const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET: ReadonlySet<string> = new Set([
-  ...BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
-  // Existing definitions with OpenRouter attribution headers must still load and route.
-  'http-referer',
-  'x-title',
-]);
+const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET: ReadonlySet<string> = new Set(
+  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES
+);
 
 /** Whether a private provider may set header `name`; header names are case-insensitive. */
 export function isAllowedByokPrivateProviderHeaderName(name: string): boolean {

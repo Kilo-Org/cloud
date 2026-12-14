@@ -179,18 +179,20 @@ export function HeaderRowsEditor({
   const update = (index: number, change: Partial<HeaderRow>) =>
     onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)));
   const used = new Set(rows.map(row => row.name.toLowerCase()));
-  const available = PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.filter(name => !used.has(name));
-  const canAdd = available.length > rows.filter(row => !row.name).length;
+  const canAdd = rows.length < PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.length;
   return (
     <div className="space-y-2">
       {rows.map((row, index) => {
-        const rowNames = row.name ? [row.name, ...available] : available;
+        const selected = row.name.toLowerCase();
+        const rowNames = PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.filter(
+          name => name === selected || !used.has(name)
+        );
         return (
           <div
             key={index}
             className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[13rem_minmax(0,1fr)_auto]"
           >
-            <Select value={row.name} onValueChange={name => update(index, { name })}>
+            <Select value={selected} onValueChange={name => update(index, { name })}>
               <SelectTrigger
                 id={`${idPrefix}-name-${index}`}
                 aria-label={`Header name ${index + 1}`}

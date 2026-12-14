@@ -1013,7 +1013,7 @@ describe('private provider request options', () => {
         extra_headers: {
           'OpenAI-Organization': 'org-1',
           'Anthropic-Version': '2024-01-01',
-          'X-Title': 'Acme',
+          'OpenAI-Project': 'proj-1',
         },
       }),
       messagesRequest()
@@ -1022,7 +1022,7 @@ describe('private provider request options', () => {
     expect(extraHeaders).toEqual({
       'openai-organization': 'org-1',
       'anthropic-version': '2024-01-01',
-      'x-title': 'Acme',
+      'openai-project': 'proj-1',
     });
   });
 
@@ -1051,24 +1051,30 @@ describe('private provider request options', () => {
   it('never sets a header outside the allow-list, even from an unvalidated definition', async () => {
     const { extraHeaders } = await transform(
       definition({
-        extra_headers: { Authorization: 'Bearer stolen', 'x-api-key': 'stolen', 'x-title': 'ok' },
+        extra_headers: {
+          Authorization: 'Bearer stolen',
+          'x-api-key': 'stolen',
+          'x-title': 'Acme',
+          'HTTP-Referer': 'https://example.com',
+          'openai-project': 'ok',
+        },
       }),
       chatRequest()
     );
 
-    expect(extraHeaders).toEqual({ 'x-title': 'ok' });
+    expect(extraHeaders).toEqual({ 'openai-project': 'ok' });
   });
 
   it("uses a model's headers instead of the private provider's", async () => {
     const { extraHeaders } = await transform(
       definition({
-        extra_headers: { 'x-title': 'provider', 'openai-project': 'p' },
-        models: [{ ...base.models[0], extra_headers: { 'x-title': 'model' } }],
+        extra_headers: { 'openai-organization': 'provider', 'openai-project': 'p' },
+        models: [{ ...base.models[0], extra_headers: { 'openai-organization': 'model' } }],
       }),
       chatRequest()
     );
 
-    expect(extraHeaders).toEqual({ 'x-title': 'model' });
+    expect(extraHeaders).toEqual({ 'openai-organization': 'model' });
   });
 
   it('removes paths, then merges extra body fields', async () => {

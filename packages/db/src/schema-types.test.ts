@@ -1038,7 +1038,7 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
     it('accepts allowed headers in any case, per provider and per model', () => {
       const result = ByokPrivateProviderDefinitionSchema.safeParse({
         ...withModel({ extra_headers: { 'anthropic-beta': 'context-1m-2025-08-07' } }),
-        extra_headers: { 'OpenAI-Organization': 'org-123', 'X-Title': 'Acme' },
+        extra_headers: { 'OpenAI-Organization': 'org-123', 'OpenAI-Project': 'proj-1' },
       });
 
       expect(result.success).toBe(true);
@@ -1057,6 +1057,8 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       'x-auth-token',
       'x-secret',
       'cf-aig-authorization',
+      'HTTP-Referer',
+      'X-Title',
       'host',
       'content-type',
     ])('rejects the header %s', name => {
@@ -1079,7 +1081,7 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
 
     it('rejects the same header in two cases', () => {
       const result = ByokPrivateProviderDefinitionSchema.safeParse(
-        definition({ extra_headers: { 'x-title': 'a', 'X-Title': 'b' } })
+        definition({ extra_headers: { 'openai-project': 'a', 'OpenAI-Project': 'b' } })
       );
 
       expect(result.success).toBe(false);
@@ -1089,7 +1091,7 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       'rejects the header value %j',
       value => {
         const result = ByokPrivateProviderDefinitionSchema.safeParse(
-          definition({ extra_headers: { 'x-title': value } })
+          definition({ extra_headers: { 'openai-project': value } })
         );
 
         expect(result.success).toBe(false);

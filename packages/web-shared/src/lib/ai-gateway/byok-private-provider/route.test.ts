@@ -445,7 +445,7 @@ describe('getByokPrivateModelRoute', () => {
 
     it("takes the provider's options for a model without its own", () => {
       const definition = standard({
-        extra_headers: { 'x-title': 'provider' },
+        extra_headers: { 'openai-project': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
         reasoning_effort_map: { xhigh: 'high' },
@@ -453,7 +453,7 @@ describe('getByokPrivateModelRoute', () => {
       });
 
       expect(routeOf(definition)).toMatchObject({
-        extraHeaders: { 'x-title': 'provider' },
+        extraHeaders: { 'openai-project': 'provider' },
         extraBody: { temperature: 0.2 },
         removeFromBody: ['stream_options'],
         reasoningEffortMap: { xhigh: 'high' },
@@ -462,13 +462,13 @@ describe('getByokPrivateModelRoute', () => {
 
     it("replaces the provider's options with the model's", () => {
       const definition = standard({
-        extra_headers: { 'x-title': 'provider' },
+        extra_headers: { 'openai-project': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
         reasoning_effort_map: { xhigh: 'high' },
         models: [
           model({
-            extra_headers: { 'x-title': 'model' },
+            extra_headers: { 'openai-project': 'model' },
             extra_body: { top_p: 0.5 },
             remove_from_body: ['usage'],
             reasoning_effort_map: { xhigh: 'medium' },
@@ -477,7 +477,7 @@ describe('getByokPrivateModelRoute', () => {
       });
 
       expect(routeOf(definition)).toMatchObject({
-        extraHeaders: { 'x-title': 'model' },
+        extraHeaders: { 'openai-project': 'model' },
         extraBody: { top_p: 0.5 },
         removeFromBody: ['usage'],
         reasoningEffortMap: { xhigh: 'medium' },

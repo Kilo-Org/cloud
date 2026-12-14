@@ -6,7 +6,6 @@ import {
 } from '@kilocode/db/schema-types';
 import {
   EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
-  PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   addToImportSelection,
   applyModelsDevProposal,
   buildPrivateProviderConnection,
@@ -415,16 +414,6 @@ describe('request options', () => {
     );
   });
 
-  test('keeps old attribution headers editable without offering them for new rows', () => {
-    expect(PRIVATE_PROVIDER_EXTRA_HEADER_NAMES).not.toContain('x-title');
-    expect(PRIVATE_PROVIDER_EXTRA_HEADER_NAMES).not.toContain('http-referer');
-    const definition = {
-      ...STANDARD,
-      extra_headers: { 'HTTP-Referer': 'https://example.com', 'X-Title': 'Example' },
-    };
-    expect(build(toPrivateProviderForm(definition))).toEqual({ success: true, data: definition });
-  });
-
   test('round-trips per-model API and request options, including explicit false and inheritance', () => {
     const definition: ByokPrivateProviderDefinition = {
       ...STANDARD,
@@ -454,7 +443,7 @@ describe('request options', () => {
     const definition = {
       ...provider,
       disable_url_suffix: true,
-      extra_headers: { 'anthropic-version': '2023-06-01', 'x-title': 'Kilo' },
+      extra_headers: { 'anthropic-version': '2023-06-01', 'openai-project': 'Kilo' },
       extra_body: { top_k: 40, thinking: { type: 'enabled' } },
       remove_from_body: ['tools.*.function.strict', 'stream_options'],
       reasoning_effort_map: { xhigh: 'high' as const, max: 'high' as const },
@@ -467,7 +456,7 @@ describe('request options', () => {
       disable_url_suffix: true,
       extra_headers: [
         { name: 'anthropic-version', value: '2023-06-01' },
-        { name: 'x-title', value: 'Kilo' },
+        { name: 'openai-project', value: 'Kilo' },
       ],
       remove_from_body: 'tools.*.function.strict\nstream_options',
     });
@@ -485,7 +474,7 @@ describe('request options', () => {
     const definition: ByokPrivateProviderDefinition = {
       ...provider,
       disable_url_suffix: true,
-      extra_headers: { 'x-title': 'Kilo' },
+      extra_headers: { 'openai-project': 'Kilo' },
       extra_body: { top_k: 40 },
       remove_from_body: ['stream_options'],
       reasoning_effort_map: { max: 'high' as const },
@@ -523,7 +512,7 @@ describe('request options', () => {
       ...formFor({}),
       extra_headers: [
         { name: '', value: '' },
-        { name: ' x-title ', value: ' Kilo ' },
+        { name: ' openai-project ', value: ' Kilo ' },
       ],
       remove_from_body: '\n  a.b  \n\n',
       reasoning_effort_map: [{ from: '' as const, to: '' as const }],
@@ -533,7 +522,7 @@ describe('request options', () => {
     const result = build(form);
 
     expect(result.success && result.data).toMatchObject({
-      extra_headers: { 'x-title': 'Kilo' },
+      extra_headers: { 'openai-project': 'Kilo' },
       remove_from_body: ['a.b'],
     });
     expect(result.success && result.data).not.toHaveProperty('extra_body');
@@ -587,10 +576,10 @@ describe('request options', () => {
     const result = build({
       ...formFor({}),
       extra_headers: [
-        { name: 'x-title', value: '' },
+        { name: 'openai-project', value: '' },
         { name: '', value: 'v' },
-        { name: 'x-title', value: 'a' },
-        { name: 'X-Title', value: 'b' },
+        { name: 'openai-project', value: 'a' },
+        { name: 'OpenAI-Project', value: 'b' },
       ],
       reasoning_effort_map: [
         { from: 'max', to: '' },
@@ -600,9 +589,9 @@ describe('request options', () => {
     });
 
     expect(!result.success && result.errors).toEqual([
-      'Extra headers: enter a value for x-title',
+      'Extra headers: enter a value for openai-project',
       'Extra headers: choose a header name for each value',
-      'Extra headers: X-Title is set more than once',
+      'Extra headers: OpenAI-Project is set more than once',
       'Reasoning effort map: choose both efforts of each row',
       'Reasoning effort map: xhigh is mapped more than once',
     ]);
@@ -1211,7 +1200,7 @@ describe('applyModelsDevProposal', () => {
   test('keeps the request options of the provider', () => {
     const form = {
       ...toPrivateProviderForm(null),
-      extra_headers: [{ name: 'x-title', value: 'Kilo' }],
+      extra_headers: [{ name: 'openai-project', value: 'Kilo' }],
       extra_body: '{"top_k": 40}',
       remove_from_body: 'a.b',
       reasoning_effort_map: [{ from: 'max' as const, to: 'high' as const }],

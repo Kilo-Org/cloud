@@ -21,7 +21,7 @@ import {
 } from '../db/schema';
 import { type FeedMode, endGrant } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import type { FeedEntry } from '../revocation/entries';
+import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { lockSsoDomain, lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
@@ -153,7 +153,7 @@ async function revokeDerivedEmailAccess(
   if (workflows.length !== 0)
     await tx.execute(sql`
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-      SELECT 'workflow_grant', id, now() + interval '20 minutes'
+      SELECT 'workflow_grant', id, ${grantFeedExpiry}
       FROM unnest(${sql.param(workflows.map(row => row.id))}::text[]) AS ids(id)
       ON CONFLICT (kind, subject_id) DO NOTHING
     `);

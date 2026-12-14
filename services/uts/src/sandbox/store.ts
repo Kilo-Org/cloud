@@ -3,7 +3,12 @@ import {
   type SandboxGrantDenial,
   type SandboxTokenDenial,
   type UtsEnvironment,
+  UTS_SANDBOX_GRANT_MAX_SCOPES,
+  UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
+  UTS_SANDBOX_GRANT_MIN_TTL_SECONDS,
+  UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_SANDBOX_WORKLOAD,
+  UTS_SCOPE_PATTERN,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
@@ -77,8 +82,6 @@ export type SandboxGrantAccess = <Result>(
   work: (store: SandboxGrantStore) => Promise<Result>
 ) => Promise<Result>;
 
-const Scope = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
-
 function scopeAllowed(scope: string, role: string | null): boolean {
   return (
     scope === 'kilo-api:profile.read' ||
@@ -112,12 +115,12 @@ export function identityStoreSandboxGrants(
       return store.transaction<SandboxGrantResult>(async tx => {
         if (
           !Number.isInteger(input.ttlSeconds) ||
-          input.ttlSeconds < 60 ||
-          input.ttlSeconds > 86400 ||
+          input.ttlSeconds < UTS_SANDBOX_GRANT_MIN_TTL_SECONDS ||
+          input.ttlSeconds > UTS_SANDBOX_GRANT_MAX_TTL_SECONDS ||
           input.scopes.length < 1 ||
-          input.scopes.length > 64 ||
+          input.scopes.length > UTS_SANDBOX_GRANT_MAX_SCOPES ||
           input.scopes.some(
-            (scope, i) => !Scope.test(scope) || (i > 0 && input.scopes[i - 1] >= scope)
+            (scope, i) => !UTS_SCOPE_PATTERN.test(scope) || (i > 0 && input.scopes[i - 1] >= scope)
           ) ||
           !/^.+:(0|[1-9][0-9]*)$/s.test(input.sessionId) ||
           [input.sessionId, input.authorizationId, input.allocationId].some(id => {
@@ -218,7 +221,7 @@ export function identityStoreSandboxGrants(
           ? null
           : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
       return store.transaction<SandboxTokenResult>(async tx => {
-        if (!Scope.test(input.scope)) invalidInput();
+        if (!UTS_SCOPE_PATTERN.test(input.scope)) invalidInput();
         const key = eq(sandboxGrants.id, input.grantId);
         const [owner] = await tx
           .select({ accountId: sandboxGrants.accountId })
@@ -275,7 +278,7 @@ export function identityStoreSandboxGrants(
         const [times] = await tx
           .select({
             issuedAt: timing.issuedAt,
-            expiresAt: sql<number>`least(${timing.issuedAt} + 300, ${timing.leaseExpiresAt})`,
+            expiresAt: sql<number>`least(${timing.issuedAt} + ${UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS}::integer, ${timing.leaseExpiresAt})`,
             resetPending: sql<boolean>`coalesce(to_timestamp(${timing.issuedAt}) <= ${account.cutoff}::timestamptz, false)`,
           })
           .from(timing);

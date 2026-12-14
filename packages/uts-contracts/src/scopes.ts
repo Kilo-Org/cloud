@@ -1,3 +1,10 @@
+import {
+  KILO_WEB_CLIENT_ID as BFF,
+  KILO_CLI_CLIENT_ID as CLI,
+  KILO_MOBILE_CLIENT_ID as MOBILE,
+  KILO_EXTENSION_CLIENT_ID as EXTENSION,
+  KILO_PI_CLIENT_ID as PI,
+} from './client-ids';
 import type { UtsEnvironment } from './environment';
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
 import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
@@ -34,6 +41,8 @@ export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-perso
 /** The roles of an organization membership (`uts.org_role`). */
 export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
 export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
+
+export const INTERNAL_BOT_ORGANIZATION_ROLES = ['owner', 'member'] as const satisfies readonly UtsOrgRole[];
 
 /**
  * Who can hold a scope: any user; only a member of the organization the token is bound to, in any
@@ -118,13 +127,6 @@ export type UtsScopeEntry = {
    */
   consentText: string | null;
 };
-
-/** The first-party clients registered in `clients.ts`. */
-const BFF = 'kilo-web';
-const CLI = 'kilo-cli';
-const MOBILE = 'kilo-mobile';
-const EXTENSION = 'kilo-extension';
-const PI = 'kilo-pi';
 
 /** Scopes that hand out a one-shot capability (an export, a disconnect) live 5 minutes. */
 const SHORT_LIFETIME_SECONDS = 300;
@@ -366,6 +368,11 @@ export const BITBUCKET_CODE_REVIEW_SCOPES = {
   webhookDelete: 'git-token-service:bitbucket.code-review.webhooks.delete',
 } as const;
 
+export const GITHUB_USER_TOKEN_SCOPE = 'git-token-service:github-user-authorizations.read';
+export const GITHUB_USER_DISCONNECT_SCOPE = 'git-token-service:github-user-authorizations.disconnect';
+export const GITLAB_CREDENTIALS_READ_SCOPE = 'git-token-service:gitlab.credentials.read';
+export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+
 /**
  * One exact tenant's live session roster for the Web picker: the caller's
  * personal sessions, or the sessions of the one organization the request names.
@@ -386,7 +393,7 @@ export const SESSION_INGEST_RENAME_NOTIFY_SCOPE = 'session-ingest:sessions.renam
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
   UTS_BOT_KEYS_MANAGE_SCOPE,
-  'git-token-service:github-user-authorizations.disconnect',
+  GITHUB_USER_DISCONNECT_SCOPE,
 ];
 
 /**
@@ -459,7 +466,7 @@ function firstPartyScope(
 
 function orgBotMintScope(audience: string): UtsScopeEntry {
   return {
-    ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
+    ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: INTERNAL_BOT_ORGANIZATION_ROLES }),
     issuance: 'bot_mint',
   };
 }
@@ -987,7 +994,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
-  'git-token-service:github-user-authorizations.disconnect': firstPartyScope(
+  [GITHUB_USER_DISCONNECT_SCOPE]: firstPartyScope(
     'git-token-service',
     [BFF],
     { requiresSession: true, lifetimeSeconds: SHORT_LIFETIME_SECONDS }
@@ -995,7 +1002,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // The web app's release of the user's own GitHub user credential (fetch, rotate, report a
   // rejected version) from the `git-forge` workflow grant the user gave when connecting GitHub.
   // Account-only: the connection belongs to the user alone.
-  'git-token-service:github-user-authorizations.read': firstPartyScope('git-token-service', [BFF], {
+  [GITHUB_USER_TOKEN_SCOPE]: firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
     accountOnly: true,
@@ -1007,7 +1014,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // The Bitbucket workspace access-token release, held only by the durable `git-forge` workflow
   // grant the connecting member gives when connecting the organization's workspace. The
   // git-token-service admits it only with the grant stored on that live integration row.
-  'git-token-service:bitbucket.workspace-access-token': firstPartyScope(
+  [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE]: firstPartyScope(
     'git-token-service',
     [BFF],
     { requiresSession: false, lifetimeSeconds: SHORT_LIFETIME_SECONDS, orgRoles: 'any' }
@@ -1015,7 +1022,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // One GitLab project-exact credential read for an integration's unattended review work, minted
   // only from the `git-forge` workflow grant its user gave while enabling GitLab projects. The
   // token service rechecks the integration's stored grant, tenant, GitLab account and project.
-  'git-token-service:gitlab.credentials.read': firstPartyScope('git-token-service', [BFF], {
+  [GITLAB_CREDENTIALS_READ_SCOPE]: firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),

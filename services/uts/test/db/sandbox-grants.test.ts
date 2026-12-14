@@ -1,4 +1,5 @@
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { UTS_ORG_ROLES, utsScopeEntry } from '@kilocode/uts-contracts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
@@ -470,6 +471,16 @@ describe('sandbox grant issue and mint', () => {
     expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
       outcome: 'reset_pending',
     });
+  });
+
+  it.each(UTS_ORG_ROLES)('applies the attribution destination role policy to %s', async role => {
+    const orgId = randomUUID();
+    authorityFixture.member(ACCOUNT, orgId, role);
+    const scope = 'ai-attribution:identity.read';
+    const rule = utsScopeEntry(scope)?.subjects;
+    if (rule?.kind !== 'org_member' || rule.roles === 'any') throw new Error('Expected restricted attribution roles');
+    const grant = await store.issue(input({ orgId, scopes: [scope] }));
+    expect(grant.outcome).toBe(rule.roles.includes(role) ? 'issued' : 'scope_denied');
   });
 
   it('denies credentials and export at issue and mint and reevaluates destination roles', async () => {

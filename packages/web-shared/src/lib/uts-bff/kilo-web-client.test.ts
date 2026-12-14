@@ -1,6 +1,6 @@
 import {
-  BFF_ORG_RESOURCE_SCOPES,
-  BFF_PERSONAL_RESOURCE_SCOPES,
+  BFF_RESOURCE_SCOPES,
+  KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   KILO_CHAT_USE_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
   type UtsEnvironment,
@@ -252,22 +252,22 @@ it('names the local Kilo Chat origin in development', async () => {
   expect(sent?.get('resource')).toBe('http://localhost:8808');
 });
 
-it('refuses Native Remote minting in production', async () => {
+it.each(['session-sync:grants.exchange', KILO_API_DEV_FIXTURES_WRITE_SCOPE])('refuses development-only %s in production', async scope => {
   const fetchImpl = jest.fn();
-  const outcome = await clientWith('production', fetchImpl).mintAccountToken(HANDLE, {
-    scope: 'session-sync:grants.exchange',
-  });
+  const outcome = await clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope });
   expect(outcome).toMatchObject({ kind: 'failed', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
-it('names the canonical local Session Sync resource', async () => {
-  const scope = 'session-sync:grants.exchange';
+it.each([
+  ['session-sync:grants.exchange', 'http://localhost:8817'],
+  [KILO_API_DEV_FIXTURES_WRITE_SCOPE, 'http://localhost:3000'],
+])('names the local resource for %s in development', async (scope, origin) => {
   const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
     const form = init.body;
     if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
     expect(form.get('scope')).toBe(scope);
-    expect(form.get('resource')).toBe('http://localhost:8817');
+    expect(form.get('resource')).toBe(origin);
     expect(form.has('org')).toBe(false);
     return answer(scope);
   });
@@ -411,7 +411,7 @@ it.each(['pages-dev:tools.use', 'uts:security.read', 'session-ingest:sessions.wr
   }
 );
 
-it.each([...new Set([...BFF_PERSONAL_RESOURCE_SCOPES, ...BFF_ORG_RESOURCE_SCOPES])])(
+it.each([...BFF_RESOURCE_SCOPES])(
   'mints %s, which the resource-token routes offer, in production',
   async scope => {
     const fetchImpl = jest.fn(async () => answer(scope));

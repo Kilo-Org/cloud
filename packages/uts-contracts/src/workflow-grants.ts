@@ -5,6 +5,9 @@ import { KILO_WEB_CLIENT_ID } from './clients';
 import {
   BFF_RESOURCE_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  GITHUB_USER_TOKEN_SCOPE,
+  GITLAB_CREDENTIALS_READ_SCOPE,
   UTS_ACCOUNT_AUDIENCE,
   UTS_CREDENTIAL_SCOPES,
   type UtsScopeEntry,
@@ -151,9 +154,9 @@ export const WorkflowGrantMigrateGitForgeRevokeResponseSchema = z.strictObject({
  * scope its live code does not use.
  */
 export const UTS_GIT_FORGE_GRANT_SCOPES: readonly string[] = [
-  'git-token-service:gitlab.credentials.read',
-  'git-token-service:github-user-authorizations.read',
-  'git-token-service:bitbucket.workspace-access-token',
+  GITLAB_CREDENTIALS_READ_SCOPE,
+  GITHUB_USER_TOKEN_SCOPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
   ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
 ];
 
@@ -198,10 +201,6 @@ export async function deriveMigratedGitForgeGrantId(input: {
   ].join('-');
 }
 
-const GIT_FORGE_GITHUB_USER_AUTHORIZATIONS_SCOPE =
-  'git-token-service:github-user-authorizations.read';
-const GIT_FORGE_GITLAB_CREDENTIALS_SCOPE = 'git-token-service:gitlab.credentials.read';
-const GIT_FORGE_BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
 const GIT_FORGE_BITBUCKET_CODE_REVIEW_SCOPE_KEY = [...Object.values(BITBUCKET_CODE_REVIEW_SCOPES)]
   .sort()
   .join(' ');
@@ -218,11 +217,11 @@ export function isCanonicalGitForgeGrantScopeSet(
 ): boolean {
   if (new Set(scopes).size !== scopes.length) return false;
   switch ([...scopes].sort().join(' ')) {
-    case GIT_FORGE_GITHUB_USER_AUTHORIZATIONS_SCOPE:
+    case GITHUB_USER_TOKEN_SCOPE:
       return org === null;
-    case GIT_FORGE_GITLAB_CREDENTIALS_SCOPE:
+    case GITLAB_CREDENTIALS_READ_SCOPE:
       return true;
-    case GIT_FORGE_BITBUCKET_WORKSPACE_SCOPE:
+    case BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE:
       return org !== null;
     case GIT_FORGE_BITBUCKET_CODE_REVIEW_SCOPE_KEY:
       return org !== null;

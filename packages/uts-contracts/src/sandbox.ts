@@ -48,6 +48,7 @@ export const UTS_SANDBOX_WORKLOAD = 'cloud-agent-next';
 /** A grant lives at most 24 hours, the runtime authorization's own maximum. */
 export const UTS_SANDBOX_GRANT_MAX_TTL_SECONDS = 24 * 60 * 60;
 export const UTS_SANDBOX_GRANT_MIN_TTL_SECONDS = 60;
+export const UTS_SANDBOX_GRANT_MAX_SCOPES = 64;
 
 /** A broker token lives at most 5 minutes; renewal mints again from the same grant. */
 export const UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS = 300;
@@ -68,7 +69,7 @@ export const SandboxGrantRequestSchema = z.strictObject({
   authorization_id: ResourceIdSchema,
   allocation_id: ResourceIdSchema,
   org: z.uuid().optional(),
-  scopes: z.array(UtsScopeSchema).min(1).max(64),
+  scopes: z.array(UtsScopeSchema).min(1).max(UTS_SANDBOX_GRANT_MAX_SCOPES),
   ttl: z
     .number()
     .int()

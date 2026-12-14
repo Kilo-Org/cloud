@@ -650,6 +650,17 @@ async function insertBotKeys(
 }
 
 describe('org bot keys', () => {
+  it.each(['owner', 'admin', 'member', 'billing_manager'] as const)(
+    'lists bot keys only for organization managers: %s',
+    async role => {
+      const orgId = randomUUID();
+      const caller = await webSession();
+      await membership(orgId, caller.accountId, role);
+      const result = await account.listBotKeys({ ...caller, orgId });
+      expect(result.outcome).toBe(role === 'owner' || role === 'admin' ? 'listed' : 'not_org_admin');
+    }
+  );
+
   it('lets only the web BFF create one, as an owner or admin, after a tier B gate', async () => {
     const { orgId, admin, member } = await organization();
     // A member's own BFF session is not enough: Web's live list must name them an owner or admin.

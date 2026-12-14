@@ -15,6 +15,7 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import type { DpopProof } from '../oauth/dpop';
+import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
@@ -84,12 +85,8 @@ export function selectTokenScopes(
 
 export function roleAllowsScopes(scopes: readonly string[], role: UtsOrgRole | null): boolean {
   return scopes.every(scope => {
-    const subject = utsScopeEntry(scope)?.subjects;
-    return (
-      subject?.kind !== 'org_member' ||
-      subject.roles === 'any' ||
-      (role !== null && subject.roles.includes(role))
-    );
+    const entry = utsScopeEntry(scope);
+    return entry === null || roleAllowsScope(entry, role);
   });
 }
 

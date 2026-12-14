@@ -33,11 +33,14 @@ export const FirstPartyRefreshTokenSchema = z
     )
   );
 
+export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
+export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
+
 /** A service that accepts tokens, such as `gateway`: the one value of a token's `aud`. */
-export const UtsAudienceSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
+export const UtsAudienceSchema = z.string().regex(UTS_SERVICE_NAME_PATTERN);
 
 /** One permission on one service, `<audience>:<permission>`, such as `gateway:models.read`. */
-export const UtsScopeSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/);
+export const UtsScopeSchema = z.string().regex(UTS_SCOPE_PATTERN);
 
 /** Longest procedure target the exchange accepts: far above the longest catalog path. */
 export const UTS_PROCEDURE_TARGET_MAX_LENGTH = 200;

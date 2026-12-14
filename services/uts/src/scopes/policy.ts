@@ -16,6 +16,15 @@ import {
  */
 export type ScopeRegistry = (scope: string) => UtsScopeEntry | null;
 
+export function roleAllowsScope(entry: UtsScopeEntry, role: UtsOrgRole | null): boolean {
+  const { subjects } = entry;
+  return (
+    subjects.kind !== 'org_member' ||
+    subjects.roles === 'any' ||
+    (role !== null && subjects.roles.includes(role))
+  );
+}
+
 /** The client of an OAuth request, as the registry's `allowedClients` names it. */
 export type MintClient = {
   kind: 'first_party' | 'confidential_web' | 'third_party';
@@ -126,15 +135,7 @@ export function orgScopeRefusal(
     const entry = registry(scope);
     if (entry === null) return scope;
     if (orgId === null ? entry.requiresOrgClaim : entry.forbidsOrgClaim === true) return scope;
-    const { subjects } = entry;
-    if (
-      orgRole !== undefined &&
-      subjects.kind === 'org_member' &&
-      subjects.roles !== 'any' &&
-      (orgRole === null || !subjects.roles.includes(orgRole))
-    ) {
-      return scope;
-    }
+    if (orgRole !== undefined && !roleAllowsScope(entry, orgRole)) return scope;
   }
   return null;
 }

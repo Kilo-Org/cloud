@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { personalGrantSsoAllows } from '../../src/grants/personal-sso';
+import {
+  personalGrantSsoAllows,
+  personalOriginalConnectionAllows,
+} from '../../src/grants/personal-sso';
 import type { OrgAuthority } from '../../src/sso-authority/ports';
 
 /**
@@ -70,6 +73,62 @@ describe('personalGrantSsoAllows original connection', () => {
         { mode: 'observe', sessionSso: { kind: 'unavailable' }, domainSso: null },
         proof,
         meta
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({ failure: 'retryable' });
+  });
+
+  it('fails closed (retryable) under enforce when an answer is unresolved, allows under observe', () => {
+    const noProof = { connection: null, organization: null };
+    for (const [personal, carried] of [
+      [{ mode: 'enforce', sessionSso: undefined, domainSso: authority() }, proof],
+      // No proof, so only the unresolved domain answer can refuse here.
+      [{ mode: 'enforce', sessionSso: null, domainSso: undefined }, noProof],
+      [{ mode: 'enforce', sessionSso: undefined, domainSso: undefined }, proof],
+    ] as const) {
+      let thrown: unknown;
+      try {
+        personalGrantSsoAllows(personal, carried, meta);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toMatchObject({ failure: 'retryable' });
+    }
+    expect(
+      personalGrantSsoAllows(
+        { mode: 'observe', sessionSso: undefined, domainSso: undefined },
+        proof,
+        meta
+      )
+    ).toBe(true);
+  });
+
+  it('connection-only check (silent-org mint) still refuses a dead connection but ignores the domain', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Domain requires SSO the (absent) proof does not name: the full check refuses under
+    // enforce, but a silent-org mint is governed by the requested org's own authority.
+    expect(
+      personalOriginalConnectionAllows(
+        { mode: 'enforce', sessionSso: null, domainSso: authority() },
+        { connection: null, organization: null }
+      )
+    ).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+    // A dead original connection still refuses, whatever the requested organization.
+    expect(
+      personalOriginalConnectionAllows(
+        { mode: 'enforce', sessionSso: { kind: 'absent' }, domainSso: authority() },
+        proof
+      )
+    ).toBe(false);
+    // An unresolved connection answer is retryable under enforce on this path too.
+    let thrown: unknown;
+    try {
+      personalOriginalConnectionAllows(
+        { mode: 'enforce', sessionSso: undefined, domainSso: undefined },
+        proof
       );
     } catch (error) {
       thrown = error;

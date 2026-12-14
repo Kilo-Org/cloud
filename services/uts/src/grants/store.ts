@@ -19,16 +19,17 @@ import {
 import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
-  ssoAuthorityForDomain,
   type AuthorityPorts,
-  type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
-import { mailboxDomain } from '../subjects/credential-authority';
 import { exchangeDelegated } from '../token/delegated-store';
 import { exchangeCode, issueCode } from './codes';
 import { introspectRefresh, refreshFirstParty } from './first-party-refresh';
-import { type PersonalDomainSsoMode, type PersonalGrantSso } from './personal-sso';
+import {
+  resolvePersonalGrantSso,
+  type PersonalDomainSsoMode,
+  type PersonalGrantSso,
+} from './personal-sso';
 import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
 import { exchangeWidget } from './widget';
 
@@ -318,30 +319,8 @@ export function identityStoreGrants(
           requireSsoAuthority: binding.requireSsoAuthority === true,
         });
 
-  /**
-   * The personal-grant SSO answers of one binding, read before its transaction like every
-   * other authority here: the original connection's live authority where the binding's stored
-   * proof names one (`binding.ssoConnectionId`, as `exchangeDelegated` resolves it), and the
-   * primary-email domain's authority.
-   * The domain answer comes from the same live resolve `requiredSsoOrganization` wraps, kept
-   * whole because the statement compares the stored proof against its connections
-   * (`proofMatches`). A binding that found no grant answers an unavailable domain, so a grant
-   * the transaction then finds refuses retryable under `enforce` instead of passing unchecked.
-   */
-  const personalSsoOf = async (binding: OrgBinding | null): Promise<PersonalGrantSso> => {
-    if (binding === null) return { mode, sessionSso: null, domainSso: { kind: 'unavailable' } };
-    if (binding.orgId !== null) return { mode, sessionSso: null, domainSso: null };
-    const connectionId = binding.ssoConnectionId ?? null;
-    const [sessionSso, domainSso]: [OrgAuthority | null, OrgAuthority | null] = await Promise.all([
-      connectionId === null
-        ? Promise.resolve(null)
-        : ssoAuthorityForConnection(ports.sso, connectionId),
-      binding.primaryEmail == null
-        ? Promise.resolve(null)
-        : ssoAuthorityForDomain(ports.sso, mailboxDomain(binding.primaryEmail)),
-    ]);
-    return { mode, sessionSso, domainSso };
-  };
+  const personalSsoOf = (binding: OrgBinding | null): Promise<PersonalGrantSso> =>
+    resolvePersonalGrantSso(ports, binding, mode);
 
   return {
     async issueCode(input) {
@@ -408,13 +387,18 @@ export function identityStoreGrants(
           ? thirdPartyFamilyBinding(db, input.grantId)
           : grantBinding(db, input.grantId)
       );
+      const personal = await personalSsoOf(binding);
       const [authority, sessionSso] = await Promise.all([
         authorityOf(binding),
-        binding?.ssoConnectionId == null
-          ? Promise.resolve(null)
-          : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+        // A personal binding already resolved its original connection inside `personal`; an
+        // organization-bound one still needs it for the delegated original-connection check.
+        binding === null || binding.orgId === null
+          ? Promise.resolve(personal.sessionSso ?? null)
+          : binding.ssoConnectionId == null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
       ]);
-      return store.transaction(tx => exchangeDelegated(tx, input, authority, sessionSso));
+      return store.transaction(tx => exchangeDelegated(tx, input, authority, sessionSso, personal));
     },
 
     async exchangeHomeWidget(input) {

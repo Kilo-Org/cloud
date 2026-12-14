@@ -381,7 +381,9 @@ export function oauthService(
                 };
               },
               runtime: {
-                store: runtimeDelegations(binding.connectionString, ctx, ports),
+                store: runtimeDelegations(binding.connectionString, ctx, ports, {
+                  personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+                }),
                 pepper: (id: string) => delegationPepper(secrets, id),
                 publish,
               },

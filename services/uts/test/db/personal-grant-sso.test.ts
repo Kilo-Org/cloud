@@ -62,7 +62,8 @@ type CodeFixture = {
 async function issuePersonalCode(
   grants: GrantStore,
   accountId: string,
-  browserSessionId: string | null = null
+  browserSessionId: string | null = null,
+  scopes: readonly string[] = ['gateway:models.read']
 ): Promise<CodeFixture> {
   const code = token();
   const verifier = token();
@@ -75,8 +76,8 @@ async function issuePersonalCode(
     accountId,
     browserSessionId,
     redirectUri: 'http://127.0.0.1:4100/callback',
-    audiences: ['gateway'],
-    scopes: ['gateway:models.read'],
+    audiences: [...new Set(scopes.map(scope => scope.split(':')[0]))],
+    scopes: [...scopes],
     orgId: null,
     codeChallenge: challenge,
     authTime: new Date(),
@@ -173,6 +174,97 @@ describe('personal grant domain SSO', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('exempts a silent-org mint from the personal domain check and lets the requested org govern', async () => {
+    const domainOrg = randomUUID();
+    const openOrg = randomUUID();
+    const domain = `corp-${randomUUID().slice(0, 8)}.example`;
+    const accountId = await insertAccountWithEmail(`employee@${domain}`);
+    authorityFixture
+      .organization(domainOrg)
+      .policy(domainOrg, 'required')
+      .domain(domainOrg, domain)
+      .member(accountId, domainOrg, 'member');
+    authorityFixture.connection(domainOrg, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `workos_${randomUUID()}`,
+    });
+    authorityFixture
+      .organization(openOrg)
+      .policy(openOrg, 'off')
+      .member(accountId, openOrg, 'member');
+    // The legacy personal grant predates enforcement (no SSO proof) and holds the scopes a
+    // kilo-cli silent organization mint requires.
+    const fixture = await issuePersonalCode(observeGrants, accountId, null, [
+      'kilo-api:profile.read',
+      'kilo-gateway:inference',
+    ]);
+    expect(await observeGrants.exchangeCode(fixture.exchange)).toMatchObject({
+      outcome: 'issued',
+    });
+
+    // A pure personal mint is still refused under enforce…
+    expect(await enforceGrants.refreshFirstParty(refreshInput(fixture))).toEqual({
+      outcome: 'invalid_grant',
+    });
+    // …but a silent mint for an open organization the account belongs to is governed by that
+    // organization, not by the personal primary-email domain.
+    expect(
+      await enforceGrants.refreshFirstParty({
+        ...refreshInput(fixture),
+        requestedOrgId: openOrg,
+        scopes: ['kilo-api:profile.read'],
+        resources: ['kilo-api'],
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: openOrg });
+    // The SSO-required organization itself still refuses — non-terminally, so the personal
+    // grant is never discarded for an organization-side denial.
+    expect(
+      await enforceGrants.refreshFirstParty({
+        ...refreshInput(fixture),
+        requestedOrgId: domainOrg,
+        scopes: ['kilo-api:profile.read'],
+        resources: ['kilo-api'],
+      })
+    ).toEqual({ outcome: 'interaction_required' });
+  });
+
+  it('refuses a delegated exchange from a personal grant under enforce when the domain requires SSO', async () => {
+    const orgId = randomUUID();
+    const domain = `corp-${randomUUID().slice(0, 8)}.example`;
+    authorityFixture
+      .policy(orgId, 'required')
+      .domain(orgId, domain)
+      .connection(orgId, {
+        workosConnectionId: `conn_${randomUUID()}`,
+        workosOrganizationId: `workos_${randomUUID()}`,
+      });
+    const accountId = await insertAccountWithEmail(`employee@${domain}`);
+    const fixture = await issuePersonalCode(observeGrants, accountId, null, [
+      'kilo-api:cloud-agent.sessions.write',
+    ]);
+    expect(await observeGrants.exchangeCode(fixture.exchange)).toMatchObject({
+      outcome: 'issued',
+    });
+    const delegated = (grants: GrantStore) =>
+      grants.exchangeDelegated({
+        environment,
+        actor: 'cloud-agent-next',
+        accountId,
+        clientKind: 'first_party',
+        clientId: 'kilo-cli',
+        grantId: fixture.exchange.grantId,
+        orgId: null,
+        subjectScope: 'kilo-api:cloud-agent.sessions.write',
+        scope: 'kilo-gateway:inference',
+        lifetimeSeconds: 60,
+        subjectIssuedAt: new Date(),
+        subjectTokenId: randomUUID(),
+        subjectKid: 'uts-test-kid-1',
+      });
+    expect((await delegated(observeGrants)).outcome).toBe('issued');
+    expect(await delegated(enforceGrants)).toEqual({ outcome: 'invalid_grant' });
   });
 
   it('allows a domain-answer failure under observe and retries it under enforce', async () => {

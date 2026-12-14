@@ -1,4 +1,12 @@
-import { proofMatches, type OrgAuthority } from '../sso-authority/ports';
+import type { OrgBinding } from '../sso-authority/prefetch';
+import {
+  proofMatches,
+  ssoAuthorityForConnection,
+  ssoAuthorityForDomain,
+  type AuthorityPorts,
+  type OrgAuthority,
+} from '../sso-authority/ports';
+import { mailboxDomain } from '../subjects/credential-authority';
 import { orgAuthorityUnavailable, originalConnectionLive } from '../subjects/selected-sso';
 
 /**
@@ -35,7 +43,37 @@ export type PersonalGrantFlow =
   | 'first_party_refresh'
   | 'third_party_refresh'
   | 'introspection'
-  | 'home_widget';
+  | 'home_widget'
+  | 'delegated_exchange';
+
+/**
+ * The personal-grant SSO answers of one binding, read before its transaction like every other
+ * authority: the original connection's live authority where the binding's stored proof names
+ * one, and the primary-email domain's authority. The domain answer comes from the same live
+ * resolve `requiredSsoOrganization` wraps, kept whole because the statement compares the stored
+ * proof against its connections (`proofMatches`). A binding that found no grant answers an
+ * unavailable domain, so a grant the transaction then finds refuses retryable under `enforce`
+ * instead of passing unchecked. An organization-bound binding needs no personal answers: both
+ * stay `null` (resolved-absent), and its own organization authority governs instead.
+ */
+export async function resolvePersonalGrantSso(
+  ports: AuthorityPorts,
+  binding: OrgBinding | null,
+  mode: PersonalDomainSsoMode
+): Promise<PersonalGrantSso> {
+  if (binding === null) return { mode, sessionSso: null, domainSso: { kind: 'unavailable' } };
+  if (binding.orgId !== null) return { mode, sessionSso: null, domainSso: null };
+  const connectionId = binding.ssoConnectionId ?? null;
+  const [sessionSso, domainSso]: [OrgAuthority | null, OrgAuthority | null] = await Promise.all([
+    connectionId === null
+      ? Promise.resolve(null)
+      : ssoAuthorityForConnection(ports.sso, connectionId),
+    binding.primaryEmail == null
+      ? Promise.resolve(null)
+      : ssoAuthorityForDomain(ports.sso, mailboxDomain(binding.primaryEmail)),
+  ]);
+  return { mode, sessionSso, domainSso };
+}
 
 type PersonalProof = { connection: string | null; organization: string | null };
 
@@ -50,27 +88,51 @@ function domainRequiresSso(domainSso: OrgAuthority): boolean {
 }
 
 /**
- * Whether a personal grant may still mint, from its stored SSO proof and the two live answers.
- * A grant carrying a proof keeps its original-connection check whatever the mode: a dead
- * connection refuses, and an unresolved or failed connection read is retryable, never a pass
- * (`originalConnectionLive`). The domain check runs only where the domain requires SSO: a proof
- * naming that domain's live authority passes; a mismatch is logged for the cohort count (flow,
- * mode, and whether any proof was carried — never the address, the account or the domain) and
- * then allowed under `observe` or refused under `enforce`; a failed domain read logs and allows
- * under `observe` and is retryable under `enforce`. Every other domain answer allows.
+ * Only the original-connection half of the personal check: whether the WorkOS connection that
+ * minted the personal grant is still live. This half runs on EVERY use of a personal grant,
+ * including a silent organization mint (first-party refresh with a requested organization, a
+ * home-widget exchange naming an organization) whose minted token the requested organization's
+ * own SSO authority governs — the personal primary-email domain check below must not govern
+ * that organization token, and an organization-side denial there must never terminally kill the
+ * personal grant. `undefined` keeps `originalConnectionLive`'s own meaning under `observe` (a
+ * caller holding no authority port skips the check); under `enforce` an unresolved answer is
+ * retryable, never a silent pass — every production caller resolves one via
+ * `resolvePersonalGrantSso`, answering `null` where its binding read found no grant.
+ */
+export function personalOriginalConnectionAllows(
+  personal: PersonalGrantSso,
+  proof: PersonalProof
+): boolean {
+  if (personal.mode === 'enforce' && personal.sessionSso === undefined) orgAuthorityUnavailable();
+  return originalConnectionLive(personal.sessionSso, proof);
+}
+
+/**
+ * Whether a personal grant may still mint a personal token, from its stored SSO proof and the
+ * two live answers. A grant carrying a proof keeps its original-connection check whatever the
+ * mode: a dead connection refuses, and an unresolved or failed connection read is retryable,
+ * never a pass (`originalConnectionLive`). The domain check runs only where the domain requires
+ * SSO: a proof naming that domain's live authority passes; a mismatch is logged for the cohort
+ * count (flow, mode, and whether any proof was carried — never the address, the account or the
+ * domain) and then allowed under `observe` or refused under `enforce`; a failed or unresolved
+ * domain read logs and allows under `observe` and is retryable under `enforce`. Every other
+ * domain answer allows. Callers minting an organization token from a personal parent use only
+ * `personalOriginalConnectionAllows` above and let that organization's authority govern.
  */
 export function personalGrantSsoAllows(
   personal: PersonalGrantSso,
   proof: PersonalProof,
   meta: { flow: PersonalGrantFlow; clientKind: 'first_party' | 'third_party' }
 ): boolean {
-  // `undefined` keeps `originalConnectionLive`'s own meaning: a caller that resolved no
-  // connection authority (it holds no authority port) skips this check. The grant store always
-  // resolves one, answering `null` where its binding read found no grant, so a proof the
-  // transaction then finds is retryable rather than a silent pass.
-  if (!originalConnectionLive(personal.sessionSso, proof)) return false;
+  if (!personalOriginalConnectionAllows(personal, proof)) return false;
   const { domainSso, mode } = personal;
-  if (domainSso === undefined || domainSso === null) return true;
+  // An unresolved domain answer is a silent pass only under `observe`; under `enforce` it is
+  // retryable. `null` is a resolved absence (no account or no primary email) and allows.
+  if (domainSso === undefined) {
+    if (mode === 'enforce') orgAuthorityUnavailable();
+    return true;
+  }
+  if (domainSso === null) return true;
   if (domainSso.kind === 'unavailable') {
     if (mode === 'enforce') orgAuthorityUnavailable();
     console.warn(

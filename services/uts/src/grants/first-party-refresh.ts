@@ -24,7 +24,12 @@ import {
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
-import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  personalOriginalConnectionAllows,
+  type PersonalGrantSso,
+} from './personal-sso';
 import {
   consumeProof,
   readFirstPartyRefresh,
@@ -175,25 +180,33 @@ export async function refreshFirstParty(
   const hold = await subjectHoldState(tx, grant.accountId);
   if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
   if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
-  // A personal grant has no organization authority to re-check, so its stored SSO proof and
-  // its primary-email domain are checked here instead (src/grants/personal-sso.ts): after the
-  // grant proved live and its key matched, before the proof is consumed, exactly where the
-  // organization-bound checks above run.
-  if (
-    grant.orgId === null &&
-    !personalGrantSsoAllows(
-      personal,
-      {
-        connection: grant.selectedSsoConnection,
-        organization: grant.selectedSsoOrganization,
-      },
-      { flow: 'first_party_refresh', clientKind: 'first_party' }
-    )
-  )
-    return { outcome: 'invalid_grant' };
+  // A personal grant has no organization authority of its own to re-check, so its stored SSO
+  // proof is checked here instead (src/grants/personal-sso.ts): after the grant proved live and
+  // its key matched, before the proof is consumed, exactly where the organization-bound checks
+  // above run. The original connection that minted the grant must still be live on EVERY use.
+  // The primary-email domain check governs only a pure personal mint: on a silent organization
+  // mint (`requestedOrgId !== null`) the requested organization's own SSO authority governs the
+  // minted organization token below, and an organization-side denial there answers
+  // `interaction_required`/`org_denied`, never the terminal `invalid_grant` that would make the
+  // client discard its healthy personal grant — so the domain check must not run (and must not
+  // refuse terminally) on that path. Same rule as the home-widget exchange.
+  const requestedOrgId = input.requestedOrgId ?? null;
+  if (grant.orgId === null) {
+    const proof = {
+      connection: grant.selectedSsoConnection,
+      organization: grant.selectedSsoOrganization,
+    };
+    const allowed =
+      requestedOrgId === null
+        ? personalGrantSsoAllows(personal, proof, {
+            flow: 'first_party_refresh',
+            clientKind: 'first_party',
+          })
+        : personalOriginalConnectionAllows(personal, proof);
+    if (!allowed) return { outcome: 'invalid_grant' };
+  }
 
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
-  const requestedOrgId = input.requestedOrgId ?? null;
   // An org-bound grant repeating its own org id takes the normal org-bound refresh path; asking
   // for a different org id on an org-bound grant is refused below.
   const silentOrgId =

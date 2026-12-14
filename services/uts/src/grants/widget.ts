@@ -19,7 +19,12 @@ import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
-import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  personalOriginalConnectionAllows,
+  type PersonalGrantSso,
+} from './personal-sso';
 import { consumeProof, readFirstPartyRefresh, roleAllowsScopes } from './refresh-queries';
 import type { HomeWidgetExchangeInput, HomeWidgetExchangeResult } from './store';
 
@@ -97,22 +102,29 @@ export async function exchangeWidget(
   // blocked, or a blocked account without a prepared hold, stays terminal.
   if (parent.accountHeld) return { outcome: 'temporarily_unavailable' };
   if (!parent.accountActive) return { outcome: 'invalid_grant' };
-  // A purely personal parent (no bound or requested organization) has no organization
-  // authority to re-check, so its stored SSO proof and its primary-email domain are checked
-  // here instead (src/grants/personal-sso.ts).
-  if (
-    parent.orgId === null &&
-    requestedOrg === null &&
-    !personalGrantSsoAllows(
-      personal,
-      {
-        connection: parent.selectedSsoConnection,
-        organization: parent.selectedSsoOrganization,
-      },
-      { flow: 'home_widget', clientKind: 'first_party' }
-    )
-  )
-    return { outcome: 'invalid_grant' };
+  // A personal parent has no organization authority of its own to re-check, so its stored SSO
+  // proof is checked here instead (src/grants/personal-sso.ts). The original connection that
+  // minted the parent must still be live on EVERY use, including a widget exchange that names
+  // an organization. The primary-email domain check governs only a purely personal widget mint
+  // (no bound or requested organization): when an organization is requested, that
+  // organization's own SSO authority — already checked above via
+  // `selectedOrgAuthorityIsCurrent` on `targetOrg` and again via `storedOrgAuthority` below —
+  // governs the minted organization-bound widget grant, which is itself re-checked as an
+  // organization grant on every later use. Same rule as the first-party silent-org refresh.
+  if (parent.orgId === null) {
+    const proof = {
+      connection: parent.selectedSsoConnection,
+      organization: parent.selectedSsoOrganization,
+    };
+    const allowed =
+      requestedOrg === null
+        ? personalGrantSsoAllows(personal, proof, {
+            flow: 'home_widget',
+            clientKind: 'first_party',
+          })
+        : personalOriginalConnectionAllows(personal, proof);
+    if (!allowed) return { outcome: 'invalid_grant' };
+  }
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   authorityForBoundRow(parent.orgId ?? requestedOrg, authority);
   if (

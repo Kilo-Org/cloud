@@ -266,8 +266,10 @@ export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBindi
       orgId: refreshGrants.orgId,
       scopes: refreshGrants.allowedScopes,
       ssoConnectionId: refreshGrants.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(refreshGrants)
+    .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
     .where(eq(refreshGrants.id, grantId));
   return row === undefined
     ? null
@@ -276,6 +278,7 @@ export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBindi
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 
@@ -317,8 +320,10 @@ export async function thirdPartyFamilyBinding(
       orgId: thirdPartyGrantFamilies.orgId,
       scopes: thirdPartyGrantFamilies.scopes,
       ssoConnectionId: thirdPartyGrantFamilies.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(thirdPartyGrantFamilies)
+    .innerJoin(accounts, eq(accounts.id, thirdPartyGrantFamilies.accountId))
     .where(eq(thirdPartyGrantFamilies.id, familyId));
   return row === undefined
     ? null
@@ -327,6 +332,7 @@ export async function thirdPartyFamilyBinding(
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 
@@ -449,9 +455,11 @@ export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<O
       accountId: runtimeDelegations.accountId,
       orgId: runtimeDelegations.orgId,
       ssoConnectionId: refreshGrants.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(runtimeDelegations)
     .leftJoin(refreshGrants, eq(refreshGrants.id, runtimeDelegations.grantId))
+    .leftJoin(accounts, eq(accounts.id, runtimeDelegations.accountId))
     .where(eq(runtimeDelegations.id, id));
   return row ?? null;
 }

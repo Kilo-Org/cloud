@@ -1415,8 +1415,6 @@ describe('relation privileges', () => {
       ),
       app('uts.workflow_grants(status)', 'UPDATE'),
       app('uts.workflow_grants(revoked_at)', 'UPDATE'),
-      app('uts.workflow_grants(sso_connection_id)', 'UPDATE'),
-      app('uts.workflow_grants(sso_organization_id)', 'UPDATE'),
       app('uts.session_ingest_runtime_parents(id)', 'UPDATE'),
       app('uts.session_ingest_runtime_parents(ended_at)', 'UPDATE'),
       app('uts.retired_sandbox_sessions', 'SELECT'),

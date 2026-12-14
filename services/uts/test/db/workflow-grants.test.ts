@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
@@ -379,10 +380,10 @@ describe('uts.mint_workflow_token', () => {
     expect((await mint(accountId, personalGrant)).outcome).toBe('issued');
   });
 
-  it('recovers the creation-session SSO proof for an org-bound grant stored before the proof columns', async () => {
+  it('backfills the creation-session SSO proof for a legacy Bitbucket git-forge grant', async () => {
     const org = randomUUID();
     const accountId = await insertAccount(owner);
-    authorityFixture.member(accountId, org, 'member');
+    authorityFixture.member(accountId, org, 'owner');
     const workosOrganization = `org_${randomUUID()}`;
     const connectionId = `conn_${randomUUID()}`;
     const connection = authorityFixture.connection(org, {
@@ -395,40 +396,74 @@ describe('uts.mint_workflow_token', () => {
       "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
       [session.sessionId, connectionId, workosOrganization, connection.selectedSsoActivation]
     );
-    const created = await grants.create({
-      environment,
-      handleHash: sha256(session.handle),
-      assertion: assertion(),
-      purpose: 'code-review',
-      requestingWorkload: 'web',
-      scopes: [SCOPE],
-      orgId: org,
-    });
-    if (created.outcome !== 'created') throw new Error(`legacy consent: ${created.outcome}`);
-    const grantId = created.grantId;
-    // The row predates the proof columns: its consent carried the proof, but the row stores none.
+    const scopes = Object.values(BITBUCKET_CODE_REVIEW_SCOPES).sort();
+    const createLegacyGrant = async () => {
+      const created = await grants.create({
+        environment,
+        handleHash: sha256(session.handle),
+        assertion: assertion(),
+        purpose: 'git-forge',
+        requestingWorkload: 'web',
+        scopes,
+        orgId: org,
+      });
+      if (created.outcome !== 'created') throw new Error(`legacy consent: ${created.outcome}`);
+      // The row predates the proof columns: its consent carried the proof, but the row stores none.
+      await owner.query(
+        'UPDATE uts.workflow_grants SET sso_connection_id = NULL, sso_organization_id = NULL WHERE id = $1',
+        [created.grantId]
+      );
+      return created.grantId;
+    };
+    const grantId = await createLegacyGrant();
+    const noConsentGrantId = await createLegacyGrant();
+    // The second grant loses the creation event that proves its consent: the backfill must skip it.
     await owner.query(
-      'UPDATE uts.workflow_grants SET sso_connection_id = NULL, sso_organization_id = NULL WHERE id = $1',
-      [grantId]
+      "DELETE FROM uts.audit_events WHERE account_id = $1 AND event_type = 'ai.kilo.uts.workflow_grant.created' AND event -> 'data' -> 'attributes' ->> 'grantId' = $2",
+      [accountId, noConsentGrantId]
     );
 
-    expect((await mint(accountId, grantId)).outcome).toBe('issued');
-    const recovered = await owner.query(
-      'SELECT sso_connection_id, sso_organization_id FROM uts.workflow_grants WHERE id = $1',
-      [grantId]
+    const migration = await readFile(
+      new URL('../../drizzle/0078_workflow_grant_proof_repair.sql', import.meta.url),
+      'utf8'
     );
-    expect(recovered.rows[0]).toEqual({
+    await owner.query('BEGIN');
+    try {
+      await owner.query(migration);
+      await owner.query('COMMIT');
+    } catch (error) {
+      await owner.query('ROLLBACK');
+      throw error;
+    }
+
+    const proofOf = async (id: string) => {
+      const result = await owner.query(
+        'SELECT sso_connection_id, sso_organization_id FROM uts.workflow_grants WHERE id = $1',
+        [id]
+      );
+      return result.rows[0];
+    };
+    expect(await proofOf(grantId)).toEqual({
       sso_connection_id: connectionId,
       sso_organization_id: workosOrganization,
     });
+    expect(await proofOf(noConsentGrantId)).toEqual({
+      sso_connection_id: null,
+      sso_organization_id: null,
+    });
 
-    // A rotated connection still refuses: the recovered proof is compared with the live authority.
-    authorityFixture.replaceConnection(org, `conn_${randomUUID()}`);
-    await owner.query(
-      'UPDATE uts.workflow_grants SET sso_connection_id = NULL, sso_organization_id = NULL WHERE id = $1',
-      [grantId]
+    const pullRequestMint = {
+      scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
+      purposes: ['git-forge'],
+    };
+    expect((await mint(accountId, grantId, pullRequestMint)).outcome).toBe('issued');
+    expect((await mint(accountId, noConsentGrantId, pullRequestMint)).outcome).toBe(
+      'membership_denied'
     );
-    expect((await mint(accountId, grantId)).outcome).toBe('membership_denied');
+
+    // A rotated connection still refuses: the backfilled proof is compared with the live authority.
+    authorityFixture.replaceConnection(org, `conn_${randomUUID()}`);
+    expect((await mint(accountId, grantId, pullRequestMint)).outcome).toBe('membership_denied');
   });
 
   it('retries safely when subject-wide operations hold the subject lock', async () => {

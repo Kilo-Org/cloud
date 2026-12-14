@@ -46,6 +46,9 @@ export function rpcMethodForError(error: unknown): string | undefined {
 
 function recordRpcMethod(error: unknown, method: string): void {
   if (typeof error === 'object' && error !== null) {
+    // Methods can await one shared rejected promise; the SDK sends only the
+    // first capture of an error object, so the first writer is the capture's.
+    if (rpcMethodByError.has(error)) return;
     rpcMethodByError.set(error, method);
     return;
   }

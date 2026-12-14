@@ -178,6 +178,29 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
     throw new Error('private-fetch-helper-failure');
   }
 
+  #sharedArrivals: Array<() => void> = [];
+  #sharedRejection?: Promise<never>;
+
+  async sharedFirst(): Promise<never> {
+    return this.sharedRejection();
+  }
+
+  async sharedSecond(): Promise<never> {
+    return this.sharedRejection();
+  }
+
+  /** One rejected promise both methods await, like a shared adoption promise. */
+  private async sharedRejection(): Promise<never> {
+    await new Promise<void>(resolve => {
+      this.#sharedArrivals.push(resolve);
+      if (this.#sharedArrivals.length === 2) {
+        for (const release of this.#sharedArrivals) release();
+      }
+    });
+    this.#sharedRejection ??= Promise.reject(new TypeError('private-shared-rejection'));
+    return this.#sharedRejection;
+  }
+
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
     if (message === 'ping') {
       socket.send('pong');

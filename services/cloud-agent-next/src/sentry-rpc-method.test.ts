@@ -30,7 +30,22 @@ class Probe {
   }
 }
 
+class SharedRejectionProbe {
+  #shared?: Promise<never>;
+
+  first(): Promise<never> {
+    this.#shared ??= Promise.reject(new TypeError('private-shared-failure'));
+    return this.#shared;
+  }
+
+  second(): Promise<never> {
+    this.#shared ??= Promise.reject(new TypeError('private-shared-failure'));
+    return this.#shared;
+  }
+}
+
 recordRpcMethodFailures(Probe.prototype);
+recordRpcMethodFailures(SharedRejectionProbe.prototype);
 
 function thrownBy(call: () => void): unknown {
   try {
@@ -69,6 +84,17 @@ describe('Durable Object RPC method record', () => {
     const probe = new Probe();
     const owner = builtInOwner(() => probe.method());
     expect(rpcMethodForError(thrownBy(() => owner.fetch()))).toBeUndefined();
+  });
+
+  it('keeps the first method for a rejection shared by two calls', async () => {
+    const probe = new SharedRejectionProbe();
+    const first = probe.first().catch((error: unknown) => error);
+    const second = probe.second().catch((error: unknown) => error);
+    const error = await first;
+    expect(await second).toBe(error);
+    // The SDK sends the first capture of one error object, so a later call must
+    // not overwrite the method that capture reports.
+    expect(rpcMethodForError(error)).toBe('first');
   });
 
   it('keeps each concurrent call at its own depth', async () => {

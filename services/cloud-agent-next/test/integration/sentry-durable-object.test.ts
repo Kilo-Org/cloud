@@ -538,6 +538,22 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     expect(events[1]?.fingerprint).toEqual(['{{ default }}', 'Error']);
   });
 
+  it('reports the first method when two calls await one shared rejection', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_shared_rejection');
+    const first = expect(async () => await stub.sharedFirst()).rejects.toThrow(
+      'private-shared-rejection'
+    );
+    const second = expect(async () => await stub.sharedSecond()).rejects.toThrow(
+      'private-shared-rejection'
+    );
+    await Promise.all([first, second]);
+    // The SDK sends the first capture of one error object; the later call must
+    // not relabel it.
+    await captured(1);
+    expect(events[0]?.tags?.rpcMethod).toBe('sharedFirst');
+    expect(events[0]?.fingerprint).toEqual(['{{ default }}', 'TypeError', 'rpc:sharedFirst']);
+  });
+
   it('leaves constructors, synchronous returns, errors, and transport untouched without a DSN', async () => {
     const stub = probes.SENTRY_DISABLED_PROBE.getByName('private-owner:workspace_disabled');
     expect(await stub.snapshot()).toMatchObject({

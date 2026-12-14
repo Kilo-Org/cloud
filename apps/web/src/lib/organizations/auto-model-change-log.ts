@@ -23,7 +23,6 @@ import {
   isSnapshotSuperseded,
   modelAccessListsAfterSync,
   modelIdListsEqual,
-  withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
 import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 
@@ -269,8 +268,7 @@ type SyncContext = {
 
 /**
  * The organization's settings after one sync: `modelsToDisable` are added to the deny list, and
- * both lists follow the catalog change (`modelAccessListsAfterSync`), the allow list written with
- * its marker. An unmarked list counts as uninitialized. A default model the write disables is
+ * both lists follow the catalog change (`modelAccessListsAfterSync`). A default model the write disables is
  * cleared. Returns `settings` itself when nothing changes, which `mutateOrganizationSettings`
  * treats as a no-op.
  */
@@ -312,7 +310,7 @@ function settingsAfterSync(
     lists.modelAllowList !== undefined &&
     !modelIdListsEqual(currentModelAllowList, lists.modelAllowList)
   ) {
-    next = withModelAllowList(next, lists.modelAllowList);
+    next = { ...next, model_allow_list: lists.modelAllowList };
   }
   return next;
 }

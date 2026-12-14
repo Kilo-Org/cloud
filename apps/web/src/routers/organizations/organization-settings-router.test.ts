@@ -651,10 +651,10 @@ describe('organizations settings trpc router', () => {
         const expected = ['anthropic/claude-3-opus', 'openai/gpt-4.1'];
         expect(result.settings.model_deny_list).toEqual(['openai/gpt-4o', 'not/in-catalog']);
         expect(result.settings.model_allow_list).toEqual(expected);
-        expect(result.settings.model_allow_list_version).toBe(1);
+        expect(result.settings).not.toHaveProperty('model_allow_list_version');
         const updatedOrg = await getOrganizationById(allowListOrg.id);
         expect(updatedOrg?.settings.model_allow_list).toEqual(expected);
-        expect(updatedOrg?.settings.model_allow_list_version).toBe(1);
+        expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list_version');
       });
 
       it('recomputes the allow list when models are removed from the deny list', async () => {
@@ -681,7 +681,6 @@ describe('organizations settings trpc router', () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_deny_list: ['openai/gpt-4o'],
           model_allow_list: ['openai/gpt-4.1'],
-          model_allow_list_version: 1,
         }));
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
@@ -692,7 +691,6 @@ describe('organizations settings trpc router', () => {
         });
 
         expect(result.settings.model_allow_list).toEqual(['openai/gpt-4.1']);
-        expect(result.settings.model_allow_list_version).toBe(1);
       });
 
       it('takes an allow list sent alone and derives the deny list', async () => {
@@ -710,7 +708,6 @@ describe('organizations settings trpc router', () => {
         expect(result.settings).toMatchObject({
           model_deny_list: ['not/in-catalog', 'openai/gpt-4.1'],
           model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
-          model_allow_list_version: 1,
         });
       });
 
@@ -719,7 +716,6 @@ describe('organizations settings trpc router', () => {
           disable_new_models: true,
           model_deny_list: ['anthropic/claude-3-opus'],
           model_allow_list: ['openai/gpt-4o'],
-          model_allow_list_version: 1 as const,
         };
 
         it('applies only the changes a form made', async () => {
@@ -738,7 +734,6 @@ describe('organizations settings trpc router', () => {
           expect(result.settings).toMatchObject({
             model_allow_list: ['anthropic/claude-3-opus'],
             model_deny_list: ['openai/gpt-4o', 'openai/gpt-4.1'],
-            model_allow_list_version: 1,
           });
         });
 
@@ -808,7 +803,6 @@ describe('organizations settings trpc router', () => {
       it('rejects a default model that is not on the allow list, even when it is not denied', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['anthropic/claude-3-opus'],
-          model_allow_list_version: 1,
         }));
         mockedGetProviderSlugsForModel.mockResolvedValue(new Set(['openai']));
         const caller = await createCallerForUser(owner.id);
@@ -834,10 +828,9 @@ describe('organizations settings trpc router', () => {
         ).rejects.toThrow('Model and provider catalog has not been synchronized.');
       });
 
-      it('clears the allow list and its marker when there is no snapshot', async () => {
+      it('clears the allow list when there is no snapshot', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['stale/model'],
-          model_allow_list_version: 1,
         }));
         const caller = await createCallerForUser(owner.id);
 
@@ -847,10 +840,8 @@ describe('organizations settings trpc router', () => {
         });
 
         expect(result.settings.model_allow_list).toBeUndefined();
-        expect(result.settings.model_allow_list_version).toBeUndefined();
         const updatedOrg = await getOrganizationById(allowListOrg.id);
         expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list');
-        expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list_version');
       });
     });
   });
@@ -2237,7 +2228,6 @@ describe('organizations settings trpc router', () => {
         const settings = {
           model_deny_list: ['anthropic/claude-3-opus'],
           model_allow_list: ['openai/gpt-4o'],
-          model_allow_list_version: 1 as const,
         };
         await mutateOrganizationSettings(testOrganization.id, () => settings);
         const caller = await createCallerForUser(owner.id);

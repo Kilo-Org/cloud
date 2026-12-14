@@ -3,6 +3,7 @@ import {
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   STS_SECRET_CRUD_APPROVE,
+  STS_UTS_RECOVERY_CLEAR,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
@@ -219,7 +220,7 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
             claims.decision_binding.action !== 'recovery_clear'
           : claims.decision_binding === undefined ||
             (claims.decision_binding.action === 'recovery_clear' &&
-              claims.scope === 'uts:recovery.clear'),
+              claims.scope === STS_UTS_RECOVERY_CLEAR.scope),
       'a decision binding belongs exactly to its own decision scope'
     )
     .refine(

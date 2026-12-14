@@ -522,8 +522,10 @@ describe('AccountCredentialsCard create panel', () => {
     try {
       select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       await submit(mounted.container);
-      expect(mounted.container.textContent).toContain('Sign in with SSO to continue');
-      expect(mounted.container.textContent).toContain('requires organization SSO');
+      expect(mounted.container.textContent).toContain(
+        'Sign in with SSO for First organization to create an organization token.'
+      );
+      expect(mounted.container.textContent).toContain('Sign in with SSO');
     } finally {
       mounted.cleanup();
     }

@@ -149,7 +149,6 @@ export function AccountCredentialsCard({
 }) {
   const organization = orgId !== undefined;
   const memberOrganizations = sandboxAccess?.organizations ?? [];
-  const showAccountPicker = !organization && memberOrganizations.length > 0;
   const fieldId = useId();
   const endpoint = organization ? `/api/organizations/${orgId}/bot-keys` : '/api/account/pats';
   const title = organization ? 'Organization bot keys' : 'Personal access tokens';
@@ -183,6 +182,11 @@ export function AccountCredentialsCard({
     s => !SANDBOX_SCOPE_SET.has(s) || selectedContextSandboxEnabled
   );
   const accountValid = tokenAccount === 'personal' || selectedOrg !== undefined;
+  const showAccountPicker = !organization && (memberOrganizations.length > 0 || !accountValid);
+  const hasUnavailableSandboxSelection =
+    !organization &&
+    !selectedContextSandboxEnabled &&
+    selectedScopes.some(scope => SANDBOX_SCOPE_SET.has(scope));
   const busy = useRef(false);
   const restoreCreateFocus = useRef(false);
   const restoreDoneFocus = useRef(false);
@@ -448,6 +452,10 @@ export function AccountCredentialsCard({
             disabled={pending}
             onClick={() => {
               restoreDoneFocus.current = false;
+              if (!showCreate) {
+                setSelectedScopes([KILO_GATEWAY_INFERENCE_SCOPE]);
+                setTokenAccount('personal');
+              }
               setCreateOpen(!showCreate);
             }}
           >
@@ -677,7 +685,8 @@ export function AccountCredentialsCard({
                     </p>
                   </div>
                 )}
-                {!organization && (anySandboxAccess || showAccountPicker) && (
+                {!organization &&
+                  (anySandboxAccess || showAccountPicker || hasUnavailableSandboxSelection) && (
                   <fieldset className="space-y-2">
                     <legend className="text-sm font-medium">Scopes</legend>
                     <div className="grid gap-2 sm:grid-cols-2">
@@ -712,9 +721,11 @@ export function AccountCredentialsCard({
                       })}
                     </div>
                     <p className="text-muted-foreground text-xs">
-                      {selectedContextSandboxEnabled
-                        ? 'Select one or more scopes for this token. Scopes cannot be edited after creation.'
-                        : 'Sandbox scopes are disabled for the selected context.'}
+                      {hasUnavailableSandboxSelection
+                        ? 'Sandbox access is unavailable for the selected context.'
+                        : selectedContextSandboxEnabled
+                          ? 'Select one or more scopes for this token. Scopes cannot be edited after creation.'
+                          : 'Sandbox scopes are disabled for the selected context.'}
                     </p>
                   </fieldset>
                 )}

@@ -239,7 +239,7 @@ async function getGatewayUtsAccount(
                 amr: interactiveSso.amr,
                 tokenOrganizationId: interactiveSso.tokenOrganizationId,
                 ...(interactiveSso.ssoOrganizationId !== undefined && {
-                  ssoOrganizationId: interactiveSso.ssoOrganizationId,
+                  workosOrganizationId: interactiveSso.ssoOrganizationId,
                 }),
               });
         const access = await readOrganizationCredentialAccess(readDb, {

@@ -522,9 +522,9 @@ describe('the Gateway PAT decision', () => {
 
   test('binds an organization PAT to its payer and forwards its WorkOS SSO provenance', async () => {
     const result = {
-      ok: true,
-      credential: 'pat',
-      issuerKind: 'uts',
+      ok: true as const,
+      credential: 'pat' as const,
+      issuerKind: 'uts' as const,
       pat: {
         patId: '33333333-3333-4333-8333-333333333333',
         subject: SUBJECT,
@@ -533,16 +533,16 @@ describe('the Gateway PAT decision', () => {
         scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
         org: ORG,
         ssoOrg: 'org_workos_acme',
-        validUntil: 2_000_000_000,
+        expiresAt: 2_000_000_000,
       },
       caller: {
-        kind: 'pat',
+        kind: 'pat' as const,
         patId: '33333333-3333-4333-8333-333333333333',
         subject: SUBJECT,
         org: ORG,
         ssoOrg: 'org_workos_acme',
       },
-    } as const;
+    };
 
     await expect(decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE)).resolves.toEqual({
       kind: 'uts',
@@ -558,9 +558,9 @@ describe('the Gateway PAT decision', () => {
 
   test('pins a personal PAT to personal context (boundOrganizationId: null)', async () => {
     const result = {
-      ok: true,
-      credential: 'pat',
-      issuerKind: 'uts',
+      ok: true as const,
+      credential: 'pat' as const,
+      issuerKind: 'uts' as const,
       pat: {
         patId: '44444444-4444-4444-8444-444444444444',
         subject: SUBJECT,
@@ -569,16 +569,16 @@ describe('the Gateway PAT decision', () => {
         scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
         org: null,
         ssoOrg: null,
-        validUntil: 2_000_000_000,
+        expiresAt: 2_000_000_000,
       },
       caller: {
-        kind: 'pat',
+        kind: 'pat' as const,
         patId: '44444444-4444-4444-8444-444444444444',
         subject: SUBJECT,
         org: null,
         ssoOrg: null,
       },
-    } as const;
+    };
 
     await expect(decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE)).resolves.toEqual({
       kind: 'uts',

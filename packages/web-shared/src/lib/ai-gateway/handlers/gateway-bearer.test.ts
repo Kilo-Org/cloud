@@ -52,6 +52,10 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { after, NextResponse } from 'next/server';
 import { setImmediate } from 'node:timers/promises';
 import {
+  interactiveSsoProof,
+  patSsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
+import {
   findEffectiveOrganizationSsoStatus,
   readOrganizationCredentialAccess,
 } from '@kilocode/worker-utils/organization-sso';
@@ -128,7 +132,7 @@ describe('gateway interactive organization SSO', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: { kind: 'interactive', amr: undefined, tokenOrganizationId: ORG },
+      proof: interactiveSsoProof({ amr: undefined, tokenOrganizationId: ORG }),
     });
   });
 
@@ -155,7 +159,7 @@ describe('gateway interactive organization SSO', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: { kind: 'interactive', amr: ['sso'], tokenOrganizationId: ORG },
+      proof: interactiveSsoProof({ amr: ['sso'], tokenOrganizationId: ORG }),
     });
   });
 
@@ -410,7 +414,7 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: { kind: 'interactive', amr: ['sso'], tokenOrganizationId: ORG },
+      proof: interactiveSsoProof({ amr: ['sso'], tokenOrganizationId: ORG }),
     });
   });
 
@@ -455,11 +459,7 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: {
-        kind: 'interactive',
-        amr: ['sso'],
-        workosOrganizationId: 'org_target',
-      },
+      proof: interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_target' }),
     });
   });
 
@@ -481,11 +481,7 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: {
-        kind: 'interactive',
-        amr: ['sso'],
-        workosOrganizationId: 'org_other',
-      },
+      proof: interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_other' }),
     });
   });
 
@@ -514,11 +510,7 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: {
-        kind: 'pat',
-        tokenOrganizationId: ORG,
-        workosOrganizationId: 'org_target',
-      },
+      proof: patSsoProof({ tokenOrganizationId: ORG, workosOrganizationId: 'org_target' }),
     });
   });
 
@@ -544,7 +536,7 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: { kind: 'pat', tokenOrganizationId: ORG },
+      proof: patSsoProof({ tokenOrganizationId: ORG, workosOrganizationId: null }),
     });
   });
 

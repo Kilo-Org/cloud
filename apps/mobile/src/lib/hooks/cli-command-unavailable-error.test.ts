@@ -34,6 +34,16 @@ describe('cliCommandUnavailableError reporting', () => {
       new UserWebCommandError({ code: 'SESSION_OWNER_CHANGED', message: 'Session owner changed' }),
     ],
     ['session owner not found', new CommandDeliveredError('Session owner not found')],
+    ['connection lost during reconnect', new Error('Connection lost during reconnect')],
+    ['command timed out', new Error('Command timed out')],
+    ['websocket not connected', new Error('WebSocket is not connected')],
+    ['connection disconnected', new Error('Connection disconnected')],
+    ['CLI disconnected (delivered)', new CommandDeliveredError('CLI disconnected')],
+    ['command expired (delivered)', new CommandDeliveredError('Command expired')],
+    [
+      'model catalog already pending (delivered)',
+      new CommandDeliveredError('Model catalog request already pending'),
+    ],
   ])('sends no event for %s, only a breadcrumb', (_label, cause) => {
     const { events, breadcrumbs } = installSinks();
 
@@ -45,7 +55,7 @@ describe('cliCommandUnavailableError reporting', () => {
     expect(breadcrumbs).toHaveBeenCalledTimes(1);
     expect(breadcrumbs).toHaveBeenCalledWith({
       category: 'cli-command',
-      message: 'list_models unavailable (session owner lifecycle)',
+      message: 'list_models unavailable (expected CLI lifecycle)',
       level: 'warning',
       data: { 'error.operation': 'list_models' },
     });
@@ -53,6 +63,8 @@ describe('cliCommandUnavailableError reporting', () => {
 
   it.each([
     ['a plain transport failure', new Error('socket closed')],
+    ['an unrecognized timeout wording', new Error('timed out')],
+    ['an unrecognized delivered disconnect', new CommandDeliveredError('socket gone')],
     ['another relay code', new UserWebCommandError({ code: 'COMMAND_REJECTED', message: 'nope' })],
     ['another delivered string', new CommandDeliveredError('failed to create session')],
   ])('still reports %s as one warning event', (_label, cause) => {

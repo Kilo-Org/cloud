@@ -11,7 +11,7 @@ import {
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
-import { withMcpSseProbeMarking } from '@/lib/telemetry/mcp-sse-probe';
+import { withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
 
 import { forgetCallResults, rememberCallResult } from './remote-mcp-call-results';
 import {
@@ -132,7 +132,7 @@ function depsFor(
   attempt: DiscoveryAttempt
 ): RemoteMcpClientDeps {
   return {
-    fetch: withMcpSseProbeMarking(fetch),
+    fetch: withRemoteMcpFetchMarking(fetch),
     discoverTimeoutMs: timeoutMs,
     onCallFailure: lostConnection(server, attempt),
     onCallResult: rememberCallResult,

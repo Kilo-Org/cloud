@@ -256,6 +256,41 @@ describe('model-catalog read failures', () => {
     });
   });
 
+  it('names a truncated models JSON body on HTTP 200 as an invalid-json warning', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"data":[{"id":"a"', { status: 200 }));
+
+    const error = await rejectionOf(() => fetchModels(undefined, 'member'));
+
+    expect(error.name).toBe('ModelCatalogInvalidJsonError');
+    expect(error.message).toBe('Failed to parse model catalog JSON: models');
+    expect(error.cause).toBeInstanceOf(SyntaxError);
+    expect(declaredTelemetry(error)).toEqual({
+      level: 'warning',
+      fingerprint: ['models-fetch', 'models', 'invalid-json', 'member'],
+      tags: {
+        'error.subsystem': 'model-catalog',
+        'error.operation': 'models',
+      },
+    });
+  });
+
+  it('names a truncated org-defaults JSON body on HTTP 200 without an audience', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"defaultModel":"', { status: 200 }));
+
+    const error = await rejectionOf(() => fetchOrgDefaults('org_1'));
+
+    expect(error.name).toBe('ModelCatalogInvalidJsonError');
+    expect(error.cause).toBeInstanceOf(SyntaxError);
+    expect(declaredTelemetry(error)).toEqual({
+      level: 'warning',
+      fingerprint: ['models-fetch', 'org-defaults', 'invalid-json'],
+      tags: {
+        'error.subsystem': 'model-catalog',
+        'error.operation': 'org-defaults',
+      },
+    });
+  });
+
   it('treats an edge-refusal 403 on the org defaults as expected and a 503 as a defect', async () => {
     fetchMock.mockResolvedValueOnce(refusal(403, 'Forbidden'));
     const expected = await rejectionOf(() => fetchOrgDefaults('org_1'));

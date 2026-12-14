@@ -566,7 +566,7 @@ describe('store environment query failures', () => {
     return failure;
   }
 
-  it.each([-2, 3, 12])(
+  it.each([-1, -2, 3, 12])(
     'keeps Billing response code %i off the event and leaves a breadcrumb with the code',
     async responseCode => {
       const cause = playQueryFailure(responseCode);
@@ -589,7 +589,7 @@ describe('store environment query failures', () => {
     }
   );
 
-  it.each([4, 5, -1])(
+  it.each([4, 5])(
     'still reports Billing response code %i, which is not an environment condition',
     async responseCode => {
       await loadAndReportPlay(playQueryFailure(responseCode));

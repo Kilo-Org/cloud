@@ -2,7 +2,7 @@ import { Effect, Result } from 'effect';
 import * as Crypto from 'expo-crypto';
 import { remoteMcpSignIn } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
-import { withMcpSseProbeMarking } from '@/lib/telemetry/mcp-sse-probe';
+import { withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
 
 import { openRemoteMcpAuthorization } from './remote-mcp-oauth-browser';
 import { remoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
@@ -50,7 +50,7 @@ export async function signInRemoteMcpServer(
     Effect.result(
       remoteMcpSignIn(
         { id: server.id, name: server.name, url: server.url, auth: { type: 'oauth' } },
-        { fetch: withMcpSseProbeMarking(fetch), authProvider }
+        { fetch: withRemoteMcpFetchMarking(fetch), authProvider }
       )
     )
   );

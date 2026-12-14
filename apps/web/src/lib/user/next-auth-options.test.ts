@@ -400,6 +400,15 @@ describe('sessionAuthOptions', () => {
           token: { kiloUserId: user.id, version: 3, webSessionId },
         } as never)
       ).rejects.toThrow('Web session revoked');
+
+      // A session update (`POST /api/auth/session`) is also a rolling
+      // renewal: it must not resurrect the revoked id either.
+      await expect(
+        authOptions.callbacks?.jwt?.({
+          token: { kiloUserId: user.id, version: 3, webSessionId },
+          trigger: 'update',
+        } as never)
+      ).rejects.toThrow('Web session revoked');
     } finally {
       await db
         .delete(web_session_revoked_sessions)

@@ -2599,14 +2599,19 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       }
     },
     async jwt({ token, account, user, trigger, profile }) {
-      // A session read (no trigger) is a rolling renewal: NextAuth re-encodes
+      // A session read (no trigger) or update is a rolling renewal: NextAuth re-encodes
       // the returned token with a fresh `exp` while preserving
       // `webSessionId`. A locally revoked legacy session must never be
       // renewed, or the copied JWT would outlive its 30-day revocation row
       // and resurrect. Throwing here makes NextAuth clear the session cookie
       // instead of re-signing it; a failed revocation read also throws, so
       // renewal fails closed. Sign-in triggers mint a fresh id below.
-      if (!trigger && typeof token.webSessionId === 'string' && token.webSessionId !== '') {
+      if (
+        trigger !== 'signIn' &&
+        trigger !== 'signUp' &&
+        typeof token.webSessionId === 'string' &&
+        token.webSessionId !== ''
+      ) {
         if (await isWebSessionRevoked(token.webSessionId)) {
           throw new Error('Web session revoked');
         }

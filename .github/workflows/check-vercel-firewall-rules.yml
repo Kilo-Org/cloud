@@ -32,7 +32,6 @@ jobs:
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       inputs.source_sha != '' &&
-      inputs.policy_id != '' &&
       (
         github.ref == 'refs/heads/main' ||
         github.event_name == 'merge_group' ||

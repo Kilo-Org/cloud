@@ -24,7 +24,7 @@ const NON_PROD_FILE =
 // then decode JS string escapes (\xHH, \uHHHH, \u{...}, etc.). Zero-dependency so
 // this guard runs inside the no-install `plugin-contract` CI job.
 const MODULE_SPECIFIER_RE =
-  /\b(?:from\s+|import\s+|(?:import|require)\s*\(\s*)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+  /\b(?:from\s*|import\s*|(?:import|require)\s*\(\s*)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 const DIRECT_CALL_RE = /\bcheckRateLimit\s*\(/g;
 
 function decodeJsStringLiteral(raw) {

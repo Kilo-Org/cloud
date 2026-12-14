@@ -55,7 +55,7 @@ describe.skipIf(!databaseUrl)(
     beforeAll(async () => {
       if (
         !databaseUrl ||
-        !['localhost', '127.0.0.1', '::1'].includes(new URL(databaseUrl).hostname)
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(databaseUrl).hostname)
       )
         throw new Error('A local test database is required');
       database = createDrizzleClient({ connectionString: databaseUrl });
@@ -70,11 +70,12 @@ describe.skipIf(!databaseUrl)(
         { id: organizationId, name: `review-delegation-${organizationId.slice(0, 8)}` },
         { id: otherOrganizationId, name: `review-delegation-other-${randomUUID().slice(0, 8)}` },
       ]);
-      await database.db.insert(organization_memberships).values({
-        organization_id: organizationId,
-        kilo_user_id: botUserId,
-        role: 'member',
-      });
+      await database.db.insert(organization_memberships).values([
+        { organization_id: organizationId, kilo_user_id: botUserId, role: 'member' },
+        // The same bot user belongs to the other organization too, so the wrong-organization
+        // case fails on the integration owner, not on a missing membership.
+        { organization_id: otherOrganizationId, kilo_user_id: botUserId, role: 'member' },
+      ]);
       const [installation] = await database.db
         .insert(github_app_installations)
         .values({
@@ -119,7 +120,7 @@ describe.skipIf(!databaseUrl)(
     });
 
     afterAll(async () => {
-      if (!databaseUrl) return;
+      if (!database) return;
       await database.db
         .delete(github_review_repository_assignments)
         .where(eq(github_review_repository_assignments.organization_id, organizationId));
@@ -135,6 +136,7 @@ describe.skipIf(!databaseUrl)(
       await database.db.delete(kilocode_users).where(eq(kilocode_users.id, botUserId));
       await database.db.delete(organizations).where(eq(organizations.id, organizationId));
       await database.db.delete(organizations).where(eq(organizations.id, otherOrganizationId));
+      await database.pool.end();
     });
 
     beforeEach(() => {

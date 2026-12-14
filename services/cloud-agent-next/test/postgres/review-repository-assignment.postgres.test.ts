@@ -168,9 +168,12 @@ describe('delegated review repository assignment', () => {
   });
 
   it('refuses the former organization after the assignment moves to another organization', async () => {
-    await db
-      .delete(github_review_repository_assignments)
-      .where(eq(github_review_repository_assignments.github_installation_id, sharedInstallationId));
+    const moved = assignmentIds.splice(0);
+    if (moved.length > 0) {
+      await db
+        .delete(github_review_repository_assignments)
+        .where(inArray(github_review_repository_assignments.id, moved));
+    }
     await assign({
       installationId: sharedInstallationId,
       organizationId: organizationIds[1],

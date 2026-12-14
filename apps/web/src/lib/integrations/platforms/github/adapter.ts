@@ -172,6 +172,32 @@ export async function generateGitHubRepositoryInstallationToken(
   ]);
 }
 
+/**
+ * Installation token for a delegated Code Review, restricted to the reviewed repository.
+ *
+ * The assignment assertion and the mint use the same repository ID: a review on a shared
+ * (`agent_only`) GitHub association stores a token that can only act on the reviewed
+ * repository, never on the rest of the installation. A review on the workflow role keeps
+ * `generateGitHubInstallationToken`.
+ */
+export async function generateGitHubReviewInstallationToken(
+  installationId: string,
+  repositoryId: number,
+  expectedIntegrationId: string,
+  appType: GitHubAppType = 'standard'
+): Promise<InstallationToken> {
+  await assertGitHubInstallationRuntimeAuthorized(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    'code_review',
+    repositoryId
+  );
+  return await generateGitHubInstallationTokenForMaintenance(installationId, appType, undefined, [
+    repositoryId,
+  ]);
+}
+
 export async function generateGitHubInstallationTokenForMaintenance(
   installationId: string,
   appType: GitHubAppType = 'standard',

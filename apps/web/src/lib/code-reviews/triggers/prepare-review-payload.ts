@@ -16,6 +16,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import {
   generateGitHubInstallationToken,
+  generateGitHubReviewInstallationToken,
   findKiloReviewComment,
   fetchPRInlineComments,
   getPRHeadCommit,
@@ -507,13 +508,11 @@ export async function prepareReviewPayload(
         // propagate so the user sees a meaningful failure on the review.
         const tokenData =
           integration.github_connection_role === 'agent_only' && reviewRepositoryId !== undefined
-            ? await generateGitHubInstallationToken(
+            ? await generateGitHubReviewInstallationToken(
                 installationId,
-                appType,
+                reviewRepositoryId,
                 integration.id,
-                'code_review',
-                undefined,
-                reviewRepositoryId
+                appType
               )
             : await generateGitHubInstallationToken(installationId, appType, integration.id);
         const installationToken = tokenData.token;

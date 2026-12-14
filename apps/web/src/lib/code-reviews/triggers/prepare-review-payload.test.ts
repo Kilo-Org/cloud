@@ -1,6 +1,7 @@
 import { captureException } from '@sentry/nextjs';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 const mockGenerateGitHubInstallationToken = jest.fn();
+const mockGenerateGitHubReviewInstallationToken = jest.fn();
 const mockFindKiloReviewComment = jest.fn();
 const mockFetchPRInlineComments = jest.fn();
 const mockGetPRHeadCommit = jest.fn();
@@ -26,6 +27,8 @@ import type * as CodeReviewsDb from '@/lib/code-reviews/db/code-reviews';
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   generateGitHubInstallationToken: (...args: unknown[]) =>
     mockGenerateGitHubInstallationToken(...args),
+  generateGitHubReviewInstallationToken: (...args: unknown[]) =>
+    mockGenerateGitHubReviewInstallationToken(...args),
   findKiloReviewComment: (...args: unknown[]) => mockFindKiloReviewComment(...args),
   fetchPRInlineComments: (...args: unknown[]) => mockFetchPRInlineComments(...args),
   getPRHeadCommit: (...args: unknown[]) => mockGetPRHeadCommit(...args),
@@ -270,6 +273,10 @@ describe('prepareReviewPayload', () => {
       token: 'github-token',
       expires_at: '2099-01-01T00:00:00.000Z',
     });
+    mockGenerateGitHubReviewInstallationToken.mockResolvedValue({
+      token: 'github-review-token',
+      expires_at: '2099-01-01T00:00:00.000Z',
+    });
     mockFindKiloReviewComment.mockResolvedValue(null);
     mockFetchPRInlineComments.mockResolvedValue([]);
     mockGetPRHeadCommit.mockResolvedValue('headsha123');
@@ -311,6 +318,7 @@ describe('prepareReviewPayload', () => {
         )
       );
     mockGenerateGitHubInstallationToken.mockReset();
+    mockGenerateGitHubReviewInstallationToken.mockReset();
     mockFindKiloReviewComment.mockReset();
     mockFetchPRInlineComments.mockReset();
     mockGetPRHeadCommit.mockReset();
@@ -1667,6 +1675,14 @@ describe('prepareReviewPayload', () => {
       githubAccessPurpose: 'agent',
       githubRepositoryId: 424242,
     });
+    // The stored token is minted for the reviewed repository, never for the whole association.
+    expect(mockGenerateGitHubReviewInstallationToken).toHaveBeenCalledWith(
+      installation.installation_id,
+      424242,
+      sharedIntegration.id,
+      'standard'
+    );
+    expect(mockGenerateGitHubInstallationToken).not.toHaveBeenCalled();
 
     await db
       .delete(platform_integrations)
@@ -1718,6 +1734,65 @@ describe('prepareReviewPayload', () => {
         platform: 'github',
       })
     ).rejects.toThrow('has no GitHub repository ID');
+
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, sharedIntegration.id));
+    await db
+      .delete(github_app_installations)
+      .where(eq(github_app_installations.id, installation.id));
+  });
+
+  it('resolves a shared review repository ID from the integration cache when the row has none', async () => {
+    const [installation] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'standard',
+        installation_id: `${Date.now()}${Math.floor(Math.random() * 1000)}`,
+        account_login: 'test-org',
+        account_type: 'Organization',
+        lifecycle_state: 'active',
+        sharing_mode: 'web_cloud_agent',
+      })
+      .returning();
+    const [sharedIntegration] = await db
+      .insert(platform_integrations)
+      .values(
+        defineIntegration(testUser.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+          platform_installation_id: installation.installation_id,
+          github_installation_id: installation.id,
+          github_connection_role: 'agent_only',
+          repository_access: 'selected',
+          repositories: [{ id: 777, name: 'repo', full_name: REPO, private: false }],
+        })
+      )
+      .returning();
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, sharedIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+
+    expect(payload.sessionInput).toMatchObject({ githubRepositoryId: 777 });
+    expect(mockGenerateGitHubReviewInstallationToken).toHaveBeenCalledWith(
+      expect.any(String),
+      777,
+      sharedIntegration.id,
+      'standard'
+    );
 
     await db
       .delete(platform_integrations)

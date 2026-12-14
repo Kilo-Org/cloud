@@ -34,7 +34,15 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
+  UTS_PROVIDER_CLIENT_HEADER,
+  UTS_PROVIDER_OBSERVED_AT_HEADER,
+  UTS_SIGNIN_ADMISSION_INVITED,
+  UTS_SIGNIN_ADMISSION_MEMBER,
+  UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL,
+  UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
   UTS_SIGN_IN_RESOLVE_SCOPE,
+  utsSignInAdmissionInternalName,
   UtsSignInResolveRequestSchema,
   type UtsOAuthProvider,
   type UtsSignInResolveRequest,
@@ -95,12 +103,12 @@ const mailboxUnverified = { outcome: 'mailbox_unverified' } as const;
  * the answer existed would parse it as invalid and answer a retry, so an older caller keeps the
  * refusal it knows.
  */
-const RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
-const MAILBOX_UNVERIFIED_CAPABILITY = 'mailbox_unverified';
+const RESOLVE_CAPABILITIES_HEADER = UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER;
+const MAILBOX_UNVERIFIED_CAPABILITY = UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED;
 /** The OAuth client UTS authenticated the provider sign-in with, for the proof it may record. */
-const PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
+const PROVIDER_CLIENT_HEADER = UTS_PROVIDER_CLIENT_HEADER;
 /** When UTS's provider exchange completed: the proof records that instant, not Web's lock time. */
-const PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
+const PROVIDER_OBSERVED_AT_HEADER = UTS_PROVIDER_OBSERVED_AT_HEADER;
 
 /**
  * The instant UTS's provider exchange completed, from its header. A value more than a minute ahead
@@ -522,7 +530,13 @@ async function reconcileWorkosSignIn(
   proof: UtsAuthMethodProof,
   exactId: string | undefined
 ): Promise<
-  | { outcome: 'account'; id: string; admission: 'member' | 'pending_workos_invite' }
+  | {
+      outcome: 'account';
+      id: string;
+      admission:
+        | typeof UTS_SIGNIN_ADMISSION_MEMBER
+        | typeof UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL;
+    }
   | { outcome: 'refused'; reason: string }
   | typeof retry
   | typeof emailInUse
@@ -783,7 +797,9 @@ async function reconcileWorkosSignIn(
         outcome: 'settled',
         id: locked.id,
         linked,
-        admission: restoring ? 'pending_workos_invite' : 'member',
+        admission: restoring
+          ? utsSignInAdmissionInternalName(UTS_SIGNIN_ADMISSION_INVITED)
+          : utsSignInAdmissionInternalName(UTS_SIGNIN_ADMISSION_MEMBER),
       } as const;
     });
     if (settled.outcome === 'refused') return settled;
@@ -976,7 +992,7 @@ async function resolve(
       if (settled.outcome === 'refused') return refuse(settled.reason);
       if (settled.outcome !== 'account') return settled;
       id = settled.id;
-      if (settled.admission === 'pending_workos_invite')
+      if (settled.admission === UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL)
         pendingWorkosRestorationFor = input.appOrganizationId;
     } else {
       // Provider e-mail is only a collision hint when the exact key is absent. It never names an owner.

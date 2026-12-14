@@ -21,17 +21,40 @@ export const UTS_OAUTH_PROVIDERS = [
 export const UtsOAuthProviderSchema = z.enum(UTS_OAUTH_PROVIDERS);
 export type UtsOAuthProvider = z.infer<typeof UtsOAuthProviderSchema>;
 
+/** The provider display names the issuer sign-in tiles show, keyed by UTS provider name. */
+export const UTS_OAUTH_PROVIDER_DISPLAY_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
+  google: 'Google',
+  openai: 'ChatGPT',
+  anthropic: 'Claude',
+  anaconda: 'Anaconda',
+  apple: 'Apple',
+  github: 'GitHub',
+  gitlab: 'GitLab',
+  discord: 'Discord',
+  linkedin: 'LinkedIn',
+};
+
+/** The issuer identifiers OpenAI and Anthropic ID tokens carry; Web pins the same strings. */
+export const UTS_OPENAI_ISSUER = 'https://auth.openai.com';
+export const UTS_ANTHROPIC_ISSUER = 'https://identity.anthropic.com/users';
+
+/** The default token endpoint OpenAI's discovery document names, pinned on both sides. */
+export const UTS_OPENAI_TOKEN_ENDPOINT = 'https://auth.openai.com/api/accounts/oauth/token';
+/** The default authorization and token endpoints Anthropic names, pinned on both sides. */
+export const UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT = 'https://auth.claude.com/oauth/authorize';
+export const UTS_ANTHROPIC_TOKEN_ENDPOINT = 'https://auth.claude.com/v1/oauth/token';
+
+/** The only providers a sign-up step-up may ask for, in offer order. */
+export const UTS_SIGNUP_STEP_UP_PROVIDERS = ['google', 'apple'] as const;
+export type UtsSignupStepUpProvider = (typeof UTS_SIGNUP_STEP_UP_PROVIDERS)[number];
+
 export function providerSubjectKeys(
   provider: UtsOAuthProvider | 'workos' | 'email',
   subject: string,
-  anthropicIssuer = 'https://identity.anthropic.com/users'
+  anthropicIssuer: string = UTS_ANTHROPIC_ISSUER
 ): readonly [bare: string] | readonly [bare: string, qualified: string] {
   const issuer =
-    provider === 'anthropic'
-      ? anthropicIssuer
-      : provider === 'openai'
-        ? 'https://auth.openai.com'
-        : null;
+    provider === 'anthropic' ? anthropicIssuer : provider === 'openai' ? UTS_OPENAI_ISSUER : null;
   if (!issuer) return [subject];
   const prefix = `${issuer}#`;
   if (subject.startsWith(prefix) && subject.length > prefix.length)
@@ -78,6 +101,17 @@ export const UTS_SIGNIN_MODE_SIGNUP = 'signup';
 
 export const UTS_SIGN_IN_RESOLVE_SCOPE = 'web:uts-sign-in.resolve';
 export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
+
+/**
+ * The headers a sign-in resolve request may carry beside its body. Web answers
+ * `mailbox_unverified` only to a caller that names that capability, records the OAuth client
+ * UTS authenticated with for the proof it may keep, and records the instant UTS's provider
+ * exchange completed rather than its own lock time.
+ */
+export const UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
+export const UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED = 'mailbox_unverified';
+export const UTS_PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
+export const UTS_PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
 
 /** The first-time Web account creation a sign-up asks UTS to run before it signs the user in. */
 export const UTS_SIGN_IN_CREATE_SCOPE = 'web:uts-sign-in.create';

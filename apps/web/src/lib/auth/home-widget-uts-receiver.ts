@@ -11,6 +11,7 @@ import {
   interactiveSsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   resolveEffectiveOrganizationSsoPolicy,
@@ -98,7 +99,7 @@ export async function authenticateUtsHomeWidget(
     columns: { blocked_at: true, blocked_reason: true, google_user_email: true },
     where: eq(kilocode_users.id, userId),
   });
-  if (!user || user.blocked_at || user.blocked_reason) {
+  if (!user || isBlockedAccount(user)) {
     throw new TRPCError({ code: 'UNAUTHORIZED' });
   }
   const proof = interactiveSsoProof({

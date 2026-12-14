@@ -8,8 +8,55 @@ import { z } from 'zod';
  * invitation, or no such or blocked account), and `unavailable` means the live read failed so
  * the caller must refuse and retry rather than fail open.
  */
-export const UtsSignInAdmissionSchema = z.enum(['member', 'invited', 'denied', 'unavailable']);
+export const UTS_SIGNIN_ADMISSION_MEMBER = 'member' as const;
+export const UTS_SIGNIN_ADMISSION_INVITED = 'invited' as const;
+export const UTS_SIGNIN_ADMISSION_DENIED = 'denied' as const;
+export const UTS_SIGNIN_ADMISSION_UNAVAILABLE = 'unavailable' as const;
+
+export const UTS_SIGNIN_ADMISSIONS = [
+  UTS_SIGNIN_ADMISSION_MEMBER,
+  UTS_SIGNIN_ADMISSION_INVITED,
+  UTS_SIGNIN_ADMISSION_DENIED,
+  UTS_SIGNIN_ADMISSION_UNAVAILABLE,
+] as const;
+/** The verdicts a settled organizations answer may carry: every verdict but `unavailable`. */
+export const UTS_SIGNIN_ADMISSIONS_SETTLED = [
+  UTS_SIGNIN_ADMISSION_MEMBER,
+  UTS_SIGNIN_ADMISSION_INVITED,
+  UTS_SIGNIN_ADMISSION_DENIED,
+] as const;
+
+export const UtsSignInAdmissionSchema = z.enum(UTS_SIGNIN_ADMISSIONS);
 export type UtsSignInAdmission = z.output<typeof UtsSignInAdmissionSchema>;
+
+/**
+ * The name Web's settlement and mirror use for the wire's `invited` verdict: a live WorkOS
+ * restoration invitation newer than any removal tombstone. The wire name stays `invited`; only
+ * this translation is shared, so the two vocabularies cannot drift apart.
+ */
+export const UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL = 'pending_workos_invite' as const;
+
+export type UtsSignInAdmissionInternalName =
+  | Exclude<UtsSignInAdmission, typeof UTS_SIGNIN_ADMISSION_INVITED>
+  | typeof UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL;
+
+/** The internal settlement name for one wire admission verdict. */
+export type UtsSignInAdmissionInternalNameFor<A extends UtsSignInAdmission> =
+  A extends typeof UTS_SIGNIN_ADMISSION_INVITED
+    ? typeof UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL
+    : A;
+
+/** The internal settlement name for a wire admission verdict. */
+export function utsSignInAdmissionInternalName<A extends UtsSignInAdmission>(
+  admission: A
+): UtsSignInAdmissionInternalNameFor<A> {
+  // The conditional return type cannot be expressed by flow alone; the check is the mapping.
+  return (
+    admission === UTS_SIGNIN_ADMISSION_INVITED
+      ? UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL
+      : admission
+  ) as UtsSignInAdmissionInternalNameFor<A>;
+}
 
 /**
  * The wire headers of the organizations-list sign-in check. `x-uts-orgs-purpose: signin` marks

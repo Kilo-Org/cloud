@@ -13,7 +13,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
-import type { AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
+import { isGmailDomain, type AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
 
 const MAGIC_LINK_EMAIL_RATE_LIMIT_ID = 'magic-link-email';
 const SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID = 'sign-in-code-email-ip';
@@ -131,7 +131,7 @@ export async function checkDomainSignInEligibility(
   const speculativeSso: Promise<SsoDomainAuthority | undefined> =
     preloadedForSpeculative !== undefined
       ? Promise.resolve(preloadedForSpeculative)
-      : speculativeDomain !== null && speculativeDomain !== 'gmail.com'
+      : speculativeDomain !== null && !isGmailDomain(speculativeDomain)
         ? resolveSsoAuthorityForDomain(speculativeDomain)
         : Promise.resolve(undefined);
 
@@ -162,7 +162,7 @@ export async function checkDomainSignInEligibility(
 
   const domainToCheck = getLowerDomainFromEmail(existingUser?.google_user_email ?? email);
 
-  if (domainToCheck && domainToCheck !== 'gmail.com') {
+  if (domainToCheck && !isGmailDomain(domainToCheck)) {
     const normalizedDomainToCheck = normalizeSsoDomain(domainToCheck);
     let ssoAuthority: SsoDomainAuthority;
     if (

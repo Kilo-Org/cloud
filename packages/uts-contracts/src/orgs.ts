@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import type { UtsSignInAdmission } from './signin-admission';
+import {
+  UTS_SIGNIN_ADMISSION_DENIED,
+  UTS_SIGNIN_ADMISSION_UNAVAILABLE,
+  UTS_SIGNIN_ADMISSIONS_SETTLED,
+  type UtsSignInAdmission,
+} from './signin-admission';
 import { OrgRoleSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from './subjects';
 
 /**
@@ -55,15 +60,15 @@ export const UtsOrgsListResponseSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('ok'),
     organizations: z.array(UtsOrgsListItemSchema).max(UTS_ORGS_LIST_MAX),
-    signInAdmission: z.enum(['member', 'invited', 'denied']).optional(),
+    signInAdmission: z.enum(UTS_SIGNIN_ADMISSIONS_SETTLED).optional(),
   }),
   z.strictObject({
     outcome: z.literal('not_found'),
-    signInAdmission: z.literal('denied').optional(),
+    signInAdmission: z.literal(UTS_SIGNIN_ADMISSION_DENIED).optional(),
   }),
   z.strictObject({
     outcome: z.literal('retry'),
-    signInAdmission: z.literal('unavailable').optional(),
+    signInAdmission: z.literal(UTS_SIGNIN_ADMISSION_UNAVAILABLE).optional(),
   }),
 ]);
 export type UtsOrgsListResponse = z.output<typeof UtsOrgsListResponseSchema>;

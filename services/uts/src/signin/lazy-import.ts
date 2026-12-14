@@ -1,6 +1,10 @@
 import {
+  UTS_PROVIDER_CLIENT_HEADER,
+  UTS_PROVIDER_OBSERVED_AT_HEADER,
   UTS_SIGN_IN_CREATE_PATH,
   UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
   UTS_SIGN_IN_RESOLVE_PATH,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInCreateResponseSchema,
@@ -124,13 +128,13 @@ export function signInResolver(
       headers: {
         // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
         // before that answer would parse it as invalid and retry.
-        'x-uts-resolve-capabilities': 'mailbox_unverified',
+        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]: UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
         ...(signIn?.providerClientId === undefined
           ? {}
-          : { 'x-uts-provider-client': signIn.providerClientId }),
+          : { [UTS_PROVIDER_CLIENT_HEADER]: signIn.providerClientId }),
         ...(signIn?.observedAt === undefined
           ? {}
-          : { 'x-uts-provider-observed-at': signIn.observedAt }),
+          : { [UTS_PROVIDER_OBSERVED_AT_HEADER]: signIn.observedAt }),
       },
     });
     if (posted.status !== 'sent') {

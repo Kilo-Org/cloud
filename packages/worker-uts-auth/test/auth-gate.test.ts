@@ -338,7 +338,7 @@ describe('createUtsAuthGate', () => {
     ).toMatchObject({ kind: 'refused', status: 401, reason: 'pat_not_accepted' });
   });
 
-  it('binds each concurrent PAT lookup to its own request env via AsyncLocalStorage', async () => {
+  it('binds each concurrent PAT lookup to its own request env', async () => {
     const fixtureA = await createUtsFixture();
     const fixtureB = await createUtsFixture();
     type TaggedEnv = UserBearerEnv & { tag: 'A' | 'B' };

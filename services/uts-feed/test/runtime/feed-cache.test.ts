@@ -205,4 +205,67 @@ describe('serveList zone-cache streaming cap', () => {
       matchSpy.mockRestore();
     }
   });
+
+  it('abandons a quota-denied HTTPS fill so a concurrent waiter from another workload retries under its own quota', async () => {
+    resetFeedFailures();
+    const listText = JSON.stringify({ v: 1, entries: ['shared-miss'] });
+    const listHash = await feedListHash(new Uint8Array(new TextEncoder().encode(listText)));
+
+    const { promise: webStartedLimiter, resolve: releaseWebLimiter } =
+      Promise.withResolvers<void>();
+    const { promise: allowWebDeny, resolve: unblockWebDeny } = Promise.withResolvers<void>();
+    const matchSpy = vi.spyOn(caches.default, 'match').mockResolvedValue(undefined);
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const upstreamLimiter = {
+      limit: vi.fn(async ({ key }: { key: string }) => {
+        if (key === 'web:list') {
+          releaseWebLimiter();
+          await allowWebDeny;
+          return { success: false };
+        }
+        return { success: true };
+      }),
+    };
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async () => ({ status: 'ok', list: listText })),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+
+    try {
+      const webRead = serveList(reads, config, listHash, ctx, {
+        limiter: upstreamLimiter,
+        workload: 'web',
+        route: 'list',
+      });
+      await webStartedLimiter;
+      // ai-gateway joins the in-flight slot owned by web while web is about to be denied.
+      const gatewayRead = serveList(reads, config, listHash, ctx, {
+        limiter: upstreamLimiter,
+        workload: 'ai-gateway',
+        route: 'list',
+      });
+      unblockWebDeny();
+      const [webResult, gatewayResult] = await Promise.all([webRead, gatewayRead]);
+      await Promise.all(pending);
+
+      expect(webResult).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+      expect(gatewayResult.status).toBe('ok');
+      if (gatewayResult.status === 'ok') {
+        expect(new TextDecoder().decode(gatewayResult.bytes)).toBe(listText);
+      }
+      expect(reads.list).toHaveBeenCalledTimes(1);
+    } finally {
+      unblockWebDeny();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
 });

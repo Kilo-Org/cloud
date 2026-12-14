@@ -155,6 +155,8 @@ const MAX_CONCURRENT_ZONE_CACHE_LIST_READS = 1;
 let zoneCacheListReadsInFlight = 0;
 const UNAVAILABLE = { status: 'unavailable' } as const;
 const UPSTREAM_BUSY = { status: 'unavailable', retryAfterSeconds: 10 } as const;
+/** Returned by a coalesced read when owner-specific fill admission denies, so waiters retry. */
+const ADMISSION_DENIED = Symbol('admission_denied');
 
 type ReadSlot<T> = {
   deadline: number;
@@ -368,7 +370,7 @@ async function coalesceRead<T extends HeadRead | ListRead>(
   maxSlots: number,
   ctx: ExecutionContext,
   admit: () => Promise<boolean>,
-  read: (deadline: number) => Promise<T>,
+  read: (deadline: number) => Promise<T | typeof ADMISSION_DENIED>,
   workload?: string
 ): Promise<T | FeedUnavailable> {
   for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -422,6 +424,11 @@ async function coalesceRead<T extends HeadRead | ListRead>(
         return UPSTREAM_BUSY;
       }
       const value = await read(slot.deadline);
+      if (value === ADMISSION_DENIED) {
+        slot.abandoned = true;
+        if (slots.get(key) === slot) slots.delete(key);
+        return UPSTREAM_BUSY;
+      }
       slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
       if (
         (value.status !== 'ok' ||
@@ -651,7 +658,7 @@ async function listFromCacheOrObjects(
   ctx: ExecutionContext,
   https?: HttpsReadOptions,
   deadline?: number
-): Promise<ListRead> {
+): Promise<ListRead | typeof ADMISSION_DENIED> {
   // Zone-cache validation runs inside `coalesceRead` so same-hash misses share one fill, and
   // concurrent different-hash misses share a tight isolate-wide cap on unverified cache bytes;
   // when that cap is busy, skip the zone cache and go straight to authoritative feed objects.
@@ -675,7 +682,7 @@ async function listFromCacheOrObjects(
     }
   }
   if (https !== undefined && !(await allowHttpsFill(config, https))) {
-    return UPSTREAM_BUSY;
+    return ADMISSION_DENIED;
   }
   return await listFromObjects(reads, config, hash, key, ctx, deadline);
 }

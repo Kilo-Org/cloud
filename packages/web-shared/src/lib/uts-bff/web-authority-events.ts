@@ -65,6 +65,18 @@ export function isSubjectOperation(kind: string): kind is SubjectOperation {
   return Object.hasOwn(UTS_SUBJECT_OPERATIONS, kind);
 }
 
+/**
+ * The snapshot version before a version row exists: the authority version when one does, else
+ * the user row's update time. Never seeds a version; an unrelated profile edit can move the
+ * fallback input, and historical accounts keep this acceptance.
+ */
+export function authorityVersionOrUserUpdatedAt(
+  authorityVersion: number | null | undefined,
+  userUpdatedAt: string
+): number {
+  return authorityVersion ?? Date.parse(userUpdatedAt);
+}
+
 export function invalidatesWebAccountCopy(
   event: WebAuthorityEvent & { invalidates?: boolean }
 ): boolean {

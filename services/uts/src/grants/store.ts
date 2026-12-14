@@ -70,9 +70,9 @@ export type IssueCodeInput = {
 };
 
 /**
- * `orgRole`: the caller's role in `orgId` (`uts.org_role`), null without an organization.
+ * `orgRole`: the caller's role in `orgId`, null without an organization.
  * `invalid_scope`: a requested scope is limited to membership roles the caller does not hold
- * (`uts.scope_org_roles`); nothing was stored.
+ * (`orgScopeRefusal` in `src/scopes/policy.ts`); nothing was stored.
  */
 export type IssueCodeResult =
   | { outcome: 'issued'; orgRole: UtsOrgRole | null }

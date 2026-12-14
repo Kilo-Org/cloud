@@ -1,6 +1,7 @@
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
@@ -14,7 +15,7 @@ import {
 } from '../db/schema';
 import { resolvePersonalGrantSso, type PersonalDomainSsoMode } from '../grants/personal-sso';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
-import type { FeedEntry } from '../revocation/entries';
+import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { grantBinding, runtimeDelegationBinding } from '../sso-authority/prefetch';
 import {
@@ -118,7 +119,7 @@ export function runtimeDelegations(
           }
           const [current] = await tx
             .select({
-              deadline: sql<string>`least(${input.deadline.toISOString()}::timestamptz, now() + interval '24 hours', ${refreshGrants.expiresAt})::text`,
+              deadline: sql<string>`least(${input.deadline.toISOString()}::timestamptz, now() + make_interval(secs => ${UTS_RUNTIME_DELEGATION_MAX_SECONDS}::integer), ${refreshGrants.expiresAt})::text`,
             })
             .from(refreshGrants)
             .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
@@ -272,7 +273,7 @@ export function runtimeDelegations(
           if (deleted.length !== 0)
             await tx.execute(sql`
               INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-              VALUES ('runtime_lease', ${id}, now() + interval '20 minutes')
+              VALUES ('runtime_lease', ${id}, ${grantFeedExpiry})
               ON CONFLICT (kind, subject_id) DO NOTHING
             `);
           return liveFeedEntries(tx, 'runtime_lease', id);

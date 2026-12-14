@@ -5,6 +5,15 @@ import { thirdPartyGrantFamilies, thirdPartyRefreshTokens } from '../db/schema';
 
 export const BEARER_FAMILY_LIFETIME_SECONDS = UTS_ACCESS_TOKEN_LIFETIME_SECONDS + 60;
 
+/**
+ * The idle window one third-party refresh token lives: family creation stamps it, renewal
+ * slides it, always clamped to the family's absolute deadline. The
+ * `third_party_refresh_tokens_lifetime` check repeats the bound as an independent storage
+ * boundary; changing it here must move that check too.
+ */
+export const THIRD_PARTY_REFRESH_IDLE_DAYS = 30;
+export const THIRD_PARTY_REFRESH_IDLE_INTERVAL = sql`make_interval(days => ${THIRD_PARTY_REFRESH_IDLE_DAYS})`;
+
 type NewFamily = Pick<
   typeof thirdPartyGrantFamilies.$inferInsert,
   | 'accountId'
@@ -49,7 +58,7 @@ export async function createThirdPartyRefresh(tx: UtsDb, familyId: string, token
     rows: [token],
   } = await tx.execute<{ deadline: string }>(sql`
     INSERT INTO ${thirdPartyRefreshTokens} (family_id, token_hash, idle_expires_at)
-    VALUES (${familyId}, ${tokenHash}, now() + interval '30 days')
+    VALUES (${familyId}, ${tokenHash}, now() + ${THIRD_PARTY_REFRESH_IDLE_INTERVAL})
     RETURNING idle_expires_at::text AS deadline
   `);
   return token.deadline;

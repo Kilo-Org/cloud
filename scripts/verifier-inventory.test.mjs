@@ -575,9 +575,10 @@ const EXCEPTIONS = {
   },
   'services/uts/src/account/bearer.ts': {
     reason:
-      'UTS, the issuer (design section 5): its account API and the broker exchange check the access tokens UTS itself signs, under its own signer keys; not a phase 4 verifier',
-    signals: { primitive: 1, 'auth-library-import': 1 },
+      'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',
+    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
     pins: [
+      "import { PAT_PREFIX } from '@kilocode/verify/pat-format';",
       'typ: UTS_ACCESS_TOKEN_TYPE',
       'issuer: config.endpoints.issuer',
       'claims.data.aud !== audience',

@@ -1886,6 +1886,8 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'packages/app-shared/**',
       'packages/cloud-agent-sdk/**',
       'packages/session-ingest-contracts/**',
+      'packages/sts-contracts/package.json',
+      'packages/sts-contracts/src/service-names.ts',
       'packages/uts-contracts/**',
       'package.json',
       '.nvmrc',
@@ -1902,13 +1904,20 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     'packages/app-shared/src/model-variants.ts',
     'packages/cloud-agent-sdk/src/session.ts',
     'packages/session-ingest-contracts/src/index.ts',
+    'packages/sts-contracts/package.json',
+    'packages/sts-contracts/src/service-names.ts',
     'packages/uts-contracts/src/index.ts',
     'pnpm-lock.yaml',
     'patches/some.patch',
   ]) {
     assert.equal(matches(filter.extension_e2e, path), true, `a shard input: ${path}`);
   }
-  for (const path of [webBackendPath, '.oxlintrc.json', 'apps/mobile/src/app/index.tsx']) {
+  for (const path of [
+    webBackendPath,
+    '.oxlintrc.json',
+    'apps/mobile/src/app/index.tsx',
+    'packages/sts-contracts/src/internal-read-proxy.ts',
+  ]) {
     assert.equal(matches(filter.extension_e2e, path), false, `not a shard input: ${path}`);
   }
 

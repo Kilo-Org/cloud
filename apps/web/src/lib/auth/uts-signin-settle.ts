@@ -5,8 +5,6 @@ import {
   organization_sso_domains,
   organizations,
   user_deletion_requests,
-  uts_web_authority_intents,
-  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
@@ -32,7 +30,11 @@ import {
 } from '@kilocode/web-shared/lib/user/account-status';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
-import { acknowledgeImmediateUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import {
+  acknowledgeImmediateUtsAccountImport,
+  hasPendingWebAuthorityEffectsSql,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import { authorityVersionOrUserUpdatedAt } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import {
   loadWebAccountMirror,
@@ -46,6 +48,7 @@ import {
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { ssoClaimsJsonAgg } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
@@ -142,13 +145,7 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     ${
       input.sso
         ? sql`LEFT JOIN LATERAL (
-          SELECT jsonb_agg(jsonb_build_object(
-            'id', ${organizations.id},
-            'domain', ${organization_sso_domains.domain},
-            'matchedDomain', lower(${organization_sso_domains.domain}),
-            'parentOrganizationId', ${organizations.parent_organization_id},
-            'workosOrganizationId', ${organizations.external_org_id}
-          )) AS claims
+          SELECT ${ssoClaimsJsonAgg} AS claims
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
@@ -298,19 +295,7 @@ export async function deliverSnapshot(
         ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
         ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
         ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
-        (
-          EXISTS (
-            SELECT 1 FROM ${uts_web_authority_intents}
-            WHERE ${uts_web_authority_intents.subject} = ${subject}
-          )
-          OR EXISTS (
-            SELECT 1 FROM ${uts_web_authority_outbox}
-            WHERE ${uts_web_authority_outbox.stream} = 'user'
-              AND ${uts_web_authority_outbox.subject} = ${subject}
-              AND ${uts_web_authority_outbox.kind} <> 'membership'
-              AND ${uts_web_authority_outbox.dead_reason} IS NULL
-          )
-        ) AS pending_authority,
+        ${hasPendingWebAuthorityEffectsSql(subject)} AS pending_authority,
         ${
           ssoOrgId === null
             ? sql`false`
@@ -324,13 +309,7 @@ export async function deliverSnapshot(
           inlineSsoDomain === null
             ? sql`NULL::jsonb`
             : sql`(
-                SELECT jsonb_agg(jsonb_build_object(
-                  'id', ${organizations.id},
-                  'domain', ${organization_sso_domains.domain},
-                  'matchedDomain', lower(${organization_sso_domains.domain}),
-                  'parentOrganizationId', ${organizations.parent_organization_id},
-                  'workosOrganizationId', ${organizations.external_org_id}
-                ))
+                SELECT ${ssoClaimsJsonAgg}
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
@@ -362,7 +341,7 @@ export async function deliverSnapshot(
     if (
       row.auth_deleted ||
       row.auth_mailbox_unconfirmed ||
-      (authVersion ?? Date.parse(row.updated_at)) !== snapshot.source_version ||
+      authorityVersionOrUserUpdatedAt(authVersion, row.updated_at) !== snapshot.source_version ||
       row.pending_authority
     )
       return 'retry';

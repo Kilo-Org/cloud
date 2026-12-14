@@ -1,6 +1,6 @@
 import type * as WebAuthn from '@simplewebauthn/server';
 import type { RegistrationResponseJSON } from '@simplewebauthn/server';
-import { aaguidOrNull } from '@kilocode/uts-contracts';
+import { UTS_PASSKEY_STEP_UP_CONTEXT_HEADER, aaguidOrNull } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { failureResponse } from '../../oauth/errors';
@@ -56,7 +56,7 @@ const RP_NAME = 'Kilo';
  * page served by the new script still passes the previous Worker's strict request schema during
  * a gradual rollout or a rollback; `Headers.get` matches the name case-insensitively.
  */
-const STEP_UP_CONTEXT = 'x-uts-step-up-context';
+const STEP_UP_CONTEXT = UTS_PASSKEY_STEP_UP_CONTEXT_HEADER;
 
 function stepUpPurposeOf(request: Request): StepUpPurpose {
   return request.headers.get(STEP_UP_CONTEXT) === 'staff' ? 'staff' : 'generic';

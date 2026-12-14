@@ -1,6 +1,10 @@
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { isMintingFolder } from '@kilocode/sts-contracts';
+import {
+  MANAGER_LOGIN_PATH,
+  ManagerLoginResponseSchema,
+  isMintingFolder,
+} from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
 import type { ManagerConfig } from '../env';
 
@@ -12,11 +16,6 @@ export type MintingSecretRead =
 
 /** The folders the refresher reads in each environment (design 4.2); `/ci` only for GitHub policies. */
 export type ManagerFolder = '/workloads' | '/shared' | '/ci';
-
-const LoginResponseSchema = z.object({
-  accessToken: z.string().min(1),
-  expiresIn: z.number().int().positive(),
-});
 
 const SecretSchema = z.object({
   id: z.string().min(1),
@@ -325,7 +324,7 @@ export class InfisicalClient {
     }
     // https://infisical.com/docs/api-reference/endpoints/jwt-auth/login
     const response = await managerFetch(
-      `${this.config.baseUrl}/api/v1/auth/jwt-auth/login`,
+      `${this.config.baseUrl}${MANAGER_LOGIN_PATH}`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -334,7 +333,7 @@ export class InfisicalClient {
       deadlineMs
     );
     if (!response.ok) throw unreachableFor(response, 'login');
-    const parsed = LoginResponseSchema.safeParse(await readCappedJson(response, 64 * 1024));
+    const parsed = ManagerLoginResponseSchema.safeParse(await readCappedJson(response, 64 * 1024));
     if (!parsed.success) {
       throw new ManagerUnreachableError('manager login response did not match', null);
     }

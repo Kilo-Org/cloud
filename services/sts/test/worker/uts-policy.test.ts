@@ -168,7 +168,12 @@ describe('the uts policy', () => {
           ...Object.values(policy.environmentGrants).flatMap(grant => grant?.secrets ?? []),
         ];
         expect(
-          granted.filter(name => name === RUNTIME_PEPPER || UTS_SECRETS.includes(name)),
+          granted.filter(
+            name =>
+              name === RUNTIME_PEPPER ||
+              UTS_SECRETS.includes(name) ||
+              (DO_RPC_HMAC_KEYS as readonly string[]).includes(name)
+          ),
           policy.workload
         ).toEqual([]);
       }

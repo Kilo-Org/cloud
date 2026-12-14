@@ -31,10 +31,6 @@ export class PlatformCredentialError extends Error {
   }
 }
 
-export function isNonRetryablePlatformCredentialError(error: unknown): boolean {
-  return error instanceof PlatformCredentialError && !error.retryable;
-}
-
 /**
  * The credential for one KiloClaw platform route, minted for that route's own scope. Production
  * (`WORKER_ENV=production`) pins STS; local development reads `KILOCLAW_PLATFORM_AUTH` (legacy

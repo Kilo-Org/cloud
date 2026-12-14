@@ -4,7 +4,7 @@ import {
   STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
   STS_KILOCLAW_PLATFORM_STATUS_READ,
 } from '@kilocode/sts-contracts';
-import { isNonRetryablePlatformCredentialError, kiloclawPlatformCredential } from './platform-auth';
+import { PlatformCredentialError, kiloclawPlatformCredential } from './platform-auth';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
@@ -57,8 +57,12 @@ async function reportHistoryId(
     if (!res.ok) {
       console.warn(`[gmail-push] Failed to record historyId for ${userId}: ${res.status}`);
     }
-  } catch {
-    console.warn(`[gmail-push] Failed to report historyId for user ${userId}`);
+  } catch (error) {
+    if (error instanceof PlatformCredentialError) {
+      console.warn(`[gmail-push] Failed to report historyId for user ${userId}: ${error.reason}`);
+    } else {
+      console.warn(`[gmail-push] Failed to report historyId for user ${userId}`);
+    }
   }
 }
 
@@ -208,12 +212,14 @@ async function processMessage(
     await retryWithBackoff(env, msg, attempt);
     message.ack();
   } catch (error) {
-    console.error(`[gmail-push] Error delivering to user ${userId}`);
-    // A denied or misconfigured STS credential cannot succeed on a retry; drop instead of
-    // re-enqueueing until the grant or deployment is fixed.
-    if (!isNonRetryablePlatformCredentialError(error)) {
-      await retryWithBackoff(env, msg, attempt);
+    if (error instanceof PlatformCredentialError) {
+      console.error(`[gmail-push] Error delivering to user ${userId}: ${error.reason}`);
+    } else {
+      console.error(`[gmail-push] Error delivering to user ${userId}`);
     }
+    // Keep the bounded backoff even for a denied or misconfigured credential: a grant or
+    // deployment fix within the retry window can still deliver the queued notification.
+    await retryWithBackoff(env, msg, attempt);
     message.ack();
   }
 }

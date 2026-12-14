@@ -638,6 +638,11 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
             const errorMessage = error instanceof Error ? error.message : String(error);
             const nonRetryable = isNonRetryableSenderCredentialError(error);
             const willGoToDlq = message.attempts >= BILLING_QUEUE_MAX_RETRIES;
+            const isCreditRenewalItem = parsed.data.kind === 'credit_renewal_item';
+            // A credit-renewal item must not early-ack on a non-retryable credential error:
+            // it retries until attempts are exhausted, then records its terminal failure, so
+            // auto-top-up replay survives a grant or deployment fix within the retry window.
+            const earlyAckNonRetryable = nonRetryable && !isCreditRenewalItem;
 
             log('error', 'Billing queue message failed', {
               event: 'queue_retry',
@@ -647,12 +652,12 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
               error: errorMessage,
             });
 
-            if (willGoToDlq || nonRetryable) {
+            if (willGoToDlq || earlyAckNonRetryable) {
               log('error', 'Billing lifecycle run failed before DLQ', {
                 event: 'run_failed',
                 outcome: 'failed',
                 attempts: message.attempts,
-                willGoToDlq: true,
+                willGoToDlq,
                 error: errorMessage,
               });
 

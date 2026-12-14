@@ -663,7 +663,7 @@ describe('handleQueue', () => {
      * points at the shared secret, to show production ignores it. A fresh binding per env keeps
      * the token client's per-binding cache from leaking between cases.
      */
-    function useSts(env: AppEnv, answer: 'issue' | 'deny' = 'issue') {
+    function useSts(env: AppEnv, answer: 'issue' | 'deny' | 'unavailable' = 'issue') {
       const getBundle = vi.fn(async () => ({
         status: 'ok' as const,
         workload: 'cloudflare-gmail-push',
@@ -675,26 +675,29 @@ describe('handleQueue', () => {
         missing: ['INTERNAL_API_SECRET'],
       }));
       const mintTokens = vi.fn(
-        async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
-          status: 'ok' as const,
-          tokens: request.tokens.map(({ audience, scope }) =>
-            answer === 'issue'
-              ? {
-                  status: 'issued' as const,
-                  audience,
-                  scope,
-                  token: `minted-${scope}`,
-                  jti: 'jti-gmail-push',
-                  expiresAt: Math.floor(Date.now() / 1000) + 300,
-                }
-              : {
-                  status: 'denied' as const,
-                  audience,
-                  scope,
-                  reason: 'scope_not_allowed' as const,
-                }
-          ),
-        })
+        async (request: { tokens: Array<{ audience: string; scope: string }> }) =>
+          answer === 'unavailable'
+            ? { status: 'unavailable' as const, retryAfterSeconds: 5 }
+            : {
+                status: 'ok' as const,
+                tokens: request.tokens.map(({ audience, scope }) =>
+                  answer === 'issue'
+                    ? {
+                        status: 'issued' as const,
+                        audience,
+                        scope,
+                        token: `minted-${scope}`,
+                        jti: 'jti-gmail-push',
+                        expiresAt: Math.floor(Date.now() / 1000) + 300,
+                      }
+                    : {
+                        status: 'denied' as const,
+                        audience,
+                        scope,
+                        reason: 'scope_not_allowed' as const,
+                      }
+                ),
+              }
       );
       const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
       Object.assign(env, {
@@ -757,28 +760,92 @@ describe('handleQueue', () => {
       expect(JSON.stringify(log.mock.calls)).not.toContain('minted-kiloclaw');
     });
 
-    it('drops without a backoff retry or a legacy read when STS denies the token', async () => {
+    it.each([
+      ['deny', 'token_denied'],
+      ['unavailable', 'token_unavailable'],
+    ] as const)(
+      'keeps the bounded backoff retry, logs the reason and takes no legacy read when STS %s gives no token',
+      async (answer, reason) => {
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const kiloclawFetch = vi.fn();
+        const { env, queueSend } = createMockEnv(kiloclawFetch);
+        const sts = useSts(env, answer);
+        globalThis.fetch = vi.fn();
+        const msg = createMockMessage({
+          userId: TEST_USER,
+          pubSubBody: TEST_PUBSUB_BODY,
+          messageId: TEST_MESSAGE_ID,
+        });
+
+        await handleQueue(createBatch([msg]), env);
+
+        expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+          { delaySeconds: 60 }
+        );
+        expect(error).toHaveBeenCalledWith(expect.stringContaining(reason));
+        expect(msg.ack).toHaveBeenCalledOnce();
+        expect(msg.retry).not.toHaveBeenCalled();
+        expect(sts.getBundle).not.toHaveBeenCalled();
+        expect(sts.legacyGet).not.toHaveBeenCalled();
+        expect(kiloclawFetch).not.toHaveBeenCalled();
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+      }
+    );
+
+    it('logs the credential reason and keeps the delivered message acked when reporting historyId is denied', async () => {
       vi.spyOn(console, 'log').mockImplementation(() => undefined);
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const kiloclawFetch = vi.fn();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const kiloclawFetch = mockKiloclawResponses(
+        {
+          flyAppName: 'test-app',
+          flyMachineId: 'machine-abc',
+          status: 'running',
+          gmailNotificationsEnabled: true,
+        },
+        'gw-token-xyz'
+      );
       const { env, queueSend } = createMockEnv(kiloclawFetch);
-      const sts = useSts(env, 'deny');
-      globalThis.fetch = vi.fn();
+      const sts = useSts(env);
+      sts.mintTokens.mockImplementation(
+        async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+          status: 'ok' as const,
+          tokens: request.tokens.map(({ audience, scope }) =>
+            scope.includes('gmail-history')
+              ? {
+                  status: 'denied' as const,
+                  audience,
+                  scope,
+                  reason: 'scope_not_allowed' as const,
+                }
+              : {
+                  status: 'issued' as const,
+                  audience,
+                  scope,
+                  token: `minted-${scope}`,
+                  jti: 'jti-gmail-push',
+                  expiresAt: Math.floor(Date.now() / 1000) + 300,
+                }
+          ),
+        })
+      );
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
       const msg = createMockMessage({
         userId: TEST_USER,
-        pubSubBody: TEST_PUBSUB_BODY,
+        pubSubBody: TEST_PUBSUB_BODY_WITH_HISTORY,
         messageId: TEST_MESSAGE_ID,
       });
+      const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
 
-      await handleQueue(createBatch([msg]), env);
+      await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
 
-      expect(queueSend).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('token_denied'));
       expect(msg.ack).toHaveBeenCalledOnce();
       expect(msg.retry).not.toHaveBeenCalled();
-      expect(sts.getBundle).not.toHaveBeenCalled();
+      expect(queueSend).not.toHaveBeenCalled();
       expect(sts.legacyGet).not.toHaveBeenCalled();
-      expect(kiloclawFetch).not.toHaveBeenCalled();
-      expect(globalThis.fetch).not.toHaveBeenCalled();
     });
 
     it.each([403, 500])(

@@ -194,7 +194,7 @@ describe('POST /push/user/:userId in production', () => {
    * secret, to show production ignores it. A fresh binding per env keeps the token client's
    * per-binding cache from leaking between cases.
    */
-  function stsEnv(answer: 'issue' | 'deny' = 'issue') {
+  function stsEnv(answer: 'issue' | 'deny' | 'unavailable' = 'issue') {
     const getBundle = vi.fn(async () => ({
       status: 'ok' as const,
       workload: 'cloudflare-gmail-push',
@@ -206,26 +206,29 @@ describe('POST /push/user/:userId in production', () => {
       missing: ['INTERNAL_API_SECRET'],
     }));
     const mintTokens = vi.fn(
-      async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
-        status: 'ok' as const,
-        tokens: request.tokens.map(({ audience, scope }) =>
-          answer === 'issue'
-            ? {
-                status: 'issued' as const,
-                audience,
-                scope,
-                token: `minted-${scope}`,
-                jti: 'jti-gmail-push',
-                expiresAt: Math.floor(Date.now() / 1000) + 300,
-              }
-            : {
-                status: 'denied' as const,
-                audience,
-                scope,
-                reason: 'scope_not_allowed' as const,
-              }
-        ),
-      })
+      async (request: { tokens: Array<{ audience: string; scope: string }> }) =>
+        answer === 'unavailable'
+          ? { status: 'unavailable' as const, retryAfterSeconds: 5 }
+          : {
+              status: 'ok' as const,
+              tokens: request.tokens.map(({ audience, scope }) =>
+                answer === 'issue'
+                  ? {
+                      status: 'issued' as const,
+                      audience,
+                      scope,
+                      token: `minted-${scope}`,
+                      jti: 'jti-gmail-push',
+                      expiresAt: Math.floor(Date.now() / 1000) + 300,
+                    }
+                  : {
+                      status: 'denied' as const,
+                      audience,
+                      scope,
+                      reason: 'scope_not_allowed' as const,
+                    }
+              ),
+            }
     );
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
@@ -335,29 +338,37 @@ describe('POST /push/user/:userId in production', () => {
     }
   );
 
-  it('acks the push without a legacy read when STS denies the token', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const kiloFetch = vi.fn();
-    const sts = stsEnv('deny');
-    const { app, mockQueue } = createApp(kiloFetch, sts.env);
+  it.each([
+    ['deny', 'token_denied'],
+    ['unavailable', 'token_unavailable'],
+  ] as const)(
+    'answers 503 without a legacy read, lookup or enqueue when STS %s gives no token',
+    async (answer, reason) => {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const kiloFetch = vi.fn();
+      const sts = stsEnv(answer);
+      const { app, mockQueue } = createApp(kiloFetch, sts.env);
 
-    const res = await app.request(
-      `/push/user/${TEST_USER}`,
-      { method: 'POST', headers: { authorization: 'Bearer valid-token' }, body: PUSH_BODY },
-      undefined,
-      executionContext()
-    );
+      const res = await app.request(
+        `/push/user/${TEST_USER}`,
+        { method: 'POST', headers: { authorization: 'Bearer valid-token' }, body: PUSH_BODY },
+        undefined,
+        executionContext()
+      );
 
-    // A denied token cannot succeed on redelivery, so the push is acknowledged and dropped.
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(sts.getBundle).not.toHaveBeenCalled();
-    expect(sts.legacyGet).not.toHaveBeenCalled();
-    expect(kiloFetch).not.toHaveBeenCalled();
-    expect(mockValidateOidc).not.toHaveBeenCalled();
-    expect(mockQueue.send).not.toHaveBeenCalled();
-  });
+      // Pub/Sub redelivers on 503, so a grant or deployment fix inside its bounded retry
+      // window still delivers the push instead of dropping it.
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ ok: false });
+      expect(error).toHaveBeenCalledWith(expect.stringContaining(reason));
+      expect(sts.getBundle).not.toHaveBeenCalled();
+      expect(sts.legacyGet).not.toHaveBeenCalled();
+      expect(kiloFetch).not.toHaveBeenCalled();
+      expect(mockValidateOidc).not.toHaveBeenCalled();
+      expect(mockQueue.send).not.toHaveBeenCalled();
+    }
+  );
 
   it('acknowledges a 403 lookup like every other lookup failure', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);

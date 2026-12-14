@@ -36,8 +36,9 @@ function requestContext(c: {
 // Return 200 to Pub/Sub — a non-2xx would cause redelivery, but we handle
 // retries ourselves via the CF Queue consumer with custom exponential backoff.
 // Returning 200 on auth failures, bad payloads, etc. just means "stop retrying".
-// The one exception is a retryable credential failure, below: STS gave no token in time, so
-// answer 503 and let Pub/Sub redeliver instead of dropping the push.
+// The one exception is a credential failure, below: a denied or unavailable credential can be
+// fixed by a policy rollout or deployment fix, so answer 503 and let Pub/Sub's bounded retry
+// redeliver instead of dropping the push.
 pushRoute.post('/user/:userId', async c => {
   const userId = c.req.param('userId');
 
@@ -57,7 +58,7 @@ pushRoute.post('/user/:userId', async c => {
       console.error(
         `[gmail-push] Platform credential unavailable for user ${userId}: ${error.reason}`
       );
-      return error.retryable ? c.json({ ok: false }, 503) : c.json({ ok: true }, 200);
+      return c.json({ ok: false }, 503);
     }
     throw error;
   }

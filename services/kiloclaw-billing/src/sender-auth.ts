@@ -23,8 +23,9 @@ export type SenderCredentialFailure =
 /**
  * No credential for an outbound call. `retryable` is true only for `token_unavailable`: STS gave
  * no token in time and a later queue attempt can succeed. A denied token, a missing binding and a
- * misconfigured switch need a policy or deployment change, so the queue acks instead of
- * retrying. Neither case ever falls back to `INTERNAL_API_SECRET`.
+ * misconfigured switch need a policy or deployment change; the queue handler decides per kind
+ * whether to ack early or retry to the DLQ. Neither case ever falls back to
+ * `INTERNAL_API_SECRET`.
  */
 export class SenderCredentialError extends Error {
   constructor(

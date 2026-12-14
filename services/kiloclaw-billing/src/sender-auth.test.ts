@@ -25,6 +25,10 @@ function issue(request: MintRequest): MintResult {
   };
 }
 
+function unavailable(): MintResult {
+  return { status: 'unavailable', retryAfterSeconds: 5 };
+}
+
 function deny(request: MintRequest): MintResult {
   return {
     status: 'ok',
@@ -95,6 +99,33 @@ describe('billing senders in production', () => {
     const failure = await kiloclawPlatformCredential(env).catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(SenderCredentialError);
+    expect(failure).toMatchObject({ reason: 'token_denied', retryable: false });
+    expect(isNonRetryableSenderCredentialError(failure)).toBe(true);
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('fails retryably with token_unavailable on both senders when STS gives no token in time', async () => {
+    for (const read of [
+      () => billingSideEffectsCredential(productionEnv(unavailable).env, WEB_URL),
+      () => kiloclawPlatformCredential(productionEnv(unavailable).env),
+    ]) {
+      const failure = await read().catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(SenderCredentialError);
+      expect(failure).toMatchObject({ reason: 'token_unavailable', retryable: true });
+      expect(isNonRetryableSenderCredentialError(failure)).toBe(false);
+    }
+  });
+
+  it('fails non-retryably on a denied billing side-effects token', async () => {
+    const { env, getBundle } = productionEnv(deny);
+
+    const failure = await billingSideEffectsCredential(env, WEB_URL).catch(
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(SenderCredentialError);
+    expect(failure).toMatchObject({ reason: 'token_denied', retryable: false });
     expect(isNonRetryableSenderCredentialError(failure)).toBe(true);
     expect(getBundle).not.toHaveBeenCalled();
   });
@@ -105,6 +136,19 @@ describe('billing senders in production', () => {
     const failure = await kiloclawPlatformCredential(env).catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(SenderCredentialError);
+    expect(failure).toMatchObject({ reason: 'sts_binding_missing', retryable: false });
+    expect(isNonRetryableSenderCredentialError(failure)).toBe(true);
+  });
+
+  it('fails non-retryably without the STS binding on the billing side-effects sender', async () => {
+    const env = { WORKER_ENV: 'production' } as unknown as BillingWorkerEnv;
+
+    const failure = await billingSideEffectsCredential(env, WEB_URL).catch(
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(SenderCredentialError);
+    expect(failure).toMatchObject({ reason: 'sts_binding_missing', retryable: false });
     expect(isNonRetryableSenderCredentialError(failure)).toBe(true);
   });
 });

@@ -3,12 +3,31 @@ import {
   deleteSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
-import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import {
+  checkEmailSignInEligibility,
+  isSendBudgetRefused,
+} from '@/lib/auth/email-signin-eligibility';
+import {
+  countAdmissionCondition,
+  KeyCollisionError,
+  reportAttestedKeyCollision,
+  verifyAdmissionAsync,
+} from '@/lib/auth/native-admission';
 import { NextRequest } from 'next/server';
 
 jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens');
 jest.mock('@kilocode/web-shared/lib/email');
 jest.mock('@/lib/auth/email-signin-eligibility');
+jest.mock('@/lib/auth/native-admission', () => ({
+  ...jest.requireActual('@/lib/auth/native-admission'),
+  verifyAdmissionAsync: jest.fn(),
+  countAdmissionCondition: jest.fn(),
+  reportAttestedKeyCollision: jest.fn(),
+}));
+jest.mock('@sentry/nextjs', () => ({
+  captureMessage: jest.fn(),
+  captureException: jest.fn(),
+}));
 
 import { POST } from './route';
 
@@ -16,6 +35,18 @@ const mockCreateSignInCode = jest.mocked(createSignInCode);
 const mockDeleteSignInCode = jest.mocked(deleteSignInCode);
 const mockSendSignInCodeEmail = jest.mocked(sendSignInCodeEmail);
 const mockCheckEmailSignInEligibility = jest.mocked(checkEmailSignInEligibility);
+const mockIsSendBudgetRefused = jest.mocked(isSendBudgetRefused);
+const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
+const mockCountAdmissionCondition = jest.mocked(countAdmissionCondition);
+const mockReportAttestedKeyCollision = jest.mocked(reportAttestedKeyCollision);
+
+const VALID_ADMISSION = {
+  platform: 'ios',
+  kind: 'attestation',
+  challenge: 'challenge-abc',
+  payload: 'attestation-payload',
+  keyId: 'key-abc',
+} as const;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -37,12 +68,186 @@ describe('POST /api/auth/native/otp', () => {
   beforeEach(() => {
     jest.clearAllMocks();
 
+    mockIsSendBudgetRefused.mockResolvedValue(false);
     mockCheckEmailSignInEligibility.mockResolvedValue({ ok: true });
     mockCreateSignInCode.mockResolvedValue({
       code: '123456',
       challengeId: 'c0000000-0000-0000-0000-000000000001',
     });
     mockSendSignInCodeEmail.mockResolvedValue({ sent: true });
+    mockVerifyAdmissionAsync.mockResolvedValue({
+      ok: true,
+      platform: 'ios',
+      keyId: 'key-abc',
+    });
+  });
+
+  it('accepts a present, valid admission proof and sends the code by email', async () => {
+    const response = await POST(
+      createRequest({ email: 'user@example.com', admission: VALID_ADMISSION })
+    );
+    const data = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(data).toEqual({
+      success: true,
+      challengeId: 'c0000000-0000-0000-0000-000000000001',
+    });
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith({
+      platform: 'ios',
+      kind: 'attestation',
+      challenge: 'challenge-abc',
+      payload: 'attestation-payload',
+      keyId: 'key-abc',
+    });
+    expect(mockCountAdmissionCondition).not.toHaveBeenCalledWith('native_otp_without_admission');
+    expect(mockCreateSignInCode).toHaveBeenCalledWith('user@example.com');
+    expect(mockSendSignInCodeEmail).toHaveBeenCalledWith('user@example.com', '123456');
+  });
+
+  it('refuses a present, invalid admission proof before eligibility, code issuance, or mail', async () => {
+    mockVerifyAdmissionAsync.mockResolvedValue({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+      detail: {
+        reason: 'challenge_unknown_or_expired',
+        source: 'challenge',
+        proofPlatform: 'ios',
+      },
+    });
+
+    const response = await POST(
+      createRequest({ email: 'user@example.com', admission: VALID_ADMISSION })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'ADMISSION_REQUIRED',
+    });
+    expect(mockCountAdmissionCondition).toHaveBeenCalledWith('native_admission_refused');
+    expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it('refuses a KeyCollisionError with 403 ADMISSION_REQUIRED, never a retryable 503', async () => {
+    mockVerifyAdmissionAsync.mockRejectedValue(new KeyCollisionError());
+
+    const response = await POST(
+      createRequest({ email: 'user@example.com', admission: VALID_ADMISSION })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'ADMISSION_REQUIRED',
+    });
+    expect(mockReportAttestedKeyCollision).toHaveBeenCalledTimes(1);
+    expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it('returns 429 for a rate-limited request without calling the admission verifier', async () => {
+    // The firewall budget is spent before any proof decode: a limited caller
+    // must never burn Play Integrity / attestation quota, reach eligibility,
+    // or trigger a code or mail.
+    mockIsSendBudgetRefused.mockResolvedValue(true);
+
+    const response = await POST(
+      createRequest({ email: 'user@example.com', admission: VALID_ADMISSION })
+    );
+
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'SIGNUP-RATE-LIMITED',
+    });
+    expect(mockIsSendBudgetRefused).toHaveBeenCalledWith(
+      'user@example.com',
+      expect.any(NextRequest)
+    );
+    expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+    expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 for an invalid admission after an allowed budget, without a code or mail', async () => {
+    mockIsSendBudgetRefused.mockResolvedValue(false);
+    mockVerifyAdmissionAsync.mockResolvedValue({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+      detail: {
+        reason: 'challenge_unknown_or_expired',
+        source: 'challenge',
+        proofPlatform: 'ios',
+      },
+    });
+
+    const response = await POST(
+      createRequest({ email: 'user@example.com', admission: VALID_ADMISSION })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'ADMISSION_REQUIRED',
+    });
+    // Budget first, admission second, and nothing downstream of admission ran.
+    const budgetOrder = mockIsSendBudgetRefused.mock.invocationCallOrder[0];
+    const verifyOrder = mockVerifyAdmissionAsync.mock.invocationCallOrder[0];
+    expect(budgetOrder).toBeLessThan(verifyOrder);
+    expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it('refuses a present, malformed admission proof without calling the verifier', async () => {
+    const response = await POST(
+      createRequest({ email: 'user@example.com', admission: { platform: 'web' } })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'ADMISSION_REQUIRED',
+    });
+    expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+    expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable 503 when admission verification is unavailable', async () => {
+    mockVerifyAdmissionAsync.mockRejectedValue(new Error('provider down'));
+
+    const response = await POST(
+      createRequest({ email: 'user@example.com', admission: VALID_ADMISSION })
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'ADMISSION_UNAVAILABLE',
+    });
+    expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy flow and counts it when admission is absent', async () => {
+    const response = await POST(createRequest({ email: 'user@example.com' }));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      success: true,
+      challengeId: 'c0000000-0000-0000-0000-000000000001',
+    });
+    expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+    expect(mockCountAdmissionCondition).toHaveBeenCalledWith('native_otp_without_admission');
+    expect(mockSendSignInCodeEmail).toHaveBeenCalledWith('user@example.com', '123456');
   });
 
   it('returns 200 { success: true, challengeId } and sends the code by email', async () => {
@@ -68,7 +273,8 @@ describe('POST /api/auth/native/otp', () => {
 
     expect(mockCheckEmailSignInEligibility).toHaveBeenCalledWith(
       'user@example.com',
-      expect.any(NextRequest)
+      expect.any(NextRequest),
+      { sendBudgetAlreadyChecked: true }
     );
   });
 

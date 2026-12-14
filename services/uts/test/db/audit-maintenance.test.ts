@@ -39,7 +39,7 @@ const TODAY_PARTITION = partitionFor(0);
 
 /** `(txid, id) > (last_txid, last_id)`, as EXPLAIN prints it inside an index condition. */
 const ROW_COMPARISON =
-  /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(watermark\.last_txid, watermark\.last_id\)/;
+  /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(watermark(?:_\d+)?\.last_txid, watermark(?:_\d+)?\.last_id\)/;
 
 const PlanNodeSchema: z.ZodType<PlanNode> = z.lazy(() =>
   z.looseObject({
@@ -143,14 +143,27 @@ describe('audit reads at volume', () => {
         `EXECUTE relay_read(3, ${AUDIT_BATCH_MAX_EVENTS})`
       );
       const scans = nodes.filter(node => node['Relation Name']?.startsWith('audit_events_'));
-      expect(scans.map(scan => scan['Relation Name']).sort()).toEqual(await partitions());
+      // RELAY_READ is the production combined statement: each partition is probed exactly twice —
+      // once by the eligible lateral read (`Index Scan`) and once by the waiting scalar probe
+      // (`Index Only Scan`), both on the composite shard index with the row comparison.
+      const expectedPartitions = await partitions();
+      const byPartition = new Map<string, PlanNode[]>();
       for (const scan of scans) {
-        expect(scan['Node Type']).toBe('Index Scan');
-        expect(scan['Index Name']).toBe(`${scan['Relation Name']}_shard_txid_id_idx`);
+        const rel = scan['Relation Name'] ?? '';
+        const list = byPartition.get(rel) ?? [];
+        list.push(scan);
+        byPartition.set(rel, list);
+        expect(scan['Index Name']).toBe(`${rel}_shard_txid_id_idx`);
         expect(scan['Index Cond']).toMatch(ROW_COMPARISON);
       }
-      const relayed = scans.find(scan => scan['Relation Name'] === OLD_PARTITION);
-      expect(relayed?.['Actual Rows']).toBe(0);
+      expect([...byPartition.keys()].sort()).toEqual(expectedPartitions);
+      for (const partition of expectedPartitions) {
+        const types = (byPartition.get(partition) ?? []).map(scan => scan['Node Type']).sort();
+        expect(types).toEqual(['Index Only Scan', 'Index Scan']);
+      }
+      const relayed = scans.filter(scan => scan['Relation Name'] === OLD_PARTITION);
+      expect(relayed.length).toBeGreaterThan(0);
+      for (const scan of relayed) expect(scan['Actual Rows']).toBe(0);
       console.info(
         `relay read (generic plan) over ${OLD_ROWS} relayed and ${NEW_ROWS} new rows: ${executionMs} ms`
       );
@@ -163,15 +176,23 @@ describe('audit reads at volume', () => {
     // the read may wait up to 30 seconds.
     await vi.waitFor(
       async () => {
-        const read = await owner.query<{ shard: number; created_at: Date }>(RELAY_READ, [
+        const read = await owner.query<{ id: string; txid: string; event: unknown }>(RELAY_READ, [
           3,
           AUDIT_BATCH_MAX_EVENTS,
         ]);
         expect(read.rows).toHaveLength(AUDIT_BATCH_MAX_EVENTS);
-        for (const row of read.rows) {
-          expect(row.shard).toBe(3);
-          expect(row.created_at.getTime()).toBeGreaterThan(now.getTime() - DAY_MS);
-        }
+        // Exactly the shard's first unrelayed rows in (txid, id) order, read independently.
+        const expected = await owner.query<{ id_text: string }>(
+          `SELECT id::text AS id_text FROM uts.audit_events
+           WHERE shard = $1
+             AND (txid, id) > (SELECT last_txid, last_id FROM uts.audit_relay_watermarks
+                               WHERE shard = $1)
+           ORDER BY txid, id
+           LIMIT $2`,
+          [3, AUDIT_BATCH_MAX_EVENTS]
+        );
+        expect(read.rows.map(row => String(row.id))).toEqual(expected.rows.map(row => row.id_text));
+        for (const row of read.rows) expect(row.event).toBeTypeOf('object');
       },
       { timeout: 30_000, interval: 100 }
     );

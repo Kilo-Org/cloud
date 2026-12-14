@@ -90,7 +90,7 @@ test('local webhook dispatch mints only against the loopback broker and calls th
     'services/webhook-agent-ingest'
   );
   assert.equal(vars.ENVIRONMENT, 'development');
-  assert.equal(vars.STS_ENVIRONMENT, 'staging');
+  assert.equal(vars.STS_ENVIRONMENT, 'development');
   assert.equal(vars.STS_ISSUER, 'http://localhost:8825');
   assert.deepEqual(
     services.find(binding => binding.binding === 'STS'),
@@ -739,9 +739,9 @@ test('leaves the session share signing secret to the strict local profile', () =
 
 test('keeps the session-ingest web routes on the dual receiver locally', () => {
   const { vars } = renderStrictWorker('services/session-ingest');
-  // The local launcher labels the receiver staging and pins no canonical resource origin, so the
+  // The local launcher labels the receiver development and pins no canonical resource origin, so the
   // strict production value would answer both web routes with 500 server_misconfigured.
-  assert.equal(vars.STS_ENVIRONMENT, 'staging');
+  assert.equal(vars.STS_ENVIRONMENT, 'development');
   assert.equal(vars.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT, 'legacy-and-sts');
 });
 

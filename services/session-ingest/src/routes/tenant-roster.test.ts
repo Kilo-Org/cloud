@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../env';
 
 const decide = vi.hoisted(() => vi.fn());
-const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+const readInteractiveOrganizationAccess = vi.hoisted(() => vi.fn());
 const hasEffectiveOrganizationAccess = vi.hoisted(() => vi.fn());
 const findKiloUserPepper = vi.hoisted(() => vi.fn());
 
@@ -18,7 +18,7 @@ vi.mock('@kilocode/worker-utils', () => ({
   hasEffectiveOrganizationAccess,
 }));
 vi.mock('@kilocode/worker-utils/organization-sso', () => ({
-  admitsInteractiveOrganizationCredential,
+  readInteractiveOrganizationAccess,
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper }));
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn(() => ({})) }));
@@ -77,11 +77,12 @@ beforeEach(() => {
   decide.mockReset();
   hasEffectiveOrganizationAccess.mockReset().mockResolvedValue(true);
   findKiloUserPepper.mockReset().mockResolvedValue({ pepper: null, blocked: false });
-  admitsInteractiveOrganizationCredential
+  readInteractiveOrganizationAccess
     .mockReset()
-    .mockImplementation(
-      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
-        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    .mockImplementation(async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+      params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+        ? 'admitted'
+        : 'sso_required'
     );
 });
 
@@ -90,7 +91,8 @@ describe('tenant roster organization SSO policy', () => {
     const mismatched = await roster('org_other');
     expect(mismatched.status).toBe(403);
     expect(await mismatched.json()).toEqual({ error: 'sso_required' });
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
+      kiloUserId: 'user_1',
       organizationId: ORGANIZATION,
       amr: ['sso'],
       tokenOrganizationId: ORGANIZATION,
@@ -99,7 +101,8 @@ describe('tenant roster organization SSO policy', () => {
 
     const matching = await roster('org_target');
     expect(matching.status).toBe(200);
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
+      kiloUserId: 'user_1',
       organizationId: ORGANIZATION,
       amr: ['sso'],
       tokenOrganizationId: ORGANIZATION,
@@ -108,7 +111,8 @@ describe('tenant roster organization SSO policy', () => {
 
     const legacy = await roster();
     expect(legacy.status).toBe(200);
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
+      kiloUserId: 'user_1',
       organizationId: ORGANIZATION,
       amr: ['sso'],
       tokenOrganizationId: ORGANIZATION,

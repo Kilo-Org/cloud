@@ -137,7 +137,7 @@ Use [fake login](#fake-login-local-authentication) without provider credentials.
 Start `pnpm dev:start fake-llm` when you also need a local model.
 For an integration such as GitHub OAuth, OpenAI, Stripe, or
 Mailgun, add only that integration's sandbox credentials to your `.env.local`. Obtain them
-from the provider or an approved Infisical or 1Password entry. Never use production credentials
+from the provider or an approved Infisical entry. Never use production credentials
 in the local stack. After editing the file, run `pnpm dev:env -y` for the services that need the
 changes and restart them. For a custom web origin, set `NEXTAUTH_URL` and `APP_URL_OVERRIDE`
 to the same origin in `.env.local`.
@@ -169,7 +169,7 @@ Neon integration to the app or change `POSTGRES_URL`.
 
 1. In the dedicated Neon project, create a database named `factory` and a login
    role `factory_app` with no owner or administrative role membership. Keep the
-   direct owner connection for this database in 1Password. Supply it to the
+   direct owner connection for this database in Infisical. Supply it to the
    operator shell as `FACTORY_MIGRATION_DATABASE_URL` and run:
 
    ```bash
@@ -196,8 +196,8 @@ Neon integration to the app or change `POSTGRES_URL`.
 3. In the private store's **Projects** tab, connect it to `kilocode-app` for
    **Production only**. Use the `FACTORY_BLOB` prefix and leave the static
    read-write token unchecked. Confirm `FACTORY_BLOB_STORE_ID` is set for
-   Production. Do not provide a static token or put either store in staging,
-   previews, Development, or the AI gateway.
+   Production. Do not provide a static token or put either store in previews,
+   Development, or the AI gateway.
 4. In the operator shell with the Factory owner credential, use the exact Kilo
    account IDs. The grant command checks both accounts through the existing
    script database configuration (`POSTGRES_SCRIPT_URL`); it does not write there.
@@ -935,7 +935,7 @@ The connection string used by the app is `postgres://postgres:postgres@localhost
 
 ### Missing `.env.local`
 
-The dev server won't start without environment variables. Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
+The dev server won't start without environment variables. Set the needed values in `.env.local` by hand.
 
 ### `pnpm install` fails with engine mismatch
 

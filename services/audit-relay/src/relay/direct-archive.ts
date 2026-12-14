@@ -3,16 +3,9 @@ import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
 import { secretsFor } from '../secrets';
-import {
-  archiveStreamPrefix,
-  gzipJson,
-  gzipText,
-  putImmutable,
-  type ArchiveBucket,
-} from './archive';
+import { archiveStreamPrefix, gzipText, putImmutable, type ArchiveBucket } from './archive';
 import { ingestAuditEvents, type AxiomIngestResult } from './axiom';
 import { canonicalJson } from './canonical';
-import { CREDENTIAL_ISSUANCE_STREAM } from './credential-issuance';
 import { errorName } from './error-name';
 
 /**
@@ -110,20 +103,17 @@ export function describeDirectBatchKey(stream: string, key: string): DirectBatch
 }
 
 /**
- * Writes one batch create-only. Preserve the producer's gzip bytes for existing audit streams.
- * A C4 archive object stores only the canonical JSON its key authenticates, not the wire bytes.
+ * Writes one batch create-only. The object stores exactly the canonical JSON its key
+ * authenticates, never the producer's wire bytes: a duplicate JSON key or a gzip header field the
+ * parsed batch dropped cannot reach the locked archive past the stream checks.
  */
 export async function writeDirectBatch(
   bucket: ArchiveBucket,
-  batch: AuditBatch,
-  envelope?: Uint8Array
+  batch: AuditBatch
 ): Promise<'written' | 'existing'> {
   const canonical = canonicalJson(batch);
   const key = await keyForCanonicalBatch(batch.stream, batch, canonical);
-  const body = batch.stream.startsWith(CREDENTIAL_ISSUANCE_STREAM)
-    ? await gzipText(canonical)
-    : (envelope ?? (await gzipJson(batch)));
-  return putImmutable(bucket, key, body, 'application/gzip');
+  return putImmutable(bucket, key, await gzipText(canonical), 'application/gzip');
 }
 
 /**
@@ -137,11 +127,10 @@ export async function writeDirectBatch(
  */
 export async function deliverBatch(
   env: Env,
-  batch: AuditBatch,
-  envelope?: Uint8Array
+  batch: AuditBatch
 ): Promise<{ archive: 'written' | 'existing'; r2Ms: number; axiomMs: number }> {
   const started = Date.now();
-  const archive = await writeDirectBatch(env.AUDIT_ARCHIVE, batch, envelope);
+  const archive = await writeDirectBatch(env.AUDIT_ARCHIVE, batch);
   const archivedAt = Date.now();
   await deliverAxiom(env, batch);
   try {

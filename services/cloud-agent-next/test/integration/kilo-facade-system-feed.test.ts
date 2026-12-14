@@ -32,6 +32,7 @@ import {
   writeTestSessionIngestState,
 } from './helpers/session-ingest-double.js';
 import { waitFor } from './wait-for.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -115,7 +116,7 @@ async function installSandbox(sandboxId: string, provider: ProviderAdapter): Pro
       KILO_OPENROUTER_BASE: 'https://control.test',
       KILO_SESSION_INGEST_URL: 'https://control.test',
     });
-    Object.assign(instance, { createProviderAdapter: () => provider, provider });
+    installFakeProvider(instance, provider);
     installFakeRuntimeProxyPeer(instance);
   });
 }

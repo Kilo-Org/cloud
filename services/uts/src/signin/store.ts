@@ -3,20 +3,26 @@ import {
   type UtsEnvironment,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
-import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
+import {
+  readIssuerBrowserSession,
+  type IssuerSessionRead,
+  type SelectedOrganizationSession,
+} from '../bff/issuer-session';
 import {
   deviceCodeAuthorityTarget,
   deviceFamilyBinding,
-  sessionAccountIdByToken,
+  sessionAuthorityTarget,
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
   type OrgsDirectory,
 } from '../sso-authority/ports';
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
+import type { authMethod, webauthnCeremony } from '../db/tables';
 import type { DeviceContext } from '../grants/store';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
@@ -50,6 +56,7 @@ import {
   readSecretCrudConfirmation,
   type CompleteConfirmationResult,
   type CreateConfirmationResult,
+  type ReadSecretCrudConfirmationResult,
   type SecretCrudConfirmationInput,
 } from './secret-crud-confirm-store';
 import {
@@ -58,12 +65,14 @@ import {
   countEmailStartAttestationAttempt,
 } from './rate-store';
 
-export type AuthMethod = (typeof AUTH_METHODS)[number];
+export type AuthMethod = (typeof authMethod.enumValues)[number];
 
 /** The signed-in user of a browser session. */
 export type BrowserSession = {
   sessionId: string;
   accountId: string;
+  /** The account's primary email, joined from `accounts` by the issuer session read. */
+  primaryEmail?: string;
   authTime: Date;
   amr: AuthMethod[];
   /** Whether the session carries a BFF handle (only handle-backed sessions can redeem codes). */
@@ -77,8 +86,18 @@ export type CliOrgPreflight =
   | { kind: 'anonymous' }
   | { kind: 'not_member' }
   | { kind: 'invalid_sso' }
-  | { kind: 'eligible'; session: BrowserSession; hasSelectedProof: boolean }
-  | { kind: 'needs_sso'; session: BrowserSession; activation: string };
+  | {
+      kind: 'eligible';
+      session: BrowserSession;
+      hasSelectedProof: boolean;
+      organizationName?: string | null;
+    }
+  | {
+      kind: 'needs_sso';
+      session: BrowserSession;
+      activation: string;
+      organizationName?: string | null;
+    };
 
 /** Where a request came from, for a browser session's row (design 8.2 network fields). */
 export type NetworkContext = {
@@ -89,7 +108,7 @@ export type NetworkContext = {
   city: string | null;
 };
 
-export type Ceremony = (typeof WEBAUTHN_CEREMONIES)[number];
+export type Ceremony = (typeof webauthnCeremony.enumValues)[number];
 
 /** A passkey as WebAuthn options list it (`excludeCredentials`, `allowCredentials`). */
 export type PasskeyDescriptor = { credentialId: Uint8Array; transports: string[] };
@@ -102,6 +121,8 @@ export type ChallengeInput = {
   sessionTokenHash: Uint8Array | null;
   /** A registration's user handle when the account has no passkey yet. */
   newUserHandle: Uint8Array | null;
+  /** The session the page was rendered for, checked against the live session it reads. */
+  expectedSessionId?: string;
 };
 
 export type ChallengeResult =
@@ -116,13 +137,22 @@ export type ChallengeResult =
   // so a device page can offer the sign-in that would; `email` stays in the Worker (the 409 never
   // carries it) and only lets the options route check whether that domain can start SSO.
   | { outcome: 'no_passkey'; recent: boolean; sso: boolean; email: string | null }
-  | { outcome: 'no_session' | 'limit_reached' | 'account_managed_by_web' };
+  | {
+      outcome:
+        | 'no_session'
+        | 'limit_reached'
+        | 'account_managed_by_web'
+        | 'gate_required'
+        | 'session_mismatch';
+    };
 
 export type AssertionInput = {
   ceremony: 'sign_in' | 'step_up';
   challengeHash: Uint8Array;
   credentialId: Uint8Array;
   sessionTokenHash: Uint8Array | null;
+  /** The session the page was rendered for, checked against the live session it reads. */
+  expectedSessionId?: string;
 };
 
 export type StoredPasskey = {
@@ -136,7 +166,7 @@ export type StoredPasskey = {
 
 export type AssertionRead =
   | ({ outcome: 'ok' } & StoredPasskey)
-  | { outcome: 'unknown_challenge' | 'unknown_passkey' };
+  | { outcome: 'unknown_challenge' | 'unknown_passkey' | 'session_mismatch' };
 
 /** The counter move of a verified assertion. */
 export type PasskeyUse = {
@@ -159,11 +189,18 @@ export type SignInResult =
   // Only after the assertion verified: the page names the address its organization requires.
   | { outcome: 'sso_required'; email: string };
 
+/**
+ * What a step-up ceremony was started for: `staff` only on the staff step-up page, whose options
+ * and verification both carry the purpose in the stored challenge hash.
+ */
+export type StepUpPurpose = 'staff' | 'generic';
+
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
   /** The session the page was rendered for; a replaced cookie must not complete its step-up. */
   expectedSessionId?: string;
+  purpose: StepUpPurpose;
 };
 
 export type StepUpResult =
@@ -273,9 +310,9 @@ export type DeviceEntrySession = {
   /** Whether the session signed in through an SSO connection. */
   sso: boolean;
   /**
-   * The approval state of a stale SSO session: read only for one, which is the only session the
-   * entry page can start SSO for, so an ordinary entry page reads no passkey and no step-up.
-   * Null for every other session.
+   * The approval state of the session: its passkey for the relying party and its fresh gate
+   * step-up. Read whenever a session is present, so the entry page can route a session that
+   * cannot approve before the user types a code.
    */
   approval: { hasPasskey: boolean; hasFreshStepUp: boolean } | null;
 };
@@ -374,9 +411,14 @@ export type DeviceExchangeResult =
 export type SignInStore = {
   readSession(
     sessionTokenHash: Uint8Array,
-    selectedOrganization?: SelectedOrganizationSession
+    selectedOrganization?: SelectedOrganizationSession,
+    options?: Pick<IssuerSessionRead, 'renew'>
   ): Promise<BrowserSession | null>;
-  cliOrgPreflight(sessionTokenHash: Uint8Array, orgId: string): Promise<CliOrgPreflight>;
+  cliOrgPreflight(
+    sessionTokenHash: Uint8Array,
+    orgId: string,
+    options?: Pick<IssuerSessionRead, 'renew'>
+  ): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   /** Stores the single-use challenge of one native email start (design 5.5). */
@@ -395,8 +437,9 @@ export type SignInStore = {
    */
   countEmailNetworkStart(clientIp: string | null): Promise<EmailNetworkStartCount>;
   /**
-   * Reserves one of a network's six native email device proofs per hour. Its own window, so a failed
-   * proof never spends a send that a verified start or the browser sign-in shares.
+   * Reserves one of a network's Play Integrity attempts (six per hour, three per day): only
+   * decode-spending proofs reserve here, so App Attest traffic takes no slot. Its own window,
+   * so a failed proof never spends a send that a verified start or the browser sign-in shares.
    */
   countEmailStartAttestationAttempt(clientIp: string | null): Promise<EmailNetworkStartCount>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
@@ -408,12 +451,10 @@ export type SignInStore = {
   readSecretCrudConfirmation(input: {
     sessionTokenHash: Uint8Array;
     challengeHash: Uint8Array;
-  }): Promise<{ id: string; action: string; requestId: string; nonce: string } | null>;
-  completeSecretCrudConfirmation(input: {
-    sessionTokenHash: Uint8Array;
-    challengeHash: Uint8Array;
-    codeHash: Uint8Array;
-  }): Promise<CompleteConfirmationResult>;
+  }): Promise<ReadSecretCrudConfirmationResult>;
+  completeSecretCrudConfirmation(
+    input: PasskeyUse & { sessionTokenHash: Uint8Array; codeHash: Uint8Array }
+  ): Promise<CompleteConfirmationResult>;
   recordPasskeyFailure(
     environment: UtsEnvironment,
     passkeyId: string,
@@ -470,44 +511,80 @@ export function identityStoreSignIn(
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.freshOrgs ?? null;
   /** The live membership of the session's account, read before the statement's transaction. */
-  const authorityOf = async (
-    sessionTokenHash: Uint8Array,
+  const authorityFor = async (
+    accountId: string | null,
     orgId: string | null,
-    requireSsoAuthority = false
+    requireSsoAuthority?: boolean
   ): Promise<OrgAuthorityAnswer | null> => {
     if (orgId === null) return null;
     if (orgs === null || freshSso === null) return { kind: 'unavailable' };
-    const accountId = await store.drizzle(db => sessionAccountIdByToken(db, sessionTokenHash));
-    return accountId === null
-      ? null
-      : await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
-          requireSsoAuthority,
-        });
+    if (accountId === null) return null;
+    return await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
+      requireSsoAuthority,
+    });
+  };
+  const sessionSsoOf = async (
+    connection: string | null
+  ): Promise<OrgAuthority | null | undefined> => {
+    if (freshSso === null) return undefined;
+    return connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
+  };
+  const sessionAuthorities = async (
+    sessionTokenHash: Uint8Array,
+    orgId: string | null,
+    requireSsoAuthority?: boolean
+  ) => {
+    const target =
+      freshSso === null
+        ? null
+        : await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    return Promise.all([
+      authorityFor(target?.accountId ?? null, orgId, requireSsoAuthority),
+      sessionSsoOf(target?.connection ?? null),
+    ]);
+  };
+  /**
+   * The live authority of the session's stored WorkOS connection, resolved before the
+   * statement's transaction, for every session-authenticated method: a session signed in
+   * through a since-disabled or rotated connection proves nothing. Undefined without an SSO
+   * port, when no authority exists to check against.
+   */
+  const sessionSsoFor = async (
+    sessionTokenHash: Uint8Array | null
+  ): Promise<OrgAuthority | null | undefined> => {
+    if (sessionTokenHash === null || freshSso === null) return undefined;
+    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    return sessionSsoOf(target?.connection ?? null);
   };
   return {
-    readSession: async (sessionTokenHash, selectedOrganization) => {
-      const authority =
-        selectedOrganization === undefined
-          ? null
-          : await authorityOf(
-              sessionTokenHash,
-              selectedOrganization.organizationId,
-              // The mobile and MCP selected-org scopes require the organization's proof even
-              // where its policy is optional, so the authority is resolved to compare it.
-              selectedOrganization.requireSso
-            );
+    readSession: async (sessionTokenHash, selectedOrganization, options) => {
+      const [authority, sessionSso] = await sessionAuthorities(
+        sessionTokenHash,
+        selectedOrganization?.organizationId ?? null,
+        selectedOrganization?.requireSso
+      );
       return store.transaction(tx =>
-        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority)
+        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority, {
+          renew: options?.renew,
+          sessionSso,
+        })
       );
     },
-    cliOrgPreflight: async (sessionTokenHash, orgId) => {
-      const authority = await authorityOf(sessionTokenHash, orgId);
+    cliOrgPreflight: async (sessionTokenHash, orgId, options) => {
+      const [authority, sessionSso] = await sessionAuthorities(sessionTokenHash, orgId);
       return store.transaction(async tx => {
-        const session = await readIssuerBrowserSession(tx, sessionTokenHash);
+        const session = await readIssuerBrowserSession(tx, sessionTokenHash, undefined, null, {
+          // A cross-site GET /authorize preflight is a passive read: it renews only when the
+          // caller proved a same-origin POST.
+          renew: options?.renew === true,
+          sessionSso,
+        });
         if (session === null) return { kind: 'anonymous' };
         const cli = selectedCliOrgAuthority(authority);
         if (cli.kind === 'not_member' || cli.kind === 'invalid_sso') return { kind: cli.kind };
-        if (cli.kind === 'open') return { kind: 'eligible', session, hasSelectedProof: false };
+        const organizationName = authority?.kind === 'member' ? authority.organization.name : null;
+        if (cli.kind === 'open')
+          return { kind: 'eligible', session, hasSelectedProof: false, organizationName };
         const proof = await selectedOrgSsoFromBrowser(
           tx,
           authority,
@@ -519,93 +596,112 @@ export function identityStoreSignIn(
         return proof !== null &&
           proof.connection === cli.connection &&
           proof.organization === cli.organization
-          ? { kind: 'eligible', session, hasSelectedProof: true }
+          ? { kind: 'eligible', session, hasSelectedProof: true, organizationName }
           : {
               kind: 'needs_sso',
               session,
               activation: proof?.activation ?? localSsoActivation(session.sessionId, orgId),
+              organizationName,
             };
       });
     },
     endSession: (environment, sessionTokenHash) =>
       store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
 
-    createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
+    createChallenge: async input => {
+      const sessionSso =
+        input.ceremony === 'sign_in' ? undefined : await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => createChallenge(tx, input, sessionSso));
+    },
     createEmailChallenge: input => store.transaction(tx => createEmailChallenge(tx, input)),
     consumeEmailChallenge: input => store.transaction(tx => consumeEmailChallenge(tx, input)),
     countEmailNetworkStart: clientIp => store.drizzle(db => countEmailNetworkStart(db, clientIp)),
     countEmailStartAttestationAttempt: clientIp =>
       store.drizzle(db => countEmailStartAttestationAttempt(db, clientIp)),
-    readAssertion: input => store.drizzle(db => readAssertion(db, input)),
+    readAssertion: async input => {
+      const sessionSso =
+        input.ceremony === 'step_up' ? await sessionSsoFor(input.sessionTokenHash) : undefined;
+      return store.drizzle(db => readAssertion(db, input, sessionSso));
+    },
     completeSignIn: async input => {
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
       );
       return await store.transaction(tx => completeSignIn(tx, input, decision));
     },
-    completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),
-    createSecretCrudConfirmation: input =>
-      store.transaction(tx => createSecretCrudConfirmation(tx, input)),
-    readSecretCrudConfirmation: input =>
-      store.transaction(tx => readSecretCrudConfirmation(tx, input)),
-    completeSecretCrudConfirmation: input =>
-      store.transaction(tx => completeSecretCrudConfirmation(tx, input)),
+    completeStepUp: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => completeStepUp(tx, input, sessionSso));
+    },
+    createSecretCrudConfirmation: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => createSecretCrudConfirmation(tx, input, sessionSso));
+    },
+    readSecretCrudConfirmation: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => readSecretCrudConfirmation(tx, input, sessionSso));
+    },
+    completeSecretCrudConfirmation: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => completeSecretCrudConfirmation(tx, input, sessionSso));
+    },
     recordPasskeyFailure: (environment, id, ceremony, reason) =>
       store.transaction(tx => recordPasskeyFailure(tx, environment, id, ceremony, reason)),
-    registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
+    registerPasskey: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => registerPasskey(tx, input, sessionSso));
+    },
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
-    readDeviceEntrySession: (sessionTokenHash, rpId) =>
-      store.transaction(tx => readDeviceEntrySession(tx, sessionTokenHash, rpId)),
+    readDeviceEntrySession: async (sessionTokenHash, rpId) => {
+      const sessionSso = await sessionSsoFor(sessionTokenHash);
+      return store.transaction(tx =>
+        readDeviceEntrySession(tx, sessionTokenHash, rpId, sessionSso)
+      );
+    },
     readDeviceCode: async entry => {
       // A live page needs the code's organization; a terminal lookup (no session, expired,
       // unknown or attempt-limited) is decided by the statement without a Web authority read.
+      const sessionSso = await sessionSsoFor(entry.sessionTokenHash);
       const target = await store.drizzle(db => deviceCodeAuthorityTarget(db, entry));
-      let authority =
-        target === null ? null : await authorityOf(entry.sessionTokenHash, target.orgId);
+      let authority = target === null ? null : await authorityFor(target.accountId, target.orgId);
       try {
-        return await store.transaction(tx => readDeviceCode(tx, entry, authority));
+        return await store.transaction(tx => readDeviceCode(tx, entry, authority, sessionSso));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        authority = await authorityOf(entry.sessionTokenHash, error.orgId);
-        return store.transaction(tx => readDeviceCode(tx, entry, authority));
+        authority = await authorityFor(error.accountId, error.orgId);
+        return store.transaction(tx => readDeviceCode(tx, entry, authority, sessionSso));
       }
     },
     decideDeviceCode: async input => {
-      // A first-party decision reads the organization off the code it may still act on; a
-      // third-party code names the organization the page selected, which the consent checks.
+      // A denial reads no organization authority. An approval reads it only for a pending code
+      // this session may still act on: the first-party code's own organization, or the one a
+      // third-party page selected, so a caller-chosen org id never drives a Web read by itself.
+      const target = input.approve
+        ? await store.drizzle(db => deviceCodeAuthorityTarget(db, input))
+        : null;
       const orgId =
-        input.thirdParty !== undefined
-          ? input.thirdParty.orgId
-          : ((await store.drizzle(db => deviceCodeAuthorityTarget(db, input)))?.orgId ?? null);
-      let authority = await authorityOf(
-        input.sessionTokenHash,
-        orgId,
-        input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true
-      );
+        target === null
+          ? null
+          : input.thirdParty !== undefined
+            ? input.thirdParty.orgId
+            : target.orgId;
+      const requireSso =
+        input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true;
+      let authority = await authorityFor(target?.accountId ?? null, orgId, requireSso);
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
       try {
-        return await store.transaction(tx => decideDeviceCode(tx, input, authority));
+        return await store.transaction(tx => decideDeviceCode(tx, input, authority, sessionSso));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        authority = await authorityOf(input.sessionTokenHash, error.orgId);
-        return store.transaction(tx => decideDeviceCode(tx, input, authority));
+        authority = await authorityFor(error.accountId, error.orgId, error.requireSsoAuthority);
+        return store.transaction(tx => decideDeviceCode(tx, input, authority, sessionSso));
       }
     },
     exchangeDeviceCode: async input => {
       // The pre-read names the family of an approval that already committed. An approval that
       // commits between it and the statement is resolved once, outside the rolled-back
       // transaction, and never read as a personal grant.
-      const authorityFor = async (
-        accountId: string,
-        orgId: string | null,
-        requireSsoAuthority: boolean | undefined
-      ): Promise<OrgAuthorityAnswer | null> => {
-        if (orgId === null) return null;
-        if (orgs === null || freshSso === null) return { kind: 'unavailable' };
-        return await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
-          requireSsoAuthority,
-        });
-      };
       const binding = await store.drizzle(db =>
         deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
       );

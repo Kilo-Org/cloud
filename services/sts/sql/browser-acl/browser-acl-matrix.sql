@@ -1,4 +1,5 @@
 BEGIN;
+SET LOCAL search_path = pg_catalog;
 SET LOCAL statement_timeout = '15s';
 \ir browser-protected-relations.sql
 \ir browser-materialized-view-allowlist.sql
@@ -16,7 +17,7 @@ DECLARE
   protected_tables regclass[];
   unclassified text;
 BEGIN
-  SELECT format('%I.%I', n.nspname, c.relname) INTO unclassified
+  SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) INTO unclassified
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
   LEFT JOIN pg_temp.browser_protected_relations p ON (p.schema_name, p.relation_name) = (n.nspname, c.relname)
@@ -29,7 +30,7 @@ BEGIN
     RAISE EXCEPTION 'unclassified browser relation %', unclassified;
   END IF;
 
-  SELECT array_agg(format('%I.%I', schema_name, relation_name)::regclass ORDER BY schema_name, relation_name)
+  SELECT array_agg(pg_catalog.format('%I.%I', schema_name, relation_name)::regclass ORDER BY schema_name, relation_name)
   INTO protected_tables FROM pg_temp.browser_protected_relations;
 
   FOREACH relation IN ARRAY protected_tables LOOP
@@ -61,7 +62,7 @@ BEGIN
     END IF;
   END LOOP;
 
-  SELECT r.rolname, format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS routine
+  SELECT r.rolname, pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS routine
   INTO violation
   FROM pg_proc p
   JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -73,7 +74,7 @@ BEGIN
     RAISE EXCEPTION 'role % has EXECUTE on SECURITY DEFINER routine %', violation.rolname, violation.routine;
   END IF;
 
-  SELECT r.rolname, format('%I.%I', n.nspname, c.relname) AS view_name,
+  SELECT r.rolname, pg_catalog.format('%I.%I', n.nspname, c.relname) AS view_name,
          CASE WHEN c.relkind = 'm' THEN 'materialized view' ELSE 'view' END AS view_kind
   INTO violation
   FROM pg_class c

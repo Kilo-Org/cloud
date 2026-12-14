@@ -73,7 +73,7 @@ async function signedToken(claims: Record<string, unknown>, kidPrefix: string): 
   const now = Math.floor(Date.now() / 1000);
   const token = await new SignJWT({
     scope: 'session-ingest:events.write',
-    env: 'staging',
+    env: 'production',
     ...claims,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })

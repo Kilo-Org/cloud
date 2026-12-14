@@ -125,20 +125,6 @@ test('rewrites matching Secrets Store bindings into inherited ones', async () =>
   assert.ok(!result.stdout.includes(TOKEN));
 });
 
-test('staging reads env.staging and the <name>-staging Worker', async () => {
-  const result = await run(
-    config({ staging: true }),
-    'staging',
-    { list: LIST, bindings: MATCHING },
-    { worker: 'demo-staging' }
-  );
-  assert.equal(result.code, 0, result.stdout);
-  const written = JSON.parse(result.written);
-  assert.equal(written.env.staging.secrets_store_secrets, undefined);
-  assert.equal(written.env.staging.unsafe.bindings.length, 2);
-  assert.equal(written.unsafe, undefined);
-});
-
 test('a config without Secrets Store bindings stays as it is and calls nothing', async () => {
   const source = config({ staging: true });
   const result = await run(source, 'production', { list: LIST, bindings: MATCHING });
@@ -230,8 +216,10 @@ test('test mode is refused inside GitHub Actions and calls nothing', async () =>
   assert.deepEqual(result.requests, []);
 });
 
-test('refuses an environment other than production or staging', async () => {
-  const result = await run(config(), 'development', { list: LIST, bindings: MATCHING });
-  assert.equal(result.code, 1);
-  assert.match(result.stdout, /usage:/);
+test('refuses an environment other than production', async () => {
+  for (const env of ['staging', 'development']) {
+    const result = await run(config(), env, { list: LIST, bindings: MATCHING });
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /usage:/);
+  }
 });

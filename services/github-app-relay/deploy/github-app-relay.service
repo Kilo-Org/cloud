@@ -8,7 +8,7 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/opt/node/bin/node --max-old-space-size=160 /opt/github-app-relay/server.mjs
-# Production STS only: the relay refuses staging tokens on every route.
+# Production STS only: the relay refuses to start with any other environment.
 Environment=RELAY_STS_ENVIRONMENTS=production
 Environment=RELAY_PUBLIC_URL=https://github-app-relay.kiloapps.io
 Environment=RELAY_PORT=8080

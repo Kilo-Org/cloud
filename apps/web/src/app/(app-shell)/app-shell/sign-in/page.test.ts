@@ -1,4 +1,5 @@
 const mockHeaders = jest.fn();
+const mockHasNextAuthCookie = jest.fn(() => true);
 const mockRedirect = jest.fn((path: string) => {
   throw new Error(`NEXT_REDIRECT:${path}`);
 });
@@ -10,7 +11,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
-  hasNextAuthSessionCookie: () => true,
+  hasNextAuthSessionCookie: () => mockHasNextAuthCookie(),
   hasUtsBrowserCookie: () => false,
 }));
 jest.mock('@/components/auth/SignInForm', () => ({
@@ -37,6 +38,7 @@ beforeEach(() => {
   state.mockReset();
   mockRedirect.mockClear();
   mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=value' }));
+  mockHasNextAuthCookie.mockReturnValue(true);
   state.mockResolvedValue({ status: 'signed_out' });
   process.env.UTS_BROWSER_SESSIONS = savedSwitch;
 });
@@ -83,3 +85,44 @@ test.each([17, null])('keeps an unavailable session on the retry page (%s)', asy
   expect(html).toContain(seconds === null ? 'in a moment' : `in ${seconds} seconds`);
   expect(mockRedirect).not.toHaveBeenCalled();
 });
+
+test.each(['none', 'same-origin'])(
+  'redirects a %s arrival with no session to reconnect straight to the UTS start',
+  async fetchSite => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    mockHasNextAuthCookie.mockReturnValue(false);
+    mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': fetchSite }));
+    await expect(page()).rejects.toThrow(
+      'NEXT_REDIRECT:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fapp-shell&sso=true'
+    );
+    expect(mockRedirect).toHaveBeenCalledWith(
+      '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fapp-shell&sso=true'
+    );
+  }
+);
+
+test('keeps the reconnect button for a direct arrival that still holds a NextAuth session', async () => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  mockHasNextAuthCookie.mockReturnValue(true);
+  mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': 'none' }));
+  const html = renderToStaticMarkup(await page());
+  expect(html).toContain('uts-entry');
+  expect(mockRedirect).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['next-router-prefetch', { 'next-router-prefetch': '1' }],
+  ['purpose prefetch', { purpose: 'prefetch' }],
+  ['sec-purpose prefetch', { 'sec-purpose': 'prefetch' }],
+  ['sec-purpose prerender', { 'sec-purpose': 'prerender' }],
+])(
+  'keeps the button for a speculative %s arrival instead of auto-redirecting',
+  async (_label, extra) => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    mockHasNextAuthCookie.mockReturnValue(false);
+    mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': 'none', ...extra }));
+    const html = renderToStaticMarkup(await page());
+    expect(html).toContain('uts-entry');
+    expect(mockRedirect).not.toHaveBeenCalled();
+  }
+);

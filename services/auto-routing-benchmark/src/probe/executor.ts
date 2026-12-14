@@ -1,4 +1,3 @@
-import { getModelVariants } from '@kilocode/app-shared/model-variants';
 import type { ProbeCase } from '../datasets/probe-cases';
 import {
   DECIDER_CLI_TIMEOUT_MS,
@@ -99,7 +98,7 @@ export function probeHeaders(
 
 function effortOf(model: CatalogModel, variant: string | null): string | null {
   if (variant === null) return null;
-  const effort = getModelVariants(model.opencode)?.[variant]?.reasoning?.effort;
+  const effort = model.opencode?.variants?.[variant]?.reasoning?.effort;
   return effort ?? null;
 }
 

@@ -8,8 +8,8 @@ import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/b
  * consent and withdraws one, on the issuer origin of the deployment this
  * process serves. `accountId`, when given, binds the page to that web account
  * so a UTS session for another account cannot open it. `null` when UTS browser
- * sessions are off or no UTS environment serves (such as a non-staging Vercel
- * preview), so the caller renders no link instead of a dead one.
+ * sessions are off or no UTS environment serves (such as a Vercel preview),
+ * so the caller renders no link instead of a dead one.
  */
 export function utsConnectedAppsUrl(
   accountId?: string,

@@ -31,6 +31,8 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { createMessageId } from './message-id.js';
+import { isMappedAgentMode } from '../shared/agent-modes.js';
+import { logger } from '../logger.js';
 import {
   buildSessionMetadataFromRegistration,
   type GroupedRegisterSessionInput,
@@ -151,6 +153,17 @@ export function buildControlPlanePromptPayload(input: {
           arguments: input.turn.arguments,
         };
   const dispatchedModel = dispatchedKilocodeModelId(input.agent.model);
+  // Keep the mode the caller selected. The v2 harness maps the agent-less
+  // `custom` mode to Code; a v1 session still receives the original slug, where
+  // a repository agent named `custom` can run.
+  if (isMappedAgentMode(input.agent.mode)) {
+    logger
+      .withFields({
+        logTag: 'cloud_agent_mode_mapped',
+        mode: input.agent.mode,
+      })
+      .info('Cloud Agent custom mode selected');
+  }
   return {
     messageId: input.messageId,
     ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),

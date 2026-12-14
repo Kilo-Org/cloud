@@ -1,4 +1,4 @@
-import { SecretUnavailableError, type Secrets } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type Secrets, type SecretsValues } from '@kilocode/secrets-client';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type BundleResult } from '@kilocode/sts-contracts';
 import { getCache } from '@vercel/functions';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
@@ -88,11 +88,52 @@ afterEach(() => {
 });
 
 describe('createStsSecretReader', () => {
+  it('strips cause from a SecretUnavailableError thrown by another module instance', async () => {
+    // Dynamic import inside `isolateModulesAsync`: the test must load a second copy of the
+    // module, which a static import cannot do.
+    let ForeignError: typeof SecretUnavailableError | undefined;
+    await jest.isolateModulesAsync(async () => {
+      ({ SecretUnavailableError: ForeignError } = await import('@kilocode/secrets-client'));
+    });
+    if (ForeignError === undefined) throw new Error('expected isolated SecretUnavailableError');
+    const foreign = new ForeignError('unavailable', {
+      secretName: 'CROSS_BUNDLE_SECRET',
+      cause: new Error('response text that must not surface'),
+    });
+    // The brand makes the foreign copy match this module's class...
+    expect(foreign).toBeInstanceOf(SecretUnavailableError);
+    expect(foreign.constructor).not.toBe(SecretUnavailableError);
+
+    const reader = createStsSecretReader({
+      runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      stsUrl: STS_ISSUERS.production,
+      createSecrets: () =>
+        ({
+          get: jest.fn(async () => {
+            throw foreign;
+          }),
+          getMany: jest.fn(),
+        }) satisfies Secrets,
+      waitUntil: jest.fn(),
+    });
+
+    const error: unknown = await reader('CROSS_BUNDLE_SECRET').catch((caught: unknown) => caught);
+    // ...so `rethrowWithoutCause` recognizes it and rethrows a stripped copy instead of the
+    // original, whose cause can carry response text.
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).not.toBe(foreign);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      code: 'upstream_unavailable',
+      retryable: true,
+    });
+    expect((error as SecretUnavailableError).cause).toBeUndefined();
+  });
+
   function fakeSecrets(): Secrets {
     return {
       get: jest.fn(async () => DELIVERED),
       getMany: jest.fn(),
-      snapshot: jest.fn(),
     };
   }
 
@@ -125,7 +166,6 @@ describe('createStsSecretReader', () => {
           ['ABSENT_NAME']
         )
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -133,8 +173,7 @@ describe('createStsSecretReader', () => {
       waitUntil: () => undefined,
       requiredNames: new Set(['REQUIRED_NAME']),
     });
-    const readMany = read.readMany;
-    if (readMany === undefined) throw new Error('expected a snapshot read');
+    const { readMany } = read;
 
     await expect(readMany(['FIRST_HALF', 'SECOND_HALF', 'ABSENT_NAME'])).resolves.toEqual({
       values: { FIRST_HALF: 'first', SECOND_HALF: 'second' },
@@ -150,13 +189,79 @@ describe('createStsSecretReader', () => {
     expect(secrets.get).not.toHaveBeenCalled();
   });
 
+  it('serves a later snapshot of the checked bundle version from the requested names alone', async () => {
+    const getMany = jest
+      .fn<Promise<SecretsValues>, Parameters<Secrets['getMany']>>()
+      .mockResolvedValueOnce(
+        bundleValues('"etag-checked"', { REQUIRED_NAME: 'required', FIRST_HALF: 'first' })
+      )
+      .mockResolvedValueOnce(
+        bundleValues('"etag-checked"', { FIRST_HALF: 'first' }, ['ABSENT_NAME'])
+      );
+    const secrets: Secrets = { get: jest.fn(), getMany };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+    const { readMany } = read;
+
+    await expect(readMany(['FIRST_HALF'])).resolves.toEqual({
+      values: { FIRST_HALF: 'first' },
+      missing: new Set(),
+    });
+    expect(getMany).toHaveBeenNthCalledWith(1, ['REQUIRED_NAME', 'FIRST_HALF'], expect.anything());
+
+    // The optional name stays missing and the ungranted one stays in neither collection.
+    await expect(readMany(['FIRST_HALF', 'ABSENT_NAME', 'UNGRANTED_NAME'])).resolves.toEqual({
+      values: { FIRST_HALF: 'first' },
+      missing: new Set(['ABSENT_NAME']),
+    });
+    expect(getMany).toHaveBeenCalledTimes(2);
+    expect(getMany).toHaveBeenNthCalledWith(
+      2,
+      ['FIRST_HALF', 'ABSENT_NAME', 'UNGRANTED_NAME'],
+      expect.anything()
+    );
+  });
+
+  it('checks the required names again when a snapshot read meets another bundle version', async () => {
+    const versions = [
+      bundleValues('"etag-old"', { REQUIRED_NAME: 'required', FIRST_HALF: 'first' }),
+      // A rotation dropped the required value: the new version must not pass as checked.
+      bundleValues('"etag-new"', { FIRST_HALF: 'rotated' }, ['REQUIRED_NAME']),
+    ];
+    let version = 0;
+    const getMany = jest.fn(async () => versions[version]);
+    const secrets: Secrets = { get: jest.fn(), getMany };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+    const { readMany } = read;
+
+    await expect(readMany(['FIRST_HALF'])).resolves.toMatchObject({
+      values: { FIRST_HALF: 'first' },
+    });
+    version = 1;
+    await expect(readMany(['FIRST_HALF'])).rejects.toMatchObject({
+      reason: 'missing',
+      message: expect.stringContaining('REQUIRED_NAME'),
+    });
+    // The fast read of the requested name, then one full read of the new version.
+    expect(getMany).toHaveBeenCalledTimes(3);
+    expect(getMany).toHaveBeenLastCalledWith(['REQUIRED_NAME', 'FIRST_HALF'], expect.anything());
+  });
+
   it('refuses a snapshot read whose bundle marks a required name missing', async () => {
     const secrets: Secrets = {
       get: jest.fn(async () => 'rotated-required'),
       getMany: jest.fn(async () =>
         bundleValues('"etag-pair-missing"', { FIRST_HALF: 'first' }, ['REQUIRED_NAME'])
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -164,8 +269,7 @@ describe('createStsSecretReader', () => {
       waitUntil: () => undefined,
       requiredNames: new Set(['REQUIRED_NAME']),
     });
-    const readMany = read.readMany;
-    if (readMany === undefined) throw new Error('expected a snapshot read');
+    const { readMany } = read;
 
     await expect(readMany(['FIRST_HALF'])).rejects.toMatchObject({ reason: 'missing' });
     expect(secrets.get).not.toHaveBeenCalled();
@@ -175,7 +279,6 @@ describe('createStsSecretReader', () => {
     const secrets: Secrets = {
       get: jest.fn(async () => 'from-a-later-bundle'),
       getMany: jest.fn(async () => bundleValues('"etag-pair-ungranted"', { FIRST_HALF: 'first' })),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -183,8 +286,7 @@ describe('createStsSecretReader', () => {
       waitUntil: () => undefined,
       requiredNames: new Set(['REQUIRED_NAME']),
     });
-    const readMany = read.readMany;
-    if (readMany === undefined) throw new Error('expected a snapshot read');
+    const { readMany } = read;
 
     await expect(readMany(['FIRST_HALF'])).rejects.toMatchObject({ reason: 'not_granted' });
     expect(secrets.get).not.toHaveBeenCalled();
@@ -198,7 +300,6 @@ describe('createStsSecretReader', () => {
       getMany: jest.fn(async () =>
         bundleValues('"etag-a"', { REQUIRED_NAME: 'required', INTERNAL_API_SECRET: DELIVERED })
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -214,7 +315,6 @@ describe('createStsSecretReader', () => {
       waitUntil: expect.any(Function),
     });
     expect(secrets.get).not.toHaveBeenCalled();
-    expect(secrets.snapshot).not.toHaveBeenCalled();
   });
 
   it('refuses an incomplete snapshot as missing even when a rotation completes the name', async () => {
@@ -225,7 +325,6 @@ describe('createStsSecretReader', () => {
       getMany: jest.fn(async () =>
         bundleValues('"etag-b"', { INTERNAL_API_SECRET: DELIVERED }, ['REQUIRED_NAME'])
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -249,7 +348,6 @@ describe('createStsSecretReader', () => {
       getMany: jest.fn(async () =>
         bundleValues('"etag-c"', { REQUIRED_NAME: 'required' }, ['INTERNAL_API_SECRET'])
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -266,7 +364,6 @@ describe('createStsSecretReader', () => {
     const secrets: Secrets = {
       get: jest.fn(async () => 'rotated-secret'),
       getMany: jest.fn(async () => bundleValues('"etag-d"', { REQUIRED_NAME: 'required' })),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -318,15 +415,13 @@ describe('createStsSecretReader', () => {
         getMany: jest.fn(async () => {
           throw new SecretUnavailableError(reason, { cause: new SyntaxError(marker) });
         }),
-        snapshot: jest.fn(),
       };
       const read = createStsSecretReader({
         ...production,
         createSecrets: () => secrets,
         waitUntil: () => undefined,
       });
-      const readMany = read.readMany;
-      if (readMany === undefined) throw new Error('expected a snapshot read');
+      const { readMany } = read;
 
       const result = readMany(['INTERNAL_API_SECRET']);
       await expect(result).rejects.toMatchObject({ reason, retryable });
@@ -336,11 +431,8 @@ describe('createStsSecretReader', () => {
   );
 
   it.each([
-    ['staging with production STS', 'staging', STS_ISSUERS.production],
-    ['production with staging STS', 'production', STS_ISSUERS.staging],
-    ['a preview with production STS', 'preview', STS_ISSUERS.production],
+    ['production with a foreign STS issuer', 'production', 'https://sts.example.test'],
     ['production naming the loopback issuer', 'production', LOCAL_STS_ISSUER],
-    ['staging naming the loopback issuer', 'staging', LOCAL_STS_ISSUER],
   ])('refuses %s before building a client', async (_case, target, stsUrl) => {
     const createSecrets = jest.fn(fakeSecrets);
     const read = createStsSecretReader({
@@ -358,52 +450,56 @@ describe('createStsSecretReader', () => {
     expect(createSecrets).not.toHaveBeenCalled();
   });
 
-  it('refuses a local run naming another environment STS before building a client', async () => {
-    const createSecrets = jest.fn(fakeSecrets);
-    const read = createStsSecretReader({
-      runtime: {},
-      stsUrl: STS_ISSUERS.production,
-      createSecrets,
-      waitUntil: () => undefined,
-    });
-    await expect(read('INTERNAL_API_SECRET')).rejects.toThrow(
-      'STS_URL is not the STS issuer of this deployment environment'
-    );
-    expect(createSecrets).not.toHaveBeenCalled();
-  });
-
-  it('builds one client for the staging issuer and reads through it', async () => {
-    const secrets = fakeSecrets();
-    const createSecrets = jest.fn(() => secrets);
-    const keepAlive = () => undefined;
-    const read = createStsSecretReader({
-      runtime: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
-      stsUrl: STS_ISSUERS.staging,
-      createSecrets,
-      waitUntil: keepAlive,
-    });
-    await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
-    await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
-    expect(createSecrets).toHaveBeenCalledTimes(1);
-    expect(createSecrets).toHaveBeenCalledWith(STS_ISSUERS.staging);
-    expect(secrets.get).toHaveBeenCalledWith('INTERNAL_API_SECRET', { waitUntil: keepAlive });
-  });
-
   it.each([
-    ['a local run naming staging STS', STS_ISSUERS.staging],
-    ['a local run naming the sts-local issuer', LOCAL_STS_ISSUER],
-  ])('builds one client for the issuer %s names', async (_case, stsUrl) => {
+    ['staging', STS_ISSUERS.production],
+    ['preview', STS_ISSUERS.production],
+    ['staging', LOCAL_STS_ISSUER],
+  ])(
+    'refuses %s deployment without an STS environment before building a client',
+    async (target, stsUrl) => {
+      const createSecrets = jest.fn(fakeSecrets);
+      const read = createStsSecretReader({
+        runtime: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: target },
+        stsUrl,
+        createSecrets,
+        waitUntil: () => undefined,
+      });
+      await expect(read('INTERNAL_API_SECRET')).rejects.toThrow(
+        'STS_URL is not the STS issuer of this deployment environment'
+      );
+      expect(createSecrets).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([STS_ISSUERS.production, 'https://sts.example.test'])(
+    'refuses a local run naming %s before building a client',
+    async stsUrl => {
+      const createSecrets = jest.fn(fakeSecrets);
+      const read = createStsSecretReader({
+        runtime: {},
+        stsUrl,
+        createSecrets,
+        waitUntil: () => undefined,
+      });
+      await expect(read('INTERNAL_API_SECRET')).rejects.toThrow(
+        'STS_URL is not the STS issuer of this deployment environment'
+      );
+      expect(createSecrets).not.toHaveBeenCalled();
+    }
+  );
+
+  it('builds one client for the loopback issuer outside Vercel', async () => {
     const secrets = fakeSecrets();
     const createSecrets = jest.fn(() => secrets);
     const read = createStsSecretReader({
       runtime: {},
-      stsUrl,
+      stsUrl: LOCAL_STS_ISSUER,
       createSecrets,
       waitUntil: () => undefined,
     });
     await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
     expect(createSecrets).toHaveBeenCalledTimes(1);
-    expect(createSecrets).toHaveBeenCalledWith(stsUrl);
+    expect(createSecrets).toHaveBeenCalledWith(LOCAL_STS_ISSUER);
   });
 });
 
@@ -561,6 +657,30 @@ describe('installStsSecretRead', () => {
     await expect(
       readServerSecret('POSTGRES_REPLICA_US_URL', 'postgres://legacy.example.test/db')
     ).rejects.toMatchObject({ reason: 'missing' });
+  });
+
+  it('two bundle-layer module copies share one process bundle client', async () => {
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    let fetchCount = 0;
+    mockFetch.mockImplementation(async () => {
+      fetchCount += 1;
+      return new Response(JSON.stringify(okBundle({ INTERNAL_API_SECRET: DELIVERED })), {
+        status: 200,
+      });
+    });
+    await expect(createVercelStsSecretReader()('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
+    expect(fetchCount).toBe(1);
+
+    // A second module copy (another bundle layer) finds the first copy's client on
+    // `globalThis`: the held bundle answers with no second fetch.
+    mockFetch.mockClear();
+    jest.resetModules();
+    const second = await import('./sts-secret-transport');
+    await expect(second.createVercelStsSecretReader()('INTERNAL_API_SECRET')).resolves.toBe(
+      DELIVERED
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(fetchCount).toBe(1);
   });
 
   it.each([

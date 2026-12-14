@@ -7,8 +7,9 @@ import {
   organization_memberships,
   user_activity_tokens,
   user_notification_preferences,
+  user_push_tokens,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
@@ -38,9 +39,6 @@ import {
   internalDispatchRequestSchema,
   markBadgeReadInputSchema,
   refreshGlanceableSessionsInputSchema,
-  sendAgentSessionNotificationInputSchema,
-  sendCloudAgentSessionNotificationInputSchema,
-  sendSessionReadyNotificationInputSchema,
   type RefreshGlanceableSessionsParams,
   type ClearBadgeBucketForUserInput,
   type ClearBadgeBucketForUserOutput,
@@ -71,7 +69,6 @@ import {
   NOTIFICATION_HISTORY_PRUNE_CRON,
   pruneNotificationHistory,
 } from './lib/notification-history-prune';
-import { skipProviderPush } from './lib/push-gate';
 import { queue } from './queue-consumer';
 import {
   logCredentialRefused,
@@ -82,32 +79,26 @@ import {
   type GuardRoute,
 } from './secrets';
 
-import type { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
+import type { NotificationChannelDO } from './dos/NotificationChannelDO';
 
 export { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
 
 /**
- * The channel namespace a request routes to. Stage 1 keeps every call on the KV
- * class (`NOTIFICATION_CHANNEL_BACKEND` unset or `legacy`): a gradual rollout
- * leaves old isolates serving that name, and they do not implement the SQLite
- * class. Stage 2 flips the var to `sqlite`; both classes are bound in both
- * stages, so the flip is one variable change.
+ * The channel namespace a request routes to. Stage 3a binds
+ * `NOTIFICATION_CHANNEL_DO` to the SQLite class, so every call lands on it with
+ * no rollout variable. `NOTIFICATION_CHANNEL_SQL_DO` stays bound as a zero-cost
+ * alias until Stage 3b, so a Stage 2 isolate waking during the deferred cutover
+ * window still resolves its SQLite forwarding destination.
  */
 type ChannelRouteEnv = {
-  NOTIFICATION_CHANNEL_BACKEND?: string;
   NOTIFICATION_CHANNEL_DO: DurableObjectNamespace<NotificationChannelDO>;
-  NOTIFICATION_CHANNEL_SQL_DO?: DurableObjectNamespace<NotificationChannelSqlDO>;
 };
 
 function getNotificationChannelStub(
   env: ChannelRouteEnv,
   userId: string
 ): DurableObjectStub<NotificationChannelDO> {
-  const namespace: DurableObjectNamespace<NotificationChannelDO> =
-    env.NOTIFICATION_CHANNEL_BACKEND === 'sqlite' && env.NOTIFICATION_CHANNEL_SQL_DO !== undefined
-      ? env.NOTIFICATION_CHANNEL_SQL_DO
-      : env.NOTIFICATION_CHANNEL_DO;
-  return namespace.get(namespace.idFromName(userId));
+  return env.NOTIFICATION_CHANNEL_DO.get(env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
 }
 
 const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
@@ -180,7 +171,7 @@ async function hasValidInternalSecret(
     secret: 'INTERNAL_API_SECRET',
     source: secretsSourceLabel(c.env),
   } as const;
-  // A deployment that binds no internal secret (the closed staging environment)
+  // A deployment that binds no internal secret (a local run without the binding)
   // has no caller to authorize: refuse it as unauthorized, not as a failed read.
   if (labels.source === 'secrets-store' && c.env.INTERNAL_API_SECRET === undefined) {
     logSecretUnavailable({ ...labels, reason: 'binding_missing' });
@@ -272,7 +263,7 @@ const internalReceiver = createInternalServiceReceiver({
 
 /**
  * True when the Web routes admit STS. The receiver's production predicate pins a deployed Worker
- * to `sts-only` whatever the switch says; staging keeps the shared-secret profile behind it.
+ * to `sts-only` whatever the switch says; local development keeps the shared-secret profile.
  */
 function webStsAdmitted(env: NotificationsReceiverEnv): boolean {
   return (
@@ -397,17 +388,10 @@ app.post('/internal/v1/dispatch', async c => {
     );
   }
 
-  // Staging push gate (`lib/push-gate.ts`): no database client and no
-  // preference read. Each recipient still takes the shared dedupe and result
-  // mapping through its user DO, whose own gate records the refusal and
-  // answers `no_tokens`; a missing row means default preferences, which let
-  // every kind reach it.
-  const db = skipProviderPush(c.env, 'push_entrypoint')
-    ? null
-    : getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
     getRecipientDOStub: (userId: string) => getNotificationChannelStub(c.env, userId),
-    readPreferences: async userId => (db === null ? null : readPreferencesRow(db, userId)),
+    readPreferences: async userId => readPreferencesRow(db, userId),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
   if (failedRecipients > 0) {
@@ -487,9 +471,6 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendCloudAgentSessionNotification(
     params: SendCloudAgentSessionNotificationParams
   ): Promise<SendCloudAgentSessionNotificationResult> {
-    if (refusedByPushGate(this.env, sendCloudAgentSessionNotificationInputSchema, params)) {
-      return { dispatched: false };
-    }
     return dispatchCloudAgentSessionPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -497,8 +478,6 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async refreshGlanceableSessions(params: RefreshGlanceableSessionsParams): Promise<void> {
     const { userId, cliSessionIds, approvalChangedSessionIds, cardFollowSessionIds } =
       refreshGlanceableSessionsInputSchema.parse(params);
-    // Staging push gate: no session or token read and no DO refresh.
-    if (skipProviderPush(this.env, 'glanceable_refresh')) return;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     // A caller that only refreshes the session card names the sessions whose
     // new content must reach a card. One indexed read decides whether any of
@@ -528,16 +507,67 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
       if (followed.length === 0) return;
     }
     // Read ownership too: an absent row is personal, but a foreign row is not authorized.
-    const rows = await withDiagnosticStage('session_ownership_lookup', () =>
-      db
-        .select({
-          sessionId: cli_sessions_v2.session_id,
-          userId: cli_sessions_v2.kilo_user_id,
-          organizationId: cli_sessions_v2.organization_id,
-        })
-        .from(cli_sessions_v2)
-        .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
-    );
+    // In parallel, check for any glanceable destination row: a refresh with
+    // none can neither deliver nor clean up a superseded row, so building a
+    // snapshot (an STS mint plus the web route) and waking the DO is wasted.
+    // The activity check is a user-wide superset of every destination query in
+    // `glanceable-delivery-deps.ts`: all glanceable kinds, with no
+    // superseded/retired/grant-expiry/org filter, because superseded
+    // `ios_activity` rows still receive their `end`, expired session rows are
+    // deleted by the pass, and revoked widget grants are retired by it. The
+    // push check mirrors the Expo reads exactly: iOS rows always wake, Android
+    // rows only with an app version. Both use the `user_id` indexes and share
+    // the ownership stage's diagnostic label.
+    const [rows, activityDestination, pushDestination] = await Promise.all([
+      withDiagnosticStage('session_ownership_lookup', () =>
+        db
+          .select({
+            sessionId: cli_sessions_v2.session_id,
+            userId: cli_sessions_v2.kilo_user_id,
+            organizationId: cli_sessions_v2.organization_id,
+          })
+          .from(cli_sessions_v2)
+          .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
+      ),
+      withDiagnosticStage('session_ownership_lookup', () =>
+        db
+          .select({ id: user_activity_tokens.id })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              eq(user_activity_tokens.user_id, userId),
+              inArray(user_activity_tokens.kind, [
+                'ios_activity',
+                'ios_push_to_start',
+                'ios_session_activity',
+                'ios_widget',
+                'android_ongoing',
+                'android_session_ongoing',
+              ])
+            )
+          )
+          .limit(1)
+      ),
+      withDiagnosticStage('session_ownership_lookup', () =>
+        db
+          .select({ id: user_push_tokens.id })
+          .from(user_push_tokens)
+          .where(
+            and(
+              eq(user_push_tokens.user_id, userId),
+              or(
+                eq(user_push_tokens.platform, 'ios'),
+                and(
+                  eq(user_push_tokens.platform, 'android'),
+                  isNotNull(user_push_tokens.app_version)
+                )
+              )
+            )
+          )
+          .limit(1)
+      ),
+    ]);
+    if (activityDestination.length === 0 && pushDestination.length === 0) return;
     const byId = new Map(rows.map(row => [row.sessionId, row]));
     const scopesOf = (sessionIds: readonly string[]): Set<string | null> => {
       const scopes = new Set<string | null>();
@@ -589,15 +619,10 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendAgentSessionNotification(
     params: SendAgentSessionNotificationParams
   ): Promise<SendAgentSessionNotificationResult> {
-    let result: SendAgentSessionNotificationResult;
-    if (refusedByPushGate(this.env, sendAgentSessionNotificationInputSchema, params)) {
-      result = { dispatched: false, reason: 'no_tokens' };
-    } else {
-      result = await dispatchAgentSessionNotificationPush(
-        params,
-        this.agentSessionNotificationPushDeps()
-      );
-    }
+    const result = await dispatchAgentSessionNotificationPush(
+      params,
+      this.agentSessionNotificationPushDeps()
+    );
     // Deterministic outcome observer (§4.15). Identifiers and outcome only;
     // never the user-supplied message content.
     console.log({
@@ -661,9 +686,6 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendSessionReadyNotification(
     params: SendSessionReadyNotificationParams
   ): Promise<SendSessionReadyNotificationResult> {
-    if (refusedByPushGate(this.env, sendSessionReadyNotificationInputSchema, params)) {
-      return { dispatched: false };
-    }
     return dispatchSessionReadyPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -745,19 +767,4 @@ async function readPreferencesRow(
     .limit(1);
   if (!row) return null;
   return row;
-}
-
-/**
- * Staging push gate for a push-only RPC (`lib/push-gate.ts`), checked before
- * the RPC's first database read. Input is still validated, so a malformed call
- * throws whether or not the gate is closed. A refused RPC reports no delivery.
- */
-function refusedByPushGate(
-  env: Env,
-  inputSchema: { parse(value: unknown): unknown },
-  params: unknown
-): boolean {
-  if (!skipProviderPush(env, 'push_entrypoint')) return false;
-  inputSchema.parse(params);
-  return true;
 }

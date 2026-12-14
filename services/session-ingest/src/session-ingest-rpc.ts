@@ -35,11 +35,17 @@ import {
   parentOrganizationMembershipsTable,
   personalOrInheritedOrganizationCondition,
 } from '@kilocode/worker-utils';
-import { queryAccessibleKiloSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import {
+  queryAccessibleCloudAgentSession,
+  queryAccessibleKiloSession,
+} from '@kilocode/worker-utils/cloud-agent-session-access';
 import {
   createSessionForCloudAgentSchema,
   publishCloudAgentSessionStatusSchema,
   type PublishCloudAgentSessionStatusParams,
+  publishCloudAgentSessionLiveStateSchema,
+  type PublishCloudAgentSessionLiveStateParams,
+  MAX_CLOUD_AGENT_LIVE_STATE_BYTES,
   recordCloudAgentSessionHarnessSchema,
   type RecordCloudAgentSessionHarnessParams,
   cloudAgentWorktreeIdSchema,
@@ -120,6 +126,8 @@ import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { isValidGitUrl, normalizeGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils';
 import { app } from './app';
 import { mapSessionEventRow, notifyUserSessionEvent } from './session-events';
+import { getUserConnectionDO } from './dos/UserConnectionDO';
+import type { SessionEventPayload } from './types/user-connection-protocol';
 import { cloneSessionIntoDestination } from './clone/session-clone';
 import {
   readCommittedSessionRetirement,
@@ -883,6 +891,121 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           )
         )
       );
+  }
+
+  /**
+   * One live-state publication for the owning user's browser sockets. The
+   * Session DO owns the state; this worker validates the frame, proves the
+   * owner still reaches the exact session and its organization, bounds the
+   * frame and fans it out to that owner only.
+   *
+   * The read the frame replaces (`getWakeup`, `getBackgroundActivity`,
+   * `getSandboxStatus`) enforces the same access, so a removed organization
+   * member whose browser socket is still open must not receive payloads the
+   * reads would refuse.
+   */
+  async publishCloudAgentSessionLiveState(
+    params: PublishCloudAgentSessionLiveStateParams
+  ): Promise<void> {
+    this.#authorize();
+    const input = publishCloudAgentSessionLiveStateSchema.parse(params);
+    const update = input.update;
+    const bytes = new TextEncoder().encode(JSON.stringify(update)).byteLength;
+    if (bytes > MAX_CLOUD_AGENT_LIVE_STATE_BYTES) {
+      console.warn('Dropped oversized cloud agent live-state publication', {
+        event: 'cloud_agent_live_state_push',
+        kind: update.kind,
+        outcome: 'too_large',
+        bytes,
+      });
+      return;
+    }
+    const accessible = await queryAccessibleCloudAgentSession(
+      getWorkerDb(this.env.HYPERDRIVE.connectionString),
+      { kiloUserId: input.kiloUserId, cloudAgentSessionId: update.cloudAgentSessionId }
+    );
+    if (accessible === null) {
+      console.warn('Refused cloud agent live-state publication', {
+        event: 'cloud_agent_live_state_push',
+        kind: update.kind,
+        outcome: 'refused',
+        bytes,
+      });
+      return;
+    }
+    const event: SessionEventPayload =
+      update.kind === 'wakeup'
+        ? {
+            type: 'cloud.wakeup.updated',
+            data: {
+              v: 1,
+              cloudAgentSessionId: update.cloudAgentSessionId,
+              organizationId: accessible.organizationId,
+            },
+          }
+        : update.kind === 'background-activity'
+          ? {
+              type: 'cloud.background.activity.changed',
+              data: {
+                v: 1,
+                cloudAgentSessionId: update.cloudAgentSessionId,
+                organizationId: accessible.organizationId,
+              },
+            }
+          : accessible.organizationId === null
+            ? {
+                type: 'cloud.sandbox.status',
+                data: {
+                  v: 1,
+                  cloudAgentSessionId: update.cloudAgentSessionId,
+                  worktreeId: update.worktreeId,
+                  organizationId: null,
+                  sandbox: update.sandbox,
+                },
+              }
+            : {
+                // An organization frame is a read trigger: the account-wide
+                // socket delivers it to every non-subscription socket of the
+                // owner, but only the authorized organization read proves the
+                // shared worktree. Routing fields let a matching page read.
+                type: 'cloud.sandbox.status',
+                data: {
+                  v: 1,
+                  cloudAgentSessionId: update.cloudAgentSessionId,
+                  worktreeId: update.worktreeId,
+                  organizationId: accessible.organizationId,
+                },
+              };
+    // A live-state publication is a replacement snapshot or a read trigger, so
+    // a failed fan-out is recoverable by the caller's next publication and the
+    // browser's connect/reconnect read. It must not fail the producer.
+    const delivery = getUserConnectionDO(this.env, { kiloUserId: input.kiloUserId })
+      .notifySessionEvent(event)
+      .then(result => {
+        console.log('Cloud agent live-state publication delivered', {
+          event: 'cloud_agent_live_state_push',
+          kind: update.kind,
+          outcome: 'delivered',
+          delivered: result.delivered,
+          bytes,
+        });
+      })
+      .catch(error => {
+        console.warn('Cloud agent live-state publication failed', {
+          event: 'cloud_agent_live_state_push',
+          kind: update.kind,
+          outcome: 'failed',
+          bytes,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    this.ctx.waitUntil(delivery);
+    console.log('Cloud agent live-state publication queued', {
+      event: 'cloud_agent_live_state_push',
+      kind: update.kind,
+      outcome: 'queued',
+      bytes,
+    });
   }
 
   async recordCloudAgentSessionHarness(

@@ -6,8 +6,18 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
-import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  organization_memberships,
+  uts_account_import_outbox,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import {
+  enqueueUserAuthority,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -140,6 +150,126 @@ describe('ensureInternalBotUser', () => {
     const memberships = await membershipsOf(first.user.id);
     expect(memberships).toHaveLength(1);
     expect(memberships[0]).toMatchObject({ organization_id: org.id, role: 'member' });
+  });
+
+  it('serializes behind a concurrent row-locked retirement and refuses to insert a membership', async () => {
+    const firstOrg = await newOrganization();
+    const secondOrg = await newOrganization();
+    const slug = `t-${randomUUID().slice(0, 8)}`;
+    const { user } = await ensureInternalBotUser({
+      slug,
+      displayName: 'Test Bot',
+      organizationId: firstOrg.id,
+    });
+
+    const blocker = new Client({ connectionString: computeDatabaseUrl() });
+    const monitor = new Client({ connectionString: computeDatabaseUrl() });
+    let pending: Promise<unknown> | undefined;
+    try {
+      await blocker.connect();
+      await monitor.connect();
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT id FROM kilocode_users WHERE id = $1 FOR UPDATE', [user.id]);
+      await blocker.query('DELETE FROM organization_memberships WHERE kilo_user_id = $1', [
+        user.id,
+      ]);
+
+      pending = ensureInternalBotUser({
+        slug,
+        displayName: 'Test Bot',
+        organizationId: secondOrg.id,
+      });
+      await waitForBlockedBy(monitor, await backendPid(blocker));
+
+      await blocker.query(
+        `UPDATE kilocode_users SET blocked_at = now(), blocked_reason = $2 WHERE id = $1`,
+        [user.id, 'retired-internal-bot at 2026-12-12T00:00:00.000Z']
+      );
+      await blocker.query('COMMIT');
+      await expect(pending).rejects.toThrow(InternalBotUnusableError);
+    } finally {
+      await blocker.end().catch(() => undefined);
+      await monitor.end().catch(() => undefined);
+      if (pending) {
+        await pending.catch(() => undefined);
+      }
+    }
+
+    expect(await membershipsOf(user.id)).toHaveLength(0);
+  }, 30_000);
+
+  it('enqueues revoke only for retired internal bots in account-copy-only mode without creating copy markers', async () => {
+    const saved = {
+      copy: process.env.UTS_WEB_ACCOUNT_COPY,
+      outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+      scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
+    };
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    try {
+      const retiredBotId = `bot-internal-ret-${randomUUID().slice(0, 8)}`;
+      const ordinaryBotId = `bot-internal-ord-${randomUUID().slice(0, 8)}`;
+      const otherBotId = `bot-org-copy-${randomUUID().slice(0, 8)}`;
+      await insertTestUser({
+        id: retiredBotId,
+        is_bot: true,
+        blocked_at: new Date().toISOString(),
+        blocked_reason: 'retired-internal-bot at 2026-12-12T00:00:00.000Z',
+      });
+      await insertTestUser({
+        id: ordinaryBotId,
+        is_bot: true,
+        blocked_at: new Date().toISOString(),
+        blocked_reason: 'ordinary manual block',
+      });
+      await insertTestUser({ id: otherBotId, is_bot: true });
+
+      await withWebAuthorityWriter(async tx => {
+        await enqueueUserAuthority(tx, retiredBotId, {
+          kind: 'revoke',
+          body: { actor: 'user:admin-1', reason: 'access_block' },
+        });
+        await enqueueUserAuthority(tx, ordinaryBotId, {
+          kind: 'revoke',
+          body: { actor: 'user:admin-1', reason: 'access_block' },
+        });
+        await enqueueUserAuthority(tx, otherBotId, {
+          kind: 'revoke',
+          body: { actor: 'user:admin-1', reason: 'access_block' },
+        });
+      });
+
+      const allIds = [retiredBotId, ordinaryBotId, otherBotId];
+      const versions = await db
+        .select({ subject: uts_web_authority_versions.subject })
+        .from(uts_web_authority_versions)
+        .where(inArray(uts_web_authority_versions.subject, allIds));
+      expect(versions).toEqual([{ subject: retiredBotId }]);
+
+      const ops = await db
+        .select({
+          subject: uts_web_authority_outbox.subject,
+          kind: uts_web_authority_outbox.kind,
+        })
+        .from(uts_web_authority_outbox)
+        .where(inArray(uts_web_authority_outbox.subject, allIds))
+        .orderBy(uts_web_authority_outbox.source_version);
+      expect(ops).toEqual([{ subject: retiredBotId, kind: 'revoke' }]);
+
+      const copies = await db
+        .select({ userId: uts_account_import_outbox.user_id })
+        .from(uts_account_import_outbox)
+        .where(inArray(uts_account_import_outbox.user_id, allIds));
+      expect(copies).toEqual([]);
+    } finally {
+      if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = saved.copy;
+      if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+      else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
+      if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+      else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
+    }
   });
 
   it('adds a membership for an existing bot in a second organization without re-creating it', async () => {

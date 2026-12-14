@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER } from '@kilocode/uts-contracts';
-import { jwtVerify } from 'jose';
+import {
+  audienceOfScope,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
+} from '@kilocode/uts-contracts';
+import { jwtVerify, SignJWT } from 'jose';
 import {
   createFakeUts,
+  fixtureBrowserMintClaims,
   generateKiloWebTestKey,
   type FakeUts,
   type KiloWebTestKey,
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
-import { browserSessionPepperBinding } from './browser-session-config';
+import { browserSessionPepperBinding, bumpBrowserSessionReadEpoch } from './browser-session-config';
 import type { BrowserSession } from './kilo-web-client';
 import {
   BROWSER_SESSION_READ_STALE_MAX_AGE_MS,
@@ -20,6 +24,7 @@ import {
   endBrowserSession,
   isAppOriginSubmission,
   isBrowserSessionTouchDue,
+  mintFromRequestSession,
   readBrowserSession,
   readBrowserSessionForRequest,
   resetBrowserSessionReadCacheForTest,
@@ -29,6 +34,7 @@ import {
   startBrowserSignIn,
   touchBrowserSession,
   type BrowserSessionSetup,
+  type MintFromRequestSessionInput,
 } from './browser-session';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
@@ -102,8 +108,6 @@ function callbackRequest(input: { requestUrl: string; cookieHeader: string }): R
   return new Request(input.requestUrl, { headers: { cookie: input.cookieHeader } });
 }
 
-const STAGING = 'https://staging-app.kilo.ai';
-
 /**
  * A setup whose issuer answers wait for the test to release them, so a read can be held in flight
  * while the clock moves or the session ends.
@@ -131,14 +135,14 @@ function gatedSetup() {
   return { setup: configured, reached, release };
 }
 
-/** The development setup's client and cookies, on the staging app origin. */
-function stagingSetup(): BrowserSessionSetup {
-  return {
-    ...setup,
-    environment: 'staging',
-    redirectUri: `${STAGING}/api/auth/uts/callback`,
-    appOrigin: STAGING,
-  };
+function productionSetup(): BrowserSessionSetup {
+  const configured = browserSessionSetup({
+    UTS_BROWSER_SESSIONS: 'on',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  if (configured === null) throw new Error('expected a production setup');
+  return { ...configured, issuer: setup.issuer, client: setup.client };
 }
 
 function codeFor(pending: Pending, subject = SUBJECT): string {
@@ -161,7 +165,10 @@ async function signIn(subject = SUBJECT, cookieHeader = '') {
     admitAll
   );
   if (outcome.kind !== 'signed_in') throw new Error(`expected signed_in, got ${outcome.kind}`);
-  const session = parseSetCookie(outcome.setCookies[0]);
+  const session = {
+    name: setup.cookies.session,
+    value: outcome.credential,
+  };
   return { outcome, sessionCookie: `${session.name}=${session.value}`, session, pending };
 }
 
@@ -183,15 +190,13 @@ describe('setup', () => {
       redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
       appOrigin: 'https://app.kilo.ai',
     });
-    const staging = browserSessionSetup({
-      UTS_BROWSER_SESSIONS: 'on',
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
-    });
-    expect(staging).toMatchObject({
-      issuer: 'https://uts-staging.kiloapps.io',
-      redirectUri: 'https://staging-app.kilo.ai/api/auth/uts/callback',
-    });
+    expect(
+      browserSessionSetup({
+        UTS_BROWSER_SESSIONS: 'on',
+        VERCEL_ENV: 'preview',
+        VERCEL_TARGET_ENV: 'staging',
+      })
+    ).toBeNull();
     expect(browserSessionSetup({})).toBeNull();
     expect(
       browserSessionSetup({
@@ -283,7 +288,7 @@ describe('startBrowserSignIn', () => {
     expect(new URL(startBrowserSignIn(setup, '/profile').location).searchParams.has('mode')).toBe(
       false
     );
-    const recovered = await startBrowserRecovery(setup, '/profile', undefined, null, 'signup');
+    const recovered = await startBrowserRecovery(setup, '/profile', undefined, 'signup');
     if (recovered === null) throw new Error('expected a recovery start');
     expect(new URL(recovered.location).searchParams.get('mode')).toBe('signup');
   });
@@ -343,6 +348,7 @@ describe('completeBrowserSignIn', () => {
     expect(pending.location.searchParams.has('fresh_after')).toBe(false);
     expect(pending.location.searchParams.has('login_hint')).toBe(false);
     expect(JSON.stringify(checked.payload)).not.toContain(SUBJECT);
+    const endSession = jest.spyOn(setup.client, 'endSession');
     const outcome = await completeBrowserSignIn(
       setup,
       callbackRequest({
@@ -361,7 +367,13 @@ describe('completeBrowserSignIn', () => {
         reauthSubject: SUBJECT,
       })
     );
-    expect(outcome).toMatchObject({ kind: 'failed', code: 'reauth_not_confirmed' });
+    expect(outcome).toMatchObject({
+      kind: 'failed',
+      code: 'reauth_not_confirmed',
+      userId: SUBJECT,
+    });
+    // The other account's fresh session ends at once; only the prior session stays live.
+    expect(endSession).toHaveBeenCalledTimes(1);
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
@@ -392,24 +404,36 @@ describe('completeBrowserSignIn', () => {
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
-  test('exchanges the code and sets only an HTTP-only session cookie with the pepper binding', async () => {
+  test('names at most eight distinct prior handles, however often the cookie repeats', async () => {
+    const binding = browserSessionPepperBinding('pepper-1');
+    const handles = Array.from({ length: 10 }, (_, index) =>
+      String.fromCharCode(65 + index).repeat(43)
+    );
+    const repeated = [...handles, ...handles]
+      .map(handle => `${setup.cookies.session}=${handle}.${binding}`)
+      .join('; ');
+    const { outcome } = await signIn(SUBJECT, repeated);
+    expect(outcome.priorHandlesToEnd).toEqual(handles.slice(0, 8));
+  });
+
+  test('exchanges the code and returns the session credential to publish with cleanup cookies only', async () => {
     const { outcome, session, pending } = await signIn();
     expect(outcome.location).toBe('http://localhost:3000/profile');
     expect(outcome.userId).toBe(SUBJECT);
     const [handle, binding] = session.value.split('.');
     expect(handle).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(binding).toBe(browserSessionPepperBinding('pepper-1'));
-    expect(session.name).toBe('kilo-web-session');
-    expect(session.attributes).toContain('HttpOnly');
-    expect(session.attributes).toContain('SameSite=Lax');
-    const maxAge = Number(session.attributes.find(a => a.startsWith('Max-Age='))?.slice(8));
-    expect(maxAge).toBeGreaterThan(30 * 24 * 3600 - 60);
-    expect(parseSetCookie(outcome.setCookies[1])).toMatchObject({
+    expect(setup.cookies.session).toBe('kilo-web-session');
+    expect(Date.parse(outcome.expiresAt)).toBeGreaterThan(
+      Date.now() + 30 * 24 * 3600 * 1000 - 60_000
+    );
+    expect(parseSetCookie(outcome.setCookies[0])).toMatchObject({
       name: `kilo-web-tx-${pending.state}`,
       value: '',
       attributes: expect.arrayContaining(['Max-Age=0']),
     });
     expect(outcome.setCookies.join(' ')).not.toContain('at-');
+    expect(outcome.setCookies.join(' ')).not.toContain(setup.cookies.session);
     expect(uts.calls).toEqual([{ path: '/token', status: 200 }]);
   });
 
@@ -580,11 +604,13 @@ describe('completeBrowserSignIn', () => {
   });
 
   test('a deployment completes a sign-in only at its own HTTPS URL, whatever the signals say', async () => {
-    const staging = stagingSetup();
-    const pending = start();
+    const production = productionSetup();
+    const { appOrigin, redirectUri } = production;
+    const host = new URL(appOrigin).host;
+    const pending = pendingOf(startBrowserSignIn(production, '/profile'));
     const code = uts.issueCode(
       SUBJECT,
-      staging.redirectUri,
+      redirectUri,
       createHash('sha256').update(pending.verifier).digest('base64url')
     );
     const query = new URLSearchParams({ code, state: pending.state, iss: uts.issuer });
@@ -599,14 +625,14 @@ describe('completeBrowserSignIn', () => {
       });
 
     for (const request of [
-      vercel(STAGING, 'staging-app.kilo.ai', 'http'),
-      vercel(STAGING, 'cloud-git-main-kilocode.vercel.app', 'https'),
+      vercel(appOrigin, host, 'http'),
+      vercel(appOrigin, 'cloud-git-main-kilocode.vercel.app', 'https'),
       // Another origin in the URL is refused even when every signal names the app.
-      vercel('https://cloud-git-main-kilocode.vercel.app', 'staging-app.kilo.ai', 'https'),
-      vercel('http://staging-app.kilo.ai', 'staging-app.kilo.ai', 'https'),
-      vercel('https://0.0.0.0', 'staging-app.kilo.ai', 'https'),
+      vercel('https://cloud-git-main-kilocode.vercel.app', host, 'https'),
+      vercel(`http://${host}`, host, 'https'),
+      vercel('https://0.0.0.0', host, 'https'),
     ]) {
-      expect(await completeBrowserSignIn(staging, request, admitAll)).toEqual({
+      expect(await completeBrowserSignIn(production, request, admitAll)).toEqual({
         kind: 'restart',
         reason: 'malformed_callback',
         setCookies: [],
@@ -614,33 +640,29 @@ describe('completeBrowserSignIn', () => {
     }
     expect(uts.calls).toEqual([]);
     expect(
-      await completeBrowserSignIn(
-        staging,
-        vercel(STAGING, 'staging-app.kilo.ai', 'https'),
-        admitAll
-      )
-    ).toMatchObject({ kind: 'signed_in', location: `${STAGING}/profile` });
+      await completeBrowserSignIn(production, vercel(appOrigin, host, 'https'), admitAll)
+    ).toMatchObject({ kind: 'signed_in', location: `${appOrigin}/profile` });
   });
 
   test('an end submission needs the app origin in its URL, its signals and its Origin', () => {
-    const staging = stagingSetup();
+    const production = productionSetup();
+    const { appOrigin } = production;
+    const host = new URL(appOrigin).host;
     const signals = {
-      host: 'staging-app.kilo.ai',
-      'x-forwarded-host': 'staging-app.kilo.ai',
+      host,
+      'x-forwarded-host': host,
       'x-forwarded-proto': 'https',
-      origin: STAGING,
+      origin: appOrigin,
     };
     const post = (url: string, headers: Record<string, string>) =>
-      isAppOriginSubmission(staging, new Request(url, { method: 'POST', headers }));
+      isAppOriginSubmission(production, new Request(url, { method: 'POST', headers }));
     const END = '/api/auth/uts/end';
-    expect(post(`${STAGING}${END}`, signals)).toBe(true);
+    expect(post(`${appOrigin}${END}`, signals)).toBe(true);
     expect(post(`https://cloud-git-main-kilocode.vercel.app${END}`, signals)).toBe(false);
     expect(post(`https://0.0.0.0${END}`, signals)).toBe(false);
-    expect(post(`${STAGING}${END}`, { ...signals, 'x-forwarded-proto': 'http' })).toBe(false);
-    expect(post(`${STAGING}${END}`, { ...signals, host: 'evil.example' })).toBe(false);
-    expect(post(`${STAGING}${END}`, { ...signals, origin: 'http://staging-app.kilo.ai' })).toBe(
-      false
-    );
+    expect(post(`${appOrigin}${END}`, { ...signals, 'x-forwarded-proto': 'http' })).toBe(false);
+    expect(post(`${appOrigin}${END}`, { ...signals, host: 'evil.example' })).toBe(false);
+    expect(post(`${appOrigin}${END}`, { ...signals, origin: `http://${host}` })).toBe(false);
   });
 
   test('an expired transaction is cleared', async () => {
@@ -708,7 +730,7 @@ describe('completeBrowserSignIn', () => {
       admitAll
     );
     if (first.kind !== 'signed_in' || second.kind !== 'signed_in') throw new Error('expected both');
-    expect(first.setCookies[0]).toBe(second.setCookies[0]);
+    expect(first.credential).toBe(second.credential);
   });
 
   test('a UTS held answer keeps the transaction and the same callback completes after the hold', async () => {
@@ -840,7 +862,7 @@ describe('completeBrowserSignIn', () => {
     const nextAuth =
       '__Secure-next-auth.session-token=a; next-auth.session-token.0=b; next-auth.csrf-token=c';
     const { outcome } = await signIn(SUBJECT, nextAuth);
-    const retired = outcome.setCookies.slice(2).map(parseSetCookie);
+    const retired = outcome.setCookies.slice(1).map(parseSetCookie);
     expect(retired).toEqual([
       {
         name: '__Secure-next-auth.session-token',
@@ -1377,11 +1399,12 @@ describe('readBrowserSessionForRequest', () => {
       session: { subject: SUBJECT },
     });
 
-    // Every other 5xx answers through the same short stale read.
+    // Other 5xx responses (indeterminate upstream errors) fail closed instead of serving grace.
     clock += BROWSER_SESSION_READ_REUSE_MS;
     uts.failNext(READ_PATH, 500, { error: 'server_error' });
     expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject({
-      status: 'active',
+      status: 'unavailable',
+      reason: 'upstream_error',
     });
 
     // Past the bound the refusal stands and no cookie is cleared, so the next attempt after the
@@ -1409,7 +1432,6 @@ describe('readBrowserSessionForRequest', () => {
       status: 'unavailable',
       reason: 'upstream_error',
       retryAfterSeconds: null,
-      counted: true,
     });
   });
 
@@ -1456,6 +1478,473 @@ describe('readBrowserSessionForRequest', () => {
     if (after.status !== 'active') throw new Error('expected active');
     expect(isBrowserSessionTouchDue(after.session)).toBe(false);
     expect(uts.touches()).toBe(1);
+  });
+
+  test('a touch with session_deadline advances idle_expires_at in place without an extra read, and fails closed if invalidated mid-flight', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    uts.ageIdle(11 * 60);
+    clock += BROWSER_SESSION_READ_REUSE_MS;
+    const aged = await readBrowserSessionForRequest(setup, sessionCookie);
+    if (aged.status !== 'active') throw new Error('expected active');
+    expect(isBrowserSessionTouchDue(aged.session)).toBe(true);
+    const readsBeforeTouch = readCalls();
+
+    expect(await touchBrowserSession(setup, aged.handle)).toEqual({ kind: 'touched' });
+    const after = await readBrowserSessionForRequest(setup, sessionCookie);
+    if (after.status !== 'active') throw new Error('expected active');
+    expect(isBrowserSessionTouchDue(after.session)).toBe(false);
+    expect(after.fromCache).toBe(true);
+    expect(readCalls()).toBe(readsBeforeTouch);
+
+    // If a local invalidation (e.g. sign-out) lands while a touch is in flight, the touch fails
+    // closed instead of returning `touched`.
+    const releaseTouch = Promise.withResolvers<void>();
+    const touchStarted = Promise.withResolvers<void>();
+    const originalTouch = setup.client.touchSession;
+    const delayedSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession(handle) {
+          const reply = await originalTouch(handle);
+          touchStarted.resolve();
+          await releaseTouch.promise;
+          return reply;
+        },
+      },
+    };
+    const pendingTouch = touchBrowserSession(delayedSetup, aged.handle);
+    await touchStarted.promise;
+    expect(await endBrowserSession(setup, sessionCookie)).toMatchObject({ kind: 'ended' });
+    releaseTouch.resolve();
+    expect(await pendingTouch).toEqual({ kind: 'account_held', retryAfterSeconds: null });
+
+    // An indeterminate touch failure (e.g. timeout) after a local invalidation also fails closed
+    // instead of returning permissive `failed`.
+    const { sessionCookie: secondCookie } = await signIn();
+    const secondRead = await readBrowserSessionForRequest(setup, secondCookie);
+    if (secondRead.status !== 'active') throw new Error('expected active');
+    const releaseTimeout = Promise.withResolvers<void>();
+    const timeoutStarted = Promise.withResolvers<void>();
+    const timeoutSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession() {
+          timeoutStarted.resolve();
+          await releaseTimeout.promise;
+          return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+        },
+      },
+    };
+    const pendingTimeoutTouch = touchBrowserSession(timeoutSetup, secondRead.handle);
+    await timeoutStarted.promise;
+    expect(await endBrowserSession(setup, secondCookie)).toMatchObject({ kind: 'ended' });
+    releaseTimeout.resolve();
+    expect(await pendingTimeoutTouch).toEqual({ kind: 'account_held', retryAfterSeconds: null });
+
+    // Overlapping touches against a rolled-back issuer that omits `session_deadline` drop only the
+    // read cache and never misclassify a sibling touch as `account_held`.
+    const { sessionCookie: thirdCookie } = await signIn();
+    const thirdRead = await readBrowserSessionForRequest(setup, thirdCookie);
+    if (thirdRead.status !== 'active') throw new Error('expected active');
+    const releaseFirst = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    let touchCount = 0;
+    const noDeadlineSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession() {
+          const idx = ++touchCount;
+          await (idx === 1 ? releaseFirst.promise : releaseSecond.promise);
+          return { kind: 'ok', value: { sessionDeadline: null } };
+        },
+      },
+    };
+    const t1 = touchBrowserSession(noDeadlineSetup, thirdRead.handle);
+    const t2 = touchBrowserSession(noDeadlineSetup, thirdRead.handle);
+    releaseFirst.resolve();
+    expect(await t1).toEqual({ kind: 'touched' });
+    releaseSecond.resolve();
+    expect(await t2).toEqual({ kind: 'touched' });
+
+    // A committed authority hold advancing browserSessionReadEpoch while a touch `ok` reply is in
+    // flight drops the cached read instead of extending it, so the next request asks UTS freshly.
+    const { sessionCookie: fourthCookie } = await signIn();
+    const fourthRead = await readBrowserSessionForRequest(setup, fourthCookie);
+    if (fourthRead.status !== 'active') throw new Error('expected active');
+    const releaseHoldTouch = Promise.withResolvers<void>();
+    const holdTouchStarted = Promise.withResolvers<void>();
+    const holdSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession(handle) {
+          const reply = await originalTouch(handle);
+          holdTouchStarted.resolve();
+          await releaseHoldTouch.promise;
+          return reply;
+        },
+      },
+    };
+    const readsBeforeHold = readCalls();
+    const pendingHoldTouch = touchBrowserSession(holdSetup, fourthRead.handle);
+    await holdTouchStarted.promise;
+    bumpBrowserSessionReadEpoch();
+    releaseHoldTouch.resolve();
+    expect(await pendingHoldTouch).toEqual({ kind: 'touched' });
+    expect((await readBrowserSessionForRequest(setup, fourthCookie)).status).toBe('active');
+    expect(readCalls()).toBe(readsBeforeHold + 1);
+  });
+});
+
+describe('browser session token coalescing', () => {
+  async function mintFixture() {
+    const { sessionCookie } = await signIn();
+    const read = await readBrowserSession(setup, sessionCookie);
+    if (read.status !== 'active') throw new Error('Expected an active session');
+    const { handle, session } = read;
+    const input = {
+      setup,
+      session: {
+        handle,
+        expiresAt: session.expires_at,
+        generation: 'generation-1',
+        reservationLive: false,
+        sso: null,
+      },
+      userId: session.subject,
+      webSessionId: session.session_id,
+      target: { scope: 'kilo-chat:chat.use' },
+    } satisfies MintFromRequestSessionInput;
+
+    const mint = jest
+      .spyOn(setup.client, 'mintAccountTokenWithDeadline')
+      .mockImplementation(async (_handle, target) => {
+        const exp = Math.floor(Date.now() / 1000) + 600;
+        const token = await signToken(target.scope, exp, target.org, target.cloudSession);
+        return { kind: 'ok', value: { token, sessionDeadline: session.expires_at } };
+      });
+    async function signToken(scope: string, exp: number, org?: string, cloudSession?: string) {
+      return new SignJWT({
+        ...fixtureBrowserMintClaims({
+          scope,
+          aud: audienceOfScope(scope),
+          sid: session.session_id,
+          sub: session.subject,
+          exp,
+        }),
+        ...(org === undefined ? {} : { org }),
+        ...(cloudSession === undefined ? {} : { cloud_session: cloudSession }),
+        ...(scope === 'sts:secret-crud.approve'
+          ? {
+              decision_binding: {
+                action: 'secret_crud_approve',
+                request_id: '00000000-0000-4000-8000-000000000001',
+                nonce: '0'.repeat(32),
+              },
+            }
+          : {}),
+      })
+        .setProtectedHeader({ alg: 'HS256' })
+        .sign(new Uint8Array(32));
+    }
+    return { input, mint, signToken, sessionCookie, handle };
+  }
+
+  test('coalesces a concurrent burst, then mints live again sequentially', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const token = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    const gate = Promise.withResolvers<void>();
+    mint.mockImplementationOnce(async () => {
+      await gate.promise;
+      return { kind: 'ok', value: { token, sessionDeadline: input.session.expiresAt } };
+    });
+    const first = mintFromRequestSession(input);
+    const concurrent = mintFromRequestSession(input);
+    gate.resolve();
+
+    await expect(first).resolves.toMatchObject({ kind: 'issued', token });
+    await expect(concurrent).resolves.toMatchObject({ kind: 'issued', token });
+    expect(mint).toHaveBeenCalledTimes(1);
+
+    // No completed-token caching: the next sequential call hits UTS again, so a
+    // newly prepared authority hold or membership change is seen live.
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued' });
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test('never coalesces org-scoped mints even for an otherwise allowlisted scope', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const gate = Promise.withResolvers<void>();
+    const target = {
+      scope: 'kilo-api:organizations.read',
+      org: crypto.randomUUID(),
+    } satisfies MintFromRequestSessionInput['target'];
+    mint.mockImplementationOnce(async () => {
+      await gate.promise;
+      const token = await signToken(target.scope, Math.floor(clock / 1000) + 600, target.org);
+      return { kind: 'ok', value: { token, sessionDeadline: input.session.expiresAt } };
+    });
+    const first = mintFromRequestSession({ ...input, target });
+    const second = mintFromRequestSession({ ...input, target });
+    gate.resolve();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.kind).toBe('issued');
+    expect(b.kind).toBe('issued');
+    expect(a).not.toEqual(b);
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test('an aborted caller cannot cancel the identical mint another caller is waiting on', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const token = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    const gate = Promise.withResolvers<void>();
+    let upstream: AbortSignal | undefined;
+    mint.mockImplementationOnce(async (_handle, _target, signal) => {
+      upstream = signal;
+      signal?.addEventListener('abort', () => gate.resolve(), { once: true });
+      await gate.promise;
+      if (signal?.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+      return { kind: 'ok', value: { token, sessionDeadline: input.session.expiresAt } };
+    });
+    const first = new AbortController();
+    const aborted = mintFromRequestSession({ ...input, signal: first.signal });
+    const waiting = mintFromRequestSession(input);
+    first.abort();
+    try {
+      await expect(aborted).resolves.toEqual({
+        kind: 'retryable',
+        reason: 'timeout',
+        retryAfterSeconds: null,
+      });
+      expect(upstream?.aborted).toBe(false);
+      expect(mint).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve();
+    }
+    await expect(waiting).resolves.toMatchObject({ kind: 'issued', token });
+  });
+
+  test('aborts and retires a shared mint if its last caller cancels', async () => {
+    const { input, mint } = await mintFixture();
+    const gate = Promise.withResolvers<void>();
+    mint.mockImplementationOnce(async (_handle, _target, signal) => {
+      signal?.addEventListener('abort', () => gate.resolve(), { once: true });
+      await gate.promise;
+      return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+    });
+    const first = new AbortController();
+    const second = new AbortController();
+    const aborted = mintFromRequestSession({ ...input, signal: first.signal });
+    const waiting = mintFromRequestSession({ ...input, signal: second.signal });
+    first.abort();
+    second.abort();
+    await expect(aborted).resolves.toMatchObject({ kind: 'retryable', reason: 'timeout' });
+    await expect(waiting).resolves.toMatchObject({ kind: 'retryable', reason: 'timeout' });
+    try {
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(mint.mock.calls[0]?.[2]?.aborted).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued' });
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test('a rolled-back issuer can issue a token without enabling coalescing of completed tokens', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const token = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    mint.mockResolvedValue({ kind: 'ok', value: { token, sessionDeadline: null } });
+
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued', token });
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued', token });
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test('mints again sequentially even inside the expiry margin', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    clock = Math.floor(clock / 1000) * 1000;
+    const exp = clock / 1000 + 34;
+    const token = await signToken(input.target.scope, exp);
+    mint.mockResolvedValueOnce({ kind: 'ok', value: { token, sessionDeadline: exp } });
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued', token });
+    await expect(mintFromRequestSession(input)).resolves.not.toMatchObject({ token });
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    'uts:pats.manage',
+    'uts:bot-keys.manage',
+    'uts:keys.revoke-kid',
+    'uts:recovery.clear',
+    'sts:secret-crud',
+    'sts:secret-crud.approve',
+    'internal-read-proxy:staff.manage',
+  ])('does not coalesce or reuse sensitive scope %s', async scope => {
+    const { input, mint } = await mintFixture();
+    const invoke = () => mintFromRequestSession({ ...input, target: { scope } });
+    const [first, second] = await Promise.all([invoke(), invoke()]);
+    expect(first.kind).toBe('issued');
+    expect(second.kind).toBe('issued');
+    expect(first).not.toEqual(second);
+    await expect(invoke()).resolves.toMatchObject({ kind: 'issued' });
+    expect(mint).toHaveBeenCalledTimes(3);
+  });
+
+  test('never coalesces concurrent mints when a request carries a confirmation code', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const gate = Promise.withResolvers<void>();
+    const target = { ...input.target, confirmationCode: '' };
+    mint.mockImplementationOnce(async () => {
+      await gate.promise;
+      const token = await signToken(target.scope, Math.floor(clock / 1000) + 600);
+      return { kind: 'ok', value: { token, sessionDeadline: input.session.expiresAt } };
+    });
+    const first = mintFromRequestSession({ ...input, target });
+    const second = mintFromRequestSession({ ...input, target });
+    gate.resolve();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.kind).toBe('issued');
+    expect(b.kind).toBe('issued');
+    expect(a).not.toEqual(b);
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test('isolates concurrent mints by cloud session, deadline requirement, and generation', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const gate = Promise.withResolvers<void>();
+    const baseTarget = {
+      scope: 'cloud-agent-next:sessions.read',
+      cloudSession: crypto.randomUUID(),
+    } satisfies MintFromRequestSessionInput['target'];
+    mint.mockImplementation(async (_handle, target) => {
+      await gate.promise;
+      const token = await signToken(
+        target.scope,
+        Math.floor(clock / 1000) + 600,
+        target.org,
+        target.cloudSession
+      );
+      return { kind: 'ok', value: { token, sessionDeadline: input.session.expiresAt } };
+    });
+
+    const base = mintFromRequestSession({ ...input, target: baseTarget });
+    const same = mintFromRequestSession({ ...input, target: baseTarget });
+    const diffCloud = mintFromRequestSession({
+      ...input,
+      target: { ...baseTarget, cloudSession: crypto.randomUUID() },
+    });
+    const diffDeadline = mintFromRequestSession({
+      ...input,
+      target: baseTarget,
+      requireSessionDeadline: true,
+    });
+    const diffGen = mintFromRequestSession({
+      ...input,
+      target: baseTarget,
+      session: { ...input.session, generation: 'generation-2' },
+    });
+    gate.resolve();
+    const [rBase, rSame, rCloud, rDeadline, rGen] = await Promise.all([
+      base,
+      same,
+      diffCloud,
+      diffDeadline,
+      diffGen,
+    ]);
+    expect(rBase).toEqual(rSame);
+    expect(rCloud).not.toEqual(rBase);
+    expect(rDeadline).not.toEqual(rBase);
+    expect(rGen).not.toEqual(rBase);
+    expect(mint).toHaveBeenCalledTimes(4);
+  });
+
+  test('an epoch bump isolates subsequent callers without failing pre-bump in-flight mints', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const preBumpToken = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    const gate = Promise.withResolvers<void>();
+    mint.mockImplementationOnce(async () => {
+      await gate.promise;
+      return {
+        kind: 'ok',
+        value: { token: preBumpToken, sessionDeadline: input.session.expiresAt },
+      };
+    });
+    const preBump = mintFromRequestSession(input);
+    bumpBrowserSessionReadEpoch();
+    // A caller arriving after an authority epoch bump must start a fresh UTS mint rather
+    // than joining the pre-bump in-flight call.
+    const postBump = mintFromRequestSession(input);
+    gate.resolve();
+    const [rPre, rPost] = await Promise.all([preBump, postBump]);
+    expect(rPre).toMatchObject({ kind: 'issued', token: preBumpToken });
+    expect(rPost.kind).toBe('issued');
+    expect(rPost).not.toEqual(rPre);
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test('invalidating this handle during an in-flight mint returns retryable', async () => {
+    const { input, mint, signToken, sessionCookie } = await mintFixture();
+    const pendingToken = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    const gate = Promise.withResolvers<void>();
+    mint.mockImplementationOnce(async () => {
+      await gate.promise;
+      return {
+        kind: 'ok',
+        value: { token: pendingToken, sessionDeadline: input.session.expiresAt },
+      };
+    });
+    const pending = mintFromRequestSession(input);
+    await expect(endBrowserSession(setup, sessionCookie, true)).resolves.toMatchObject({
+      kind: 'ended',
+    });
+    gate.resolve();
+    await expect(pending).resolves.toEqual({ kind: 'retryable', retryAfterSeconds: null });
+    expect(mint).toHaveBeenCalledTimes(1);
+  });
+
+  test('a cache-only touch drop does not fence an in-flight mint for the same handle', async () => {
+    const { input, mint, signToken, handle } = await mintFixture();
+    const pendingToken = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    const gate = Promise.withResolvers<void>();
+    mint.mockImplementationOnce(async () => {
+      await gate.promise;
+      return {
+        kind: 'ok',
+        value: { token: pendingToken, sessionDeadline: input.session.expiresAt },
+      };
+    });
+    const pending = mintFromRequestSession(input);
+    jest.spyOn(setup.client, 'touchSession').mockResolvedValueOnce({
+      kind: 'ok',
+      value: { sessionDeadline: null },
+    });
+    await expect(touchBrowserSession(setup, handle)).resolves.toEqual({ kind: 'touched' });
+    gate.resolve();
+    await expect(pending).resolves.toMatchObject({ kind: 'issued', token: pendingToken });
+    expect(mint).toHaveBeenCalledTimes(1);
+  });
+
+  test('reset clears in-flight state even when callers keep their setup', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const gate = Promise.withResolvers<void>();
+    mint.mockImplementationOnce(async () => {
+      await gate.promise;
+      const token = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+      return { kind: 'ok', value: { token, sessionDeadline: input.session.expiresAt } };
+    });
+    const first = mintFromRequestSession(input);
+    resetBrowserSessionReadCacheForTest();
+    const second = mintFromRequestSession(input);
+    gate.resolve();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.kind).toBe('issued');
+    expect(b.kind).toBe('issued');
+    expect(a).not.toEqual(b);
+    expect(mint).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -35,6 +35,7 @@ export type StreamEventType =
   | 'preparing' // Lazy workspace preparation step progress
   // DO -> /stream clients (cloud infrastructure lifecycle)
   | 'cloud.status' // Cloud infrastructure status (preparing/ready/finalizing/error)
+  | 'cloud.hosted.status' // Hosted session storage state (limit refused / restored)
   | 'cloud.sandbox.status'
   | 'cloud.worktree.changes.ready'
   | 'cloud.workspace.artifacts.changed'
@@ -249,6 +250,15 @@ export type CloudStatusData = {
     step?: string;
     message?: string;
   } | null;
+};
+
+/**
+ * Data included in 'cloud.hosted.status' events. The chat learns that Session Sync refused its
+ * hosted row while it is already open, and that a backfilled row restored it, without a reload.
+ */
+export type CloudHostedStatusData = {
+  cloudSessionId: string;
+  hostedStorageLimit: boolean;
 };
 
 /** Session status as reported by the Kilo server via session.status events. */

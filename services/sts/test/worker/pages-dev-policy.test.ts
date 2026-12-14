@@ -25,6 +25,6 @@ describe('shipped pages-dev policy', () => {
     expect(policy.aliases).toBeUndefined();
     expect(policyFileProblems(policy)).toEqual([]);
     expect(bundleFolder(policy)).toEqual({ root: '/workloads', path: '/workloads/pages-dev' });
-    expect(policyIndex.get('staging', 'pages-dev')).toBeNull();
+    expect(policyIndex.get('development', 'pages-dev')).toBeNull();
   });
 });

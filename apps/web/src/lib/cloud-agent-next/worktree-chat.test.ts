@@ -382,15 +382,17 @@ describe('createWorktreeChat UTS browser admission', () => {
     worktreeId: WORKTREE_ID,
     replayed: false,
   } satisfies CreateWorktreeChatOutput;
-  const browser: {
-    scopedUtsBrowserSession: true;
-    webSessionId: string;
-    webSessionPepper: string;
-  } = {
+  const browser = {
     scopedUtsBrowserSession: true,
     webSessionId: '8f6b2f2e-8a9a-4c60-9c05-1f6f7a1e6b11',
-    webSessionPepper: 'browser-session-pepper',
-  };
+    utsBrowserSession: {
+      handle: 'browser-handle',
+      expiresAt: 2_000_000_000,
+      generation: 'generation',
+      reservationLive: false,
+      sso: null,
+    },
+  } satisfies NonNullable<Parameters<typeof createWorktreeChat>[0]['browser']>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -422,9 +424,9 @@ describe('createWorktreeChat UTS browser admission', () => {
     expect(mockMintWorkspaceBrowserAdmission).toHaveBeenCalledWith(
       {
         user,
-        headersList: expect.any(Headers),
+        headersList: undefined,
         webSessionId: browser.webSessionId,
-        webSessionPepper: browser.webSessionPepper,
+        utsBrowserSession: browser.utsBrowserSession,
       },
       WORKTREE_CHAT_SCOPE,
       undefined

@@ -8,9 +8,13 @@ import {
   providerListing,
   type DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import { removeChatCompletionsMessageNames } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import {
+  removeChatCompletionsMessageNames,
+  removeUnsupportedFields,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { isMinimaxModel } from '@kilocode/web-shared/lib/ai-gateway/providers/minimax';
 import { isQwenModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
+import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 
 const SESSION_HEADER = 'x-opencode-session';
 
@@ -25,7 +29,10 @@ export default {
   models_dev_id: 'opencode-go',
   ...apiKeyUpstream({
     apiUrl: 'https://opencode.ai/zen/go/v1',
-    supportedChatApis: ['chat_completions', 'messages', 'responses'],
+    // Go serves every text model over every API, translating where the model speaks another one.
+    apiUrlOverrides: { generate_content: 'https://opencode.ai/inference/go/google/v1beta' },
+    supportedChatApis: ['chat_completions', 'messages', 'responses', 'generate_content'],
+    // Go translates native Gemini reasoning to reasoning_content on Chat Completions too.
     responseTransforms: ReasoningDetailsTransform.ReasoningContent,
   }),
   transformRequest(context) {
@@ -43,9 +50,11 @@ export default {
       context.extraHeaders['x-api-key'] = context.provider.apiKey;
     }
     if (context.request.kind === 'chat_completions') {
-      delete context.request.body.prompt_cache_key;
-      delete context.request.body.safety_identifier;
-      delete context.request.body.user;
+      removeUnsupportedFields(
+        context.request.body,
+        ['prompt_cache_key', 'safety_identifier', 'user'],
+        'opencode-go'
+      );
       removeChatCompletionsMessageNames(context.request.body);
     }
   },
@@ -53,7 +62,8 @@ export default {
     return { ...credentialHeaders(upstream), ...sessionHeaders(randomUUID()) };
   },
   getAiSdkProvider(model) {
-    return isMinimaxModel(model) || isQwenModel(model) ? { aiSdkProvider: 'anthropic' } : null;
+    if (isMinimaxModel(model) || isQwenModel(model)) return { aiSdkProvider: 'anthropic' };
+    return isGeminiModel(model) ? { aiSdkProvider: 'google' } : null;
   },
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({

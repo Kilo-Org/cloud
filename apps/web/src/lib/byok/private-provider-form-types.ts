@@ -32,6 +32,11 @@ export type PrivateModelRow = {
   family: ByokPrivateVertexModelFamily | null;
   /** Null follows the key's catalog mode. */
   serve_catalog_models: boolean | null;
+  /** Standard providers only. Null follows the provider, including when it changes. */
+  api_kinds: CustomLlmApiKind[] | null;
+  reasoning_format: ByokPrivateProviderReasoningFormat | null;
+  send_prompt_cache_key: boolean | null;
+  send_max_completion_tokens: boolean | null;
   /** The request option overrides below replace the private provider's entirely; null follows it. */
   extra_headers: HeaderRow[] | null;
   /** JSON text; an empty override sends no extra body fields. */
@@ -57,7 +62,6 @@ export type PrivateProviderForm = {
   project: string;
   location: string;
   api_kinds: CustomLlmApiKind[];
-  client_api: CustomLlmApiKind;
   reasoning_format: ByokPrivateProviderReasoningFormat;
   send_prompt_cache_key: boolean;
   send_max_completion_tokens: boolean;

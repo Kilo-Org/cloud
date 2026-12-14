@@ -2,6 +2,7 @@
 // runs against the mocked connection store, never against the database.
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   getOpenAiChatGptStoredConnectionFromPrimary: jest.fn(),
+  hasEnabledOpenAiChatGptConnectionRow: jest.fn(),
   clearOpenAiChatGptConnection: jest.fn(),
   readOpenAiChatGptUsageLimit: jest.fn(),
   setOpenAiChatGptConnectionEnabled: jest.fn(),
@@ -31,6 +32,7 @@ import { rootRouter } from '@/routers/root-router';
 import {
   clearOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnectionFromPrimary,
+  hasEnabledOpenAiChatGptConnectionRow,
   readOpenAiChatGptUsageLimit,
   setOpenAiChatGptConnectionEnabled,
   type OpenAiChatGptOwner,
@@ -83,8 +85,11 @@ describe('openAiChatGpt.status', () => {
   const connectorGone = jest.mocked(openAiChatGptConnectorGone);
   const ensureOrgAccess = jest.mocked(ensureOrganizationAccess);
   const usageLimitRead = jest.mocked(readOpenAiChatGptUsageLimit);
+  const hasEnabledRow = jest.mocked(hasEnabledOpenAiChatGptConnectionRow);
 
   beforeEach(() => {
+    hasEnabledRow.mockReset();
+    hasEnabledRow.mockResolvedValue(false);
     getStoredConnection.mockReset();
     connectorGone.mockReset();
     ensureOrgAccess.mockReset();
@@ -124,6 +129,24 @@ describe('openAiChatGpt.status', () => {
       state: 'disconnected',
     });
     expect(getStoredConnection).toHaveBeenCalledWith(USER_OWNER);
+  });
+
+  it('reports an enabled row whose payload cannot be used as needing a reconnect', async () => {
+    getStoredConnection.mockResolvedValue(null);
+    hasEnabledRow.mockResolvedValue(true);
+
+    await expect(callerFor({ id: USER_ID }).openAiChatGpt.status({})).resolves.toEqual({
+      state: 'error',
+    });
+    expect(hasEnabledRow).toHaveBeenCalledWith(USER_OWNER);
+  });
+
+  it('does not look for a row when the payload opened', async () => {
+    getStoredConnection.mockResolvedValue(stored(connectedConnection()));
+
+    await callerFor({ id: USER_ID }).openAiChatGpt.status({});
+
+    expect(hasEnabledRow).not.toHaveBeenCalled();
   });
 
   it('reports connected with the email, the subject and the connected date', async () => {

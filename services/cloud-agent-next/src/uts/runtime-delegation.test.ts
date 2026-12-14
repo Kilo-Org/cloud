@@ -231,6 +231,25 @@ describe('revokeRuntimeDelegation', () => {
   });
 });
 
+describe('renewRuntimeDelegation response-stream resilience', () => {
+  it('maps an interrupted renewal body stream to invalid_response instead of throwing', async () => {
+    const brokenBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('stream interrupted'));
+      },
+    });
+    await expect(
+      renewRuntimeDelegation(
+        call(vi.fn<typeof fetch>(async () => new Response(brokenBody, { status: 200 }))),
+        {
+          delegationId: '11111111-1111-4111-8111-111111111111',
+          signal: new AbortController().signal,
+        }
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'invalid_response' });
+  });
+});
+
 describe('delegationCallerToken', () => {
   it('denies without a binding and never reaches the network', async () => {
     await expect(delegationCallerToken(undefined)(new AbortController().signal)).resolves.toEqual({

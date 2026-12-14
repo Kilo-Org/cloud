@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import {
   emailCodeLimits,
@@ -7,6 +7,7 @@ import {
   networkEmailCodeFailures,
   networkEmailSignInStarts,
   networkEmailStartAttestations,
+  playDecodeBudget,
   signInFlows,
   signInPendingSignups,
   signInSignupJa4,
@@ -36,37 +37,40 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
     )
   );
   const l = emailCodeLimits;
-  const limits = await tx.delete(l).where(
-    and(
-      eq(l.purpose, 'sign_in'),
-      inArray(
-        l.emailHash,
-        tx
-          .select({ hash: l.emailHash })
-          .from(l)
-          .where(
-            and(
-              eq(l.purpose, 'sign_in'),
-              lt(l.hourStartedAt, hourAgo),
-              lt(l.dayStartedAt, sql`now() - interval '1 day'`),
-              or(eq(l.status, 'open'), lt(l.stoppedUntil, sql`now()`))
-            )
-          )
-          .limit(batch)
-      )
-    )
+  // Each outer DELETE repeats its subquery's predicate on the row itself: a concurrent start or
+  // entry may renew a window between the subquery and the lock, and the retention trigger would
+  // then roll back the whole batch for deleting a live counter.
+  const staleLimit = and(
+    eq(l.purpose, 'sign_in'),
+    lt(l.hourStartedAt, hourAgo),
+    lt(l.dayStartedAt, sql`now() - interval '1 day'`),
+    or(eq(l.status, 'open'), lt(l.stoppedUntil, sql`now()`))
   );
+  const limits = await tx
+    .delete(l)
+    .where(
+      and(
+        staleLimit,
+        inArray(
+          l.emailHash,
+          tx.select({ hash: l.emailHash }).from(l).where(staleLimit).limit(batch)
+        )
+      )
+    );
   const n = networkEmailCodeFailures;
   const network = await tx
     .delete(n)
     .where(
-      inArray(
-        n.clientNetwork,
-        tx
-          .select({ key: n.clientNetwork })
-          .from(n)
-          .where(lte(n.windowStartedAt, hourAgo))
-          .limit(batch)
+      and(
+        lte(n.windowStartedAt, hourAgo),
+        inArray(
+          n.clientNetwork,
+          tx
+            .select({ key: n.clientNetwork })
+            .from(n)
+            .where(lte(n.windowStartedAt, hourAgo))
+            .limit(batch)
+        )
       )
     );
   const t = networkEmailSignInStarts;
@@ -102,18 +106,19 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
       )
     );
   const a = networkEmailStartAttestations;
+  // A network's row stays while either window is live: its hour, or its rolling 24 hours.
+  const staleAttestation = and(
+    lte(a.windowStartedAt, hourAgo),
+    or(isNull(a.dayStartedAt), lte(a.dayStartedAt, sql`now() - interval '24 hours'`))
+  );
   const attestations = await tx
     .delete(a)
     .where(
       and(
-        lte(a.windowStartedAt, hourAgo),
+        staleAttestation,
         inArray(
           a.clientNetwork,
-          tx
-            .select({ key: a.clientNetwork })
-            .from(a)
-            .where(lte(a.windowStartedAt, hourAgo))
-            .limit(batch)
+          tx.select({ key: a.clientNetwork }).from(a).where(staleAttestation).limit(batch)
         )
       )
     );
@@ -121,6 +126,20 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
   const budget = await tx
     .delete(b)
     .where(lt(b.budgetDay, sql`(now() at time zone 'utc')::date - 7`));
+  const p = playDecodeBudget;
+  const stalePlayDay = lt(p.day, sql`(now() at time zone 'America/Los_Angeles')::date - 7`);
+  const playBudget = await tx
+    .delete(p)
+    .where(
+      and(
+        stalePlayDay,
+        sql`(${p.scope}, ${p.key}, ${p.day}) in (${tx
+          .select({ scope: p.scope, key: p.key, day: p.day })
+          .from(p)
+          .where(stalePlayDay)
+          .limit(batch)})`
+      )
+    );
   return [
     { kind: 'sign_in_flows', deleted: flow.rowCount ?? 0 },
     { kind: 'sign_in_emails', deleted: email.rowCount ?? 0 },
@@ -129,6 +148,7 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
     { kind: 'network_email_sign_in_starts', deleted: starts.rowCount ?? 0 },
     { kind: 'network_email_start_attestations', deleted: attestations.rowCount ?? 0 },
     { kind: 'email_start_play_decode_budget', deleted: budget.rowCount ?? 0 },
+    { kind: 'play_decode_budget', deleted: playBudget.rowCount ?? 0 },
     { kind: 'sign_in_pending_signups', deleted: pending.rowCount ?? 0 },
     { kind: 'sign_in_signup_ja4', deleted: signupJa4.rowCount ?? 0 },
   ];

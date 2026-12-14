@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { TRPCError } from '@trpc/server';
 import { createUtsFixture, FIXTURE_SESSION } from '@kilocode/worker-uts-auth/testing';
 import { SANDBOX_V1_SCOPES, type UtsPatLookupResult } from '@kilocode/uts-contracts';
 import { createPatString } from '@kilocode/verify';
@@ -13,8 +14,7 @@ import type { SandboxHandle } from '../../src/v1/workspaces.js';
 import type { Env } from '../../src/types.js';
 
 const mocks = vi.hoisted(() => ({
-  member: vi.fn(),
-  sso: vi.fn(),
+  access: vi.fn(),
   pepper: vi.fn(),
   serviceToken: vi.fn(),
   billing: vi.fn(),
@@ -42,11 +42,8 @@ vi.mock('@kilocode/db/client', async importOriginal => ({
   ...(await importOriginal<object>()),
   getWorkerDb: vi.fn(),
 }));
-vi.mock('@kilocode/worker-utils/organization-membership', () => ({
-  hasEffectiveOrganizationAccess: mocks.member,
-}));
 vi.mock('@kilocode/worker-utils/organization-sso', () => ({
-  admitsInteractiveOrganizationCredential: mocks.sso,
+  readInteractiveOrganizationAccess: mocks.access,
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -173,8 +170,7 @@ beforeEach(async () => {
   mocks.balance.mockResolvedValue({ success: true });
   await fixture.setRevokedSessions([]);
   await fixture.setRevokedPats([]);
-  mocks.member.mockReset().mockResolvedValue(true);
-  mocks.sso.mockReset().mockResolvedValue(true);
+  mocks.access.mockReset().mockResolvedValue('admitted');
   mocks.pepper.mockReset().mockResolvedValue({ pepper: 'fixture-pepper', blocked: false });
   mocks.serviceToken.mockReset().mockResolvedValue({ kind: 'token', token: 'fixture-caller' });
   vi.stubGlobal(
@@ -200,24 +196,21 @@ it.each(['UTS', 'personal PAT', 'organization PAT'] as const)(
     const admitted = await admit(bearer, ORG_ID);
     expect(admitted).toMatchObject({ principal: { userId: USER, orgId: ORG_ID } });
     expect(await admitted?.revalidate()).toBe(true);
-    expect(mocks.member).toHaveBeenCalledWith(undefined, {
+    expect(mocks.access).toHaveBeenCalledWith(undefined, {
       kiloUserId: USER,
-      organizationId: ORG_ID,
-    });
-    expect(mocks.sso).toHaveBeenCalledWith(undefined, {
       organizationId: ORG_ID,
       amr: kind === 'UTS' ? ['sso'] : undefined,
       ...(kind === 'UTS' ? { tokenOrganizationId: ORG_ID } : {}),
     });
-    mocks.member.mockResolvedValue(false);
+    mocks.access.mockResolvedValue('not_member');
     expect(await admitted?.revalidate()).toBe(false);
     await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
       status: 403,
       code: 'organization_not_admitted',
     });
-    mocks.member.mockResolvedValue(true);
+    mocks.access.mockResolvedValue('admitted');
     expect(await admitted?.revalidate()).toBe(true);
-    mocks.sso.mockResolvedValue(false);
+    mocks.access.mockResolvedValue('sso_required');
     expect(await admitted?.revalidate()).toBe(false);
     await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
       status: 403,
@@ -227,8 +220,8 @@ it.each(['UTS', 'personal PAT', 'organization PAT'] as const)(
 );
 
 it('refuses an SSO session signed through another organization', async () => {
-  mocks.sso.mockImplementation(async (_db, params: { ssoOrganizationId?: string }) => {
-    return params.ssoOrganizationId === 'workos-own';
+  mocks.access.mockImplementation(async (_db, params: { ssoOrganizationId?: string }) => {
+    return params.ssoOrganizationId === 'workos-own' ? 'admitted' : 'sso_required';
   });
   const mint = (ssoOrg: string) =>
     fixture.mint({
@@ -244,9 +237,10 @@ it('refuses an SSO session signed through another organization', async () => {
     status: 403,
     code: 'sso_required',
   });
-  expect(mocks.sso).toHaveBeenCalledWith(
+  expect(mocks.access).toHaveBeenCalledWith(
     undefined,
     expect.objectContaining({
+      kiloUserId: USER,
       organizationId: ORG_ID,
       amr: ['sso'],
       tokenOrganizationId: ORG_ID,
@@ -257,7 +251,7 @@ it('refuses an SSO session signed through another organization', async () => {
   const admitted = await admit(await mint('workos-own'), ORG_ID);
   expect(admitted).toMatchObject({ principal: { userId: USER, orgId: ORG_ID } });
   expect(await admitted?.revalidate()).toBe(true);
-  expect(mocks.sso).toHaveBeenLastCalledWith(
+  expect(mocks.access).toHaveBeenLastCalledWith(
     undefined,
     expect.objectContaining({ ssoOrganizationId: 'workos-own' })
   );
@@ -400,12 +394,6 @@ function installWorkspace() {
     })),
   };
   const control = {
-    getWorkspaceChanges: vi.fn().mockResolvedValue({
-      ok: true,
-      diff: 'fixture file contents',
-      files: 1,
-      truncated: false,
-    }),
     startWorkspaceProcess: vi.fn(async ({ processId }: { processId: string }) => ({
       ok: true,
       processId,
@@ -416,7 +404,7 @@ function installWorkspace() {
       preparing: false,
       error: { code: 'quota_exceeded', message: 'Quota exceeded', retryable: false },
     }),
-    stopWorkspaceSandbox: vi.fn().mockResolvedValue({ generation: 'generation-1' }),
+    stopWorkspaceSandbox: vi.fn().mockResolvedValue({ stopRequested: true }),
     listWorkspaceFiles: vi
       .fn()
       .mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } }),
@@ -547,25 +535,18 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
       repositories: {
         items: { properties: { platform: { enum: ['github', 'gitlab'] } } },
       },
+      environmentId: { type: 'string', format: 'uuid' },
+      profileId: { type: 'string', format: 'uuid' },
     },
   });
-  expect(create.requestBody?.content['application/json'].schema).not.toHaveProperty([
-    'properties',
-    'environmentId',
-  ]);
-  expect(create.requestBody?.content['application/json'].schema).not.toHaveProperty([
-    'properties',
-    'profileId',
-  ]);
   expect(patch.requestBody?.content['application/json'].schema).toMatchObject({
     additionalProperties: false,
     required: ['label'],
   });
-  expect(
-    Object.keys(
-      (patch.requestBody?.content['application/json'].schema as { properties: object }).properties
-    )
-  ).toEqual(['label']);
+  const patchSchema = patch.requestBody?.content['application/json'].schema as
+    | { properties?: object }
+    | undefined;
+  expect(Object.keys(patchSchema?.properties ?? {})).toEqual(['label']);
   const organizationHeader = 'X-Kilocode-OrganizationId';
   const idempotencyHeader = 'Idempotency-Key';
   for (const operation of [create, patch, removeChat]) {
@@ -596,7 +577,7 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
     expect(mocks.createSandbox).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.objectContaining({ principal: { userId: USER, orgId: ORG_ID } }),
-      expect.objectContaining({ repository })
+      expect.objectContaining({ repositories: [repository] })
     );
   }
   mocks.patchSandbox.mockResolvedValue({ id: SANDBOX_ID });
@@ -763,6 +744,41 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   expect(mocks.purgeChat).toHaveBeenCalledOnce();
 });
 
+it('answers a live interaction without a balance check', async () => {
+  const { token } = await personalAccessToken();
+  installWorkspace();
+  mocks.reply.mockResolvedValue(undefined);
+  const balanceChecks = mocks.balance.mock.calls.length;
+  const res = await http(token, 'POST', `${CHAT}/interactions/request-1/reply`, {
+    answers: [['yes']],
+  });
+  expect(res.status).toBe(200);
+  expect(mocks.balance.mock.calls.length).toBe(balanceChecks);
+  expect(mocks.reply).toHaveBeenCalledOnce();
+});
+
+it('answers a shared service refusal with its status and hides an internal message', async () => {
+  const { token } = await personalAccessToken();
+  mocks.requireSandbox.mockRejectedValueOnce(
+    new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Too many queued messages' })
+  );
+  const limited = await http(token, 'GET', SANDBOX);
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get('retry-after')).toBe('2');
+  expect(await limited.json()).toMatchObject({
+    error: { kind: 'RateLimited', retryable: true, message: 'Too many queued messages' },
+  });
+
+  mocks.requireSandbox.mockRejectedValueOnce(
+    new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'pg pool worktree_secret exploded' })
+  );
+  const internal = await http(token, 'GET', SANDBOX);
+  expect(internal.status).toBe(500);
+  expect(await internal.json()).toMatchObject({
+    error: { code: 'internal_error', message: 'An internal error occurred' },
+  });
+});
+
 it('refuses explicit start and implicit wake at the allocation quota', async () => {
   const { token } = await personalAccessToken();
   const { handle, control } = installWorkspace();
@@ -843,12 +859,12 @@ it('refuses deleted sandbox, chat or message data during HTTP replay', async () 
     [`${SANDBOX}/chats`, TURN, 'chat-1'],
     [`${CHAT}/messages`, TURN, 'message-1'],
   ] as const) {
-    mocks.claim.mockResolvedValue({
-      kind: 'replay',
-      status: 201,
-      body: { id: resourceId },
-      resourceId,
-    });
+    mocks.claim.mockImplementation(
+      async (_env: Env, request: { beforeReplay?: (id: string | null) => Promise<void> }) => {
+        await request.beforeReplay?.(resourceId ?? null);
+        return { kind: 'replay', status: 201, body: { id: resourceId }, resourceId };
+      }
+    );
     mocks.findWorkspace.mockResolvedValue(null);
     mocks.getTurn.mockResolvedValue(null);
     if (resourceId === 'chat-1') {

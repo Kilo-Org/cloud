@@ -118,7 +118,6 @@ async function insertUsage(input: UsageInput): Promise<void> {
   await db.insert(microdollar_usage_metadata).values({
     id,
     created_at: input.created_at,
-    message_id: `message-${id}`,
     mode_id: input.mode ? await modeId(input.mode) : null,
     is_user_byok: input.is_user_byok === undefined ? false : input.is_user_byok,
     is_free: input.is_free === undefined ? false : input.is_free,

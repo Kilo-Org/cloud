@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import type * as ServiceTokenClientModule from '@kilocode/service-token-client';
 import type { ServiceTokens } from '@kilocode/service-token-client';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as GitHubEgressRouteModule from '@kilocode/worker-utils/github-egress-route';
 import type { GitHubEgressInstallationDb } from '@kilocode/worker-utils/github-egress-route';
 import { createGitHubEgressRoutes, type GitHubEgressEnv } from './github-egress.js';
-import { testSts } from './sts-test-fixture';
 
 const routeMocks = vi.hoisted(() => ({ resolve: vi.fn() }));
 vi.mock('@kilocode/worker-utils/github-egress-route', async importOriginal => {
@@ -13,16 +12,24 @@ vi.mock('@kilocode/worker-utils/github-egress-route', async importOriginal => {
   return { ...actual, resolveGitHubEgressInstallationRoute: routeMocks.resolve };
 });
 
-const serviceTokensMock = vi.hoisted(() => ({ create: vi.fn() }));
-vi.mock('@kilocode/service-token-client', async importOriginal => ({
-  ...(await importOriginal<typeof ServiceTokenClientModule>()),
-  createWorkerServiceTokens: serviceTokensMock.create,
-}));
-
 const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const OTHER_ORGANIZATION = '22222222-2222-4222-8222-22222222222b';
 const ORIGIN = 'https://egress.example.com';
 const STS_TOKEN = 'synthetic-sts-token';
+
+function issue(request: MintRequest): MintResult {
+  return {
+    status: 'ok',
+    tokens: request.tokens.map(({ audience, scope }) => ({
+      status: 'issued',
+      audience,
+      scope,
+      token: STS_TOKEN,
+      jti: 'jti-1',
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    })),
+  };
+}
 
 function fakeDb(
   rows: () => { organizationId: string | null }[],
@@ -53,7 +60,6 @@ let logSpy: MockInstance<typeof console.log>;
 beforeEach(() => {
   logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   routeMocks.resolve.mockClear();
-  serviceTokensMock.create.mockReset();
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -287,9 +293,8 @@ describe('createGitHubEgressRoutes', () => {
   });
 
   it('shares one service-token client across route resolvers in the isolate', async () => {
-    const client = { get: vi.fn(async () => STS_TOKEN) };
-    serviceTokensMock.create.mockReturnValue(client);
-    const binding = testSts({});
+    const mintTokens = vi.fn(async (request: MintRequest) => issue(request));
+    const binding = { mintTokens };
     const transport = vi.fn(async () => Response.json({ id: 101 }));
     const first = createGitHubEgressRoutes({ ...env(), STS: binding }, undefined, {
       db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
@@ -306,8 +311,9 @@ describe('createGitHubEgressRoutes', () => {
     await firstFetch('https://api.github.com/repos/o/r');
     await secondFetch('https://api.github.com/repos/o/r');
 
-    expect(serviceTokensMock.create).toHaveBeenCalledOnce();
-    expect(serviceTokensMock.create).toHaveBeenCalledWith(binding);
-    expect(client.get).toHaveBeenCalledTimes(2);
+    expect(mintTokens).toHaveBeenCalledOnce();
+    expect(mintTokens).toHaveBeenCalledWith({
+      tokens: [{ audience: 'github-egress-rest', scope: 'github-egress-rest:git-token-service' }],
+    });
   });
 });

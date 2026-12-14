@@ -208,7 +208,7 @@ const PRIVATE_USE_REDIRECT = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+:\/[a-z0-9_-]+(\/[a
  * - other public native clients use a loopback path (desktop, RFC 8252 section 7.3) or one
  *   reverse-domain-private-use URI (mobile, section 7.1); a mobile client needs attestation;
  * - a confidential web client authenticates with a private-key JWT, and every environment lists at
- *   least one redirect URI: an exact URL with a path and no query or fragment, HTTPS in staging and
+ *   least one redirect URI: an exact URL with a path and no query or fragment, HTTPS in
  *   production, and HTTPS or a loopback origin in development.
  */
 export function firstPartyClientProblems(clients: readonly UtsFirstPartyClient[]): string[] {

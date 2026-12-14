@@ -18,6 +18,7 @@ function input(overrides: Partial<AdminActionsFeedInput> = {}): AdminActionsFeed
   return {
     actor: {
       id: 'actor-user',
+      email: 'admin@kilocode.ai',
       tier: 'platform_admin',
       authVia: 'session',
       tokenSource: null,
@@ -57,6 +58,13 @@ function slackPost(): { text: string; blocks: unknown[] } {
   };
 }
 
+function actorFieldOf(blocks: readonly unknown[] | undefined): unknown {
+  const section = blocks?.[1];
+  if (typeof section !== 'object' || section === null || !('fields' in section)) return undefined;
+  const fields = section.fields;
+  return Array.isArray(fields) ? fields[0] : undefined;
+}
+
 describe('admin actions feed payload', () => {
   test('carries only the operational fields, never text or metadata', () => {
     const payload = adminActionsFeedPayload(input());
@@ -77,6 +85,7 @@ describe('admin actions feed payload', () => {
     );
     expect(payload.outcome).toBe('allowed');
     expect(payload.target).toEqual({ type: 'user', id: TARGET_ID, ids: null, count: 1 });
+    expect(payload.actor.email).toBe('admin@kilocode.ai');
   });
 
   test('maps a failure to denied with its stable code', () => {
@@ -122,6 +131,64 @@ describe('admin actions feed payload', () => {
     const none = adminActionsFeedPayload(input({ route: null }));
     expect(none.route).toBeNull();
   });
+
+  test('includes actor email alongside user id in plain-text fallback and Actor block', () => {
+    const message = adminActionsFeedMessage(adminActionsFeedPayload(input()));
+    expect(message.mrkdwn).toBe(false);
+    expect(message.text).toContain(
+      'Admin action allowed: user.api_key.reset by admin@kilocode.ai (actor-user)'
+    );
+    expect(actorFieldOf(message.blocks)).toEqual({
+      type: 'plain_text',
+      text: 'Actor\nadmin@kilocode.ai\nactor-user (platform_admin)',
+      emoji: false,
+    });
+  });
+
+  test('renders paired Slack formatting delimiters literally and escapes fallback links/newlines', () => {
+    const payload = adminActionsFeedPayload(
+      input({
+        actor: {
+          id: 'actor-user',
+          email: '_ops_+`a`*~b~&c<@U123>\n<!channel>@kilocode.ai',
+          tier: 'platform_admin',
+          authVia: 'session',
+          tokenSource: null,
+        },
+      })
+    );
+    const message = adminActionsFeedMessage(payload);
+    expect(message.mrkdwn).toBe(false);
+    expect(message.text).toContain(
+      'by _ops_+`a`*~b~&amp;c&lt;@U123&gt; &lt;!channel&gt;@kilocode.ai (actor-user)'
+    );
+    expect(actorFieldOf(message.blocks)).toEqual({
+      type: 'plain_text',
+      text: 'Actor\n_ops_+`a`*~b~&c<@U123> <!channel>@kilocode.ai\nactor-user (platform_admin)',
+      emoji: false,
+    });
+  });
+
+  test('falls back to user id alone when actor email is blank', () => {
+    const payload = adminActionsFeedPayload(
+      input({
+        actor: {
+          id: 'actor-user',
+          email: '   ',
+          tier: 'platform_admin',
+          authVia: 'session',
+          tokenSource: null,
+        },
+      })
+    );
+    const message = adminActionsFeedMessage(payload);
+    expect(message.text).toContain('Admin action allowed: user.api_key.reset by actor-user\n');
+    expect(actorFieldOf(message.blocks)).toEqual({
+      type: 'plain_text',
+      text: 'Actor\nactor-user (platform_admin)',
+      emoji: false,
+    });
+  });
 });
 
 describe('sendAdminActionsFeed', () => {
@@ -144,8 +211,14 @@ describe('sendAdminActionsFeed', () => {
     expect(url).toBe(WEBHOOK_URL);
     expect(init?.method).toBe('POST');
     const posted = slackPost();
-    expect(posted.text).toContain('Admin action allowed: user.api_key.reset');
-    expect(posted.text).toContain('actor-user');
+    expect(posted.text).toContain(
+      'Admin action allowed: user.api_key.reset by admin@kilocode.ai (actor-user)'
+    );
+    expect(actorFieldOf(posted.blocks)).toEqual({
+      type: 'plain_text',
+      text: 'Actor\nadmin@kilocode.ai\nactor-user (platform_admin)',
+      emoji: false,
+    });
     expect(posted.text).toContain('verified 2026-12-08T00:00:00.000Z');
     expect(posted.text).not.toContain('203.0.113.7');
     expect(posted.text).toContain('step-up: fresh');

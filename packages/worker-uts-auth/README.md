@@ -36,8 +36,8 @@ challenge names it.
 
 | Worker setting | Meaning |
 |---|---|
-| `WORKER_ENV` / `ENVIRONMENT` | `production`, `staging` or `development`: picks the UTS issuer and the resource origin from `@kilocode/uts-contracts`. Any other value accepts no UTS token. |
-| `UTS_FEED` | Service binding to the UTS feed Worker (`uts-feed`, `uts-feed-staging` or `uts-feed-local`), entrypoint `FeedReader`, `props.caller` = the Worker's own deployed name. |
+| `WORKER_ENV` / `ENVIRONMENT` | `production` or `development`: picks the UTS issuer and the resource origin from `@kilocode/uts-contracts`. Any other value accepts no UTS token. |
+| `UTS_FEED` | Service binding to the UTS feed Worker (`uts-feed` or `uts-feed-local`), entrypoint `FeedReader`, `props.caller` = the Worker's own deployed name. |
 
 ## Rules
 

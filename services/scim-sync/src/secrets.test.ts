@@ -58,30 +58,30 @@ describe('readScimSyncSecret', () => {
     expect(sts.getBundle).not.toHaveBeenCalled();
   });
 
-  it.each<ScimSyncSecretName>([...NAMES, 'INTERNAL_API_SECRET'])(
-    'reads %s from the existing staging binding without calling STS',
+  it.each<ScimSyncSecretName>(['WORKOS_API_KEY', 'INTERNAL_API_SECRET'])(
+    'reads %s from its binding in development without calling STS',
     async name => {
-      const sts = stsBinding();
+      const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-workos' }));
       const env = {
-        ENVIRONMENT: 'staging',
-        [name]: { get: async () => 'staging-value' },
+        ENVIRONMENT: 'development',
+        [name]: 'development-value',
         STS: sts.binding,
       };
-      expect(await readScimSyncSecret(env, name)).toBe('staging-value');
+
+      expect(await readScimSyncSecret(env, name)).toBe('development-value');
       expect(sts.getBundle).not.toHaveBeenCalled();
     }
   );
 
-  it('reads the legacy internal secret from its binding in development', async () => {
+  it('reads WORKOS_API_KEY from STS in development when no direct binding is present', async () => {
     const sts = stsBinding(okBundle({ WORKOS_API_KEY: 'bundle-workos' }));
     const env = {
       ENVIRONMENT: 'development',
-      INTERNAL_API_SECRET: 'development-value',
       STS: sts.binding,
     };
 
-    expect(await readScimSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('development-value');
-    expect(sts.getBundle).not.toHaveBeenCalled();
+    expect(await readScimSyncSecret(env, 'WORKOS_API_KEY')).toBe('bundle-workos');
+    expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('serves every read in an isolate from one bundle call', async () => {

@@ -62,6 +62,15 @@ function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptP
   };
 }
 
+/** A command turn may carry no model, so the message has no admitted model. */
+function commandPayload(messageId: string): ControlPlanePromptPayload {
+  return {
+    messageId,
+    turn: { type: 'command', command: 'review', arguments: '' },
+    agent: { mode: 'code' },
+  };
+}
+
 type Captured = {
   reports: CloudAgentQueueReport[];
   callbacks: CallbackJob[];
@@ -863,6 +872,71 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     expect(result).toHaveProperty('result.failure', {
       ...callback?.failure,
       retryable: callback?.clientError?.retryable,
+    });
+  });
+
+  it('reports managed ownership for an assistant rate limit on an admitted model', async () => {
+    const { sessionId, stub } = await setup();
+    const captured = await installCapturedQueues(stub);
+
+    await stub.send(promptPayload('m1'));
+    await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
+    await stub.onOutcome({
+      sessionId,
+      status: 'failed',
+      reason: 'Assistant request was rate limited',
+      assistantReason: 'rate_limited',
+      // The wrapper classifies no BYOK marker as unknown; the admitted model
+      // decides that the throttled key is Kilo-managed.
+      providerOwnership: 'unknown',
+      lastMessageId: 'm1',
+    });
+    await flush(stub);
+
+    expect(captured.callbacks).toHaveLength(1);
+    const callback = captured.callbacks[0]?.payload;
+    expect(callback).toMatchObject({
+      messageId: 'm1',
+      status: 'failed',
+      failure: {
+        stage: 'agent_activity',
+        code: 'assistant_error',
+        assistantReason: 'rate_limited',
+        providerOwnership: 'managed',
+      },
+    });
+    const result = await stub.getMessageResult('m1');
+    expect(result).toHaveProperty('result.failure', {
+      ...callback?.failure,
+      retryable: callback?.clientError?.retryable,
+    });
+  });
+
+  it('leaves assistant rate-limit ownership unqualified without an admitted model', async () => {
+    const { sessionId, stub } = await setup();
+    const captured = await installCapturedQueues(stub);
+
+    await stub.send(commandPayload('m1'));
+    await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
+    await stub.onOutcome({
+      sessionId,
+      status: 'failed',
+      reason: 'Assistant request was rate limited',
+      assistantReason: 'rate_limited',
+      providerOwnership: 'unknown',
+      lastMessageId: 'm1',
+    });
+    await flush(stub);
+
+    expect(captured.callbacks).toHaveLength(1);
+    expect(captured.callbacks[0]?.payload).toMatchObject({
+      messageId: 'm1',
+      status: 'failed',
+      failure: {
+        code: 'assistant_error',
+        assistantReason: 'rate_limited',
+        providerOwnership: 'unknown',
+      },
     });
   });
 

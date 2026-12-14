@@ -3,19 +3,20 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { WebSocketManagerConfig } from '@/lib/cloud-agent-next/websocket-manager';
-import type * as SandboxStatusTicket from './sandbox-status-ticket';
+import type * as SandboxStatusPush from './sandbox-status-push';
 import type * as WebSocketManager from '@/lib/cloud-agent-next/websocket-manager';
 import type { useCloudAgentTerminal as UseCloudAgentTerminal } from './useCloudAgentTerminal';
-import { SANDBOX_STATUS_DETAIL_MESSAGES } from '@/routers/cloud-agent-next-schemas';
+import {
+  SANDBOX_STATUS_DETAIL_MESSAGES,
+  type SandboxStatusSnapshot,
+} from '@/routers/cloud-agent-next-schemas';
 
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/constants'),
   CLOUD_AGENT_NEXT_WS_URL: 'wss://worker.test',
 }));
-jest.mock('./sandbox-status-ticket', () => ({
-  ...jest.requireActual<Record<string, unknown>>('./sandbox-status-ticket'),
-  fetchSandboxStatusTicket: jest.fn(),
+jest.mock('./sandbox-status-push', () => ({
+  subscribeSandboxStatus: jest.fn(() => () => undefined),
 }));
 jest.mock('@/lib/cloud-agent-next/websocket-manager', () => ({
   createWebSocketManager: jest.fn(),
@@ -29,9 +30,6 @@ jest.mock('@/lib/trpc/utils', () => {
     closeTerminal: { mutationOptions: () => mutationOptions('closeTerminal') },
     reportTerminalClientFailure: {
       mutationOptions: () => mutationOptions('reportTerminalClientFailure'),
-    },
-    reportSandboxStatusStreamFailure: {
-      mutationOptions: () => mutationOptions('reportSandboxStatusStreamFailure'),
     },
   };
   return { useTRPC: () => ({ cloudAgentNext, organizations: { cloudAgentNext } }) };
@@ -80,8 +78,9 @@ jest.mock('./ghostty-wasm', () => ({ loadGhostty: jest.fn(async () => ({})) }));
 const { __mutations: mutations } = jest.requireMock<{
   __mutations: Map<string, (input: unknown) => unknown>;
 }>('@tanstack/react-query');
-const { fetchSandboxStatusTicket } =
-  jest.requireMock<typeof SandboxStatusTicket>('./sandbox-status-ticket');
+const { subscribeSandboxStatus } =
+  jest.requireMock<typeof SandboxStatusPush>('./sandbox-status-push');
+const mockSubscribeSandboxStatus = jest.mocked(subscribeSandboxStatus);
 const { createWebSocketManager } = jest.requireMock<typeof WebSocketManager>(
   '@/lib/cloud-agent-next/websocket-manager'
 );
@@ -131,10 +130,8 @@ describe('useCloudAgentTerminal sandbox observation', () => {
   let dom: ReturnType<typeof installDom>;
   let queryClient: QueryClient;
   let latest: ReturnType<typeof UseCloudAgentTerminal> | undefined;
-  let managerConfig: WebSocketManagerConfig | undefined;
   const connect = jest.fn();
   const disconnect = jest.fn();
-  const getTicket = jest.mocked(fetchSandboxStatusTicket);
   const createManager = jest.mocked(createWebSocketManager);
 
   function Harness() {
@@ -162,20 +159,13 @@ describe('useCloudAgentTerminal sandbox observation', () => {
     }
   }
 
-  const activeStatusFrame = {
-    eventId: 1,
-    executionId: '',
-    sessionId: 'workspace_test',
-    streamEventType: 'cloud.sandbox.status',
-    timestamp: new Date().toISOString(),
-    data: {
-      status: 'active',
-      provider: 'Cloudflare',
-      observedAt: 1,
-      detailCode: 'sandbox_ready',
-      inactivityTimeoutMs: 300_000,
-      estimatedSleepAt: 300_001,
-    },
+  const awakeSnapshot: SandboxStatusSnapshot = {
+    status: 'active',
+    provider: 'Cloudflare',
+    observedAt: 1,
+    detailCode: 'sandbox_ready',
+    inactivityTimeoutMs: 300_000,
+    estimatedSleepAt: 300_001,
   };
 
   beforeEach(() => {
@@ -186,13 +176,11 @@ describe('useCloudAgentTerminal sandbox observation', () => {
     mutations.set('resizeTerminal', jest.fn());
     mutations.set('closeTerminal', jest.fn());
     mutations.set('reportTerminalClientFailure', jest.fn());
-    managerConfig = undefined;
-    getTicket.mockReset();
+    mockSubscribeSandboxStatus.mockClear();
     createManager.mockReset();
     connect.mockReset();
     disconnect.mockReset();
-    createManager.mockImplementation(config => {
-      managerConfig = config;
+    createManager.mockImplementation(() => {
       return {
         connect,
         disconnect,
@@ -210,41 +198,13 @@ describe('useCloudAgentTerminal sandbox observation', () => {
     dom.cleanup();
   });
 
-  it('does not retry a refused ticket in the background', async () => {
-    getTicket.mockRejectedValue(
-      Object.assign(new Error('Unauthorized'), { retryable: false, status: 401 })
-    );
-    render();
-    await settle();
+  function statusListener() {
+    const latestCall = mockSubscribeSandboxStatus.mock.calls.at(-1)?.[0];
+    if (!latestCall) throw new Error('sandbox status subscription missing');
+    return latestCall;
+  }
 
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 1_200));
-    });
-
-    expect(getTicket).toHaveBeenCalledTimes(1);
-    expect(createManager).not.toHaveBeenCalled();
-  });
-
-  it('restarts observation from Reconnect in the same pane after a refusal', async () => {
-    getTicket.mockRejectedValueOnce(
-      Object.assign(new Error('Unauthorized'), { retryable: false, status: 401 })
-    );
-    render();
-    await settle();
-    expect(getTicket).toHaveBeenCalledTimes(1);
-    expect(createManager).not.toHaveBeenCalled();
-
-    getTicket.mockResolvedValueOnce({ ticket: 'fresh-ticket', expiresAt: 100 });
-    act(() => latest?.reconnect());
-    await settle();
-
-    expect(getTicket).toHaveBeenCalledTimes(2);
-    expect(createManager).toHaveBeenCalledTimes(1);
-    expect(connect).toHaveBeenCalledTimes(1);
-  });
-
-  it('creates one terminal when a wake snapshot arrives during a manual reconnect', async () => {
-    getTicket.mockResolvedValue({ ticket: 'status-ticket', expiresAt: 100 });
+  it('creates one terminal when an awake snapshot arrives during a manual reconnect', async () => {
     const createTerminal = jest.fn<() => Promise<{ ptyId: string; wsUrl: string }>>();
     const pendingCreate = Promise.withResolvers<{ ptyId: string; wsUrl: string }>();
     createTerminal
@@ -255,14 +215,17 @@ describe('useCloudAgentTerminal sandbox observation', () => {
     render();
     await settle();
     expect(createTerminal).toHaveBeenCalledTimes(1);
-    expect(managerConfig).toBeDefined();
+    expect(mockSubscribeSandboxStatus).toHaveBeenCalled();
 
     act(() => latest?.reconnect());
     await settle();
     expect(createTerminal).toHaveBeenCalledTimes(2);
 
-    act(() => {
-      managerConfig?.onEvent(activeStatusFrame);
+    await act(async () => {
+      statusListener().onSnapshot(
+        { ...awakeSnapshot },
+        { receivedAt: Date.now(), replayed: false }
+      );
     });
     await settle();
 

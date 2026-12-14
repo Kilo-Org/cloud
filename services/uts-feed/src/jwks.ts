@@ -11,6 +11,7 @@ import {
   type UtsJwks,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
+import { timedRpcCall } from './rpc';
 
 /**
  * A set whose newest signer keys were read from their signer objects less than this long ago
@@ -20,7 +21,7 @@ export const KEY_SET_FRESH_MS = 10 * 1000;
 
 /**
  * The oldest newest-signer-read a healthy feed Worker serves: past it, a request waits for the
- * read. It is the earlier 15 seconds plus the mint Worker's 2-second copy, so while the signer
+ * read. It is the earlier 12 seconds plus the mint Worker's 5-second copy, so while the signer
  * reads succeed a signer key change reaches the key-set response within 17 seconds, and a
  * verifier within that plus its 5-minute `max-age` (design 5.6, 5.7).
  */
@@ -39,7 +40,9 @@ export const KEY_SET_READ_GUARD_MS = 10 * 1000;
  * entry only under an HMAC from the workload's own secret bundle, which this Worker does not hold
  * yet. Each isolate reads on its own; requests inside one isolate share its read through `read`.
  */
-const WAIT_STEP_MS = 20;
+const WAIT_STEP_MS = 5;
+/** At most this many public requests may wait on one origin fill; excess answers retryable. */
+export const KEY_SET_MAX_WAITERS = 64;
 
 export type KeySetFailure =
   /** The read failed or timed out, or every signer failed; a later read can succeed. */
@@ -62,7 +65,10 @@ export type KeySetFailure =
 export type KeySetRead =
   | {
       status: 'ok';
+      /** The serialized set `http.ts` serves at `jwks_uri`; exact bytes, so a hash never shifts. */
       body: string;
+      /** The same set as the object it was serialized from; no re-parse for RPC and bootstrap. */
+      jwks: Record<string, unknown>;
       ageMs: number;
       oldestAgeMs: number;
       /** When the oldest keys were read, epoch ms: cache residence cannot make it younger. */
@@ -76,6 +82,7 @@ type HeldSigner = { keys: UtsPublicJwk[]; readAt: number };
 /** The key set of every signer and both feed objects held under 24 hours, serialized per change. */
 type ServedSet = {
   body: string;
+  jwks: Record<string, unknown>;
   oldestReadAt: number;
   newestReadAt: number;
   incompleteSigners: number[];
@@ -105,6 +112,8 @@ type FeedIsolate = {
   incompleteStartedAt: number;
   served: ServedSet | null;
   read: ReadState;
+  /** Requests currently waiting on another request's fill. */
+  waiters: number;
 };
 
 let isolate: FeedIsolate | null = null;
@@ -113,18 +122,6 @@ type MintRead =
   | { status: 'answered'; answer: SignerKeysAnswer; receivedAt: number }
   | KeySetFailure;
 
-const GUARD_EXPIRED = Symbol('guard expired');
-
-/**
- * Runs the RPC disposer of `result`, which workerd gives every object an RPC call returns. A
- * result that is not an object, such as `null`, carries none.
- */
-function disposeResult(result: unknown): void {
-  if (typeof result !== 'object' || result === null || !(Symbol.dispose in result)) return;
-  const dispose = result[Symbol.dispose];
-  if (typeof dispose === 'function') dispose.call(result);
-}
-
 /**
  * Reads every signer's and both feed objects' keys from the mint Worker's `SignerKeys`
  * entrypoint over the service binding. A call that has not answered after the read guard is a
@@ -132,43 +129,28 @@ function disposeResult(result: unknown): void {
  * carry `uts-feed-` kids and token keys `uts-token-` kids in the same `keys` array.
  */
 async function readFromMint(mint: SignerKeysBinding): Promise<MintRead> {
-  // Created in an async callback, so a binding that throws as it is called becomes a rejection
-  // that the catch below answers.
-  const call = Promise.try(async () => await mint.signerKeys({ feeds: true }));
-  const guard = Promise.withResolvers<typeof GUARD_EXPIRED>();
-  const timer = setTimeout(() => guard.resolve(GUARD_EXPIRED), KEY_SET_READ_GUARD_MS);
-  // The call's result is unknown until validated, so it also covers the guard's symbol.
-  let result: unknown;
-  try {
-    result = await Promise.race([call, guard.promise]);
-  } catch (error) {
-    console.error(JSON.stringify({ event: 'uts_feed.signer_keys.failed', error: String(error) }));
-    return { status: 'unavailable' };
-  } finally {
-    clearTimeout(timer);
-  }
-  if (result === GUARD_EXPIRED) {
-    console.error(JSON.stringify({ event: 'uts_feed.signer_keys.timed_out' }));
-    void call.then(disposeResult, () => undefined);
+  const timed = await timedRpcCall(
+    () => mint.signerKeys({ feeds: true }),
+    SignerKeysReadSchema,
+    KEY_SET_READ_GUARD_MS,
+    'uts_feed.signer_keys'
+  );
+  if (timed.status === 'failed' || timed.status === 'timed_out') {
     return { status: 'unavailable' };
   }
-  // The parse copies the plain data out and never throws; the disposer is a symbol key, which it
-  // leaves behind.
-  const parsed = SignerKeysReadSchema.safeParse(result);
-  disposeResult(result);
-  if (!parsed.success) {
-    console.error(JSON.stringify({ event: 'uts_feed.signer_keys.invalid_answer' }));
+  if (timed.status === 'invalid') {
     return { status: 'misconfigured', reason: 'invalid_answer' };
   }
-  if (parsed.data.status === 'refused') {
+  const parsed = timed.data;
+  if (parsed.status === 'refused') {
     console.error(JSON.stringify({ event: 'uts_feed.signer_keys.refused' }));
     return { status: 'misconfigured', reason: 'refused' };
   }
-  if (parsed.data.status === 'misconfigured') {
+  if (parsed.status === 'misconfigured') {
     console.error(JSON.stringify({ event: 'uts_feed.signer_keys.shard_refused' }));
     return { status: 'misconfigured', reason: 'shard_refused' };
   }
-  const { answer } = parsed.data;
+  const { answer } = parsed;
   const failed = [...answer.signers, ...(answer.feeds ?? [])].filter(
     entry => entry.status !== 'ok'
   );
@@ -213,8 +195,10 @@ function servedSet(
     isLive(entry) && !incomplete.has(index) ? [] : [index]
   );
   const live = [...signers, ...feeds];
+  const jwks = { keys: live.flatMap(entry => entry.keys) } satisfies UtsJwks;
   return {
-    body: JSON.stringify({ keys: live.flatMap(entry => entry.keys) } satisfies UtsJwks),
+    body: JSON.stringify(jwks),
+    jwks,
     oldestReadAt: Math.min(...live.map(entry => entry.readAt)),
     newestReadAt: Math.max(...signers.map(entry => entry.readAt)),
     incompleteSigners,
@@ -348,6 +332,7 @@ function isolateFor(environment: UtsEnvironment): FeedIsolate {
       incompleteStartedAt: -1,
       served: null,
       read: { status: 'idle' },
+      waiters: 0,
     };
   }
   return isolate;
@@ -357,6 +342,7 @@ function okRead(set: ServedSet, now: number): KeySetRead {
   return {
     status: 'ok',
     body: set.body,
+    jwks: set.jwks,
     ageMs: Math.max(0, now - set.newestReadAt),
     oldestAgeMs: Math.max(0, now - set.oldestReadAt),
     oldestReadAt: set.oldestReadAt,
@@ -386,9 +372,21 @@ export async function serveKeySet(
     const pending = runRead(state, mint, now);
     ctx.waitUntil(pending);
     if (copy !== null && age < KEY_SET_MAX_SERVED_AGE_MS) return okRead(copy, now);
-    await pending;
+    if (state.waiters >= KEY_SET_MAX_WAITERS) return { status: 'unavailable' };
+    state.waiters += 1;
+    try {
+      await pending;
+    } finally {
+      state.waiters -= 1;
+    }
   } else if (state.read.status === 'reading' && age >= KEY_SET_MAX_SERVED_AGE_MS) {
-    await waitForReads(state, now + KEY_SET_READ_GUARD_MS);
+    if (state.waiters >= KEY_SET_MAX_WAITERS) return { status: 'unavailable' };
+    state.waiters += 1;
+    try {
+      await waitForReads(state, now + KEY_SET_READ_GUARD_MS);
+    } finally {
+      state.waiters -= 1;
+    }
   }
   const at = Date.now();
   const after = servedFor(state, at);

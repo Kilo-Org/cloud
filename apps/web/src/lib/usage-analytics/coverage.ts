@@ -11,7 +11,7 @@ const COVERAGE_CACHE_MS = 5 * 60 * 1000;
 /** The half-open window `[startDate, endDate)` of built usage history, as ISO strings. */
 export type UsageCoverage = { startDate: string; endDate: string };
 
-const ISO_HOUR_FORMAT = 'YYYY-MM-DD"T"HH24:MI:SS.000"Z"';
+export const ISO_HOUR_FORMAT = 'YYYY-MM-DD"T"HH24:MI:SS.000"Z"';
 
 /**
  * The unbroken run of built hours that ends at the latest recorded hour: it
@@ -87,7 +87,7 @@ export async function getUsageCoverage({
  * general coverage cache. Label/identity availability for an org is a
  * separate measure.
  */
-export async function getRoutingUsageCoverage(): Promise<UsageCoverage | null> {
+export async function getAutoRoutingUsageCoverage(): Promise<UsageCoverage | null> {
   const [row] = await timedUsageQuery(
     {
       db: readDb,

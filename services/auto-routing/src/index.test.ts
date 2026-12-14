@@ -552,11 +552,18 @@ describe('auto routing worker', () => {
           },
           comparisonContext: {
             tableVersion: benchmarkRoutingTable.version,
+            minAccuracy: benchmarkRoutingTable.minAccuracy,
             eligibleCandidates: [
-              { model, variant: null },
-              { model: 'google/gemini-2.5-flash', variant: null },
-              { model: incumbent, variant: null },
+              { model, variant: null, accuracy: 0.9, avgCostUsd: 0.002 },
+              {
+                model: 'google/gemini-2.5-flash',
+                variant: null,
+                accuracy: 0.85,
+                avgCostUsd: 0.002,
+              },
+              { model: incumbent, variant: null, accuracy: 0.8, avgCostUsd: 0.005 },
             ],
+            currentModel: null,
           },
         });
         await drainBackgroundTasks();
@@ -601,7 +608,70 @@ describe('auto routing worker', () => {
         model: null,
         taskType: 'planning_design',
         subtaskType: 'technical_planning',
-        comparisonContext: { tableVersion: benchmarkRoutingTable.version, eligibleCandidates: [] },
+        comparisonContext: {
+          tableVersion: benchmarkRoutingTable.version,
+          minAccuracy: benchmarkRoutingTable.minAccuracy,
+          eligibleCandidates: [],
+          currentModel: null,
+        },
+      });
+    });
+
+    it('sends the numbers it has for the current model the gateway verified', async () => {
+      const current = { model: 'anthropic/claude-sonnet-4.6', variant: null };
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        currentModel: current,
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        comparisonContext: { currentModel: { ...current, accuracy: 0.8, avgCostUsd: 0.005 } },
+      });
+
+      for (const [currentModel, routingPolicy] of [
+        [{ model: 'vendor/unmeasured', variant: null }, undefined],
+        [{ ...current, variant: 'high' }, undefined],
+        [current, { deniedModelIds: [current.model] }],
+      ] as const) {
+        const other = await previewRequest({
+          ...previewPayload('efficient'),
+          currentModel,
+          ...(routingPolicy && { routingPolicy }),
+        });
+        expect(await other.json()).toMatchObject({ comparisonContext: { currentModel: null } });
+      }
+    });
+
+    it('sends no numbers for a pair the route measures more than once', async () => {
+      const [first, ...rest] = benchmarkRoutingTable.routes['implementation/feature_development'];
+      const table = {
+        ...benchmarkRoutingTable,
+        routes: {
+          'implementation/feature_development': [
+            first,
+            ...rest,
+            { ...first, accuracy: 0.95, avgCostUsd: 0.5 },
+          ],
+        },
+      };
+      configGet.mockImplementation(async (key: string) =>
+        key === 'routing_table_v1' ? JSON.stringify(table) : null
+      );
+
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        currentModel: { model: first.model, variant: null },
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        comparisonContext: {
+          currentModel: null,
+          eligibleCandidates: expect.arrayContaining([
+            { model: first.model, variant: null, accuracy: null, avgCostUsd: null },
+          ]),
+        },
       });
     });
 
@@ -644,7 +714,10 @@ describe('auto routing worker', () => {
         predictedVariant: 'high',
         comparisonContext: {
           tableVersion: table.version,
-          eligibleCandidates: [...eligibleCandidates, { model: winner.model, variant: 'high' }],
+          eligibleCandidates: [
+            ...eligibleCandidates.map(pair => ({ ...pair, accuracy: 0.8, avgCostUsd: 0.002 })),
+            { model: winner.model, variant: 'high', accuracy: 0.99, avgCostUsd: 0.005 },
+          ],
         },
       });
     });
@@ -1267,6 +1340,7 @@ describe('auto routing worker', () => {
         'medium',
         'code_change',
         '1',
+        'decision',
       ],
       doubles: [expect.any(Number), 0.00000123, 0.82, 0],
     });
@@ -1562,6 +1636,7 @@ describe('auto routing worker', () => {
     });
     expect(writeDataPoint).toHaveBeenCalledWith(
       expect.objectContaining({
+        blobs: expect.arrayContaining(['classified', 'decision']),
         doubles: [0, 0, mockClassification.confidence, 1],
       })
     );
@@ -2954,6 +3029,7 @@ describe('auto routing worker', () => {
         '',
         '',
         '',
+        'decision',
       ],
       doubles: [expect.any(Number), 0.00000123, -1, 0],
     });
@@ -2976,7 +3052,7 @@ describe('auto routing worker', () => {
     // SQL queries rely on this exact layout.
     expect(writeDataPoint).toHaveBeenCalledWith({
       indexes: ['unknown'],
-      blobs: ['unknown', '', 'invalid_json', '', '', '', '', '', ''],
+      blobs: ['unknown', '', 'invalid_json', '', '', '', '', '', '', 'decision'],
       doubles: [0, 0, -1, 0],
     });
   });
@@ -3239,6 +3315,10 @@ describe('auto routing worker', () => {
     expect(summarySql).toContain("IF(blob3 = 'classified', 1, 0)");
     expect(summarySql).toContain('FROM auto_routing_classifier_metrics_v2');
     expect(summarySql).not.toContain('invalid_body');
+    for (const [, init] of mockedFetch.mock.calls) {
+      expect(init?.body).toContain("if(blob10 = 'classify_only', 0, 1) = 1");
+      expect(init?.body).not.toContain("blob10 != 'classify_only'");
+    }
   });
 
   it('returns empty analytics locally when the local Analytics Engine secret is absent', async () => {

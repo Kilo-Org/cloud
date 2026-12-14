@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Box,
   ChevronRight,
@@ -15,15 +15,13 @@ import {
   Unplug,
   type LucideIcon,
 } from 'lucide-react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { checkBrowserSession } from '@/components/auth/UtsSessionProvider';
 import { STREAM_TICKET_REAUTH_CHECK } from '@/lib/auth/browser-session-check';
-import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
-import Link from 'next/link';
-import { subscribeSandboxStatus } from './sandbox-status-stream';
-import { createSandboxStatusTicketRequests } from './sandbox-status-ticket';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useAuthRecovery } from './CloudAgentProvider';
+import { subscribeSandboxStatus } from './sandbox-status-push';
 import { cn } from '@/lib/utils';
 import {
   sandboxObservationKey,
@@ -154,33 +152,52 @@ function SandboxStatusDetails({ view }: { view: SandboxStatusPresentation }) {
 
 export function SandboxStatusIndicator({
   scopeId,
-  cloudAgentSessionId,
   organizationId,
   sessionActive,
   signInCallbackPath,
 }: {
   /** Chats of one worktree share its sandbox, so one observation serves all of them. */
   scopeId: string;
-  cloudAgentSessionId: string;
   organizationId?: string;
   sessionActive: boolean;
-  /** The same chat, to return to after a sign-in that replaces a retired session. */
+  /** This chat, to return to after a sign-in that replaces a retired browser session. */
   signInCallbackPath: string;
 }) {
   const queryClient = useQueryClient();
-  const trpc = useTRPC();
-  const reportStreamFailure = useMutation(
-    trpc.cloudAgentNext.reportSandboxStatusStreamFailure.mutationOptions({ retry: false })
-  );
-  const reportStreamFailureRef = useRef(reportStreamFailure.mutate);
-  reportStreamFailureRef.current = reportStreamFailure.mutate;
-  // Read when a subscription starts: a chat switch in the same sandbox keeps it.
-  const cloudAgentSessionIdRef = useRef(cloudAgentSessionId);
-  cloudAgentSessionIdRef.current = cloudAgentSessionId;
+  const {
+    authFailureAt,
+    recoveryRequired: signInRequired,
+    setRecoveryRequired: setSignInRequired,
+  } = useAuthRecovery();
   const [streamState, setStreamState] = useState<SandboxStreamState>('idle');
-  // A refused ticket does not itself prove the session ended: only an answer the
-  // session check gives for the browser's own session offers a sign-in.
-  const [signInRequired, setSignInRequired] = useState(false);
+  // Only a confirmed end of the browser session offers the link: a refused
+  // ticket proves the transport failed, not that the user signed out. The
+  // confirmed state lives in the provider, so a worktree switch keeps it. The
+  // ref starts at 0 so a failure recorded before this indicator mounted is
+  // still checked once.
+  const lastAuthFailureAt = useRef(0);
+
+  useEffect(() => {
+    if (authFailureAt === 0 || authFailureAt === lastAuthFailureAt.current) return;
+    lastAuthFailureAt.current = authFailureAt;
+    const controller = new AbortController();
+    let disposed = false;
+    void checkBrowserSession(
+      undefined,
+      (input, init) => fetch(input, { ...init, signal: controller.signal }),
+      STREAM_TICKET_REAUTH_CHECK
+    )
+      .then(check => {
+        // An unavailable check neither confirms nor denies the failure.
+        if (!disposed && check.kind !== 'unavailable')
+          setSignInRequired(check.kind === 'signed_out');
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      controller.abort();
+    };
+  }, [authFailureAt]);
   const [observation, setObservation] = useState({
     enabled: false,
     initialized: false,
@@ -251,7 +268,7 @@ export function SandboxStatusIndicator({
   }, []);
 
   const observationKey = sandboxObservationKey(scopeId, organizationId);
-  // Filled only by the status stream below, never fetched.
+  // Filled by the pushed sandbox status, never fetched.
   const query = useQuery<SandboxObservation>({
     queryKey: observationKey,
     queryFn: skipToken,
@@ -261,61 +278,26 @@ export function SandboxStatusIndicator({
   useEffect(() => {
     setStreamState('idle');
     if (!observation.enabled) return;
-    const controller = new AbortController();
-    let disposed = false;
-    const cloudAgentSessionId = cloudAgentSessionIdRef.current;
     const key = sandboxObservationKey(scopeId, organizationId);
-    const offerSignIn = () => {
-      void checkBrowserSession(
-        undefined,
-        (input, init) => fetch(input, { ...init, signal: controller.signal }),
-        STREAM_TICKET_REAUTH_CHECK
-      ).then(check => {
-        // An unavailable check neither confirms nor denies an earlier answer.
-        if (!disposed && check.kind !== 'unavailable') {
-          setSignInRequired(check.kind === 'signed_out');
-        }
-      });
-    };
-    const { getTicket, refreshTicket } = createSandboxStatusTicketRequests({
-      queryClient,
-      queryKey: [...key, cloudAgentSessionId, 'stream-ticket', observation.freshAfter],
-      cloudAgentSessionId,
-      ...(organizationId === undefined ? {} : { organizationId }),
-      signal: controller.signal,
-    });
     const unsubscribe = subscribeSandboxStatus({
-      baseUrl: CLOUD_AGENT_NEXT_WS_URL,
-      sessionId: cloudAgentSessionId,
-      getTicket,
-      refreshTicket,
-      onDisconnected: reason => {
-        setStreamState(reason.kind);
-        if (reason.kind !== 'refused') return;
-        // Only a 401 says the browser has no session. A 403 is another user's
-        // session: it keeps the access-denied answer and withdraws any prompt.
-        if (reason.status === 401) offerSignIn();
-        else setSignInRequired(false);
-      },
-      onStreamFailure: code => reportStreamFailureRef.current({ code }),
-      onSnapshot: snapshot => {
-        const receivedAt = Date.now();
+      scopeId,
+      onDisconnected: () => setStreamState('transient'),
+      onSnapshot: (snapshot, delivery) => {
+        const receivedAt = delivery.receivedAt;
         queryClient.setQueryData(key, {
           snapshot,
           requestedAt: receivedAt,
           receivedAt,
         });
-        setStreamState('live');
-        // A snapshot proves the session still works, so any earlier prompt is stale.
-        setSignInRequired(false);
+        // A replayed cached value is not a live delivery: its original receive
+        // time keeps the freshness window honest until the next frame or read.
+        setStreamState(delivery.replayed ? 'idle' : 'live');
+        // A cached or live snapshot is not authorization evidence: only a fresh
+        // ticket or a confirmed session check may clear the recovery.
       },
     });
-    return () => {
-      disposed = true;
-      unsubscribe();
-      controller.abort();
-    };
-  }, [scopeId, organizationId, observation.enabled, observation.freshAfter, queryClient]);
+    return unsubscribe;
+  }, [scopeId, organizationId, observation.enabled, queryClient]);
 
   const now = Math.max(clock, Date.now());
   const view = sandboxStatusPresentation({

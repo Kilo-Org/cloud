@@ -11,11 +11,17 @@ import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } fro
 import { accounts, revocations, workflowGrants, workSources as sources } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
-import { handleAccountId, workSourceChain } from '../sso-authority/prefetch';
+import {
+  handleAccountId,
+  liveHandleAuthorityTarget,
+  workSourceChain,
+} from '../sso-authority/prefetch';
 import {
   orgMembershipOf,
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
   type OrgMembership,
 } from '../sso-authority/ports';
@@ -27,8 +33,8 @@ import {
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import {
-  createWorkflowGrant,
-  readWorkflowAuthorizer,
+  admitWorkflowAuthorizer,
+  insertWorkflowGrant,
   revokeWorkflowGrant,
   type CreateWorkflowGrantResult,
   type WorkflowGrantInput,
@@ -155,8 +161,6 @@ async function liveSource(
     eq(grant.requestingWorkload, actor),
     eq(grant.status, 'active')
   );
-  const [candidate] = await tx.select({ orgId: grant.orgId }).from(grant).where(identity);
-  if (candidate === undefined) return null;
 
   const query = tx
     .select({
@@ -288,20 +292,31 @@ export function workSources(
 ): WorkSources {
   return {
     async create(input) {
-      const accountId = await withIdentityStore(connectionString, context, store =>
-        store.drizzle(db => handleAccountId(db, input.handleHash))
+      const target = await withIdentityStore(connectionString, context, store =>
+        store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash))
       );
+      const accountId =
+        target?.accountId ??
+        (await withIdentityStore(connectionString, context, store =>
+          store.drizzle(db => handleAccountId(db, input.handleHash))
+        ));
       const authority =
         accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
+      const sessionSso: OrgAuthority | null | undefined =
+        target === null
+          ? undefined
+          : target.connection === null
+            ? null
+            : await ssoAuthorityForConnection(ports.sso, target.connection);
       const botMembership =
         accountId === null || input.principal !== 'webhook_bot' || input.orgId === null
           ? null
           : await orgMembershipOf(ports.orgs, webhookBot(input.orgId), input.orgId);
       return withIdentityStore(connectionString, context, store =>
         store.transaction(async tx => {
-          const live = await readWorkflowAuthorizer(tx, input.handleHash);
-          if (live === undefined) return { outcome: 'invalid_session' };
-          await lockSubject(tx, live.accountId);
+          const admission = await admitWorkflowAuthorizer(tx, input, authority, sessionSso);
+          if (admission.outcome !== 'admitted') return admission;
+          const { live } = admission;
           const { orgId, principal, source } = input;
           if (input.purpose === 'webhook-trigger') {
             const prefix =
@@ -337,19 +352,17 @@ export function workSources(
                 return { outcome: 'org_denied' };
             }
           }
-          const result = await createWorkflowGrant(tx, input, true, authority);
-          if (result.outcome === 'created') {
-            await tx.insert(sources).values({
-              grantId: result.grantId,
-              environment: input.environment,
-              kind: source,
-              audience: input.subjectAudience,
-              target: input.target,
-              principal,
-              ssoConnectionId: live.ssoConnectionId,
-              ssoOrganizationId: live.ssoOrganizationId,
-            });
-          }
+          const result = await insertWorkflowGrant(tx, input, live, true);
+          await tx.insert(sources).values({
+            grantId: result.grantId,
+            environment: input.environment,
+            kind: source,
+            audience: input.subjectAudience,
+            target: input.target,
+            principal,
+            ssoConnectionId: live.ssoConnectionId,
+            ssoOrganizationId: live.ssoOrganizationId,
+          });
           return result;
         })
       );

@@ -9,6 +9,7 @@ import {
   UtsSignInCreateResponseSchema,
   UtsSignInResolveRequestSchema,
   UtsSignInResolveResponseSchema,
+  googleEmailIsAuthoritative,
 } from './signin-methods';
 
 const oauth = {
@@ -136,5 +137,18 @@ describe('the sign-in resolve contract', () => {
       { outcome: 'ready', accountId: 'account-fixture' },
     ])
       expect(UtsSignInResolveResponseSchema.parse(answer)).toEqual(answer);
+  });
+});
+
+describe('googleEmailIsAuthoritative', () => {
+  it.each([
+    ['consumer Gmail', 'person@gmail.com', false, true],
+    ['consumer Googlemail', 'person@googlemail.com', false, true],
+    ['Google Workspace hosted domain', 'person@corp.example', true, true],
+    ['non-Google personal domain', 'person@example.com', false, false],
+    ['spoofed gmail suffix', 'person@mygmail.com', false, false],
+    ['spoofed googlemail suffix', 'person@notgooglemail.com', false, false],
+  ])('evaluates %s', (_label, email, hasHostedDomain, expected) => {
+    expect(googleEmailIsAuthoritative(email, hasHostedDomain)).toBe(expected);
   });
 });

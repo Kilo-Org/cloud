@@ -12,8 +12,14 @@ import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  admitServiceCaller,
+  refuseServiceWorkload,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 
 /**
  * `POST /internal/grants/live`, scope `uts:grants.live.read`: the positive check that a mobile
@@ -41,6 +47,13 @@ const GrantsLiveRequest = GrantsLiveRequestSchema.extend({ held: z.boolean().opt
 const GrantsLiveAnswer = GrantsLiveAnswerSchema.extend({
   held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
 });
+
+/**
+ * A maximum batch of 200 pairs can use six bytes per character in a 255-character subject
+ * (a JSON `\uXXXX` escape), plus the pair's UUID and JSON framing:
+ * 200 × (255 × 6 + 36 + ~25) ≈ 318,200 bytes. 384 KiB covers escaped and raw UTF-8 batches.
+ */
+export const MAX_GRANTS_LIVE_BODY_BYTES = 393_216;
 
 /** Seconds a caller waits after a retryable store failure or a read past its deadline. */
 const RETRY_AFTER_SECONDS = 2;
@@ -134,11 +147,6 @@ function unavailable(retryAfterSeconds: number): Response {
   });
 }
 
-function refused(workload: string | null): Response {
-  console.warn(JSON.stringify({ event: 'uts.grants_live.workload_refused', workload }));
-  return jsonResponse({ error: 'insufficient_scope' }, 403);
-}
-
 /** Answers `POST /internal/grants/live`, or null when `pathname` is another route. */
 export async function handleGrantsLiveRequest(
   request: Request,
@@ -149,33 +157,17 @@ export async function handleGrantsLiveRequest(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await deps.serviceTokens(
-    request.headers.get('Authorization'),
-    UTS_GRANTS_LIVE_SCOPE
+  const caller = await admitServiceCaller(
+    request,
+    deps.serviceTokens,
+    UTS_GRANTS_LIVE_SCOPE,
+    workload => UTS_GRANTS_LIVE_WORKLOADS.some(allowed => allowed === workload),
+    (scope, workload) => refuseServiceWorkload(scope, workload, 'uts.grants_live.workload_refused')
   );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_GRANTS_LIVE_SCOPE}"`,
-      });
-    case 'unavailable':
-      return unavailable(check.retryAfterSeconds);
-    case 'workload_refused':
-      return refused(check.workload);
-    case 'verified':
-      break;
-  }
-  if (!UTS_GRANTS_LIVE_WORKLOADS.some(workload => workload === check.workload)) {
-    return refused(check.workload);
-  }
+  if (caller instanceof Response) return caller;
   if (deps.read === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-  const body: unknown = await request.json().catch(() => undefined);
-  const parsed = GrantsLiveRequest.safeParse(body);
+  const body = await readBoundedJsonResult(request, MAX_GRANTS_LIVE_BODY_BYTES);
+  const parsed = GrantsLiveRequest.safeParse(body.status === 'ok' ? body.value : undefined);
   if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
   // A caller asks for `held` explicitly so a caller of an earlier release, which parses the
   // answer strictly, keeps accepting one that omits it.
@@ -216,13 +208,13 @@ export async function handleGrantsLiveRequest(
   // hands. The notifications Worker of an earlier release did not ask either, and delivers every
   // pair in `live`: hand it a masked grant and content is pushed during a prepared hold, so the
   // whole batch is retryable instead, and nothing is retired.
-  if (!withHeld && check.workload !== 'web' && outcome.held.length > 0) {
+  if (!withHeld && caller.workload !== 'web' && outcome.held.length > 0) {
     return unavailable(RETRY_AFTER_SECONDS);
   }
   return jsonResponse(
     GrantsLiveAnswer.parse({
       live:
-        !withHeld && check.workload === 'web' ? [...outcome.live, ...outcome.held] : outcome.live,
+        !withHeld && caller.workload === 'web' ? [...outcome.live, ...outcome.held] : outcome.live,
       ...(withHeld ? { held: outcome.held } : {}),
     }),
     200

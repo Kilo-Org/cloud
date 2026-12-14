@@ -6,7 +6,7 @@ import type {} from './worker-configuration.d.ts';
 // Augment the wrangler-generated Env with RPC method signatures for service
 // bindings. `worker-configuration.d.ts` types these as plain Fetcher; this
 // file layers on the RPC shape so call sites don't need runtime casts. Both
-// stay optional, as generated: the closed staging environment binds neither.
+// stay optional, as generated.
 declare global {
   interface Env {
     EVENT_SERVICE?: Fetcher & {
@@ -27,10 +27,6 @@ declare global {
     // is single-config production); supplied via `.dev.vars` by
     // `pnpm dev:env`. The runtime check is string equality on `'log'`.
     PUSH_SINK_MODE?: string;
-    // Staging push switch (`lib/push-gate.ts`). Read only when
-    // `WORKER_ENV` is `staging`; only the exact string `'true'` lets that
-    // deployment reach Expo or APNs.
-    NOTIFICATIONS_PUSH_ENABLED?: string;
     // Base origin of the web app, used to reach the internal
     // glanceable-agents-snapshot route (see ENVIRONMENT.md). Optional so a
     // missing value degrades to "skip aggregate delivery".

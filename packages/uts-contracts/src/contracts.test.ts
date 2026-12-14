@@ -13,6 +13,7 @@ import {
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
+  UtsEnvironmentSchema,
 } from './environment';
 import {
   feedKid,
@@ -51,7 +52,9 @@ import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
+  AuthorityKindSchema,
   aaguidOrNull,
+  MembershipRemovedRequestSchema,
   reasonAllowed,
   SsoDomainSchema,
   SubjectOperationRequestSchema,
@@ -59,14 +62,23 @@ import {
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_SUBJECT_OPERATIONS,
 } from './subjects';
+import { AuthorityHoldPrepareSchema } from './authority-holds';
+import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
 import {
   decodeBase64Url,
+  disposeRpcResult,
   encodeBase64Url,
   FEED_HEAD_TYPE,
+  FEED_READS_LIST_MAX_LENGTH,
   FeedHeadPayloadSchema,
+  FeedReaderHeadSchema,
+  FeedReadsHeadSchema,
+  FeedReadsListSchema,
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
+  plainRpcCopy,
+  plainRpcResult,
   RevocationListWireSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_AUDIENCE,
@@ -77,6 +89,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  withRpcResult,
   type FeedFetch,
   type FeedReaderBinding,
   type RevocationListWire,
@@ -99,7 +112,9 @@ import {
 import {
   audienceOfResource,
   gatewayEndpointResource,
+  gatewayProtectedResourceScopes,
   KILO_GATEWAY_ENDPOINT_PATHS,
+  KILO_GATEWAY_PROFILE_PATH,
   resourceOriginOf,
 } from './oauth';
 import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
@@ -108,11 +123,18 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   utsScopeEntry,
 } from './scopes';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
+import {
+  DeviceGrantSchema,
+  DeviceListSchema,
+  UTS_DEVICE_LIST_MAX,
+  UTS_DEVICE_LIST_PATH,
+} from './browser-sessions';
 
 const THUMBPRINT = 'A'.repeat(43);
 
@@ -171,11 +193,6 @@ describe('UTS endpoints', () => {
         feedOrigin: 'https://uts-feed.kiloapps.io',
         jwksUri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
       },
-      staging: {
-        issuer: 'https://uts-staging.kiloapps.io',
-        feedOrigin: 'https://uts-feed-staging.kiloapps.io',
-        jwksUri: 'https://uts-feed-staging.kiloapps.io/.well-known/jwks.json',
-      },
       development: {
         issuer: 'http://localhost:8800',
         feedOrigin: 'http://localhost:8801',
@@ -189,31 +206,69 @@ describe('UTS endpoints', () => {
     expect(UTS_JWKS_STALE_IF_ERROR_SECONDS).toBe(86400);
     expect(UTS_JWKS_OLDEST_AGE_HEADER).toBe('Kilo-Key-Set-Oldest-Age');
   });
+
+  it('rejects the removed staging environment', () => {
+    expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+});
+
+describe('the device list contract', () => {
+  const device = {
+    sid: '4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c90',
+    client_id: 'kilo-cli',
+    device_label: 'MacBook Pro',
+    platform: 'darwin',
+    org: null,
+    signed_in_at: 1_700_000_000,
+    last_used_at: 1_700_100_000,
+    expires_at: 1_701_000_000,
+  };
+
+  it('fixes the path and bound, and accepts a personal and an organization device', () => {
+    expect(UTS_DEVICE_LIST_PATH).toBe('/account/devices/list');
+    expect(UTS_DEVICE_LIST_MAX).toBe(100);
+    expect(DeviceListSchema.parse({ devices: [] })).toEqual({ devices: [] });
+    expect(DeviceGrantSchema.parse(device)).toEqual(device);
+    expect(
+      DeviceGrantSchema.parse({ ...device, org: '4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c91' }).org
+    ).toBe('4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c91');
+  });
+
+  it('refuses more than the bound, an uppercase sid, extra members and empty labels', () => {
+    expect(
+      DeviceListSchema.safeParse({ devices: Array(UTS_DEVICE_LIST_MAX + 1).fill(device) }).success
+    ).toBe(false);
+    expect(DeviceGrantSchema.safeParse({ ...device, sid: device.sid.toUpperCase() }).success).toBe(
+      false
+    );
+    expect(DeviceGrantSchema.safeParse({ ...device, extra: 1 }).success).toBe(false);
+    expect(DeviceGrantSchema.safeParse({ ...device, device_label: '' }).success).toBe(false);
+    expect(DeviceGrantSchema.safeParse({ ...device, signed_in_at: 0 }).success).toBe(false);
+  });
 });
 
 describe('the AI gateway resource', () => {
   it('has one fixed origin per environment for kilo-gateway', () => {
     const origins = {
       production: 'https://ai-gateway.kilo.ai',
-      staging: 'https://staging-ai-gateway.kilo.ai',
       development: 'http://localhost:3010',
     } as const;
-    for (const environment of ['production', 'staging', 'development'] as const) {
+    for (const environment of ['production', 'development'] as const) {
       expect(resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE)).toBe(origins[environment]);
       expect(audienceOfResource(origins[environment], environment)).toBe('kilo-gateway');
       expect(audienceOfResource('urn:kilo:service:kilo-gateway', environment)).toBe('kilo-gateway');
-      for (const other of ['production', 'staging', 'development'] as const) {
+      for (const other of ['production', 'development'] as const) {
         if (other !== environment) {
           expect(audienceOfResource(origins[other], environment)).toBeNull();
         }
       }
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
+    expect(utsScopeEntry(KILO_GATEWAY_PROFILE_READ_SCOPE)?.audience).toBe('kilo-gateway');
   });
 
   it.each([
     ['production', 'https://ai-gateway.kilo.ai'],
-    ['staging', 'https://staging-ai-gateway.kilo.ai'],
     ['development', 'http://localhost:3010'],
   ] as const)(
     'names each public inference endpoint of %s as its own exact resource',
@@ -236,16 +291,31 @@ describe('the AI gateway resource', () => {
       expect(gatewayEndpointResource(environment, '/api/v1/systemone')).toBe(
         `${origin}/api/v1/systemone`
       );
+      expect(gatewayEndpointResource(environment, KILO_GATEWAY_PROFILE_PATH)).toBe(
+        `${origin}${KILO_GATEWAY_PROFILE_PATH}`
+      );
+      expect(audienceOfResource(`${origin}${KILO_GATEWAY_PROFILE_PATH}`, environment)).toBe(
+        'kilo-gateway'
+      );
+      expect(gatewayProtectedResourceScopes(KILO_GATEWAY_PROFILE_PATH)).toEqual([
+        KILO_GATEWAY_PROFILE_READ_SCOPE,
+      ]);
+      expect(gatewayProtectedResourceScopes('/api/v1/chat/completions')).toEqual([
+        KILO_GATEWAY_INFERENCE_SCOPE,
+      ]);
+      expect(
+        gatewayProtectedResourceScopes('/api/v1/internal/benchmark/case-inference')
+      ).toBeNull();
       expect(gatewayEndpointResource(environment, '/api/v1/chat/completions/')).toBeNull();
     }
   );
 
   it('accepts an endpoint resource only in the environment that serves its origin', () => {
     const path = KILO_GATEWAY_ENDPOINT_PATHS[0];
-    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'staging')).toBeNull();
-    expect(
-      audienceOfResource(`https://staging-ai-gateway.kilo.ai${path}`, 'production')
-    ).toBeNull();
+    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'development')).toBeNull();
+    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'production')).toBe(
+      'kilo-gateway'
+    );
     expect(audienceOfResource(`http://localhost:3010${path}`, 'development')).toBe('kilo-gateway');
     expect(audienceOfResource(`http://localhost:3010${path}`, 'production')).toBeNull();
   });
@@ -469,6 +539,33 @@ describe('revocation feed shapes', () => {
     expect(RevocationListWireSchema.safeParse({ ...list, revoked_sids: [''] }).success).toBe(false);
   });
 
+  it('accept a FeedReads head with no list, with the opt-in list, and nothing beyond the bound', () => {
+    const headOnly = { status: 'ok', head: 'a.b.c', listHash: THUMBPRINT, issuedAt: 1 };
+    // The shape every earlier release sends and accepts: no `list` field at all.
+    expect(FeedReadsHeadSchema.parse(headOnly)).toEqual(headOnly);
+    expect(FeedReadsHeadSchema.parse({ ...headOnly, list: '{"revoked_before":{}}' })).toEqual({
+      ...headOnly,
+      list: '{"revoked_before":{}}',
+    });
+    const atBound = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: atBound }).success).toBe(true);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: `${atBound}x` }).success).toBe(false);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: '' }).success).toBe(false);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, extra: true }).success).toBe(false);
+    expect(FeedReadsHeadSchema.parse({ status: 'unavailable' })).toEqual({
+      status: 'unavailable',
+    });
+  });
+
+  it('accepts a FeedReads list only up to the same bound', () => {
+    const atBound = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH);
+    expect(FeedReadsListSchema.safeParse({ status: 'ok', list: atBound }).success).toBe(true);
+    expect(FeedReadsListSchema.safeParse({ status: 'ok', list: `${atBound}x` }).success).toBe(
+      false
+    );
+    expect(FeedReadsListSchema.safeParse({ status: 'ok', list: '' }).success).toBe(false);
+  });
+
   it('hash and encode list bytes as base64url without padding', async () => {
     // RFC 6234 test vector: SHA-256 of "abc".
     expect(await feedListHash(new TextEncoder().encode('abc'))).toBe(
@@ -559,6 +656,71 @@ describe('revocation feed shapes', () => {
         feedReaderSources({ ...refusing, jwks: async () => bad }).jwks(signal)
       ).rejects.toThrow();
     }
+  });
+
+  it('passes a held list hash to the FeedReader and carries an inline list back', async () => {
+    const signal = new AbortController().signal;
+    const bytes = new TextEncoder().encode('{"revoked_sids":[]}');
+    const asked: unknown[][] = [];
+    const binding = (head: FeedReaderBinding['head']): FeedReaderBinding => ({
+      head,
+      list: async () => ({ status: 'not_found' }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    });
+    // A newer feed Worker: head-only unasked, the changed list inline when the held hash differs.
+    const newer = feedReaderSources(
+      binding(async (...args: unknown[]) => {
+        asked.push(args);
+        return args[0] === undefined
+          ? { status: 'ok', head: 'a.b.c' }
+          : { status: 'ok', head: 'a.b.c', list: bytes };
+      })
+    );
+    expect(await newer.feed.head(signal)).toBe('a.b.c');
+    expect(await newer.feed.head(signal, 'held-list-hash')).toEqual({ head: 'a.b.c', list: bytes });
+    // Unasked, no argument crosses the binding at all; asked, exactly the held hash does.
+    expect(asked).toEqual([[], [{ heldListHash: 'held-list-hash' }]]);
+    // An older feed Worker ignores the argument and answers head-only: the caller still gets
+    // the legacy string answer, never an object without a list pretending to carry one.
+    const older = feedReaderSources(binding(async () => ({ status: 'ok', head: 'a.b.c' })));
+    expect(await older.feed.head(signal, 'held-list-hash')).toBe('a.b.c');
+    // The schema accepts the legacy head-only answer and the inline one, and no other list.
+    expect(FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c' })).toEqual({
+      status: 'ok',
+      head: 'a.b.c',
+    });
+    expect(FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c', list: bytes })).toEqual({
+      status: 'ok',
+      head: 'a.b.c',
+      list: bytes,
+    });
+    expect(() =>
+      FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c', list: 'text' })
+    ).toThrow();
+  });
+
+  it('disposes a result its schema refuses exactly once', async () => {
+    const dispose: unknown = Reflect.get(Symbol, 'dispose');
+    if (typeof dispose !== 'symbol') throw new Error('this runtime has no Symbol.dispose');
+    let disposed = 0;
+    // An ok arm whose `head` is not a string answers, then fails the schema after the call.
+    const result = Object.defineProperty({ status: 'ok', head: 7 }, dispose, {
+      value: () => {
+        disposed++;
+      },
+    });
+    const binding: FeedReaderBinding = {
+      head: async () => result,
+      list: async () => ({ status: 'not_found' }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    await expect(
+      feedReaderSources(binding).feed.head(new AbortController().signal)
+    ).rejects.toThrow();
+    await Promise.resolve();
+    expect(disposed).toBe(1);
   });
 
   it('asks the FeedReader for the incomplete signers and keeps what it answers', async () => {
@@ -699,6 +861,33 @@ describe('revocation feed shapes', () => {
     await expect(failing.feed.head(signal)).rejects.toThrow('HTTP 503');
   });
 
+  it('refuses an oversized HTTPS feed body and cancels its stream', async () => {
+    const streams: Array<{ cancelled: boolean; sent: number }> = [];
+    const fetcher = async (url: string) => {
+      const total = url.endsWith('/revocation/head') ? 64 * 1024 : 32 * 1024 * 1024;
+      const stream = { cancelled: false, sent: 0 };
+      streams.push(stream);
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (stream.sent >= total) return controller.close();
+            stream.sent += 1024;
+            controller.enqueue(new Uint8Array(1024).fill(0x61));
+          },
+          cancel() {
+            stream.cancelled = true;
+          },
+        })
+      );
+    };
+    const sources = httpsFeedSources('https://feed.example', fetcher);
+    const signal = new AbortController().signal;
+    await expect(sources.feed.head(signal)).rejects.toThrow('exceeds');
+    await expect(sources.feed.list(THUMBPRINT, signal)).rejects.toThrow('exceeds');
+    await expect(sources.bootstrap(signal)).rejects.toThrow('exceeds');
+    expect(streams.map(stream => stream.cancelled)).toEqual([true, true, true]);
+  });
+
   it('reads a bootstrap’s incomplete signers from its header, never its body', async () => {
     const bytes = new TextEncoder().encode(JSON.stringify(list));
     const body = {
@@ -802,7 +991,6 @@ describe('revocation feed shapes', () => {
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
       production: ['web', 'ai-gateway'],
-      staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });
     expect(UTS_FEED_HEAD_AGE_HEADER).toBe('Kilo-Feed-Head-Age');
@@ -1002,6 +1190,94 @@ describe('subject operation contracts', () => {
   });
 });
 
+describe('the membership-removed authority sync', () => {
+  const request = {
+    operation_id: '00000000-0000-4000-8000-000000000002',
+    actor: 'user:owner-1',
+    source_version: 3,
+    subject: 'oauth/google:1',
+    org_id: '11111111-1111-4111-8111-111111111111',
+    change: 'removed',
+    notify: ['oauth/google:2'],
+  };
+
+  it('is an authority kind whose body names one org, its change and who to notify', () => {
+    expect(AuthorityKindSchema.safeParse('membership-removed').success).toBe(true);
+    expect(MembershipRemovedRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      MembershipRemovedRequestSchema.safeParse({ ...request, change: 'demoted', notify: [] })
+        .success
+    ).toBe(true);
+  });
+
+  it('refuses an extra key, another change, a non-UUID org and more than 64 notified accounts', () => {
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, role: 'admin' }).success).toBe(
+      false
+    );
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, change: 'added' }).success).toBe(
+      false
+    );
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, org_id: 'org-1' }).success).toBe(
+      false
+    );
+    const notify = Array.from({ length: 65 }, (_, index) => `oauth/google:${index}`);
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, notify }).success).toBe(false);
+    expect(
+      MembershipRemovedRequestSchema.safeParse({ ...request, notify: notify.slice(0, 64) }).success
+    ).toBe(true);
+  });
+
+  it('can be a held effect', () => {
+    const prepare = {
+      intent_id: '22222222-2222-4222-8222-222222222222',
+      subject: request.subject,
+      predecessor_version: 2,
+      mutation_digest: 'a'.repeat(64),
+      effects: [{ kind: 'membership-removed', body: request }],
+    };
+    expect(AuthorityHoldPrepareSchema.safeParse(prepare).success).toBe(true);
+    expect(
+      AuthorityHoldPrepareSchema.safeParse({
+        ...prepare,
+        effects: [{ kind: 'membership-removed', body: { ...request, extra: 1 } }],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the runtime delegation claim (dlg)', () => {
+  const lease = {
+    iss: 'http://localhost:8800',
+    aud: 'kilo-gateway',
+    scope: 'kilo-gateway:inference',
+    sub: 'owner-1',
+    client_id: 'kilo-extension',
+    act: { sub: 'cloud-agent-next' },
+    sid: '0f1e2d3c-4b5a-4968-8776-655443322110',
+    jti: '9f1e2d3c-4b5a-4968-8776-655443322110',
+    dlg: '1f1e2d3c-4b5a-4968-8776-655443322110',
+    iat: 1_800_000_000,
+    exp: 1_800_000_300,
+    env: 'development',
+  };
+
+  it('admits a delegation id on a personal Cloud Agent gateway inference token', () => {
+    expect(UtsAccessTokenClaimsSchema.safeParse(lease).success).toBe(true);
+  });
+
+  it('refuses a delegation id on any other token or that is not a UUID', () => {
+    for (const overrides of [
+      { act: { sub: 'kilo-mcp' } },
+      { act: undefined },
+      { aud: 'kilo-api', scope: 'kilo-api:cloud-agent.sessions.write' },
+      { req: 'cloud-agent-next' },
+      { dlg: 'lease-1' },
+    ]) {
+      expect(UtsAccessTokenClaimsSchema.safeParse({ ...lease, ...overrides }).success).toBe(false);
+    }
+  });
+});
+
 describe('the home-widget exchange', () => {
   const issued = {
     access_token: 'eyJ.widget.token',
@@ -1171,6 +1447,21 @@ describe('the Gateway CI bot workloads', () => {
   });
 });
 
+describe('the KWF internal bot account contract', () => {
+  it.each(['kwf-scanner', 'kwf-fixer', 'kwf-publisher'])(
+    'accepts %s as a provisionable KWF bot',
+    bot => {
+      expect(InternalBotAccountInputSchema.parse({ bot })).toEqual({ bot });
+    }
+  );
+
+  it('refuses to provision an inference bot for the KWF fixer launcher', () => {
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'kwf-fixer-launcher' }).success).toBe(
+      false
+    );
+  });
+});
+
 describe('the first-party clients', () => {
   it('register kilo-pi as a desktop device-grant client without attestation', () => {
     expect(firstPartyClient(KILO_PI_CLIENT_ID)).toEqual({
@@ -1270,5 +1561,106 @@ describe('the staff scope step-up policy', () => {
       privileged: true,
       requiresSession: true,
     });
+  });
+
+  it('allows any stepped-up web browser session to mint internal read-proxy management tokens', () => {
+    expect(utsScopeEntry('internal-read-proxy:staff.manage')).toMatchObject({
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+  });
+});
+
+describe('client vs server UTS access-token claim schemas', () => {
+  const baseClaims = {
+    iss: 'https://uts.kiloapps.io',
+    exp: 2_000_000_600,
+    iat: 2_000_000_000,
+    aud: 'kilo-api',
+    sub: 'user_123',
+    client_id: 'kilo-mobile',
+    jti: '00000000-0000-4000-8000-000000000001',
+    scope: 'kilo-api:profile.read',
+    sid: '00000000-0000-4000-8000-000000000002',
+    env: 'production',
+    sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX',
+  };
+
+  describe('RPC result disposal', () => {
+    /** A result whose `Symbol.dispose` getter throws, as a hostile Proxy's would. */
+    function throwingDisposeResult(): unknown {
+      return new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('dispose getter blew up');
+          },
+        }
+      );
+    }
+
+    it.each(['synchronous', 'asynchronous'])(
+      'copies RPC data before disposing the original result (%s)',
+      async mode => {
+        const disposeSymbol: unknown = Reflect.get(Symbol, 'dispose');
+        expect(typeof disposeSymbol).toBe('symbol');
+        if (typeof disposeSymbol !== 'symbol') return;
+        let disposed = false;
+        const dispose = vi.fn(() => {
+          disposed = true;
+        });
+        const result = {
+          get value() {
+            if (disposed) throw new Error('RPC result was already disposed');
+            return 'answer';
+          },
+        };
+        Object.defineProperty(result, disposeSymbol, { value: dispose });
+
+        const pending =
+          mode === 'synchronous' ? plainRpcCopy(result) : plainRpcResult(Promise.resolve(result));
+        expect(dispose).toHaveBeenCalledTimes(mode === 'synchronous' ? 1 : 0);
+        const copy = await pending;
+        expect(copy).toEqual({ value: 'answer' });
+        expect(Object.getOwnPropertySymbols(copy)).not.toContain(disposeSymbol);
+        expect(dispose).toHaveBeenCalledOnce();
+      }
+    );
+
+    it('never throws from disposeRpcResult when the dispose getter throws', () => {
+      expect(() => disposeRpcResult(throwingDisposeResult())).not.toThrow();
+      expect(() => disposeRpcResult(null)).not.toThrow();
+      expect(() => disposeRpcResult(undefined)).not.toThrow();
+      expect(() => disposeRpcResult('primitive')).not.toThrow();
+    });
+
+    it('never masks a withRpcResult callback outcome when the dispose getter throws', () => {
+      expect(withRpcResult(throwingDisposeResult(), () => 'value')).toBe('value');
+      const failure = new Error('callback failed');
+      expect(() =>
+        withRpcResult(throwingDisposeResult(), () => {
+          throw failure;
+        })
+      ).toThrow(failure);
+    });
+  });
+
+  it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
+    expect(UtsAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
+    expect(UtsClientAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
+
+    const withFutureClaim = { ...baseClaims, future_claim: 'v2' };
+    expect(UtsAccessTokenClaimsSchema.safeParse(withFutureClaim).success).toBe(false);
+    expect(UtsClientAccessTokenClaimsSchema.safeParse(withFutureClaim).success).toBe(true);
+
+    const invalidWorkflowRoot = {
+      ...withFutureClaim,
+      workflow_root: '00000000-0000-4000-8000-000000000003',
+    };
+    expect(UtsClientAccessTokenClaimsSchema.safeParse(invalidWorkflowRoot).success).toBe(false);
   });
 });

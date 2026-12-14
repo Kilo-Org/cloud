@@ -34,12 +34,7 @@ jest.mock('@/lib/r2/webhook-events', () => ({
 }));
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  webhook_event_signatures,
-  webhook_events,
-  webhook_events_v2,
-  type User,
-} from '@kilocode/db/schema';
+import { webhook_event_signatures, webhook_events_v2, type User } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -573,27 +568,6 @@ describe('logWebhookEvent deduplication', () => {
       .from(webhook_events_v2)
       .where(eq(webhook_events_v2.event_signature, eventSignature));
     expect(stored).toHaveLength(1);
-  });
-
-  test('treats a delivery already in the pre-partitioning table as a duplicate', async () => {
-    const eventSignature = `delivery-${crypto.randomUUID()}`;
-    await db.insert(webhook_events).values({
-      owned_by_user_id: user.id,
-      platform: 'github',
-      event_type: 'pull_request',
-      payload: {},
-      headers: {},
-      event_signature: eventSignature,
-    });
-
-    const result = await logWebhookEvent(eventInput(user.id, eventSignature));
-
-    expect(result).toEqual({ isDuplicate: true });
-    const stored = await db
-      .select({ id: webhook_events_v2.id })
-      .from(webhook_events_v2)
-      .where(eq(webhook_events_v2.event_signature, eventSignature));
-    expect(stored).toHaveLength(0);
   });
 
   test('releases the claim when the event insert fails, so a retry is stored', async () => {

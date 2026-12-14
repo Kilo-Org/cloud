@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
-import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 
 import { buildTrpcErrorResponse, createClientError, projectTrpcErrorData } from './trpc-error.js';
 
@@ -96,6 +99,25 @@ describe('createClientError', () => {
         code: WRAPPER_SOCKET_LOSS_ERROR_CODE,
         message: 'Agent board is temporarily unavailable',
         retryable: true,
+      },
+    });
+  });
+
+  it('projects the self-target refusal code as a non-retryable client error', () => {
+    expect(
+      projectTrpcErrorData(
+        { code: 'FORBIDDEN', httpStatus: 403 },
+        'Cloud Agent target cannot be the parent session',
+        { error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE, retryable: false }
+      )
+    ).toMatchObject({
+      code: 'FORBIDDEN',
+      error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+      retryable: false,
+      clientError: {
+        code: CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+        message: 'Cloud Agent target cannot be the parent session',
+        retryable: false,
       },
     });
   });

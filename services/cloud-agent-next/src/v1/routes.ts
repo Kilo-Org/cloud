@@ -1,5 +1,5 @@
 import { createMessageId } from '../session/message-id.js';
-import type { Context, Hono } from 'hono';
+import type { Hono } from 'hono';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
@@ -14,12 +14,15 @@ import { authenticateV1, type V1Auth } from './auth.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
 import type { V1Size } from './admission.js';
 import {
+  assertBillableBalance,
   assertSandboxV1Enabled,
   assertWorkspaceEntitled,
   assertWorkspaceInputOwnership,
   entitledProviders,
+  loadWorkspaceForOwner,
   PROVIDER_SIZES,
   sandboxV1Enabled,
+  uncachedRead,
 } from './admission.js';
 import { createPreview } from './previews.js';
 import { streamExec } from './exec-stream.js';
@@ -29,15 +32,7 @@ import {
   replayResponse,
   requestHash,
 } from './idempotency.js';
-import {
-  V1Failure,
-  invalid,
-  notFound,
-  parseBody,
-  parseQuery,
-  readJsonBody,
-  v1Error,
-} from './errors.js';
+import { V1Failure, invalid, notFound, parseBody, parseQuery, readJsonBody } from './errors.js';
 import {
   auditQuerySchema,
   changesCaptureSchema,
@@ -94,28 +89,26 @@ import {
   stopChat,
 } from './chats.js';
 import type { V1RouteId } from './scopes.js';
-import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES, V1_PUBLIC_ROUTE_IDS } from './scopes.js';
+import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES } from './scopes.js';
 import { v1OpenApiDocument } from './openapi.js';
+import { json, rememberAuth, requireAuth, type V1Handler } from './http.js';
+import { chatFeedHandlers } from './chat-feed-routes.js';
+import { environmentHandlers } from './environments.js';
+import { environmentBuildHandlers } from './environment-builds.js';
+import { profileHandlers } from './profiles.js';
 
 const SANDBOX_BODY_BYTES = 64 * 1024;
 const EXEC_BODY_BYTES = 128 * 1024;
 const FILE_BYTES = 10 * 1024 * 1024;
 
-function json(value: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return Response.json(value, {
-    status,
-    headers: { 'cache-control': 'no-store', ...headers },
-  });
-}
-
 function accepted(
-  input: { operationId: string; retryAfterSeconds: number; generation: string; status?: string },
+  input: { operationId: string; retryAfterSeconds: number; generation?: string; status?: string },
   location: string
 ): Response {
   return json(
     {
       operationId: input.operationId,
-      generation: input.generation,
+      ...(input.generation === undefined ? {} : { generation: input.generation }),
       status: input.status ?? 'accepted',
     },
     202,
@@ -124,15 +117,6 @@ function accepted(
       'retry-after': String(input.retryAfterSeconds),
     }
   );
-}
-
-/** The one authentication of a request, cached so a handler never verifies twice. */
-const v1Auths = new WeakMap<Request, V1Auth | null>();
-
-function requireAuth(c: Context<HonoContext>): V1Auth {
-  const auth = v1Auths.get(c.req.raw) ?? null;
-  if (auth === null) throw new V1Failure(401, 'unauthorized', 'Authentication is required');
-  return auth;
 }
 
 /** The request's `Prefer: wait=N` clamped to 0..20 seconds. */
@@ -230,7 +214,11 @@ function idempotentHeaders(key: string | null): Record<string, string> {
 
 /** Registers every `/v1` route. The route table and the scope map are the same list. */
 export function registerV1Routes(app: Hono<HonoContext>): void {
-  const handlers: Readonly<Record<V1RouteId, (c: Context<HonoContext>) => Promise<Response>>> = {
+  const handlers: Readonly<Record<V1RouteId, V1Handler>> = {
+    ...chatFeedHandlers,
+    ...environmentHandlers,
+    ...environmentBuildHandlers,
+    ...profileHandlers,
     'GET /v1/openapi.json': async () =>
       json(v1OpenApiDocument(), 200, { 'cache-control': 'public, max-age=300' }),
 
@@ -269,17 +257,10 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
       await assertWorkspaceInputOwnership(c.env, auth.principal, body);
-      if (body.environmentId !== undefined || body.profileId !== undefined) {
-        throw invalid(
-          'unsupported_workspace_mode',
-          'Environment-backed sandboxes are not available yet'
-        );
-      }
       const repositories = body.repositories ?? [];
-      if (repositories.length > 1) {
+      if (body.environmentId === undefined && repositories.length > 1) {
         throw invalid('unsupported_repositories', 'One repository per sandbox is supported');
       }
-      const repository = repositories[0];
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -290,23 +271,29 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
               operation: 'sandboxes.create',
               key,
               intent: body,
+              // The stored answer may be an R2 artifact. Check the sandbox still
+              // exists for this caller before the artifact is read, so a delete
+              // replays the route's 404 rather than an unavailable artifact.
+              beforeReplay: async resourceId => {
+                if (resourceId === null) return;
+                const row = await loadWorkspaceForOwner(
+                  c.env,
+                  auth.principal,
+                  `worktree_${resourceId}`
+                );
+                if (row === null || row.deletionStartedAt !== null)
+                  throw notFound('No such sandbox');
+              },
             });
-      if (claim !== null && claim.kind === 'replay') {
-        const replayed = claim.body as { id?: unknown } | null;
-        if (typeof replayed?.id === 'string') {
-          const { loadWorkspaceForOwner } = await import('./admission.js');
-          const row = await loadWorkspaceForOwner(c.env, auth.principal, `worktree_${replayed.id}`);
-          if (row === null || row.deletionStartedAt !== null) throw notFound('No such sandbox');
-        }
-        return replayResponse(claim);
-      }
+      if (claim !== null && claim.kind === 'replay') return replayResponse(claim);
       try {
         const info = await createSandbox(c.env, auth, {
-          provider: body.provider,
-          size: body.size,
+          ...(body.provider === undefined ? {} : { provider: body.provider }),
+          ...(body.size === undefined ? {} : { size: body.size }),
           sandboxId: claim?.resourceId,
-          mode: repository === undefined ? 'blank' : 'repository',
-          ...(repository === undefined ? {} : { repository }),
+          ...(body.environmentId === undefined ? {} : { environmentId: body.environmentId }),
+          ...(body.profileId === undefined ? {} : { profileId: body.profileId }),
+          ...(repositories.length === 0 ? {} : { repositories }),
           ...(body.idleTimeoutSeconds === undefined
             ? {}
             : { idleTimeoutSeconds: body.idleTimeoutSeconds }),
@@ -363,7 +350,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         {
           operationId: crypto.randomUUID(),
           retryAfterSeconds: 2,
-          generation: crypto.randomUUID(),
           status: 'deleting',
         },
         `/v1/sandboxes/${publicSandboxId(handle.row.worktreeId)}`
@@ -395,7 +381,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         {
           operationId: crypto.randomUUID(),
           retryAfterSeconds: 2,
-          generation: result.generation,
           status: result.status,
         },
         `/v1/sandboxes/${id}`
@@ -731,7 +716,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
       try {
         await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-        await assertBalance(c.env, auth);
+        await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
         const created = await createChat(
           c.env,
           auth,
@@ -812,7 +797,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           return accepted(
             {
               operationId: operationKey,
-              generation: operationKey,
               retryAfterSeconds: 2,
               status: 'deleting',
             },
@@ -855,7 +839,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
       try {
         await assertWorkspaceEntitled(c.env, auth.principal, row.runtime?.workspace ?? null);
-        await assertBalance(c.env, auth);
+        await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
         const sent = await sendMessage(
           c.env,
           auth,
@@ -906,7 +890,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const chat = await requireChat(c.env, auth, id);
       const row = await requireSandbox(c.env, auth, chat.worktreeId);
       await assertWorkspaceEntitled(c.env, auth.principal, row.runtime?.workspace ?? null);
-      await assertBalance(c.env, auth);
+      // No balance check: a live answer queues nothing, and the shared answer admission checks
+      // the balance before a reply that continues a settled turn.
       await replyInteraction(c.env, auth, chat, iid, body.answers, requestContext(c));
       return json({ replied: true });
     },
@@ -943,7 +928,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       try {
         if (route.id !== 'GET /v1/openapi.json') {
           const auth = await authenticateV1(c.env, c.req.raw, route.id, requestContext(c));
-          v1Auths.set(c.req.raw, auth);
+          rememberAuth(c.req.raw, auth);
           if (auth !== null && !V1_ENTITLEMENT_EXEMPT_ROUTES.has(route.id)) {
             assertSandboxV1Enabled(c.env, auth.principal);
           }
@@ -956,64 +941,49 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
   }
 }
 
-const ROUTE_REFUSALS = new Set([
-  'invalid_json',
-  'invalid_request',
-  'invalid_path',
-  'invalid_idempotency_key',
-  'idempotency_key_reused',
-  'idempotency_in_progress',
-  'idempotency_conflict',
-  'payload_too_large',
-  'sandbox_not_running',
-  'sandbox_starting',
-  'file_exists',
-  'revision_mismatch',
-  'model_required',
-]);
+/**
+ * The status a tRPC refusal from a shared service maps to. 412 is not a `/v1` status, so a failed
+ * precondition is a conflict, as the spec's status list says.
+ */
+const TRPC_STATUS: Partial<Record<TRPCError['code'], number>> = {
+  BAD_REQUEST: 400,
+  UNAUTHORIZED: 401,
+  PAYMENT_REQUIRED: 402,
+  FORBIDDEN: 403,
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  PRECONDITION_FAILED: 409,
+  PAYLOAD_TOO_LARGE: 413,
+  TOO_MANY_REQUESTS: 429,
+  SERVICE_UNAVAILABLE: 503,
+};
 
+/** Logs every failure once under the route, then answers it with the public envelope. */
 function handleFailure(routeId: V1RouteId, error: unknown): Response {
-  const route = diagnosticCause(routeId);
-  if (error instanceof TRPCError) {
-    const status =
-      error.code === 'FORBIDDEN'
-        ? 403
-        : error.code === 'NOT_FOUND'
-          ? 404
-          : error.code === 'CONFLICT'
-            ? 409
-            : error.code === 'BAD_REQUEST'
-              ? 400
-              : error.code === 'SERVICE_UNAVAILABLE'
-                ? 503
-                : 500;
-    logControlDiagnostic(
-      'cloud_agent_sandbox_v1_failure',
-      { route, reason: error.code, status },
-      status >= 500 ? 'error' : 'warn'
-    );
-    return v1Error(status, 'sandbox_operation_refused', error.message);
-  }
-  if (error instanceof V1Failure) {
-    if (error.status >= 500 || ROUTE_REFUSALS.has(error.code)) {
-      logControlDiagnostic(
-        'cloud_agent_sandbox_v1_failure',
-        { route, reason: error.code, status: error.status },
-        error.status >= 500 ? 'error' : 'warn'
-      );
-    }
-    return error.response();
-  }
+  const failure = publicFailure(error);
   logControlDiagnostic(
     'cloud_agent_sandbox_v1_failure',
     {
-      route,
-      reason: 'internal_error',
-      error: error instanceof Error ? error.name : typeof error,
+      route: diagnosticCause(routeId),
+      reason: failure.code,
+      status: failure.status,
+      ...(error instanceof TRPCError ? { trpcCode: error.code } : {}),
+      ...(error instanceof V1Failure || error instanceof TRPCError
+        ? {}
+        : { error: error instanceof Error ? error.name : typeof error }),
     },
-    'error'
+    failure.status >= 500 ? 'error' : 'warn'
   );
-  return v1Error(500, 'internal_error', 'An internal error occurred');
+  return failure.response();
+}
+
+function publicFailure(error: unknown): V1Failure {
+  if (error instanceof V1Failure) return error;
+  const status = error instanceof TRPCError ? TRPC_STATUS[error.code] : undefined;
+  if (error instanceof TRPCError && status !== undefined) {
+    return new V1Failure(status, 'sandbox_operation_refused', error.message);
+  }
+  return new V1Failure(500, 'internal_error', 'An internal error occurred');
 }
 
 function processInfo(process: {
@@ -1037,11 +1007,6 @@ function processInfo(process: {
     startedAt: process.startedAt,
     endedAt: process.endedAt,
   };
-}
-
-async function assertBalance(env: Env, auth: V1Auth): Promise<void> {
-  const { assertBillableBalance } = await import('./admission.js');
-  await assertBillableBalance(env, auth.token, auth.principal.orgId);
 }
 
 function processInput(
@@ -1090,6 +1055,7 @@ async function listChats(
     .select({
       sessionId: cli_sessions_v2.session_id,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      ...uncachedRead,
     })
     .from(cli_sessions_v2)
     .innerJoin(
@@ -1119,5 +1085,3 @@ async function listChats(
       status: 'idle',
     }));
 }
-
-export { V1_PUBLIC_ROUTE_IDS };

@@ -63,7 +63,7 @@ function createRequest(
   isStreaming: boolean,
   provider: 'vercel' | 'openrouter' = 'vercel'
 ) {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   if (!capture) throw new Error('Expected configured provider metadata capture');
   const decision: ProviderRoutingDecision = {
     requested_model: MODEL,
@@ -233,8 +233,8 @@ function expectBilling(hasError = false, cost = 2000) {
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    VERCEL_TARGET_ENV: 'staging',
-    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'production',
+    VERCEL_ENV: 'production',
     R2_ACCOUNT_ID: 'test-metadata-account',
     R2_AI_PROVIDER_METADATA_BUCKET_NAME: BUCKET,
     R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',

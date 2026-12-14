@@ -1,17 +1,30 @@
 import { randomUUID } from 'crypto';
-import { eq } from 'drizzle-orm';
-import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  magic_link_tokens,
+  passkey_credentials,
+  pending_auth_links,
+  platform_bot_grants,
+  user_auth_provider,
+} from '@kilocode/db/schema';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import {
+  clearOpenAiChatGptConnection,
+  openAiChatGptPersonalOwner,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import {
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   providerRemovalEvent,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -57,9 +70,75 @@ export async function resetAccountToMagicLink(
       .update(kilocode_users)
       .set({ web_session_pepper: webSessionRotation.pepper, api_token_pepper: randomUUID() })
       .where(eq(kilocode_users.id, kiloUserId))
-      .returning({ id: kilocode_users.id });
+      .returning({ id: kilocode_users.id, email: kilocode_users.google_user_email });
     if (!user) return null;
-
+    // Retire every pre-reset mailbox proof and pending link bound to this
+    // account, in the same transaction: an unspent sign-in code or pending
+    // link issued before the reset must not survive it as authority. Claimed
+    // rows go too: a link claimed before the reset is completing against the
+    // pre-reset account, and leaving the row lets its completion reattach a
+    // provider after the reset.
+    await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, kiloUserId));
+    // Delegated credentials prove the removed methods, not the mailbox: the
+    // personal ChatGPT connection and live bot grants die with the reset,
+    // and the Discord membership state the removed Discord method proved is
+    // cleared with them.
+    await clearOpenAiChatGptConnection(openAiChatGptPersonalOwner(kiloUserId), tx);
+    await tx
+      .update(platform_bot_grants)
+      .set({
+        provider_account_id: null,
+        revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())`,
+      })
+      .where(eq(platform_bot_grants.kilo_user_id, kiloUserId));
+    await tx
+      .update(kilocode_users)
+      .set({ discord_server_membership_verified_at: null })
+      .where(eq(kilocode_users.id, kiloUserId));
+    // Tokens are stored under the delivered address at issuance, so a lookup
+    // by the account's exact or normalized spelling misses mixed-case and
+    // `+tag`/Gmail-dot spellings of the same mailbox. Scan the account's
+    // normalized domain but preserve alias tokens owned by a different account.
+    const normalizedAccountEmail = normalizeEmail(user.email);
+    const accountDomain = normalizedAccountEmail.slice(normalizedAccountEmail.lastIndexOf('@') + 1);
+    const candidateDomains =
+      accountDomain === 'gmail.com' ? ['gmail.com', 'googlemail.com'] : [accountDomain];
+    const candidates = await tx
+      .select({ token_hash: magic_link_tokens.token_hash, email: magic_link_tokens.email })
+      .from(magic_link_tokens)
+      .where(
+        and(
+          inArray(sql`lower(split_part(${magic_link_tokens.email}, '@', 2))`, candidateDomains),
+          isNull(magic_link_tokens.consumed_at)
+        )
+      );
+    const matchingTokens = candidates.filter(
+      row => normalizeEmail(row.email) === normalizedAccountEmail
+    );
+    const accountEmail = user.email.toLowerCase();
+    const aliases = new Set<string>();
+    for (const { email } of matchingTokens) {
+      const address = email.toLowerCase();
+      if (address !== accountEmail) aliases.add(address);
+    }
+    const ownedAliases = new Set<string>();
+    if (aliases.size > 0) {
+      const lowerUserEmail = sql<string>`lower(${kilocode_users.google_user_email})`;
+      const otherUsers = await tx
+        .select({ email: lowerUserEmail })
+        .from(kilocode_users)
+        .where(and(ne(kilocode_users.id, kiloUserId), inArray(lowerUserEmail, [...aliases])));
+      for (const { email } of otherUsers) ownedAliases.add(email);
+    }
+    const retireHashes = matchingTokens
+      .filter(row => !ownedAliases.has(row.email.toLowerCase()))
+      .map(row => row.token_hash);
+    if (retireHashes.length > 0) {
+      await tx.delete(magic_link_tokens).where(inArray(magic_link_tokens.token_hash, retireHashes));
+    }
+    if (!webAuthorityEnabled()) {
+      await revokeInternalReadProxyForSubjects(tx, [kiloUserId], 'permission_revoked');
+    }
     const removed = await tx.delete(user_auth_provider).where(sourceProviders).returning({
       provider: user_auth_provider.provider,
       provider_account_id: user_auth_provider.provider_account_id,
@@ -69,14 +148,28 @@ export async function resetAccountToMagicLink(
       stepUp: 'account_recovery',
       deviceSession: 'account_recovery',
     });
+    const passkeyIds =
+      capture && webAuthorityEnabled()
+        ? (
+            await tx
+              .select({ id: passkey_credentials.credential_id })
+              .from(passkey_credentials)
+              .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
+              .orderBy(passkey_credentials.credential_id)
+          ).map(row => row.id)
+        : [];
+    const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId);
     if (capture && webAuthorityEnabled()) {
-      await enqueueUserAuthority(tx, kiloUserId, revocation, ...providerEffects(removed));
+      await enqueueUserAuthority(
+        tx,
+        kiloUserId,
+        revocation,
+        ...providerEffects(removed),
+        ...passkeyIds.map(credential_id =>
+          credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, actor)
+        )
+      );
     }
-    const removedPasskeyCount = await deleteUserPasskeys(
-      tx,
-      kiloUserId,
-      capture ? actor : undefined
-    );
 
     return {
       removedProviders: removed.map(row => row.provider),

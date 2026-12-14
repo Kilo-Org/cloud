@@ -476,6 +476,9 @@ describe('makeErrorReadable', () => {
     expect(response.headers.get('Retry-After')).toBeNull();
     await expect(response.json()).resolves.toMatchObject({
       error_type: ProxyErrorType.rate_limit_exceeded,
+      // The machine-readable marker the agent runtime uses to tell a confirmed
+      // account quota from a transient rate limit.
+      account_quota: true,
     });
   });
 

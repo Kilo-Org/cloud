@@ -115,7 +115,7 @@ async function signInThroughUts(user: User, signIn?: FakeSignIn): Promise<string
     )
   );
   if (outcome.kind !== 'signed_in') throw new Error(`expected signed_in, got ${outcome.kind}`);
-  return outcome.setCookies[0].split(';')[0];
+  return `${setup.cookies.session}=${outcome.credential}`;
 }
 
 /** A member of a domain whose organization requires SSO, and that organization. */

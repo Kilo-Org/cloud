@@ -1455,6 +1455,13 @@ export const GetSessionOutput = z.object({
     .optional()
     .describe('Whether the session currently has a ready route that can own a terminal'),
 
+  // Session Sync refused the hosted row because the tenant's storage budget is exhausted, so the
+  // chat's history cannot be saved. The reading surface shows the user this reason.
+  hostedStorageLimit: z
+    .boolean()
+    .optional()
+    .describe('Whether Session Sync refused hosted storage for this session'),
+
   // Callback configuration is intentionally NOT exposed here. The stored
   // `callbackTarget` may carry service-to-service auth headers (e.g. an
   // X-Internal-Secret used by downstream Worker callback ingresses), and

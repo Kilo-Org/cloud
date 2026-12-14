@@ -315,8 +315,8 @@ describe('GET /admin/api/provider-metadata/download', () => {
   it('filters by session ID through microdollar_usage_metadata', async () => {
     const [inSession, otherSession] = await insertUsage([{}, {}]);
     await db.insert(microdollar_usage_metadata).values([
-      { id: inSession.id, message_id: 'message-1', session_id: 'session-1' },
-      { id: otherSession.id, message_id: 'message-2', session_id: 'session-2' },
+      { id: inSession.id, session_id: 'session-1' },
+      { id: otherSession.id, session_id: 'session-2' },
     ]);
 
     const response = await GET(createRequest({ sessionId: 'session-1' }));

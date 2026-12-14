@@ -85,6 +85,7 @@ import {
   stsScopeRegistryProblems,
   type StsScopeRegistry,
 } from './scopes';
+import { StsEnvironmentSchema } from './bundle';
 import {
   AccessTokenClaimsSchema,
   AccessTokenHeaderSchema,
@@ -93,6 +94,7 @@ import {
   MintRequestSchema,
   MintResultSchema,
   STS_ISSUERS,
+  stsIssuerOf,
   ScopeSchema,
   ServiceTokenClaimsSchema,
   mintResultHttpStatus,
@@ -271,6 +273,7 @@ describe('STS scope registry', () => {
           'web:dispatch-health.read',
           'web:pages-auth.exchange',
           'web:pages-auth.organization-members.read',
+          'web:internal-read-proxy.eligibility.read',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -436,6 +439,13 @@ describe('STS scope registry', () => {
         ],
       },
       sts: { scopes: ['sts:secret-crud'] },
+      'internal-read-proxy': {
+        scopes: [
+          'internal-read-proxy:tokens.manage',
+          'internal-read-proxy:subjects.revoke',
+          'internal-read-proxy:sentry.read',
+        ],
+      },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);
     expect(isRegisteredStsScope('web', 'web:sts.canary')).toBe(true);
@@ -833,8 +843,19 @@ describe('signing keys', () => {
 describe('issuers', () => {
   it('match STS_ISSUER of each wrangler environment', () => {
     expect(STS_ISSUERS).toEqual({
-      staging: 'https://sts-staging.kiloapps.io',
+      development: 'http://localhost:8825',
       production: 'https://sts.kiloapps.io',
     });
+  });
+
+  it('accept only the configured environment issuer', () => {
+    expect(stsIssuerOf('production')).toBe('https://sts.kiloapps.io');
+    expect(stsIssuerOf('development', '')).toBe('http://localhost:8825');
+    expect(stsIssuerOf('production', 'http://localhost:8825')).toBeNull();
+    expect(stsIssuerOf('development', 'https://sts.example.test')).toBeNull();
+  });
+
+  it('reject the removed staging environment', () => {
+    expect(StsEnvironmentSchema.safeParse('staging').success).toBe(false);
   });
 });

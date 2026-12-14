@@ -160,6 +160,7 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('organizations.cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.reportTerminalClientFailure')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.reportSandboxStatusStreamFailure')).toBe(true);
+      expect(isDenylistedPath('cloudAgentNext.reportChatStreamTicketFailure')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.listWorkspaceArtifacts')).toBe(false);
       expect(isDenylistedPath('cloudAgentNext.getWorkspaceArtifactDownloadUrl')).toBe(false);
       expect(isDenylistedPath('organizations.cloudAgentNext.listWorkspaceArtifacts')).toBe(false);
@@ -168,6 +169,7 @@ describe('mcp-catalog catalog', () => {
       );
       // Org admins set browser control in the app only: an agent must not widen its own access.
       expect(isDenylistedPath('organizations.settings.updateBrowserControl')).toBe(true);
+      expect(isDenylistedPath('organizations.settings.updateLocalSessionSync')).toBe(true);
       expect(isDenylistedPath('organizations.settings.updateAllowLists')).toBe(false);
     });
 
@@ -531,7 +533,7 @@ describe('mcp-catalog catalog', () => {
       ['superadminProcedure.query(async () => ({}))', true],
       ['sessionViewerProcedure.query(async () => ({}))', true],
       ['apiRequestLogExporterProcedure.query(async () => ({}))', true],
-      ['orgUsageExporterProcedure.query(async () => ({}))', true],
+      ['internalReadProxyProcedure.query(async () => ({}))', true],
       ['baseProcedure.query(async () => ({}))', false],
       ['protectedProcedure.query(async () => ({}))', false],
       // A guard elsewhere in the chain does not make the procedure admin-only.

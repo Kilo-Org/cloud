@@ -66,8 +66,12 @@ import {
   applyFreeEndpointDataPolicy,
   getOpenRouterFreeEndpoints,
 } from '@/lib/providers/openrouter/free-endpoint-data-policy';
-import { injectVercelModels } from '@/lib/providers/openrouter/inject-vercel-models';
-import { withWorstProviderDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import {
+  injectVercelModels,
+  type ProviderModelData,
+} from '@/lib/providers/openrouter/inject-vercel-models';
+import { withSnapshotDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import { openRouterRetention, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
 import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
@@ -162,9 +166,6 @@ export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
   };
 }
 
-/** One provider with the models its own listing returned, before any snapshot-only injection. */
-type ProviderModelData = Array<{ provider: OpenRouterProvider; models: OpenRouterModel[] }>;
-
 /**
  * Fetches every provider's own model listing. This is the only network fan-out the sync performs,
  * and it depends on nothing about the alias targets, so a cycle that has to render the snapshot
@@ -210,6 +211,7 @@ export async function fetchProviderModelData(
 export async function renderProviders(params: {
   providerModelData: ProviderModelData;
   openRouterModels: GatewayModelMap;
+  zdrRoutes: ZdrRoutes | null;
   openRouterCatalogModels: OpenRouterCatalogModel[];
   vercelModels: GatewayModelMap;
   vercelModelIdOverrides: VercelModelIdOverrides;
@@ -228,6 +230,16 @@ export async function renderProviders(params: {
     providerModelData,
     unavailableModelIds
   );
+
+  for (const { provider, models } of providerModelData) {
+    for (const model of models) {
+      if (!model.endpoint) continue;
+      model.endpoint.data_policy = {
+        training: model.endpoint.data_policy?.training,
+        ...openRouterRetention(model, provider, openRouterModels, params.zdrRoutes),
+      };
+    }
+  }
 
   await injectVercelModels({
     vercelModels,
@@ -261,14 +273,16 @@ export async function renderProviders(params: {
 
   injectSupportedFimModels(providerModelData);
 
-  applyFreeEndpointDataPolicy({
-    providerModelData,
-    openRouterFreeEndpoints,
-  });
-
   injectVirtualModels({
     providerModelData,
     catalogModels: openRouterCatalogModels,
+    storedModels: openRouterModels,
+    unavailableModelIds,
+  });
+
+  await applyFreeEndpointDataPolicy({
+    providerModelData,
+    openRouterFreeEndpoints,
     storedModels: openRouterModels,
     unavailableModelIds,
   });
@@ -281,9 +295,8 @@ export async function renderProviders(params: {
     // Deduplicate models within each provider by slug
     const uniqueModelsMap = new Map<string, OpenRouterModel>();
     data.models.forEach(model => {
-      // A model may show a ZDR route even though the same provider also offers data-retaining routes.
       const normalizedModel = withDisplayPricing(
-        withWorstProviderDataPolicy(model, data.provider.dataPolicy)
+        withSnapshotDataPolicy(model, data.provider.dataPolicy, data.trainingPolicySource)
       );
       uniqueModelsMap.set(normalizeModelId(model.slug), normalizedModel);
     });
@@ -581,6 +594,11 @@ export async function syncAndStoreProviders() {
   const vercelModels = await fetchGatewayModels(VERCEL_AI_GATEWAY, vercelGatewayModelsSource);
 
   const openrouterProviders = await getMetadata(openRouterProvidersSource, readDb);
+  const zdrRoutes = await getMetadata(openRouterZdrSource, readDb).catch((err: unknown) => {
+    captureException(err, { tags: { component: 'sync-providers-zdr-endpoints' } });
+    console.warn('[sync-providers] ZDR endpoints unavailable; using provider and card policies');
+    return null;
+  });
 
   const openRouterCatalog = await getMetadata(openRouterModelsMetadataSource, readDb);
 
@@ -610,6 +628,7 @@ export async function syncAndStoreProviders() {
   const buildProviders = (targets: LatestAliasTargets) =>
     renderProviders({
       providerModelData,
+      zdrRoutes,
       openRouterModels: applyLatestAliasTargets(openRouterModels, targets),
       openRouterCatalogModels: openRouterCatalog.data,
       vercelModels,

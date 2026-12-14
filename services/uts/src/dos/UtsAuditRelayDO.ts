@@ -1,4 +1,4 @@
-import { encodeAuditBatch } from '@kilocode/sts-contracts';
+import { encodePrevalidatedAuditBatchJson } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { identityStoreOutbox } from '../audit/outbox';
@@ -15,11 +15,12 @@ import { identityStoreBinding } from '../grants/binding';
 import { auditShardOfObjectId } from './stubs';
 
 /**
- * The counts of failed runs and of idle runs in a row live in storage, not memory: the runtime
- * evicts an idle object between alarms, and the cron's minute call wakes it again, so a count in
- * memory would restart its backoff after every eviction. Steady state writes nothing; a failure
- * writes its count, an idle run writes its count until it reaches the longest delay, and the first
- * run that sends rows deletes both.
+ * The counts of failed runs and of idle runs in a row live in storage and are cached in memory
+ * after one batched cold-start load: the runtime evicts an idle object between alarms, and the
+ * cron's minute call wakes it again, so a count held only in memory would restart its backoff
+ * after every eviction. Steady state writes nothing; a failure writes its count, an idle run
+ * writes its count until it reaches the longest delay, and the first run that sends rows deletes
+ * both.
  */
 const FAILED_RUNS_KEY = 'failed-runs';
 const IDLE_RUNS_KEY = 'idle-runs';
@@ -77,8 +78,11 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
   readonly #phase: Phase;
   #alarmRunning = false;
-  /** Counts `wake()` calls, so a run that overlapped one keeps its immediate follow-up. */
-  #wakeSeq = 0;
+  /** Cached run counts; `undefined` until the first batched cold-start load. */
+  #failedRuns: number | undefined;
+  #idleRuns: number | undefined;
+  /** The next alarm this instance armed or confirmed; `null` when none is known. */
+  #alarmAt: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -99,29 +103,28 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
   /** Arms the relay loop unless it runs already. `false` for a refused object. */
   async ensureStarted(): Promise<boolean> {
     if (this.#phase.status === 'refused') return false;
-    // While the handler is running, getAlarm() returns null until it stores the next time.
-    if (!this.#alarmRunning && (await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(Date.now());
+    try {
+      if (this.#alarmAt !== null && this.#alarmAt > Date.now()) return true;
+      // While the handler is running, getAlarm() returns null until it stores the next time.
+      if (!this.#alarmRunning) {
+        const alarmAt = await this.ctx.storage.getAlarm();
+        if (alarmAt === null) {
+          const at = Date.now();
+          await this.ctx.storage.setAlarm(at);
+          this.#alarmAt = at;
+        } else {
+          this.#alarmAt = alarmAt;
+        }
+      }
+    } catch (error) {
+      this.#alarmAt = null;
+      throw error;
     }
     return true;
   }
 
-  /**
-   * Arms a run at once and drops the idle backoff, for a caller that has just added audit rows.
-   * The write path has no relay binding today, so nothing calls this yet and the longest idle
-   * delay bounds a new row's wait (`RELAY_IDLE_DELAYS_MS`); a wake replayed over a run that found
-   * nothing only restarts the backoff. A wake that lands while a run is already reading makes that
-   * run schedule the next one at once instead of on its own delay.
-   */
-  async wake(): Promise<void> {
-    if (this.#phase.status === 'refused') return;
-    this.#wakeSeq += 1;
-    const storage = this.ctx.storage;
-    if ((await storage.get(IDLE_RUNS_KEY)) !== undefined) await storage.delete(IDLE_RUNS_KEY);
-    await storage.setAlarm(Date.now());
-  }
-
   override async alarm(): Promise<void> {
+    this.#alarmAt = null;
     const phase = this.#phase;
     if (phase.status === 'refused') return;
     const binding = identityStoreBinding(this.env);
@@ -129,11 +132,17 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
     if (binding.kind === 'unprovisioned') return;
 
     this.#alarmRunning = true;
-    const wakeBefore = this.#wakeSeq;
     try {
       const storage = this.ctx.storage;
-      const failedBefore = FailedRunsSchema.parse((await storage.get(FAILED_RUNS_KEY)) ?? 0);
-      const idleBefore = IdleRunsSchema.parse((await storage.get(IDLE_RUNS_KEY)) ?? 0);
+      let failedBefore = this.#failedRuns;
+      let idleBefore = this.#idleRuns;
+      if (failedBefore === undefined || idleBefore === undefined) {
+        const stored = await storage.get([FAILED_RUNS_KEY, IDLE_RUNS_KEY]);
+        failedBefore = FailedRunsSchema.parse(stored.get(FAILED_RUNS_KEY) ?? 0);
+        idleBefore = IdleRunsSchema.parse(stored.get(IDLE_RUNS_KEY) ?? 0);
+        this.#failedRuns = failedBefore;
+        this.#idleRuns = idleBefore;
+      }
       let outcome: RelayRunOutcome;
       try {
         outcome = { kind: 'ran', result: await this.#run(phase, binding.connectionString) };
@@ -141,29 +150,29 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
         outcome = { kind: 'failed', failure: classifyRelayFailure(error) };
       }
       const next = nextRelayRun(outcome, failedBefore, idleBefore);
-      // A wake that arrived while this run stood treats it as work: the next run starts at once
-      // with no idle delay, even when this run's read found nothing.
-      const scheduled =
-        this.#wakeSeq === wakeBefore
-          ? next
-          : { delayMs: 0, failedRuns: next.failedRuns, idleRuns: 0 };
-      const at = Date.now() + scheduled.delayMs;
-      if (scheduled.failedRuns !== failedBefore || scheduled.idleRuns !== idleBefore) {
+      const at = Date.now() + next.delayMs;
+      if (next.failedRuns !== failedBefore || next.idleRuns !== idleBefore) {
         await storage.transaction(async txn => {
-          if (scheduled.failedRuns !== failedBefore) {
-            if (scheduled.failedRuns === 0) await txn.delete(FAILED_RUNS_KEY);
-            else await txn.put(FAILED_RUNS_KEY, scheduled.failedRuns);
+          if (next.failedRuns !== failedBefore) {
+            if (next.failedRuns === 0) await txn.delete(FAILED_RUNS_KEY);
+            else await txn.put(FAILED_RUNS_KEY, next.failedRuns);
           }
-          if (scheduled.idleRuns !== idleBefore) {
-            if (scheduled.idleRuns === 0) await txn.delete(IDLE_RUNS_KEY);
-            else await txn.put(IDLE_RUNS_KEY, scheduled.idleRuns);
+          if (next.idleRuns !== idleBefore) {
+            if (next.idleRuns === 0) await txn.delete(IDLE_RUNS_KEY);
+            else await txn.put(IDLE_RUNS_KEY, next.idleRuns);
           }
           await txn.setAlarm(at);
         });
       } else {
         await storage.setAlarm(at);
       }
-      logOutcome(phase.stream, outcome, scheduled);
+      this.#failedRuns = next.failedRuns;
+      this.#idleRuns = next.idleRuns;
+      this.#alarmAt = at;
+      logOutcome(phase.stream, outcome, next);
+    } catch (error) {
+      this.#alarmAt = null;
+      throw error;
     } finally {
       this.#alarmRunning = false;
     }
@@ -180,7 +189,17 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
         shard: phase.shard,
         stream: phase.stream,
         send: async batch => {
-          await queue.send(await encodeAuditBatch(batch), { contentType: 'bytes' });
+          // The outbox read validated every event envelope once at the DB boundary, so the
+          // relay encodes the prevalidated events without a second Zod pass over the batch.
+          await queue.send(
+            await encodePrevalidatedAuditBatchJson({
+              stream: batch.stream,
+              fromSeq: batch.fromSeq,
+              toSeq: batch.toSeq,
+              rawEventJsons: batch.events.map(event => JSON.stringify(event)),
+            }),
+            { contentType: 'bytes' }
+          );
         },
       })
     );

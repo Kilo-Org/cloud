@@ -125,7 +125,9 @@ it('inspects without consuming and issues only once', async () => {
       )
     );
   const read = (host: string) =>
-    store.drizzle(db => verifyPreviewSession(db, cookieHash, host, null));
+    store.drizzle(db =>
+      verifyPreviewSession(db, cookieHash, host, null, { accountId: userId, orgId: null })
+    );
   expect(await inspect()).toEqual({ userId });
   expect(await mint(cookieHash, { ...binding, port: 30001 })).toBeNull();
   expect(await inspect()).toEqual({ userId });
@@ -142,6 +144,25 @@ it('inspects without consuming and issues only once', async () => {
     parentIssuedAt,
   });
   expect(await read('app.preview.example')).toBeNull();
+  expect(
+    await store.drizzle(db =>
+      verifyPreviewSession(db, cookieHash, binding.host, null, {
+        accountId: 'other-user',
+        orgId: null,
+      })
+    )
+  ).toBeNull();
+  expect(
+    await store.drizzle(db =>
+      verifyPreviewSession(db, cookieHash, binding.host, null, {
+        accountId: userId,
+        orgId: '00000000-0000-4000-8000-000000000001',
+      })
+    )
+  ).toBeNull();
+  expect(
+    await store.drizzle(db => verifyPreviewSession(db, cookieHash, binding.host, null, null))
+  ).toBeNull();
   expect(await read('other.preview.example:8443')).toBeNull();
   await owner.query(
     "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",

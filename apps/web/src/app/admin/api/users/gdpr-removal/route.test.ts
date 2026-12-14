@@ -12,6 +12,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getUserDeletionRequestById, getUserDeletionRequestForUser } from '@/lib/user/deletion';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { DeletionRefusalCode } from '@/lib/user/deletion-queue/deletion-intake';
 import { captureException } from '@sentry/nextjs';
 import { GET, POST } from './route';
@@ -190,8 +191,9 @@ describe('/admin/api/users/gdpr-removal', () => {
       expect(mockedEnqueueUserDeletionTargets).toHaveBeenCalledWith({
         actor: { kiloUserId: ADMIN_ID, email: 'admin@example.com' },
         targets: [{ email: USER_EMAIL, trustedUserId: USER_ID }],
-        catalogVersion: 2,
+        catalogVersion: USER_DELETION_CATALOG_VERSION,
       });
+      expect(USER_DELETION_CATALOG_VERSION).toBe(4);
       await expect(response.json()).resolves.toEqual({
         requestId: REQUEST_ID,
         status: 'enqueued',

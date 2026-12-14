@@ -4,8 +4,7 @@
 # `CLOUD_AGENT_NEXT` Worker binding (SESSION_INGEST_CALLER_ACCEPT=binding-only, #13983), so no
 # route reads INTERNAL_API_SECRET there. Local `pnpm dev` reads it from the loopback broker; a
 # rollback that re-admits the shared key must restore this grant first, because the Worker reads
-# the secret from STS only and the retained Secrets Store binding is no runtime fallback. The
-# staging block binds no STS.
+# the secret from STS only and the retained Secrets Store binding is no runtime fallback.
 workload: session-ingest
 environments:
   - production

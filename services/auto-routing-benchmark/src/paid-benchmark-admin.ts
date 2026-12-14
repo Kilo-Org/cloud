@@ -22,7 +22,7 @@ import {
  * here holds or settles money: D1 only observes what native billing already charged.
  */
 
-const DEFAULT_LIMIT = 50;
+const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
 
 const ADMIN_REQUEST_COLUMNS = `id, owner_type, owner_id, organization_id, router, router_id,
@@ -201,64 +201,115 @@ function requestFields(
  * duplicated onto a sibling.
  */
 const USER_USAGE_SQL = `SELECT u.request_id AS request_id,
-  COUNT(DISTINCT u.model_request_id) AS billed,
+  COUNT(u.model_request_id) AS billed,
   COALESCE(SUM(u.microdollars), 0) AS spend
 FROM paid_attempt_usage u
 WHERE u.platform_covered = 0`;
 
 /**
- * Kilo's cover of the cases this request staged, keyed by the exact case rather than by
+ * Kilo's cover of the cases these requests staged, keyed by the exact case rather than by
  * `request_id`: a platform-covered receipt deliberately carries no paying pool request
- * (`request_id = ''`), so it can never be found by `request_id` — and looking it up that
- * way is what silently dropped all coverage from the admin reads. This is the same
- * canonical union the owner progress reader uses: exact case key, live staged rows only
- * (`reused` is a historical result, not coverage). Kilo spend is reported apart and never
- * credits `charged_microdollars`.
+ * (`request_id = ''`), so it can never be found by `request_id`.
+ *
+ * First skip-scan each request's distinct `(engine_identity, model, variant)` tuples over
+ * `paid_benchmark_request_cases`'s primary key and materialize only pairs that have both a
+ * non-`reused` staged row (covering index probe) and at least one covered receipt (covering
+ * index probe). For those surviving pairs only, drive from `paid_benchmark_request_cases`
+ * into `IX_paid_attempt_usage_covered_case` by all five case-key columns so sparse or
+ * reused-only requests never scan unrelated historical receipts for the same pair. Kilo
+ * spend is reported apart and never credits `charged_microdollars`.
  */
-const PLATFORM_COVERAGE_SQL = `SELECT rc.request_id AS request_id,
-  COUNT(DISTINCT u.model_request_id) AS kilo_covered_requests,
+function platformCoverageSql(requestFilterSql: string): string {
+  return `WITH RECURSIVE req_pairs(request_id, engine_identity, model, variant) AS (
+  SELECT r.id, first_rc.engine_identity, first_rc.model, first_rc.variant
+  FROM paid_benchmark_requests r
+  JOIN paid_benchmark_request_cases first_rc ON first_rc.rowid = (
+    SELECT rc0.rowid FROM paid_benchmark_request_cases rc0
+    WHERE rc0.request_id = r.id
+    ORDER BY rc0.engine_identity, rc0.model, rc0.variant
+    LIMIT 1
+  )
+  WHERE ${requestFilterSql}
+  UNION ALL
+  SELECT next_rc.request_id, next_rc.engine_identity, next_rc.model, next_rc.variant
+  FROM req_pairs p
+  JOIN paid_benchmark_request_cases next_rc ON next_rc.rowid = COALESCE(
+    (SELECT rc2.rowid FROM paid_benchmark_request_cases rc2
+     WHERE rc2.request_id = p.request_id
+       AND rc2.engine_identity = p.engine_identity
+       AND rc2.model = p.model
+       AND rc2.variant > p.variant
+     ORDER BY rc2.variant LIMIT 1),
+    (SELECT rc2.rowid FROM paid_benchmark_request_cases rc2
+     WHERE rc2.request_id = p.request_id
+       AND rc2.engine_identity = p.engine_identity
+       AND rc2.model > p.model
+     ORDER BY rc2.model, rc2.variant LIMIT 1),
+    (SELECT rc2.rowid FROM paid_benchmark_request_cases rc2
+     WHERE rc2.request_id = p.request_id
+       AND rc2.engine_identity > p.engine_identity
+     ORDER BY rc2.engine_identity, rc2.model, rc2.variant LIMIT 1)
+  )
+),
+covered_pairs(request_id, engine_identity, model, variant) AS MATERIALIZED (
+  SELECT p.request_id, p.engine_identity, p.model, p.variant
+  FROM req_pairs p
+  WHERE EXISTS (
+    SELECT 1 FROM paid_benchmark_request_cases live
+    WHERE live.request_id = p.request_id
+      AND live.model = p.model
+      AND live.variant = p.variant
+      AND live.status IN ('queued', 'running', 'done', 'failed', 'paused')
+  )
+  AND EXISTS (
+    SELECT 1 FROM paid_attempt_usage u0
+    WHERE u0.platform_covered = 1
+      AND u0.engine_identity = p.engine_identity
+      AND u0.model = p.model
+      AND u0.variant = p.variant
+  )
+)
+SELECT rc.request_id AS request_id,
+  COUNT(u.model_request_id) AS kilo_covered_requests,
   COALESCE(SUM(u.microdollars), 0) AS kilo_covered_spend
-FROM paid_benchmark_request_cases rc
-JOIN paid_attempt_usage u
+FROM covered_pairs p
+CROSS JOIN paid_benchmark_request_cases rc
+  ON rc.request_id = p.request_id
+  AND rc.engine_identity = p.engine_identity
+  AND rc.model = p.model
+  AND rc.variant = p.variant
+  AND rc.status <> 'reused'
+  AND rc.generation IS NOT NULL
+CROSS JOIN paid_attempt_usage u
   ON u.platform_covered = 1
   AND u.engine_identity = rc.engine_identity
-  AND u.model = rc.model AND u.variant = rc.variant
-  AND u.rep = rc.rep AND u.case_id = rc.case_id
+  AND u.model = rc.model
+  AND u.variant = rc.variant
+  AND u.rep = rc.rep
+  AND u.case_id = rc.case_id
   -- The generation THIS request's row joined, never the run's current one. A cancelled
   -- generation that was later reclaimed bumps the run's counter, so the old request's
   -- paused row must not pick up cover billed to the newer generation, and the newer
   -- generation's request must not inherit the old one's receipts. A row that joined no
   -- generation (staged before the column existed) matches nothing.
   AND u.generation = rc.generation
-WHERE rc.status <> 'reused'`;
+GROUP BY rc.request_id`;
+}
 
 /**
  * Payer split from the one-time model-request assignment. `paid_model_requests` pins each
- * native call to one account (`assignment_id`), and its receipt carries the spend, so the
- * count is one per model request and never double-counts a retried HTTP delivery. A
- * refused candidate keeps its trail in `paid_model_request_attempts`: that is where the
- * detach / no-funds reason comes from, and it never bills.
+ * native call to the request that pays it (`pool_request_id`) and one account
+ * (`assignment_id`), and `UQ_paid_attempt_usage_model_request` guarantees at most one
+ * receipt per model request. Driving from `IX_paid_model_requests_pool_payer` reads only
+ * the page's paying model requests instead of scanning `paid_benchmark_request_cases`.
  */
-/**
- * A model request belongs to the request that actually pays it (`pool_request_id`), never
- * to every request that staged the same shared case. Joining by case key duplicated a
- * shared case's payer and spend across unrelated owner rows; this correlation is exact.
- */
-const MODEL_REQUEST_KEYS = `m.pool_request_id = rc.request_id
-  AND m.engine_identity = rc.engine_identity
-  AND m.model = rc.model
-  AND m.variant = rc.variant
-  AND m.rep = rc.rep
-  AND m.case_id = rc.case_id`;
-
-const PAYER_SPLIT_SQL = `SELECT rc.request_id AS request_id, m.owner_type AS owner_type,
-  m.owner_id AS owner_id, COUNT(DISTINCT r.model_request_id) AS billed,
+const PAYER_SPLIT_SQL = `SELECT m.pool_request_id AS request_id, m.owner_type AS owner_type,
+  m.owner_id AS owner_id, COUNT(r.model_request_id) AS billed,
   COALESCE(SUM(r.microdollars), 0) AS spend
-FROM paid_benchmark_request_cases rc
-JOIN paid_model_requests m ON ${MODEL_REQUEST_KEYS}
+FROM paid_model_requests m
 LEFT JOIN paid_attempt_usage r
   ON r.model_request_id = m.id AND r.platform_covered = 0
-WHERE m.owner_id IS NOT NULL AND m.platform_covered = 0`;
+WHERE m.pool_request_id IS NOT NULL AND m.owner_id IS NOT NULL AND m.platform_covered = 0`;
 
 /** Refused candidates of a payer, aggregated apart so a receipt is never multiplied. */
 const PAYER_DETACH_SQL = `SELECT rc.request_id AS request_id, a.owner_type AS owner_type,
@@ -304,13 +355,9 @@ export async function readPaidBenchmarkAdminRequest(
       .prepare(`${USER_USAGE_SQL} AND u.request_id = ? GROUP BY u.request_id`)
       .bind(requestId)
       .first<UserUsageRow>(),
+    db.prepare(platformCoverageSql('r.id = ?')).bind(requestId).first<CoverageRow>(),
     db
-      .prepare(`${PLATFORM_COVERAGE_SQL} AND rc.request_id = ?
-      GROUP BY rc.request_id`)
-      .bind(requestId)
-      .first<CoverageRow>(),
-    db
-      .prepare(`${PAYER_SPLIT_SQL} AND rc.request_id = ?
+      .prepare(`${PAYER_SPLIT_SQL} AND m.pool_request_id = ?
       GROUP BY m.owner_type, m.owner_id`)
       .bind(requestId)
       .all<Omit<PayerRow, 'request_id'>>(),
@@ -358,7 +405,7 @@ function decodeListCursor(cursor: string): [string, string] {
 
 /**
  * Newest-first page of paid requests for one router. Usage totals, case counts and payer
- * splits are grouped reads keyed by request id, so a page stays four statements.
+ * splits are grouped reads keyed by request id, so a page stays five statements.
  */
 export async function listPaidBenchmarkAdminRequests(
   db: D1Database,
@@ -406,15 +453,12 @@ export async function listPaidBenchmarkAdminRequests(
       .bind(...requestIds)
       .all<UserUsageRow>(),
     db
-      .prepare(
-        `${PLATFORM_COVERAGE_SQL} AND rc.request_id IN (${placeholders})
-        GROUP BY rc.request_id`
-      )
+      .prepare(platformCoverageSql(`r.id IN (${placeholders})`))
       .bind(...requestIds)
       .all<CoverageRow>(),
     db
-      .prepare(`${PAYER_SPLIT_SQL} AND rc.request_id IN (${placeholders})
-      GROUP BY rc.request_id, m.owner_type, m.owner_id`)
+      .prepare(`${PAYER_SPLIT_SQL} AND m.pool_request_id IN (${placeholders})
+      GROUP BY m.pool_request_id, m.owner_type, m.owner_id`)
       .bind(...requestIds)
       .all<PayerRow>(),
     db

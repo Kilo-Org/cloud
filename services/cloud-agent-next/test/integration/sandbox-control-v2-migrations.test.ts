@@ -49,6 +49,14 @@ const EXPECTED_ALLOCATION_COLUMNS: ColumnSignature[] = [
   { name: 'last_frame_at', type: 'integer', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'provider_pin', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'provider_ref', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
+  {
+    name: 'startup_failure_retry_attempts',
+    type: 'integer',
+    notnull: 1,
+    dflt_value: '0',
+    pk: 0,
+  },
+  { name: 'startup_failure_retry_until', type: 'integer', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'state', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
   { name: 'stop_at', type: 'integer', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'stop_attempt', type: 'integer', notnull: 1, dflt_value: null, pk: 0 },
@@ -85,6 +93,7 @@ const NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT = 1794934771584;
 const COMMIT_READ_SUBTYPE_MIGRATION_AT = 1796209881345;
 const CREATE_STORAGE_RETRY_MIGRATION_AT = 1796671364196;
 const SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT = 1796846466529;
+const STARTUP_FAILURE_RETRY_MIGRATION_AT = 1797065220349;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -299,6 +308,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT },
+        { hash: '', created_at: STARTUP_FAILURE_RETRY_MIGRATION_AT },
       ]);
       expect(db.all<{ name: string }>(sql`PRAGMA index_list(sandbox_processes)`)).toEqual(
         expect.arrayContaining([
@@ -351,6 +361,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT },
+        { hash: '', created_at: STARTUP_FAILURE_RETRY_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);

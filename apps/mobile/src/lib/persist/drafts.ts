@@ -7,6 +7,7 @@ import { utf8ByteLength } from '@/lib/utf8-utils';
 import { forgetShapeMismatch, reportShapeMismatch } from '@/lib/persist/draft-read-report';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { hasVisibleComposerText } from '@/lib/composer-text';
+import { addTelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 
 /**
  * Durable high-intent drafts over the encrypted SQLCipher KV store (DEC-01).
@@ -260,6 +261,15 @@ function reportDraftFailure(
   operation: 'read' | 'write' | 'clear',
   fingerprint?: string
 ): void {
+  if (encryptedKv.isStorageEnvironmentError(error)) {
+    addTelemetryBreadcrumb({
+      category: 'drafts',
+      level: 'warning',
+      message: 'draft storage skipped for device storage limit',
+      data: { operation },
+    });
+    return;
+  }
   Sentry.captureException(error, {
     level: 'warning',
     tags: { 'error.subsystem': 'drafts', 'error.operation': operation },

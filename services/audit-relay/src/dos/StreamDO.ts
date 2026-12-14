@@ -68,30 +68,6 @@ export type HotStoreGap = {
   recordedAt: string;
 };
 
-/**
- * The fate `acceptBatch` reports to a previous-build caller: exactly the `accepted` and `retry`
- * shapes that build was written against, now meaning direct delivery to both sinks succeeded or
- * failed.
- */
-export type StreamOutcome =
-  | {
-      kind: 'accepted';
-      stream: string;
-      fromSeq: number;
-      toSeq: number;
-      hash: string;
-      archive: 'written' | 'existing';
-      hotCopy: 'delivered' | 'owed';
-    }
-  | {
-      kind: 'retry';
-      stream: string;
-      fromSeq: number;
-      reason: 'gap' | 'archive';
-      delaySeconds: number;
-      headAdvancedAt: number | null;
-    };
-
 type DrainLane = { remaining: boolean; failed: boolean };
 
 /**
@@ -157,61 +133,6 @@ export class StreamDO extends DurableObject<Env> {
         if ((await this.ctx.storage.getAlarm()) === null) {
           await this.ctx.storage.setAlarm(Date.now());
         }
-      }
-    });
-  }
-
-  /**
-   * Previous-build queue workers still in flight during the deploy call this RPC and must get a
-   * proper `accepted` outcome. It performs the same direct delivery as the new queue path (both
-   * sinks, no ordering, nothing stored here); `hash` is the batch's canonical content digest.
-   * A failed delivery answers `retry`, so that worker retries the message as it always did.
-   */
-  acceptBatch(batch: AuditBatch, _custody = false): Promise<StreamOutcome> {
-    return this.serialised(async () => {
-      const retry: StreamOutcome = {
-        kind: 'retry',
-        stream: batch.stream,
-        fromSeq: batch.fromSeq,
-        reason: 'archive',
-        delaySeconds: LEGACY_DRAIN_RETRY_MS / 1000,
-        headAdvancedAt: null,
-      };
-      // Only this stream's owner writes for it, as under the previous build: a misrouted call
-      // writes nothing and the caller retries the message.
-      if (!this.ownsStream(batch.stream)) {
-        console.error(
-          JSON.stringify({
-            event: 'audit_relay.legacy_accept_misrouted',
-            stream: batch.stream,
-            fromSeq: batch.fromSeq,
-            toSeq: batch.toSeq,
-          })
-        );
-        return retry;
-      }
-      try {
-        const { archive } = await deliverBatch(this.env, batch);
-        return {
-          kind: 'accepted',
-          stream: batch.stream,
-          fromSeq: batch.fromSeq,
-          toSeq: batch.toSeq,
-          hash: await sha256Hex(canonicalJson(batch)),
-          archive,
-          hotCopy: 'delivered',
-        } satisfies StreamOutcome;
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            event: 'audit_relay.legacy_accept_failed',
-            stream: batch.stream,
-            fromSeq: batch.fromSeq,
-            toSeq: batch.toSeq,
-            error: errorName(error),
-          })
-        );
-        return retry;
       }
     });
   }
@@ -406,7 +327,7 @@ export class StreamDO extends DurableObject<Env> {
     if (batch === null) return false;
     await this.noteStream(row.stream);
     try {
-      const { archive } = await deliverBatch(this.env, batch, row.envelope);
+      const { archive } = await deliverBatch(this.env, batch);
       await this.removePendingRow(key, row);
       console.log(
         JSON.stringify({

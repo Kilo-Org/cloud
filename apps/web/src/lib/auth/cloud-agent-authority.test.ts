@@ -15,7 +15,6 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   createControlTokenForRequest,
-  createDelegatedResourceToken,
   getResourceDelegationAuthority,
 } from './resource-delegation';
 import { GET as getIdentity } from '@/app/api/user/route';
@@ -32,6 +31,7 @@ const mockMembership = jest.fn();
 const mockDirectMembership = jest.fn();
 const mockGetServerSession = jest.fn();
 const mockResolver = jest.fn();
+const mockSsoPolicy = jest.fn();
 let resourceMigrationEnabled = true;
 
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
@@ -55,6 +55,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
     }),
   },
   readDb: {},
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
 }));
 jest.mock('@kilocode/worker-utils/organization-membership', () => ({
   ...jest.requireActual<object>('@kilocode/worker-utils/organization-membership'),
@@ -183,6 +187,7 @@ beforeEach(() => {
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockDirectMembership.mockResolvedValue([{ id: 'fixture-membership' }]);
+  mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   mockGetServerSession.mockResolvedValue({ kiloUserId: user.id });
   mockResolver.mockResolvedValue('launched');
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -422,9 +427,6 @@ describe('scope-preserving control token exchange', () => {
       { status: 403 }
     );
     await expect(
-      createDelegatedResourceToken(user, 'gateway', { headers: bearer() })
-    ).rejects.toMatchObject({ status: 403 });
-    await expect(
       createControlTokenForRequest(user, 'cloud-agent-next', { headers: bearer(), organizationId })
     ).rejects.toMatchObject({ status: 403 });
     await expect(
@@ -452,6 +454,14 @@ describe('scope-preserving control token exchange', () => {
       cloudAgentAuthority: orgScope,
     });
     mockDirectMembership.mockResolvedValue([]);
+    await expect(
+      createControlTokenForRequest(user, 'cloud-agent-next', { headers, organizationId })
+    ).rejects.toMatchObject({ status: 401 });
+  });
+  it('refuses a control token when the live organization SSO policy requires SSO', async () => {
+    const orgScope = { ...scope, organizationId };
+    const headers = bearer(scopedClaims({ organizationId, cloudAgentAuthority: orgScope }));
+    mockSsoPolicy.mockResolvedValue({ status: 'required', organizationId });
     await expect(
       createControlTokenForRequest(user, 'cloud-agent-next', { headers, organizationId })
     ).rejects.toMatchObject({ status: 401 });

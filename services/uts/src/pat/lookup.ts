@@ -1,8 +1,4 @@
-import {
-  PatHashSchema,
-  type UtsBotKeyLookupResult,
-  type UtsPatLookupResult,
-} from '@kilocode/uts-contracts';
+import { type UtsBotKeyLookupResult, type UtsPatLookupResult } from '@kilocode/uts-contracts';
 import { type WaitUntil, IdentityStoreError, withIdentityStore } from '../db/client';
 import { type PatLookupTarget, lookupBotKey, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
@@ -65,14 +61,45 @@ export const PAT_LOOKUP_DEADLINE_MS = 5 * 1000;
  */
 export const PAT_LOOKUP_LEASE_MS = 2 * PAT_LOOKUP_DEADLINE_MS;
 
+/** The one answer of one hash lookup, whichever kind of credential it names. */
+type LookupOutcome<Row> =
+  | { status: 'row'; row: Row }
+  | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'unavailable'; retryAfterSeconds: number };
+
+/** The lowercase-hex SHA-256 every lookup hash is: the fast check `PatHashSchema` asserts. */
+const PAT_HASH_RE = /^[0-9a-f]{64}$/;
+/** How often a coalesced lookup re-reads the in-flight slot it waits on. */
+const INFLIGHT_POLL_MS = 5;
+
+/**
+ * One in-flight lookup, as plain data: the request that owns it publishes its outcome here, and
+ * a concurrent request for the same hash polls the slot instead of opening a second connection.
+ * No promise is ever stored, because Workers promises do not cross requests, and the slot is
+ * deleted the moment its owner settles, so a finished lookup never answers a later one: every
+ * lookup after completion reads the store and its live revocation state again.
+ */
+export type LookupInflight = {
+  startedAt: number;
+  done: boolean;
+  outcome: LookupOutcome<unknown> | undefined;
+};
+
 /**
  * In-flight lookups of one isolate, as plain data: each holds a lease, keyed by a number, that
- * names when it started. Leases past `PAT_LOOKUP_LEASE_MS` no longer count.
+ * names when it started. Leases past `PAT_LOOKUP_LEASE_MS` no longer count. The in-flight slots
+ * coalesce concurrent lookups of one hash onto one store query; their leases still count
+ * against the cap until they settle.
  */
-export type LookupLimiter = { leases: Map<number, number>; nextLease: number };
+export type LookupLimiter = {
+  leases: Map<number, number>;
+  nextLease: number;
+  inflight: Map<string, LookupInflight>;
+};
 
 export function lookupLimiter(): LookupLimiter {
-  return { leases: new Map(), nextLease: 0 };
+  return { leases: new Map(), nextLease: 0, inflight: new Map() };
 }
 
 const ISOLATE_LIMITER = lookupLimiter();
@@ -114,7 +141,11 @@ export function identityStorePatLookup(
 
 /**
  * One hash lookup with at most `inFlightCap` of this isolate in flight at `now`. The admission
- * check and the lease are taken before the first await.
+ * check and the lease are taken before the first await, and a lease is held while polling too,
+ * so the cap counts every lookup that has not answered, coalesced or not. A lookup whose hash
+ * is already in flight coalesces onto that lookup's slot (bounded by the lookup deadline)
+ * instead of opening a second connection; a slot past its deadline is abandoned and the
+ * waiter runs its own lookup.
  */
 async function lookupHash<Row>(
   event: 'pat_lookup' | 'bot_key_lookup',
@@ -122,16 +153,20 @@ async function lookupHash<Row>(
   store: (hash: Uint8Array) => Promise<Row | null>,
   inFlightCap: number,
   limiter: LookupLimiter,
-  now: number
-): Promise<
-  | { status: 'row'; row: Row }
-  | { status: 'not_found' }
-  | { status: 'rate_limited'; retryAfterSeconds: number }
-  | { status: 'unavailable'; retryAfterSeconds: number }
-> {
-  if (!PatHashSchema.safeParse(hash).success) return { status: 'not_found' };
+  now: number,
+  targetKey = ''
+): Promise<LookupOutcome<Row>> {
+  if (!PAT_HASH_RE.test(hash)) return { status: 'not_found' };
+  // Keep lease bookkeeping and in-flight slot deadlines on one clock anchored at `now` so
+  // simulated-time tests and real-time timers stay consistent.
+  const clockOffset = now - Date.now();
+  const currentTime = () => Date.now() + clockOffset;
+  const callerDeadline = now + PAT_LOOKUP_DEADLINE_MS;
   for (const [lease, startedAt] of limiter.leases) {
     if (now - startedAt >= PAT_LOOKUP_LEASE_MS) limiter.leases.delete(lease);
+  }
+  for (const [key, slot] of limiter.inflight) {
+    if (now - slot.startedAt >= PAT_LOOKUP_DEADLINE_MS) limiter.inflight.delete(key);
   }
   if (limiter.leases.size >= inFlightCap) {
     return { status: 'rate_limited', retryAfterSeconds: RATE_LIMITED_RETRY_SECONDS };
@@ -139,33 +174,95 @@ async function lookupHash<Row>(
   const lease = limiter.nextLease;
   limiter.nextLease += 1;
   limiter.leases.set(lease, now);
-  let row: Row | null;
-  const deadline = Promise.withResolvers<typeof TIMED_OUT>();
-  const timer = setTimeout(() => deadline.resolve(TIMED_OUT), PAT_LOOKUP_DEADLINE_MS);
+  const inflightKey = `${event}:${targetKey}:${hash}`;
+  // A timed-out lookup's database work keeps running, so its lease stays taken until that work
+  // settles; the lease lapse above still bounds a lookup whose promises never settle.
+  let held = false;
   try {
-    const pending = store(hashOfHex(hash));
-    const answer = await Promise.race([pending, deadline.promise]);
-    if (answer === TIMED_OUT) {
-      void pending.catch(() => undefined);
-      console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
+    const waitOnSlot = async (target: LookupInflight): Promise<LookupOutcome<Row> | null> => {
+      const waitUntil = Math.min(target.startedAt + PAT_LOOKUP_DEADLINE_MS, callerDeadline);
+      while (!target.done && currentTime() < waitUntil) {
+        const slept = Promise.withResolvers<void>();
+        setTimeout(slept.resolve, INFLIGHT_POLL_MS);
+        await slept.promise;
+      }
+      if (target.done && target.outcome !== undefined) {
+        // A positive outcome is never shared: the owner's read may predate a revocation
+        // committed while this waiter queued, so the waiter runs its own lookup instead.
+        // Negative/unavailable outcomes (no credential to resurrect) may coalesce.
+        if (target.outcome.status === 'row') return null;
+        return target.outcome as LookupOutcome<Row>;
+      }
+      return null;
+    };
+    const existing = limiter.inflight.get(inflightKey);
+    if (existing !== undefined) {
+      if (!existing.done && currentTime() - existing.startedAt < PAT_LOOKUP_DEADLINE_MS) {
+        const shared = await waitOnSlot(existing);
+        if (shared !== null) return shared;
+      }
+      if (limiter.inflight.get(inflightKey) === existing) limiter.inflight.delete(inflightKey);
+      const afterWait = currentTime();
+      if (afterWait >= callerDeadline) {
+        return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+      }
+      // If another waiter already installed a live replacement slot, join it within the
+      // remaining caller budget instead of overwriting it and duplicating database work.
+      const replacement = limiter.inflight.get(inflightKey);
+      if (replacement !== undefined) {
+        const shared = await waitOnSlot(replacement);
+        if (shared !== null) return shared;
+        if (limiter.inflight.get(inflightKey) === replacement) limiter.inflight.delete(inflightKey);
+      }
+    }
+    const remainingMs = callerDeadline - currentTime();
+    if (remainingMs <= 0) {
       return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
     }
-    row = answer;
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        event: `uts.${event}.failed`,
-        failure: error instanceof IdentityStoreError ? error.failure : 'unexpected',
-        sqlState: error instanceof IdentityStoreError ? error.sqlState : undefined,
-        systemCode: error instanceof IdentityStoreError ? error.systemCode : undefined,
-      })
-    );
-    return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    const slot: LookupInflight = { startedAt: currentTime(), done: false, outcome: undefined };
+    limiter.inflight.set(inflightKey, slot);
+    let outcome: LookupOutcome<Row>;
+    const deadline = Promise.withResolvers<typeof TIMED_OUT>();
+    const timer = setTimeout(() => deadline.resolve(TIMED_OUT), remainingMs);
+    try {
+      const pending = store(hashOfHex(hash));
+      const answer = await Promise.race([pending, deadline.promise]);
+      if (answer === TIMED_OUT) {
+        held = true;
+        void pending.then(
+          () => limiter.leases.delete(lease),
+          () => limiter.leases.delete(lease)
+        );
+        console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
+        outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+      } else {
+        outcome = answer === null ? { status: 'not_found' } : { status: 'row', row: answer };
+      }
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: `uts.${event}.failed`,
+          failure: error instanceof IdentityStoreError ? error.failure : 'unexpected',
+          sqlState: error instanceof IdentityStoreError ? error.sqlState : undefined,
+          systemCode: error instanceof IdentityStoreError ? error.systemCode : undefined,
+        })
+      );
+      outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    } finally {
+      clearTimeout(timer);
+    }
+    slot.outcome = outcome;
+    slot.done = true;
+    if (limiter.inflight.get(inflightKey) === slot) limiter.inflight.delete(inflightKey);
+    return outcome;
   } finally {
-    clearTimeout(timer);
-    limiter.leases.delete(lease);
+    if (!held) limiter.leases.delete(lease);
   }
-  return row === null ? { status: 'not_found' } : { status: 'row', row };
+}
+
+/** Deterministic coalescing key for a PAT or bot-key lookup target so distinct routes never share a slot. */
+export function patTargetKey(target: PatLookupTarget): string {
+  return `${target.audience}:${target.scope ?? ''}:${[...(target.scopes ?? [])].sort().join(',')}`;
 }
 
 /** The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. */
@@ -174,9 +271,10 @@ export async function lookupPatHash(
   store: PatLookupStore,
   inFlightCap: number,
   limiter: LookupLimiter = ISOLATE_LIMITER,
-  now: number = Date.now()
+  now: number = Date.now(),
+  targetKey?: string
 ): Promise<UtsPatLookupResult> {
-  const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now);
+  const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now, targetKey);
   if (answer.status !== 'row') return answer;
   const { row } = answer;
   return {
@@ -198,9 +296,18 @@ export async function lookupBotKeyHash(
   store: BotKeyLookupStore,
   inFlightCap: number,
   limiter: LookupLimiter = ISOLATE_LIMITER,
-  now: number = Date.now()
+  now: number = Date.now(),
+  targetKey?: string
 ): Promise<UtsBotKeyLookupResult> {
-  const answer = await lookupHash('bot_key_lookup', hash, store, inFlightCap, limiter, now);
+  const answer = await lookupHash(
+    'bot_key_lookup',
+    hash,
+    store,
+    inFlightCap,
+    limiter,
+    now,
+    targetKey
+  );
   if (answer.status !== 'row') return answer;
   const { row } = answer;
   return {

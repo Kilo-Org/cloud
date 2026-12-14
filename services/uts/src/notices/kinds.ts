@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { NOTICE_KINDS } from '../db/enums';
+import type { noticeKind } from '../db/tables';
 import { emailHtml } from './email-layout';
 
 /**
@@ -21,7 +21,7 @@ import { emailHtml } from './email-layout';
  * stay on the security page, in the sign-in and credential lists.
  */
 
-export type NoticeKind = (typeof NOTICE_KINDS)[number];
+export type NoticeKind = (typeof noticeKind.enumValues)[number];
 export type OutOfBandChannel = 'push' | 'email';
 
 /**
@@ -188,7 +188,7 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
         details.flaggedKeys === undefined ? 'Bot keys' : `${details.flaggedKeys} bot key(s)`;
       return {
         title: 'Organization bot keys flagged',
-        line: `${keys} of a member who left your organization were flagged. They stop working in 7 days unless an owner or admin keeps them.`,
+        line: `${keys} of a member who left your organization or lost its owner or admin role were flagged. They stop working in 7 days unless an owner or admin keeps them.`,
       };
     }
   }

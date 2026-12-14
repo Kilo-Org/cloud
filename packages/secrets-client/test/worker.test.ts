@@ -66,6 +66,30 @@ describe('createWorkerSecrets', () => {
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
   });
 
+  it.each([null, undefined, 'garbage'])(
+    'classifies a %s binding answer as malformed, never a raw TypeError',
+    async answer => {
+      const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(
+        async () => answer as unknown as BundleResult
+      );
+      const secrets = createWorkerSecrets({ getBundle });
+
+      const read = secrets.get(SECRET).catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(25_000);
+      const error = await read;
+      expect(error).toBeInstanceOf(SecretUnavailableError);
+      expect(error).toMatchObject({
+        reason: 'unavailable',
+        retryable: true,
+        code: 'malformed_response',
+      });
+      expect((error as SecretUnavailableError).cause).toMatchObject({
+        name: 'StsTransportError',
+        code: 'malformed_response',
+      });
+    }
+  );
+
   it('keeps one client per binding', () => {
     const result: BundleResult = {
       status: 'ok',

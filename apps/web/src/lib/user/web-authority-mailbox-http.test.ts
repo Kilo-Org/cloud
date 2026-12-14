@@ -46,9 +46,9 @@ const actor = 'system:proof';
 const mint = async (scope: string) => {
   if (!keyPath) throw new Error('missing loopback signing fixture');
   const key = await importPKCS8(readFileSync(keyPath, 'utf8'), 'EdDSA');
-  return new SignJWT({ client_id: 'web', req: 'web', scope, env: 'staging' })
+  return new SignJWT({ client_id: 'web', req: 'web', scope, env: 'development' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'mailbox-local' })
-    .setIssuer(STS_ISSUERS.staging)
+    .setIssuer(STS_ISSUERS.development)
     .setAudience('uts')
     .setSubject('service:web')
     .setJti(randomUUID())
@@ -305,7 +305,10 @@ async function postAppleConsentRevoked(sub: string) {
     .sign(privateKey);
   const keySet = jest.spyOn(globalThis, 'fetch').mockImplementation(async url => {
     expect(url).toBe('https://appleid.apple.com/auth/keys');
-    return Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid }] });
+    return Response.json(
+      { keys: [{ ...publicKey.export({ format: 'jwk' }), kid }] },
+      { headers: { Date: new Date().toUTCString() } }
+    );
   });
   try {
     const body = new URLSearchParams({ payload });

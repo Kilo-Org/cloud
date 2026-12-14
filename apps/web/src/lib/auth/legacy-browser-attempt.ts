@@ -18,6 +18,7 @@ import {
   consumeOpenAiConnectIntent,
   createBrowserBinding,
   createLegacyBrowserBinding,
+  deleteBrowserContinuation,
   readBrowserAuthority,
   readBrowserContinuation,
   readOpenAiConnectIntent,
@@ -55,6 +56,7 @@ export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
 export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') ? '__Secure-' : ''}next-auth.pkce.code_verifier`;
 
 const OAUTH_LIFETIME_SECONDS = 600;
+const PROOF_LIFETIME_SECONDS = 120;
 const oauthProviders = z.enum([
   'apple',
   'google',
@@ -105,6 +107,13 @@ export const legacyBrowserFactsSchema = z.strictObject({
     provider: providerSchema,
     provider_account_id: z.string(),
     display_name: z.string().nullable().optional(),
+    // Tolerant reader only: parked proofs never carry these ids on the main
+    // `legacy_sign_in` row (see parkLegacyBrowserVerification), so an older
+    // build's strict schema still parses every parked proof during rollback.
+    // A new build restores the verified ids from the sibling provenance
+    // receipt before settlement instead of trusting ids on this row.
+    organization_id: z.string().nullable().optional(),
+    connection_id: z.string().nullable().optional(),
   }),
   verifiedEmail: z.boolean(),
   githubMailboxProof: z.boolean().nullable(),
@@ -114,6 +123,72 @@ export const legacyBrowserFactsSchema = z.strictObject({
 });
 
 export type LegacyBrowserFacts = z.infer<typeof legacyBrowserFactsSchema>;
+
+/**
+ * The verified WorkOS authority a parked proof restores at settlement. It
+ * lives on a sibling continuation row, never on the main `legacy_sign_in`
+ * row, so the main row keeps only merge-base keys and an older build can
+ * still parse it during rollback.
+ */
+export const workosProvenanceSchema = z.strictObject({
+  organizationId: z.string().min(1),
+  connectionId: z.string().min(1),
+});
+
+export type WorkosProvenance = z.infer<typeof workosProvenanceSchema>;
+
+/**
+ * Domain-separates the provenance receipt's proof from the main proof: the
+ * receipt is keyed by the main proof's stored hash, so only a caller holding
+ * the already-read main row can name it, and it can never collide with the
+ * main proof itself or with any other continuation kind.
+ */
+export function workosProvenanceProofHash(proofHash: string): string {
+  return createHash('sha256')
+    .update('kilo-web:workos-provenance:v1\0')
+    .update(proofHash)
+    .digest('hex');
+}
+
+/**
+ * Non-destructively reads the sibling provenance receipt for a parked WorkOS
+ * proof so retryable pre-claim steps (such as retiring a prior browser session)
+ * do not burn the receipt on a transient 503.
+ */
+export async function readWorkOsProvenanceReceipt(
+  proofHash: string,
+  bindingHash: string,
+  generation: string
+): Promise<WorkosProvenance | null> {
+  const row = await readBrowserContinuation(workosProvenanceProofHash(proofHash), 'legacy_sign_in');
+  if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
+  const parsed = workosProvenanceSchema.safeParse(row.facts);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Consumes the sibling provenance receipt for a parked WorkOS proof and
+ * returns the verified organization and connection ids it carried. The
+ * receipt is bound to the same browser authority generation as the main
+ * proof: a receipt from any other binding or generation refuses here.
+ * Returns null when the receipt is absent, already spent, mismatched, or
+ * carries anything other than the two verified ids.
+ */
+export async function consumeWorkOsProvenanceReceipt(
+  proofHash: string,
+  bindingHash: string,
+  generation: string
+): Promise<WorkosProvenance | null> {
+  const row = await deleteBrowserContinuation(
+    workosProvenanceProofHash(proofHash),
+    bindingHash,
+    generation,
+    'legacy_sign_in'
+  );
+  if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
+  const parsed = workosProvenanceSchema.safeParse(row.facts);
+  return parsed.success ? parsed.data : null;
+}
 
 type AttemptContext = {
   request: NextRequest;
@@ -182,14 +257,37 @@ export async function parkLegacyBrowserVerification(
   if (!attempt || attempt.openAiLink || facts.account.provider !== attempt.provider) return null;
   const original = attempt.original ?? attempt.savedStart;
   if (original === null) return null;
+  // A WorkOS proof parks only with both verified ids: settlement rechecks
+  // that exact organization and connection live, so an id-less WorkOS
+  // continuation must never be parked as if it were verified.
+  const workosProvenance =
+    facts.account.provider === 'workos'
+      ? facts.account.organization_id && facts.account.connection_id
+        ? {
+            organizationId: facts.account.organization_id,
+            connectionId: facts.account.connection_id,
+          }
+        : null
+      : undefined;
+  if (workosProvenance === null) return null;
   const proof = randomBytes(32).toString('base64url');
   const attemptId = crypto.randomUUID();
+  // The parked payload carries only the keys the merge-base strict schema
+  // accepts, so rollback to an older build still parses it. The verified
+  // WorkOS ids go to the sibling provenance receipt below, keyed by this
+  // proof's stored hash, never onto this row.
+  const {
+    organization_id: _organizationId,
+    connection_id: _connectionId,
+    ...parkedAccount
+  } = facts.account;
   const verifiedFacts = {
     ...facts,
+    account: parkedAccount,
     returnPath: attempt.returnPath ?? facts.returnPath,
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
   } satisfies LegacyBrowserFacts;
-  const lifetime = 120;
+  const lifetime = PROOF_LIFETIME_SECONDS;
   if (attempt.savedStart !== null) {
     if (
       !(await replaceOAuthStartWithVerification(
@@ -210,6 +308,26 @@ export async function parkLegacyBrowserVerification(
       { kind: 'legacy_sign_in', facts: verifiedFacts, captcha_guid: captchaGuid, user_id: userId },
       lifetime
     );
+  }
+  if (workosProvenance !== undefined) {
+    // Keyed by the main proof's stored hash — the value completion reads
+    // back as the main row's `proof_hash` — so the receipt names exactly
+    // this parked proof and no other. A failure here parks nothing the
+    // caller can reach: no cookie is set, and the main row expires unused.
+    try {
+      await storeBrowserContinuation(
+        workosProvenanceProofHash(createHash('sha256').update(proof).digest('hex')),
+        original,
+        {
+          kind: 'legacy_sign_in',
+          facts: workosProvenance,
+          ...(userId ? { user_id: userId } : {}),
+        },
+        PROOF_LIFETIME_SECONDS
+      );
+    } catch {
+      return null;
+    }
   }
   const name = `${attempt.secure ? '__Host-' : ''}${pendingCookie}-${original.generation}-${attemptId}`;
   attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=${lifetime}; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
@@ -341,16 +459,6 @@ async function reauthAdmits(selected: BrowserAuthorityRead): Promise<boolean> {
   );
 }
 
-/**
- * A pre-deploy sign-up attempt whose stored `mode` no longer parses: its browser restarts at the
- * create entry instead of receiving an unavailable JSON response.
- */
-function retiredSignupAttempt(facts: unknown, provider: string): boolean {
-  if (typeof facts !== 'object' || facts === null) return false;
-  const saved = facts as { mode?: unknown; provider?: unknown };
-  return saved.mode === 'signup' && saved.provider === provider;
-}
-
 export async function withLegacyBrowserAttempt(
   request: NextRequest,
   path: string[],
@@ -421,7 +529,9 @@ async function runLegacyBrowserAttempt(
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (selected.kind === 'unavailable') return unavailable();
       const response = await handle();
-      if (!response.ok || selected.kind !== 'unbound') return response;
+      if (!response.ok || (selected.kind !== 'unbound' && selected.kind !== 'stale')) {
+        return response;
+      }
       if (
         !request.headers.has('authorization') &&
         cookieValues(cookieHeader, setup.cookies.session).length === 0 &&
@@ -447,6 +557,7 @@ async function runLegacyBrowserAttempt(
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
+        selected.kind === 'stale' ||
         selected.kind === 'missing_credential'
       )
         return unavailable();
@@ -605,11 +716,7 @@ async function runLegacyBrowserAttempt(
       const row = await readBrowserContinuation(correlation, 'oauth_start');
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
-      if (!facts.success) {
-        return retiredSignupAttempt(row.facts, oauth.data)
-          ? browserSessionResponse({ status: 303, location: '/users/sign_up' })
-          : unavailable();
-      }
+      if (!facts.success) return unavailable();
       if (facts.data.provider !== oauth.data) return unavailable();
       const savedAppleReauth = oauth.data === 'apple' && facts.data.mode === 'reauth';
       if (facts.data.mode !== mode && !(mode === 'link' && savedAppleReauth)) return unavailable();
@@ -661,6 +768,7 @@ async function runLegacyBrowserAttempt(
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
+        selected.kind === 'stale' ||
         selected.kind === 'missing_credential'
       )
         return unavailable();

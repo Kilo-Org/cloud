@@ -20,6 +20,7 @@ import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent
 import { waitForActionSheetDismissal } from '@/lib/action-sheet-dismissal';
 import { type ThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { registerTempFile } from '@/lib/temp-file-registry';
+import { addTelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 
 function showPermissionSettingsAlert({ message, title }: { message: string; title: string }) {
   Alert.alert(
@@ -128,6 +129,17 @@ async function pickAgentLibraryImages(
   return candidates;
 }
 
+/** True when Android could not read the selected external URI. */
+function isUnreadableDocumentUriError(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error) || depth >= 4) {
+    return false;
+  }
+  return (
+    error.message.includes('Failed to read document details for URI') ||
+    isUnreadableDocumentUriError(error.cause, depth + 1)
+  );
+}
+
 /**
  * The system picker's result, or `null` when the app never got one. A rejected
  * launch or a failed copy into the app cache leaves the user where they were
@@ -142,12 +154,23 @@ async function launchDocumentPicker(): Promise<DocumentPicker.DocumentPickerResu
       type: '*/*',
     });
   } catch (error) {
-    Sentry.captureException(error, {
-      tags: {
-        'error.subsystem': 'agent-attachments',
-        'error.operation': 'pick-agent-documents',
-      },
-    });
+    if (isUnreadableDocumentUriError(error)) {
+      addTelemetryBreadcrumb({
+        category: 'agent-attachments',
+        level: 'warning',
+        message: 'document picker could not read selected URI',
+        data: { operation: 'pick-agent-documents' },
+      });
+    } else {
+      Sentry.captureException(error, {
+        level: 'warning',
+        fingerprint: ['agent-attachments', 'pick-agent-documents'],
+        tags: {
+          'error.subsystem': 'agent-attachments',
+          'error.operation': 'pick-agent-documents',
+        },
+      });
+    }
     announcingToast.error(i18n.t('agentChat.attachmentPreview.openFailedRetry'));
     return null;
   }

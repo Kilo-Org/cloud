@@ -1,5 +1,7 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ManagerLoginJwtResult } from '../dos/UtsManagerAuthDO';
+import { readBoundedText } from '../request-body';
 import { IDENTITY_STORE_FOLDER, type ManagerConfig } from './config';
 
 /** One manager request; the rotation job retries on its next run, so a call never waits long. */
@@ -48,6 +50,22 @@ class ManagerError extends Error {
 function retryAfterMs(response: Response): number | null {
   const seconds = Number(response.headers.get('retry-after'));
   return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
+}
+
+/** Cancels an unread body so its timeout timer clears and the connection is released. */
+async function cancelBody(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => undefined);
+}
+
+/** A manager JSON answer read to a byte cap, so a faulty upstream cannot exhaust the isolate. */
+async function boundedJson(response: Response): Promise<unknown> {
+  const text = await readBoundedText(response.body, 64 * 1024).catch(() => null);
+  if (text === null) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
 }
 
 /** Status-only detail: no body is kept, because a body can echo request data. */
@@ -99,8 +117,11 @@ export class ManagerClient {
         }),
       });
       this.#dropTokenOnAuthFailure(response);
-      if (!response.ok) throw failureFor(response, 'create');
-      const parsed = CreateResponseSchema.safeParse(await response.json().catch(() => null));
+      if (!response.ok) {
+        await cancelBody(response);
+        throw failureFor(response, 'create');
+      }
+      const parsed = CreateResponseSchema.safeParse(await boundedJson(response));
       if (!parsed.success) {
         return { status: 'refused', detail: 'manager create response did not match' };
       }
@@ -125,8 +146,17 @@ export class ManagerClient {
         headers: { authorization: `Bearer ${token}` },
       });
       this.#dropTokenOnAuthFailure(response);
-      if (response.status === 404) return { status: 'missing' };
-      if (!response.ok) throw failureFor(response, 'describe');
+      // The describe answer is its status alone: cancel the unread body on every path so
+      // the fetch timeout clears instead of pinning for the full bound.
+      if (response.status === 404) {
+        await cancelBody(response);
+        return { status: 'missing' };
+      }
+      if (!response.ok) {
+        await cancelBody(response);
+        throw failureFor(response, 'describe');
+      }
+      await cancelBody(response);
       return { status: 'present' };
     });
   }
@@ -147,14 +177,16 @@ export class ManagerClient {
 
   async #fetch(input: URL | string, init: RequestInit): Promise<Response> {
     try {
-      // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending. `manual` is
+      // Workerd rejects the error redirect mode ("Invalid redirect value") before sending. `manual` is
       // the strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as
-      // a failure, so the Bearer token is never sent on to the redirect's target.
-      return await this.fetcher(input, {
-        ...init,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(MANAGER_FETCH_TIMEOUT_MS),
-      });
+      // a failure, so the Bearer token is never sent on to the redirect's target. The timeout
+      // timer is clearable and stays armed until the caller reads or cancels the body.
+      return await fetchWithTimeout(
+        this.fetcher,
+        input,
+        { ...init, redirect: 'manual' },
+        MANAGER_FETCH_TIMEOUT_MS
+      );
     } catch (error) {
       const timedOut = error instanceof Error && error.name === 'TimeoutError';
       throw new ManagerError({
@@ -199,8 +231,11 @@ export class ManagerClient {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ identityId: this.config.identityId, jwt: signed.jwt }),
     });
-    if (!response.ok) throw failureFor(response, 'login');
-    const parsed = LoginResponseSchema.safeParse(await response.json().catch(() => null));
+    if (!response.ok) {
+      await cancelBody(response);
+      throw failureFor(response, 'login');
+    }
+    const parsed = LoginResponseSchema.safeParse(await boundedJson(response));
     if (!parsed.success) {
       throw new ManagerError({ status: 'refused', detail: 'manager login response did not match' });
     }

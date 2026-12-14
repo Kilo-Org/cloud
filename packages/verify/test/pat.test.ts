@@ -23,7 +23,7 @@ import {
   type SharedPatCache,
   type VerifyResult,
 } from '../src/index';
-import { newCallScope } from '../src/flight';
+import { MAX_WAITERS_PER_DEPENDENCY, WaiterGate, newCallScope } from '../src/flight';
 import {
   MAX_INSTANCE_ENTRIES,
   MAX_TRACKED_ADDRESSES,
@@ -182,7 +182,9 @@ async function signedEnvelope(hash: string, entry: unknown, key: PatCacheKey): P
     await crypto.subtle.sign(
       'HMAC',
       hmac,
-      new TextEncoder().encode(`pat:session-ingest:${hash}\n${text}`)
+      new TextEncoder().encode(
+        `pat:https%3A%2F%2Futs.test:production:session-ingest:${hash}\n${text}`
+      )
     )
   );
   return JSON.stringify({ v: 1, k: key.version, e: text, m: btoa(String.fromCharCode(...mac)) });
@@ -401,7 +403,9 @@ describe('two cache layers keyed by the full hash', () => {
   it('keys shared entries by workload and hash, never by the PAT', async () => {
     await verify();
     await drain(h.background);
-    expect([...shared.entries.keys()]).toEqual([`pat:session-ingest:${await hashPat(pat)}`]);
+    expect([...shared.entries.keys()]).toEqual([
+      `pat:https%3A%2F%2Futs.test:production:session-ingest:${await hashPat(pat)}`,
+    ]);
     expect(JSON.stringify([...shared.entries])).not.toContain(pat);
   });
 
@@ -415,7 +419,10 @@ describe('two cache layers keyed by the full hash', () => {
       kind === 'found'
         ? { kind, record: record(), expiresAt: Date.now() + lifetimeMs }
         : { kind, expiresAt: Date.now() + lifetimeMs };
-    shared.entries.set(`pat:session-ingest:${hash}`, await signedEnvelope(hash, entry, KEY_V1));
+    shared.entries.set(
+      `pat:https%3A%2F%2Futs.test:production:session-ingest:${hash}`,
+      await signedEnvelope(hash, entry, KEY_V1)
+    );
     expect(await verify()).toMatchObject({ ok: true });
     expect(lookup.hashes).toEqual([hash]);
   });
@@ -427,7 +434,10 @@ describe('two cache layers keyed by the full hash', () => {
       record: record({ patId: 'pat-shared' }),
       expiresAt: Date.now() + 1_000,
     };
-    shared.entries.set(`pat:session-ingest:${hash}`, await signedEnvelope(hash, entry, KEY_V1));
+    shared.entries.set(
+      `pat:https%3A%2F%2Futs.test:production:session-ingest:${hash}`,
+      await signedEnvelope(hash, entry, KEY_V1)
+    );
     expect(await verify()).toMatchObject({ ok: true, caller: { patId: 'pat-shared' } });
     expect(lookup.hashes).toEqual([]);
   });
@@ -842,7 +852,10 @@ describe('shared-cache keys from the bundle on each access', () => {
     // A new entry is signed with v2.
     await verify(newer);
     await drain(h.background);
-    const written = shared.entries.get(`pat:session-ingest:${await hashPat(newer)}`) ?? '{}';
+    const written =
+      shared.entries.get(
+        `pat:https%3A%2F%2Futs.test:production:session-ingest:${await hashPat(newer)}`
+      ) ?? '{}';
     expect(JSON.parse(written)).toMatchObject({ k: 'v2' });
 
     // v1 leaves the bundle: its entries no longer count; v2 entries still do.
@@ -935,6 +948,24 @@ describe('bounded bookkeeping', () => {
     expect(resolver.sizes().pending).toBe(100);
   });
 
+  it('bounds non-owner waiters on one in-flight lookup and refuses the excess', async () => {
+    const lookupGate = Promise.withResolvers<PatLookupResult>();
+    const resolver = createPatResolver({ lookup: () => lookupGate.promise, workload: 'w' });
+    const owner = resolver.resolve('same-hash', request('owner'), null);
+    await vi.waitFor(() => expect(resolver.sizes().pending).toBe(1));
+    const waiters = Array.from({ length: MAX_WAITERS_PER_DEPENDENCY + 2 }, (_, i) =>
+      resolver.resolve('same-hash', request(`w-${i}`), null)
+    );
+    const excess = waiters.slice(MAX_WAITERS_PER_DEPENDENCY);
+    for (const pendingExcess of excess) {
+      expect(await pendingExcess).toEqual({ status: 'unavailable', retryAfterSeconds: 1 });
+    }
+    lookupGate.resolve({ status: 'not_found' });
+    expect(await owner).toEqual({ status: 'not_found' });
+    const admitted = await Promise.all(waiters.slice(0, MAX_WAITERS_PER_DEPENDENCY));
+    expect(admitted.every(answer => answer.status === 'not_found')).toBe(true);
+  });
+
   it(`keeps at most ${MAX_INSTANCE_ENTRIES} failure records, dropping the oldest first`, async () => {
     let calls = 0;
     const resolver = createPatResolver({
@@ -957,6 +988,31 @@ describe('bounded bookkeeping', () => {
     expect(calls).toBe(count + 1);
   });
 
+  it('keeps a found entry while unknown hashes fill the instance cache', async () => {
+    const known = record();
+    let lookups = 0;
+    const resolver = createPatResolver({
+      lookup: async hash => {
+        lookups++;
+        return hash === 'known' ? { status: 'found', record: known } : { status: 'not_found' };
+      },
+      workload: 'w',
+    });
+    expect(await resolver.resolve('known', request('k-1'), null)).toEqual({
+      status: 'found',
+      record: known,
+    });
+    for (let i = 0; i <= MAX_INSTANCE_ENTRIES; i++) {
+      await resolver.resolve(`miss-${i}`, request(`a-${i}`), null);
+    }
+    // The misses filled their own bound; the positive entry still answers without a lookup.
+    expect(await resolver.resolve('known', request('k-2'), null)).toEqual({
+      status: 'found',
+      record: known,
+    });
+    expect(lookups).toBe(MAX_INSTANCE_ENTRIES + 2);
+  });
+
   it('never tracks more addresses than its bound', async () => {
     const resolver = createPatResolver({
       lookup: async () => ({ status: 'not_found' }),
@@ -968,5 +1024,19 @@ describe('bounded bookkeeping', () => {
       await resolver.resolve(`hash-${i}`, request(`a-${i}`), null);
     }
     expect(resolver.sizes().addresses).toBe(MAX_TRACKED_ADDRESSES);
+  });
+
+  it('reclaims expired WaiterGate slots when cancelled waiters never run release()', () => {
+    const gate = new WaiterGate(2);
+    const t0 = 1_000_000;
+    const s1 = newCallScope();
+    const s2 = newCallScope();
+    const s3 = newCallScope();
+    expect(gate.acquire(s1, t0 + 5_000, t0)).toBe(true);
+    expect(gate.acquire(s2, t0 + 5_000, t0)).toBe(true);
+    expect(gate.acquire(s3, t0 + 5_000, t0 + 1_000)).toBe(false);
+    // Past the cancelled waiters' deadline, the next acquire sweeps and admits cleanly.
+    expect(gate.acquire(s3, t0 + 10_000, t0 + 5_000)).toBe(true);
+    expect(gate.active).toBe(1);
   });
 });

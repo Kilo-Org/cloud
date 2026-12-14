@@ -1540,6 +1540,39 @@ describe('fake-llm-server HTTP', () => {
       },
     });
     expect(call.arguments).not.toHaveProperty('subagent_type');
+
+    const nativeWithoutBackground = extractToolCall(
+      await parseSse(
+        await postToolChat(
+          h.url,
+          '__fake__:background-task:drainnative:drainheld2',
+          [],
+          [
+            {
+              type: 'function',
+              function: {
+                name: 'subagent',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    agent: { type: 'string' },
+                    description: { type: 'string' },
+                    prompt: { type: 'string' },
+                  },
+                  required: ['agent', 'description', 'prompt'],
+                },
+              },
+            },
+          ]
+        )
+      )
+    );
+    expect(nativeWithoutBackground.name).toBe('subagent');
+    expect(nativeWithoutBackground.arguments).toEqual({
+      description: 'Drain child drainheld2',
+      prompt: '__fake__:gate:drainheld2:waiting',
+      agent: 'explore',
+    });
   });
 
   it('issues cron_create and schedule_wakeup, and rejects them when not advertised', async () => {

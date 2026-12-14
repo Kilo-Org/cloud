@@ -5,7 +5,11 @@ import {
   type ReasoningDetailUnion,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
 import type {
+  GatewayGenerateContentRequest,
   GatewayMessagesRequest,
+  GeminiContent,
+  GeminiPart,
+  GeminiTool,
   GatewayRequest,
   GatewayResponsesRequest,
   MessageWithReasoning,
@@ -770,6 +774,110 @@ function responsesParts(body: GatewayResponsesRequest): ScanPieces {
   };
 }
 
+/** The media kind an inline or referenced Gemini file is, for the header of its omitted piece. */
+function geminiFileKind(mimeType: unknown): string {
+  return typeof mimeType === 'string' && mimeType.startsWith('image/') ? 'image' : 'file';
+}
+
+function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
+  if (typeof part.text === 'string') {
+    return [piece(part.thought === true ? `${role} reasoning` : role, [part.text])];
+  }
+  if (part.functionCall) {
+    return [toolCall(role, part.functionCall.name, jsonText(part.functionCall.args))];
+  }
+  if (part.functionResponse) {
+    const name = part.functionResponse.name;
+    const header = name ? `tool result: ${name}` : 'tool result';
+    return [
+      piece(header, [jsonText(part.functionResponse.response)]),
+      ...(part.functionResponse.parts ?? []).flatMap(resultPart =>
+        geminiPartPieces(header, resultPart)
+      ),
+    ];
+  }
+  if (part.inlineData) return [omitted(`${role} ${geminiFileKind(part.inlineData.mimeType)}`)];
+  if (part.fileData) return [omitted(`${role} ${geminiFileKind(part.fileData.mimeType)}`)];
+  const { executableCode, codeExecutionResult } = part;
+  if (typeof executableCode === 'object' && executableCode !== null && 'code' in executableCode) {
+    return [piece(`${role} code`, [jsonText(executableCode.code)])];
+  }
+  if (
+    typeof codeExecutionResult === 'object' &&
+    codeExecutionResult !== null &&
+    'output' in codeExecutionResult
+  ) {
+    return [piece('code execution result', [jsonText(codeExecutionResult.output)])];
+  }
+  // A part newer than these types is scanned by the text-carrying fields of each of its values.
+  return Object.entries(part).flatMap(([key, value]) =>
+    key === 'thoughtSignature' ? [] : [piece(`${role} ${key}`, jsonTexts(value as JsonValue))]
+  );
+}
+
+/** Gemini names the assistant role `model`. */
+function geminiRole(content: GeminiContent): string {
+  return content.role === 'model' ? 'assistant' : (content.role ?? 'user');
+}
+
+/** Each part is an item of its own, except that consecutive text parts are one item. */
+function geminiContentItems(content: GeminiContent): Item[] {
+  const role = geminiRole(content);
+  const items: Item[] = [];
+  let previous: GeminiPart | undefined;
+  for (const part of content.parts ?? []) {
+    const pieces = geminiPartPieces(role, part);
+    const item = items.at(-1);
+    if (item && typeof part.text === 'string' && typeof previous?.text === 'string') {
+      item.push(...pieces);
+    } else {
+      items.push(pieces);
+    }
+    previous = part;
+  }
+  return items;
+}
+
+function geminiToolDefinitionItems(tool: GeminiTool): ToolPieces[] {
+  if (tool.functionDeclarations) {
+    return tool.functionDeclarations.map(declaration =>
+      toolPieces(declaration.name, [
+        toolDefinition(declaration.name, [
+          declaration.description,
+          jsonText(declaration.parametersJsonSchema ?? declaration.parameters),
+          jsonText(declaration.responseJsonSchema ?? declaration.response),
+        ]),
+      ])
+    );
+  }
+  // A built-in tool, such as `googleSearch`, is named by its key and carries no model-visible text.
+  return Object.keys(tool).map(name => toolPieces(name, [toolDefinition(name, [])]));
+}
+
+function generateContentParts(body: GatewayGenerateContentRequest): ScanPieces {
+  const config = body.generationConfig;
+  return {
+    tools: [
+      ...(body.tools ?? []).flatMap(geminiToolDefinitionItems),
+      responseFormatPieces([
+        jsonText(config?.responseJsonSchema),
+        jsonText(config?.responseSchema),
+      ]),
+    ],
+    system: [
+      [
+        piece(
+          'system',
+          (body.systemInstruction?.parts ?? []).map(part =>
+            typeof part.text === 'string' ? part.text : undefined
+          )
+        ),
+      ],
+    ],
+    conversation: (body.contents ?? []).flatMap(geminiContentItems),
+  };
+}
+
 /**
  * The pieces of one model-visible item: a message's text, one tool call, one tool result, or one
  * Responses input item. Each item becomes at least one segment of its own.
@@ -787,6 +895,8 @@ function scanPieces(request: GatewayRequest): ScanPieces {
       return messagesParts(request.body);
     case 'responses':
       return responsesParts(request.body);
+    case 'generate_content':
+      return generateContentParts(request.body);
   }
 }
 

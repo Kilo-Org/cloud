@@ -13,14 +13,14 @@ import type { UtsConfig } from '../../src/env';
 import { signerForGrant } from '../../src/keys/signer-choice';
 
 describe('signerForGrant', () => {
-  it('picks the same signer for the same grant', async () => {
-    expect(await signerForGrant('grant-a')).toBe(await signerForGrant('grant-a'));
+  it('picks the same signer for the same grant', () => {
+    expect(signerForGrant('grant-a')).toBe(signerForGrant('grant-a'));
   });
 
-  it('spreads grants evenly over the 16 signers', async () => {
+  it('spreads grants evenly over the 16 signers', () => {
     const counts = Array.from({ length: UTS_SIGNER_COUNT }, () => 0);
     for (let index = 0; index < 16_000; index += 1) {
-      const signer = await signerForGrant(`grant-${index}`);
+      const signer = signerForGrant(`grant-${index}`);
       expect(signer).toBeGreaterThanOrEqual(0);
       expect(signer).toBeLessThan(UTS_SIGNER_COUNT);
       counts[signer] = (counts[signer] ?? 0) + 1;
@@ -35,8 +35,8 @@ describe('signerForGrant', () => {
 describe('signer object names', () => {
   it('round-trips every signer index in its own environment only', () => {
     for (let signer = 0; signer < UTS_SIGNER_COUNT; signer += 1) {
-      const name = signerObjectName('staging', signer);
-      expect(signerOfObjectName('staging', name)).toBe(signer);
+      const name = signerObjectName('development', signer);
+      expect(signerOfObjectName('development', name)).toBe(signer);
       expect(signerOfObjectName('production', name)).toBeNull();
     }
     expect(signerObjectName('production', 7)).toBe('production:signer:07');
@@ -106,13 +106,13 @@ describe('signerOfObjectId', () => {
     for (let shard = 0; shard < KEY_SET_SHARD_COUNT; shard += 1) {
       const name = keySetShardObjectName('production', shard);
       expect(keySetShardOfObjectName('production', name)).toBe(shard);
-      expect(keySetShardOfObjectName('staging', name)).toBeNull();
+      expect(keySetShardOfObjectName('development', name)).toBeNull();
       expect(keySetShardOfObjectId(production, { name, jurisdiction: 'eu' })).toEqual({
         status: 'accepted',
         index: shard,
       });
     }
-    expect(keySetShardObjectName('staging', 3)).toBe('staging:keyset:3');
+    expect(keySetShardObjectName('development', 3)).toBe('development:keyset:3');
     expect(() => keySetShardObjectName('production', KEY_SET_SHARD_COUNT)).toThrow();
     expect(keySetShardOfObjectName('production', 'production:keyset:8')).toBeNull();
     const shardRefusal = 'key-set shard object was not created by its key-set shard name';

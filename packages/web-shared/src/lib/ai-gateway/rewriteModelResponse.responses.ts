@@ -9,6 +9,7 @@ import {
   rewriteJsonResponse,
   rewriteSseStream,
   rewriteUsage,
+  rewriteResponseId,
   rewriteResponseMetadata,
   startFirstByteKeepAlive,
   type FirstByteKeepAlive,
@@ -38,6 +39,7 @@ function restoreResponsesOutputItemId(item: unknown) {
 export async function rewriteModelResponse_Responses({
   response,
   usageContext,
+  responseIds,
   capture,
   reasoningEffort,
   vercelRequestId,
@@ -60,6 +62,7 @@ export async function rewriteModelResponse_Responses({
           rewriteUsage(json.usage, usageContext, json.provider_metadata ?? json.providerMetadata);
         }
         rewriteResponseMetadata(json, usageContext);
+        rewriteResponseId(json, responseIds);
         for (const item of Array.isArray(json.output) ? json.output : []) {
           restoreResponsesOutputItemId(item);
         }
@@ -127,6 +130,7 @@ export async function rewriteModelResponse_Responses({
               rewriteUsage(json.response.usage, usageContext, providerMetadata);
             }
             rewriteResponseMetadata(json.response, usageContext);
+            rewriteResponseId(json.response, responseIds);
           }
           rewriteResponseMetadata(json, usageContext);
           const eventLine = event.event ? 'event: ' + event.event + '\n' : '';
@@ -158,7 +162,7 @@ export async function rewriteModelResponse_Responses({
           'event: error\n' +
           'data: ' +
           JSON.stringify({
-            ...(generationId ? { id: generationId } : {}),
+            ...(generationId ? { id: responseIds.usageId } : {}),
             type: 'error',
             sequence_number: nextSequenceNumber,
             error: {

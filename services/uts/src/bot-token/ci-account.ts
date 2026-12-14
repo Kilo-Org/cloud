@@ -6,15 +6,42 @@ import {
   type InternalBotAccountResponse,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
 } from '@kilocode/uts-contracts';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts } from '../db/schema';
 import { lockAccount, lockSubject } from '../subjects/authority-locks';
+import { windowRetryAfter } from '../windows';
 import { botAccountRevoked } from './revocation';
 
+/**
+ * Bounded caller/account quotas for provisioning, charged after the service-token check and
+ * before any primary database work: one workload (or one bot name) cannot flood the identity
+ * store with ensure transactions faster than this per isolate.
+ */
+const BOT_PROVISION_LIMIT_PER_MINUTE = 120;
+const botProvisionWindows = new Map<string, { startedAt: number; count: number }>();
+
+/** Seconds until the workload+bot may provision again, or null when it may proceed now. */
+export function chargeBotProvisionQuota(
+  workload: string,
+  bot: string,
+  now = Date.now()
+): number | null {
+  return windowRetryAfter(
+    botProvisionWindows,
+    BOT_PROVISION_LIMIT_PER_MINUTE,
+    `${workload}:${bot}`,
+    now
+  );
+}
+
 type InternalBotEnsure = (bot: EnsurableInternalBot) => Promise<InternalBotAccountResponse | null>;
+
+/** A provision request names one bot: nothing needs more than this. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifier) {
   if (request.method !== 'POST') {
@@ -45,8 +72,14 @@ export async function handleInternalBotAccount(
 ): Promise<Response> {
   const refusal = await admitWebBotProvision(request, verify);
   if (refusal !== null) return refusal;
-  const input = InternalBotAccountInputSchema.safeParse(await request.json().catch(() => null));
+  const input = InternalBotAccountInputSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
   if (!input.success) return jsonResponse({ error: 'invalid_request' }, 400);
+  const wait = chargeBotProvisionQuota('web', input.data.bot);
+  if (wait !== null) {
+    return jsonResponse({ error: 'too_many_requests' }, 429, { 'Retry-After': String(wait) });
+  }
   try {
     if (ensure !== null) {
       const result = await ensure(input.data.bot);

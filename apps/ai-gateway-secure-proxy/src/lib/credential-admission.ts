@@ -14,7 +14,7 @@ import {
 
 /**
  * Set to `1` only for a local fixture, off Vercel: the proxy then verifies against the local
- * issuer `sts-local` serves (`LOCAL_STS_ISSUER`, the staging environment on loopback). On Vercel
+ * issuer `sts-local` serves (`LOCAL_STS_ISSUER`) in development. On Vercel
  * its presence refuses every service token, so a deployment can never select the fixture's
  * environment.
  */
@@ -55,15 +55,12 @@ function canonicalOrigin(value: string): string | null {
 }
 
 /**
- * The repository's deployment predicate (`packages/web-shared/AGENTS.md`): production needs both
- * labels `production`; the staging custom environment is `VERCEL_TARGET_ENV=staging` without
- * `VERCEL_ENV=production`. A preview or any other target has no STS environment.
+ * Only Vercel production has an STS environment, and both deployment labels must be `production`.
  */
-function vercelEnvironment(env: DeploymentEnv): StsEnvironment | null {
+function vercelEnvironment(env: DeploymentEnv): 'production' | null {
   if (env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production') {
     return 'production';
   }
-  if (env.VERCEL_TARGET_ENV === 'staging' && env.VERCEL_ENV !== 'production') return 'staging';
   return null;
 }
 
@@ -86,7 +83,7 @@ export function stsDeployment(): StsDeployment | null {
   const origin = configured === undefined ? null : canonicalOrigin(configured);
   if (env[LOCAL_STS_FIXTURE_ENV] !== undefined) {
     if (onVercel || env[LOCAL_STS_FIXTURE_ENV] !== '1') return null;
-    const local = { environment: 'staging' as const, issuer: LOCAL_STS_ISSUER };
+    const local = { environment: 'development' as const, issuer: LOCAL_STS_ISSUER };
     if (configured === undefined) return { ...local, origin: LOCAL_ORIGIN };
     return origin === null ? null : { ...local, origin };
   }

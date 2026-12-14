@@ -72,15 +72,14 @@
     "REAPER_INTERVAL_MS": "300000",
     "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments",
     "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts",
-    // The web origins that open /stream and /terminal. The staging web target
-    // reaches this Worker too, because cloud-agent-next has no staging
-    // deployment of its own.
-    "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai,https://staging-app.kilo.ai",
+    // The web origins that open /stream and /terminal.
+    "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai",
     "KILO_SESSION_INGEST_URL": "https://ingest.kilosessions.ai",
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",
     "TOOL_CGROUP_SERVER_CPU_WEIGHT": "75",
     "CONTAINER_BILLING_HEARTBEAT_SECONDS": "300",
+    "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "SANDBOX_SELECTION_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55",
     "WORKSPACE_SNAPSHOT_IDS": "*",
     "PREVIEW_HOST_SUFFIX": "cloud-agent.kiloapps.ai",
@@ -466,12 +465,12 @@
       "vars": {
         "ENVIRONMENT": "development",
         "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
-        "STS_ENVIRONMENT": "staging",
+        "STS_ENVIRONMENT": "development",
         "STS_ISSUER": "http://localhost:8825",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
-        "GITHUB_APP_SLUG": "kiloconnect-development",
-        "GITHUB_APP_BOT_USER_ID": "242397087",
+        "GITHUB_APP_SLUG": "kilo-code-local-dev",
+        "GITHUB_APP_BOT_USER_ID": "367816113",
         "GITHUB_LITE_APP_SLUG": "",
         "GITHUB_LITE_APP_BOT_USER_ID": "",
         "WORKER_URL": "http://localhost:8794",

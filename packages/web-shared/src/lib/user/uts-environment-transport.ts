@@ -1,5 +1,5 @@
 import 'server-only';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
@@ -55,7 +55,6 @@ export function utsDeploymentEnvironment(
 ): UtsEnvironment | null {
   const { VERCEL: vercel, VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = env;
   if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && target === 'staging') return 'staging';
   if (
     vercel === undefined &&
     env.NODE_ENV === 'development' &&
@@ -128,21 +127,19 @@ export function utsEnvironmentTransportFor(
     return { status: 'unconfigured', reason: 'no UTS environment for this deploy target' };
   }
   // A local development run names the loopback issuer its own `sts-local` serves, so the local Web
-  // and the local feed share one issuer; every other environment pins the STS issuer of its
-  // environment. An unset STS_URL is the empty string, which must become that loopback issuer
-  // before the check below refuses it. All environments require an authenticated feed; only the
-  // public key set is readable without a workload token.
-  const stsEnvironment: StsEnvironment = environment === 'production' ? 'production' : 'staging';
-  const resolvedStsUrl = environment === 'development' && stsUrl === '' ? LOCAL_STS_ISSUER : stsUrl;
-  const local = environment !== 'production' && isLoopbackStsUrl(resolvedStsUrl);
-  if (!local && resolvedStsUrl !== STS_ISSUERS[stsEnvironment]) {
+  // and the local feed share one issuer. Production pins its own issuer. All environments require
+  // an authenticated feed; only the public key set is readable without a workload token.
+  const stsIssuer = STS_ISSUERS[environment];
+  const resolvedStsUrl = environment === 'development' && stsUrl === '' ? stsIssuer : stsUrl;
+  const local = environment === 'development' && isLoopbackStsUrl(resolvedStsUrl);
+  if (!local && resolvedStsUrl !== stsIssuer) {
     return { status: 'unconfigured', reason: `STS_URL is not the ${environment} STS issuer` };
   }
   const endpoints = UTS_ENDPOINTS[environment];
   const readToken = async () =>
     local
       ? stsServiceTokenFrom(resolvedStsUrl, FEED_READ_TOKEN)
-      : stsServiceToken(stsEnvironment, FEED_READ_TOKEN);
+      : stsServiceToken(environment, FEED_READ_TOKEN);
   const feed = httpsFeedSources(endpoints.feedOrigin, workloadFeedFetch(readToken));
   return {
     status: 'configured',

@@ -25,17 +25,62 @@ type MockRequest = {
 const mockPermissions = { resolved: true, isSuperadmin: false, isLoading: false };
 const mockRefetch = jest.fn<() => Promise<unknown>>();
 const mockToastError = jest.fn();
+const mockToastSuccess = jest.fn();
+const mockInvalidateQueries = jest.fn();
+const mockCancelQueries = jest.fn(async () => {});
+const mockResetDevRead = jest.fn();
+const mockResetDevExport = jest.fn();
+let mockBrowserUserId = 'admin-one';
+let mockBrowserViewerAttempt = 'session-one';
 const mockValidateCalls: Array<{ enabled: boolean | undefined; input: unknown }> = [];
 const mockMutateCalls: Array<{ kind: string; variables: unknown }> = [];
 let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' | 'stepup' = 'success';
 let mockRequests: MockRequest[] = [];
 let mockRequestsLoading = false;
 let mockRequestsError: string | null = null;
+let mockDevListError: string | null = null;
+let mockProdListError: string | null = null;
+let mockUtsStepUp: { issuer: string; sessionId: string } | null = null;
+let mockReauthFromSearch = false;
+const mockMutationErrors: Record<string, string> = {};
+let mockDevExportResult: {
+  folders: Array<{ folder: string; entries: Array<{ key: string; value: string }> }>;
+} | null = null;
 let mockExecuteDeleteError = 'recent_reads_in_axiom';
 let mockDeferredWriteError: Error | null = null;
 let mockPendingWriteOnError: ((error: Error, variables: unknown) => void) | null = null;
 let mockPendingWriteOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
 let mockPendingWriteVariables: unknown = null;
+let mockDeferDevExport = false;
+let mockPendingDevExportOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
+let mockPendingDevExportVariables: unknown = null;
+let mockDevReadResult: string | null = null;
+let mockDeferDevRead = false;
+let mockPendingDevReadOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
+let mockPendingDevReadVariables: unknown = null;
+let mockApprovalChallengePending = false;
+let mockRequestsActiveHasMore = false;
+let mockRequestsActiveCursor: string | null = null;
+const mockFetchNextPage = jest.fn((_options?: unknown) => Promise.resolve());
+const mockRawListRequestsQuery = jest.fn(async (_input?: unknown, _options?: unknown) => ({
+  requests: mockRequests,
+  actors: mockActors,
+  activeHasMore: mockRequestsActiveHasMore,
+  activeCursor: mockRequestsActiveCursor,
+  viewerSub: mockViewerSub,
+}));
+let mockRequestsFetching = false;
+let mockLastInfiniteOptions: {
+  queryKey?: readonly unknown[];
+  queryFn?: (ctx: { pageParam: string | undefined; signal?: AbortSignal }) => Promise<unknown>;
+  getNextPageParam?: (lastPage: {
+    activeHasMore: boolean;
+    activeCursor: string | null;
+  }) => string | undefined;
+} | null = null;
+let mockDevListLoading = false;
+let mockProdListLoading = false;
+let mockDevListCalls = 0;
 let mockActors: Record<string, { name: string; email: string }> = {};
 let mockViewerSub = 'sub-requester';
 let mockDevSecrets: Array<{
@@ -102,51 +147,128 @@ jest.mock('@tanstack/react-query', () => ({
       return { ...base, isError: true, error: new Error('network unavailable') };
     }
     if (kind === 'prodList') {
-      return { data: { secrets: mockProdSecrets }, isLoading: false, isError: false, error: null };
+      return {
+        data: { secrets: mockProdSecrets },
+        isLoading: mockProdListLoading,
+        isSuccess: !mockProdListLoading && mockProdListError === null,
+        refetch: mockRefetch,
+        isError: mockProdListError !== null,
+        error: mockProdListError === null ? null : new Error(mockProdListError),
+      };
     }
     if (kind === 'devList') {
-      return { data: { secrets: mockDevSecrets }, isLoading: false, isError: false, error: null };
-    }
-    if (kind === 'listRequests') {
+      mockDevListCalls += 1;
       return {
-        data: {
-          requests: mockRequests,
-          actors: mockActors,
-          activeHasMore: false,
-          activeCursor: null,
-          viewerSub: mockViewerSub,
-        },
-        isLoading: mockRequestsLoading,
-        isError: mockRequestsError !== null,
-        error: mockRequestsError === null ? null : new Error(mockRequestsError),
+        data: { secrets: mockDevSecrets },
+        isLoading: mockDevListLoading,
+        isSuccess: !mockDevListLoading && mockDevListError === null,
+        refetch: mockRefetch,
+        isError: mockDevListError !== null,
+        error: mockDevListError === null ? null : new Error(mockDevListError),
+      };
+    }
+    if (kind === 'stepUpStatus') {
+      return {
+        data: { utsStepUp: mockUtsStepUp },
+        isLoading: false,
+        isError: false,
+        error: null,
       };
     }
     return { data: undefined, isLoading: false, isError: false, error: null };
   },
+  useInfiniteQuery: (options: {
+    queryKey?: readonly unknown[];
+    queryFn?: (ctx: { pageParam: string | undefined; signal?: AbortSignal }) => Promise<unknown>;
+    getNextPageParam?: (lastPage: {
+      activeHasMore: boolean;
+      activeCursor: string | null;
+    }) => string | undefined;
+  }) => {
+    mockLastInfiniteOptions = options;
+    return {
+      data: {
+        pages: [
+          {
+            requests: mockRequests,
+            actors: mockActors,
+            activeHasMore: mockRequestsActiveHasMore,
+            activeCursor: mockRequestsActiveCursor,
+            viewerSub: mockViewerSub,
+          },
+        ],
+        pageParams: [undefined],
+      },
+      isLoading: mockRequestsLoading,
+      isFetching: mockRequestsFetching,
+      isError: mockRequestsError !== null,
+      error: mockRequestsError === null ? null : new Error(mockRequestsError),
+      hasNextPage: mockRequestsActiveHasMore,
+      isFetchingNextPage: false,
+      fetchNextPage: mockFetchNextPage,
+      refetch: mockRefetch,
+    };
+  },
   useQueryClient: () => ({
-    invalidateQueries: jest.fn(),
-    fetchQuery: jest.fn(async () => ({
-      requests: [],
-      actors: {},
-      activeHasMore: false,
-      activeCursor: null,
-    })),
+    cancelQueries: mockCancelQueries,
+    invalidateQueries: mockInvalidateQueries,
   }),
   useMutation: (options: { __mockKind?: string; onSuccess?: unknown; onError?: unknown }) => ({
-    isPending: false,
-    mutate: (variables: unknown) => {
-      mockMutateCalls.push({ kind: options.__mockKind ?? 'unknown', variables });
-      if (options.__mockKind === 'executeDelete') {
-        const onError = options.onError as ((error: Error, variables: unknown) => void) | undefined;
-        onError?.(new Error(mockExecuteDeleteError), variables);
+    reset: options.__mockKind === 'devRead' ? mockResetDevRead : mockResetDevExport,
+    isPending:
+      (options.__mockKind === 'devRead' && mockDeferDevRead) ||
+      (options.__mockKind === 'approvalChallenge' && mockApprovalChallengePending),
+    mutate: (
+      variables: unknown,
+      callbacks?: {
+        onSuccess?: (data: unknown, variables: unknown) => void;
+        onError?: (error: Error, variables: unknown) => void;
       }
-      if (options.__mockKind === 'executeWrite' && mockDeferredWriteError !== null) {
+    ) => {
+      mockMutateCalls.push({ kind: options.__mockKind ?? 'unknown', variables });
+      const invokeSuccess = (data: unknown) => {
+        (options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined)?.(
+          data,
+          variables
+        );
+        callbacks?.onSuccess?.(data, variables);
+      };
+      const invokeError = (error: Error) => {
+        (options.onError as ((error: Error, variables: unknown) => void) | undefined)?.(
+          error,
+          variables
+        );
+        callbacks?.onError?.(error, variables);
+      };
+      if (options.__mockKind === 'executeDelete') {
+        invokeError(new Error(mockExecuteDeleteError));
+      } else if (options.__mockKind === 'devRead' && mockDeferDevRead) {
+        mockPendingDevReadOnSuccess = (data: unknown) => invokeSuccess(data);
+        mockPendingDevReadVariables = variables;
+      } else if (options.__mockKind === 'executeWrite' && mockDeferredWriteError !== null) {
         mockPendingWriteOnError =
           (options.onError as ((error: Error, variables: unknown) => void) | undefined) ?? null;
         mockPendingWriteOnSuccess =
           (options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined) ?? null;
         mockPendingWriteVariables = variables;
         mockDeferredWriteError = null;
+      } else if (
+        options.__mockKind !== undefined &&
+        options.__mockKind !== 'executeDelete' &&
+        mockMutationErrors[options.__mockKind] !== undefined
+      ) {
+        invokeError(new Error(mockMutationErrors[options.__mockKind] ?? 'mutation failed'));
+      } else if (options.__mockKind === 'devRead' && mockDevReadResult !== null) {
+        invokeSuccess({ value: mockDevReadResult, version: 1 });
+      } else if (options.__mockKind === 'devWrite') {
+        invokeSuccess({ version: 2 });
+      } else if (options.__mockKind === 'devDelete') {
+        invokeSuccess({ ok: true });
+      } else if (options.__mockKind === 'devExport' && mockDeferDevExport) {
+        mockPendingDevExportOnSuccess = data => invokeSuccess(data);
+        mockPendingDevExportVariables = variables;
+      } else if (options.__mockKind === 'devExport' && mockDevExportResult !== null) {
+        invokeSuccess(mockDevExportResult);
       }
     },
   }),
@@ -155,7 +277,20 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     admin: { secrets: mockSecretsProcedure, getPermissions: procedure('getPermissions') },
+    stepUp: { getStatus: procedure('stepUpStatus') },
   }),
+  useRawTRPCClient: () => ({
+    admin: {
+      secrets: {
+        listRequests: { query: mockRawListRequestsQuery },
+      },
+    },
+  }),
+}));
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ status: 'authenticated', kiloUserId: mockBrowserUserId }),
+  useUtsBrowserStatus: () => ({ viewerAttempt: mockBrowserViewerAttempt }),
 }));
 
 jest.mock('@/app/admin/useAdminPermissions', () => ({
@@ -197,14 +332,22 @@ jest.mock('@/components/ui/checkbox', () => ({
     }),
 }));
 
-jest.mock('@/components/admin/step-up/StepUpSignInAgainButton', () => ({
-  StepUpSignInAgainButton: () => null,
-  reauthRequiredFromSearch: () => false,
-  scrubbedReauthUrl: (pathname: string) => pathname,
-}));
+jest.mock('@/components/admin/step-up/StepUpSignInAgainButton', () => {
+  const react = jest.requireActual<typeof React>('react');
+  return {
+    StepUpSignInAgainButton: (props: { revokeAllBrowsers?: boolean; callbackPath?: string }) =>
+      react.createElement('div', {
+        'data-testid': 'step-up-reauth-button',
+        'data-revoke-all-browsers': String(props.revokeAllBrowsers ?? 'default'),
+        'data-callback-path': props.callbackPath ?? '',
+      }),
+    reauthRequiredFromSearch: () => mockReauthFromSearch,
+    scrubbedReauthUrl: (pathname: string) => pathname,
+  };
+});
 
 jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: mockToastError, message: jest.fn() },
+  toast: { success: mockToastSuccess, error: mockToastError, message: jest.fn() },
 }));
 
 function pendingRequest(overrides: Partial<MockRequest> = {}): MockRequest {
@@ -251,8 +394,29 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequests = [];
     mockRequestsLoading = false;
     mockRequestsError = null;
+    mockDevListError = null;
+    mockProdListError = null;
+    mockUtsStepUp = null;
+    mockReauthFromSearch = false;
+    for (const kind of Object.keys(mockMutationErrors)) delete mockMutationErrors[kind];
+    mockDevExportResult = null;
+    mockDeferDevExport = false;
+    mockPendingDevExportOnSuccess = null;
+    mockPendingDevExportVariables = null;
+    mockDevReadResult = null;
+    mockDeferDevRead = false;
+    mockPendingDevReadOnSuccess = null;
+    mockPendingDevReadVariables = null;
+    mockApprovalChallengePending = false;
+    mockRequestsActiveHasMore = false;
+    mockRequestsActiveCursor = null;
+    mockDevListLoading = false;
+    mockProdListLoading = false;
+    mockDevListCalls = 0;
     mockActors = {};
     mockViewerSub = 'sub-requester';
+    mockBrowserUserId = 'admin-one';
+    mockBrowserViewerAttempt = 'session-one';
     mockDevSecrets = [];
     mockProdSecrets = [];
     const { parseHTML } = createRequire(__filename)('linkedom') as {
@@ -855,6 +1019,21 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(lastMutateVariables('executeWrite')).toMatchObject({ value: 'second padded' });
   });
 
+  it('clears the prod blind-write draft when the viewer changes', () => {
+    mockRequests = [approvedRequest('33333333-3333-4333-8333-333333333333', 'FIRST_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('FIRST_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'typed-prod-secret');
+    expect(textareaByLabel('Secret value').value).toBe('typed-prod-secret');
+
+    mockBrowserUserId = 'admin-two';
+    renderPage();
+
+    expect(() => textareaByLabel('Secret value')).toThrow();
+    expect(container.textContent).not.toContain('typed-prod-secret');
+  });
+
   it('dev value shows no whitespace notice when clean and submits the exact value', () => {
     renderPage();
     typeInto(inputByLabel('Key'), 'MY_KEY');
@@ -1022,8 +1201,12 @@ describe('AdminSecretsPage production creation guidance', () => {
         id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
         key: 'PENDING_KEY',
         status: 'pending_approvals',
+        requesterSub: 'sub-other',
       }),
-      approvedRequest('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'AWAITING_KEY'),
+      {
+        ...approvedRequest('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'AWAITING_KEY'),
+        requesterSub: 'sub-other',
+      },
     ];
     renderPage();
     goProduction();
@@ -1052,8 +1235,11 @@ describe('AdminSecretsPage production creation guidance', () => {
     fillCreateTarget('SOME_KEY');
     await flushDebounce();
 
-    expect(container.textContent).toContain('re-authenticate with UTS');
-    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+    expect(container.textContent).toContain('fresh Kilo sign-in');
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).toContain('cannot reach the secrets service');
+    expect(container.textContent).not.toContain('Re-authenticate with UTS Passkey');
+    expect(container.textContent).not.toContain('sign in again with your passkey');
     expect(
       Array.from(container.querySelectorAll('button')).some(
         button => button.textContent?.trim() === 'Retry policy check'
@@ -1142,7 +1328,6 @@ describe('AdminSecretsPage production creation guidance', () => {
     const variables = lastMutateVariables('executeWrite');
     expect(variables).toMatchObject({ value: 'fresh draft' });
     expect(variables).not.toHaveProperty('slotToken');
-    expect(mockMutateCalls.some(call => call.kind === 'openSlot')).toBe(false);
   });
 
   it('surfaces the re-authenticate banner when executeDelete needs step-up', () => {
@@ -1160,7 +1345,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     goProduction();
     act(() => buttonByText('Execute delete').click());
 
-    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).not.toContain('Re-authenticate with UTS Passkey');
   });
 
   it('keeps the replacement draft when an old executeWrite refusal arrives late', () => {
@@ -1333,7 +1519,8 @@ describe('AdminSecretsPage production creation guidance', () => {
 
     act(() => mockPendingWriteOnError?.(new Error('uts_step_up_required'), variables));
 
-    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).not.toContain('Re-authenticate with UTS Passkey');
     expect(textareaByLabel('Secret value').value).toBe('step-up draft');
     expect(container.textContent).toContain('Blind write — value is sent once');
     expect(mockToastError).not.toHaveBeenCalledWith(
@@ -1379,5 +1566,849 @@ describe('AdminSecretsPage production creation guidance', () => {
       expect.stringContaining('request state refreshed; do not retry blindly')
     );
     expect(container.textContent).not.toContain('Blind write — value is sent once');
+  });
+
+  it('keeps the three attestations checked while the folder or key is edited', () => {
+    renderPage();
+    goProduction();
+    fillCreateTarget('NEW_SECRET_KEY');
+    checkAttestation(0);
+    checkAttestation(1);
+    checkAttestation(2);
+    expect(submitButton().disabled).toBe(false);
+
+    typeInto(inputByLabel('Folder'), '/workloads/other');
+    typeInto(inputByLabel('Key'), 'RENAMED_KEY');
+
+    for (const index of [0, 1, 2]) {
+      const box = container.querySelector<HTMLInputElement>(`#secret-attestation-${index}`);
+      expect(box?.checked).toBe(true);
+    }
+    expect(submitButton().disabled).toBe(false);
+  });
+
+  it('hides approve, reject and revoke on the viewer own requests and awaits another super-admin', () => {
+    mockPermissions.isSuperadmin = true;
+    mockViewerSub = 'admin-self';
+    mockRequests = [
+      pendingRequest({
+        id: '61616161-6161-4616-8616-616161616161',
+        key: 'OWN_KEY',
+        requesterSub: 'admin-self',
+      }),
+      pendingRequest({
+        id: '62626262-6262-4626-8626-626262626262',
+        key: 'THEIRS_KEY',
+        requesterSub: 'sub-requester',
+      }),
+      pendingRequest({
+        id: '63636363-6363-4636-8636-636363636363',
+        key: 'OWN_APPROVED_KEY',
+        status: 'approved_awaiting_write',
+        approvals: 1,
+        requesterSub: 'admin-self',
+      }),
+    ];
+    renderPage();
+    goProduction();
+
+    const section = sectionByHeading('Pending approvals');
+    expect(section.textContent).toContain('Awaiting another super-admin');
+    const buttons = Array.from(section.querySelectorAll('button'), button =>
+      button.textContent?.trim()
+    );
+    // Only the other staff member request can be approved by this viewer.
+    expect(buttons.filter(text => text === 'Approve (super-admin)')).toHaveLength(1);
+    expect(buttons.filter(text => text === 'Reject')).toHaveLength(1);
+    expect(buttons).not.toContain('Revoke approval');
+  });
+
+  it('prefills update and delete from production inventory rows and lists existing folders', () => {
+    mockProdSecrets = [
+      { folder: '/shared', key: 'SHARED_KEY', version: 2, updatedAt: '2026-01-01T00:00:00Z' },
+    ];
+    renderPage();
+    goProduction();
+
+    const datalist = container.querySelector('#secret-folders-prod');
+    if (!datalist) throw new Error('Production folder datalist missing');
+    expect(
+      Array.from(datalist.querySelectorAll('option'), option => option.getAttribute('value'))
+    ).toContain('/shared');
+
+    act(() => buttonByText('Request update').click());
+    expect(inputByLabel('Folder').value).toBe('/shared');
+    expect(inputByLabel('Key').value).toBe('SHARED_KEY');
+    expect(
+      container.querySelector<HTMLSelectElement>('select[aria-label="Operation"]')?.value
+    ).toBe('update');
+
+    act(() => buttonByText('Request delete').click());
+    expect(
+      container.querySelector<HTMLSelectElement>('select[aria-label="Operation"]')?.value
+    ).toBe('delete');
+  });
+
+  it('prefills the dev form from Edit and lists existing dev folders', () => {
+    mockDevSecrets = [{ folder: '/workloads/api', key: 'DEV_KEY', version: 1, updatedAt: null }];
+    renderPage();
+
+    const datalist = container.querySelector('#secret-folders-dev');
+    if (!datalist) throw new Error('Dev folder datalist missing');
+    expect(
+      Array.from(datalist.querySelectorAll('option'), option => option.getAttribute('value'))
+    ).toContain('/workloads/api');
+
+    act(() => buttonByText('Edit').click());
+    expect(inputByLabel('Folder').value).toBe('/workloads/api');
+    expect(inputByLabel('Key').value).toBe('DEV_KEY');
+  });
+
+  it('clears an unsaved dev value and whitespace opt-out when Edit switches to a different row', () => {
+    mockDevSecrets = [
+      { folder: '/workloads/api', key: 'FIRST_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/web', key: 'SECOND_KEY', version: 1, updatedAt: null },
+    ];
+    renderPage();
+
+    const editButtons = Array.from(container.querySelectorAll('button')).filter(
+      candidate => candidate.textContent?.trim() === 'Edit'
+    );
+    act(() => editButtons[0]?.click());
+    expect(inputByLabel('Folder').value).toBe('/workloads/api');
+    expect(inputByLabel('Key').value).toBe('FIRST_KEY');
+
+    typeIntoTextarea(textareaByLabel('Value'), '  first-row secret\n');
+    toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
+
+    const refreshedEditButtons = Array.from(container.querySelectorAll('button')).filter(
+      candidate => candidate.textContent?.trim() === 'Edit'
+    );
+    act(() => refreshedEditButtons[1]?.click());
+
+    expect(inputByLabel('Folder').value).toBe('/workloads/web');
+    expect(inputByLabel('Key').value).toBe('SECOND_KEY');
+    expect(textareaByLabel('Value').value).toBe('');
+    expect(
+      Array.from(container.querySelectorAll('label')).some(label =>
+        label.textContent?.includes('Keep leading/trailing whitespace')
+      )
+    ).toBe(false);
+    expect(buttonByText('Create / update').disabled).toBe(true);
+  });
+
+  it('shows the unified re-auth banner on a dev list step-up error with a local sign-out', () => {
+    mockDevListError = 'uts_step_up_required';
+    renderPage();
+
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).toContain('cannot reach the secrets service');
+    const control = container.querySelector('[data-testid="step-up-reauth-button"]');
+    expect(control?.getAttribute('data-callback-path')).toBe('/admin/secrets');
+    expect(control?.getAttribute('data-revoke-all-browsers')).toBe('false');
+  });
+
+  it('shows the unified re-auth banner on a production requests step-up error', () => {
+    mockRequestsError = 'uts_step_up_required';
+    renderPage();
+    goProduction();
+
+    expect(container.textContent).toContain('Sign in again to continue');
+    const control = container.querySelector('[data-testid="step-up-reauth-button"]');
+    expect(control?.getAttribute('data-callback-path')).toBe('/admin/secrets?tab=production');
+    expect(control?.getAttribute('data-revoke-all-browsers')).toBe('false');
+  });
+
+  it('shows the unified re-auth banner on a dev write step-up error', () => {
+    mockMutationErrors.devWrite = 'uts_step_up_required';
+    renderPage();
+    typeInto(inputByLabel('Key'), 'DEV_STEPUP_KEY');
+    typeIntoTextarea(textareaByLabel('Value'), 'secret-value');
+    submitFormContaining('Create / update');
+
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).not.toContain('Re-authenticate with UTS Passkey');
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('fresh Kilo sign-in is required')
+    );
+    expect(mockToastError).not.toHaveBeenCalledWith('uts_step_up_required');
+  });
+
+  it('opens on production when the URL names the production tab', () => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '?tab=production', pathname: '/admin/secrets' },
+    });
+    renderPage();
+
+    expect(container.textContent).toContain('Request a production change');
+    expect(container.textContent).toContain('Production inventory (metadata only — no reveal)');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Create / update'
+      )
+    ).toBe(false);
+  });
+
+  it('routes an approval challenge refusal through plain-English guidance', () => {
+    mockPermissions.isSuperadmin = true;
+    mockMutationErrors.approvalChallenge = 'self_approval';
+    mockRequests = [
+      pendingRequest({
+        id: '64646464-6464-4646-8646-646464646464',
+        key: 'CHALLENGE_KEY',
+        requesterSub: 'sub-other',
+      }),
+    ];
+    renderPage();
+    goProduction();
+    act(() => buttonByText('Approve (super-admin)').click());
+
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('cannot approve their own production change')
+    );
+    expect(mockToastError).not.toHaveBeenCalledWith('self_approval');
+  });
+
+  it('routes a returned approval refusal through plain-English guidance', () => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        hash: '#confirm_code=code123&request_id=req-1&decision=approve',
+        search: '',
+        pathname: '/admin/secrets',
+      },
+    });
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      value: { replaceState: jest.fn() },
+    });
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: {
+        getItem: (name: string) =>
+          name === 'secret-crud-nonce:req-1'
+            ? JSON.stringify({ nonce: 'nonce-value', decision: 'approve' })
+            : null,
+        removeItem: () => undefined,
+      },
+    });
+    mockMutationErrors.approve = 'request_not_pending';
+    renderPage();
+
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('no longer pending'));
+    expect(mockToastError).not.toHaveBeenCalledWith('request_not_pending');
+  });
+
+  function returnFromConfirmation(decision: string, stored: { decision: string }) {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        hash: `#confirm_code=code123&request_id=req-1&decision=${decision}`,
+        search: '',
+        pathname: '/admin/secrets',
+      },
+    });
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      value: { replaceState: jest.fn() },
+    });
+    const removeItem = jest.fn();
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: {
+        getItem: (name: string) =>
+          name === 'secret-crud-nonce:req-1'
+            ? JSON.stringify({ nonce: 'nonce-value', decision: stored.decision })
+            : null,
+        removeItem,
+      },
+    });
+    return removeItem;
+  }
+
+  it('ignores a returned confirmation for a decision this tab did not start, keeping its nonce', () => {
+    const removeItem = returnFromConfirmation('reject', { decision: 'approve' });
+    renderPage();
+
+    expect(
+      mockMutateCalls.filter(call => call.kind === 'approve' || call.kind === 'reject')
+    ).toEqual([]);
+    expect(removeItem).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('does not match the decision')
+    );
+  });
+
+  it('redeems a matching return with the stored nonce and keeps it until redemption settles', () => {
+    const removeItem = returnFromConfirmation('approve', { decision: 'approve' });
+    renderPage();
+
+    expect(mockMutateCalls).toContainEqual({
+      kind: 'approve',
+      variables: { requestId: 'req-1', approvalNonce: 'nonce-value', confirmationCode: 'code123' },
+    });
+    expect(removeItem).not.toHaveBeenCalled();
+  });
+
+  it('offers direct UTS passkey verification on step-up error and hides it on reauth_required return', () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '', pathname: '/admin/secrets', assign },
+    });
+    mockUtsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mockRequestsError = 'uts_step_up_required';
+    renderPage();
+    goProduction();
+
+    const verifyBtn = buttonByText('Verify with passkey');
+    act(() => verifyBtn.click());
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fsecrets%3Ftab%3Dproduction&session_id=${sessionId}`
+    );
+  });
+
+  it('hides direct UTS passkey verification on ?reauth_required=1 return', () => {
+    mockUtsStepUp = {
+      issuer: 'https://uts.kiloapps.io',
+      sessionId: '11111111-1111-4111-8111-111111111111',
+    };
+    mockReauthFromSearch = true;
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      value: { replaceState: jest.fn() },
+    });
+    renderPage();
+
+    expect(container.textContent).not.toContain('verify with your passkey');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Verify with passkey'
+      )
+    ).toBe(false);
+    expect(container.querySelector('[data-testid="step-up-reauth-button"]')).not.toBeNull();
+  });
+
+  it('downloads one merged root .env.local file with /workloads/web precedence on a single click', async () => {
+    mockDevSecrets = [
+      { folder: '/shared', key: 'SHARED_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/web', key: 'GITHUB_APP_PRIVATE_KEY', version: 1, updatedAt: null },
+      {
+        folder: '/workloads/git-token-service',
+        key: 'GITHUB_APP_PRIVATE_KEY',
+        version: 1,
+        updatedAt: null,
+      },
+    ];
+    mockDevExportResult = {
+      folders: [
+        { folder: '/shared', entries: [{ key: 'SHARED_KEY', value: 'shared-val' }] },
+        {
+          folder: '/workloads/web',
+          entries: [{ key: 'GITHUB_APP_PRIVATE_KEY', value: 'web-pkcs1-val' }],
+        },
+        {
+          folder: '/workloads/git-token-service',
+          entries: [{ key: 'GITHUB_APP_PRIVATE_KEY', value: 'worker-pkcs8-val' }],
+        },
+      ],
+    };
+
+    let capturedBlob: Blob | null = null;
+    const createObjectURL = jest.fn((blob: Blob) => {
+      capturedBlob = blob;
+      return 'blob:dev-export';
+    });
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL },
+    });
+    const origCreateElement = document.createElement.bind(document);
+    type AnchorCapture = { download?: string; clicked: boolean };
+    let capturedAnchor: AnchorCapture | null = null;
+    const createSpy = jest.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag === 'a') {
+        const record: AnchorCapture = { clicked: false };
+        capturedAnchor = record;
+        Object.defineProperty(el, 'download', {
+          set(v: string) {
+            record.download = v;
+          },
+          get() {
+            return record.download ?? '';
+          },
+        });
+        el.click = () => {
+          record.clicked = true;
+        };
+      }
+      return el;
+    });
+
+    renderPage();
+    // No folder checkboxes or conflict dropdown should exist in the export section.
+    expect(container.querySelector('select[aria-label="Wins on conflict"]')).toBeNull();
+    expect(container.textContent).not.toContain('All folders');
+
+    act(() => buttonByText('Download .env.local').click());
+    const exportCall = mockMutateCalls.find(call => call.kind === 'devExport');
+    expect(exportCall?.variables).toEqual({
+      folders: ['/shared', '/workloads/git-token-service', '/workloads/web'],
+    });
+    expect(capturedAnchor).toEqual({ download: '.env.local', clicked: true });
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:dev-export');
+    expect(mockToastSuccess).toHaveBeenCalledWith('Downloaded .env.local');
+    const downloadedText = capturedBlob ? await (capturedBlob as Blob).text() : '';
+    expect(downloadedText).toContain('SHARED_KEY=shared-val');
+    expect(downloadedText).toContain('GITHUB_APP_PRIVATE_KEY=web-pkcs1-val');
+    expect(downloadedText).not.toContain('worker-pkcs8-val');
+    expect(downloadedText.endsWith('\n')).toBe(true);
+    createSpy.mockRestore();
+  });
+
+  it('shows empty notice without downloading and leaves retryable failures retryable without invalidating queries', () => {
+    mockDevSecrets = [{ folder: '/shared', key: 'ONLY_KEY', version: 1, updatedAt: null }];
+    mockDevExportResult = { folders: [{ folder: '/shared', entries: [] }] };
+    const createObjectURL = jest.fn(() => 'blob:should-not-happen');
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL: jest.fn() },
+    });
+    renderPage();
+
+    act(() => buttonByText('Download .env.local').click());
+    expect(container.textContent).toContain('No dev secrets to download.');
+    expect(
+      Array.from(container.querySelectorAll('[role="alert"]')).some(el =>
+        el.textContent?.includes('No dev secrets to download.')
+      )
+    ).toBe(false);
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+    // Retryable failure
+    mockDevExportResult = null;
+    mockMutationErrors.devExport = 'unavailable';
+    act(() => buttonByText('Download .env.local').click());
+    expect(mockToastError).toHaveBeenCalledWith('unavailable');
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+    const downloadButton = buttonByText('Download .env.local');
+    expect(downloadButton.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('disables Download .env.local with a clear notice when dev folders exceed MAX_DEV_EXPORT_FOLDERS', () => {
+    mockDevSecrets = Array.from({ length: 201 }, (_, idx) => ({
+      folder: `/workloads/svc-${idx}`,
+      key: 'KEY',
+      version: 1,
+      updatedAt: null,
+    }));
+    renderPage();
+    const downloadButton = buttonByText('Download .env.local');
+    expect(downloadButton.hasAttribute('disabled')).toBe(true);
+    expect(container.textContent).toContain('Too many dev folders to export at once (201 / 200).');
+  });
+
+  it('surfaces conflict and skipped key warnings without leaking values, and skips download when zero keys export', () => {
+    mockDevSecrets = [
+      { folder: '/workloads/alpha', key: 'CONFLICT_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/beta', key: 'CONFLICT_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/alpha', key: 'DOLLAR_KEY', version: 1, updatedAt: null },
+    ];
+    const createObjectURL = jest.fn(() => 'blob:dev-export');
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL },
+    });
+
+    // Zero exportable keys (every key conflicts or is unrepresentable): warn, do NOT download.
+    mockDevExportResult = {
+      folders: [
+        {
+          folder: '/workloads/alpha',
+          entries: [
+            { key: 'CONFLICT_KEY', value: 'secret-alpha-val' },
+            { key: 'DOLLAR_KEY', value: 'has$dollar-val' },
+          ],
+        },
+        {
+          folder: '/workloads/beta',
+          entries: [{ key: 'CONFLICT_KEY', value: 'secret-beta-val' }],
+        },
+      ],
+    };
+    renderPage();
+    act(() => buttonByText('Download .env.local').click());
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    const alerts = Array.from(container.querySelectorAll('[role="alert"]'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
+    expect(alerts).toContain('No dev secrets exported.');
+    expect(alerts).toContain('Conflicting values were omitted: CONFLICT_KEY.');
+    expect(alerts).toContain('Unrepresentable secrets were skipped: DOLLAR_KEY.');
+    expect(container.textContent).not.toContain('secret-alpha-val');
+    expect(container.textContent).not.toContain('secret-beta-val');
+    expect(container.textContent).not.toContain('has$dollar-val');
+
+    // Partial export (1 valid key + 1 conflict + 1 skipped): downloads AND warns without leaking values.
+    mockDevExportResult = {
+      folders: [
+        {
+          folder: '/workloads/alpha',
+          entries: [
+            { key: 'GOOD_KEY', value: 'good-val' },
+            { key: 'CONFLICT_KEY', value: 'secret-alpha-val' },
+            { key: 'DOLLAR_KEY', value: 'has$dollar-val' },
+          ],
+        },
+        {
+          folder: '/workloads/beta',
+          entries: [{ key: 'CONFLICT_KEY', value: 'secret-beta-val' }],
+        },
+      ],
+    };
+    act(() => buttonByText('Download .env.local').click());
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:dev-export');
+    expect(mockToastSuccess).toHaveBeenCalledWith('Downloaded .env.local');
+    const partialAlerts = Array.from(container.querySelectorAll('[role="alert"]'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
+    expect(partialAlerts).toContain('Conflicting values were omitted: CONFLICT_KEY.');
+    expect(partialAlerts).toContain('Unrepresentable secrets were skipped: DOLLAR_KEY.');
+    expect(container.textContent).not.toContain('secret-alpha-val');
+    expect(container.textContent).not.toContain('good-val');
+  });
+
+  it('skips downloading and warns when the dev folder list changes while an export is in flight', () => {
+    mockDevSecrets = [
+      { folder: '/shared', key: 'SHARED_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/web', key: 'WEB_KEY', version: 1, updatedAt: null },
+    ];
+    mockDeferDevExport = true;
+    const createObjectURL = jest.fn(() => 'blob:stale-export');
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL: jest.fn() },
+    });
+    renderPage();
+
+    act(() => buttonByText('Download .env.local').click());
+    expect(mockPendingDevExportOnSuccess).not.toBeNull();
+
+    // Dev inventory refetches and drops `/workloads/web` before the export response arrives.
+    mockDevSecrets = [{ folder: '/shared', key: 'SHARED_KEY', version: 1, updatedAt: null }];
+    act(() => {
+      root?.render(createElement(Page));
+    });
+
+    act(() => {
+      mockPendingDevExportOnSuccess?.(
+        {
+          folders: [
+            { folder: '/shared', entries: [{ key: 'SHARED_KEY', value: 's' }] },
+            { folder: '/workloads/web', entries: [{ key: 'WEB_KEY', value: 'w' }] },
+          ],
+        },
+        mockPendingDevExportVariables
+      );
+    });
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    const alerts = Array.from(container.querySelectorAll('[role="alert"]'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
+    expect(alerts).toContain(
+      'Dev folders changed while exporting — click Download .env.local again.'
+    );
+  });
+
+  it('gives dev export its own incomplete-visibility guidance', () => {
+    mockDevSecrets = [{ folder: '/shared', key: 'ONLY_KEY', version: 1, updatedAt: null }];
+    mockMutationErrors.devExport = 'incomplete_visibility';
+    renderPage();
+    act(() => buttonByText('Download .env.local').click());
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('refused this dev export'));
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('download again'));
+    expect(mockToastError).not.toHaveBeenCalledWith(
+      expect.stringContaining('submit a new production change request')
+    );
+  });
+
+  it('shows dev inventory error with Retry, no empty state, and no inferred create', () => {
+    mockDevListError = 'boom';
+    renderPage();
+    expect(container.textContent).toContain('Failed to load: boom');
+    expect(container.textContent).not.toContain('No dev secrets yet.');
+    act(() => buttonByText('Retry').click());
+    expect(mockRefetch).toHaveBeenCalled();
+    typeInto(inputByLabel('Key'), 'SOME_KEY');
+    typeIntoTextarea(textareaByLabel('Value'), 'some-value');
+    expect(buttonByText('Create / update').disabled).toBe(true);
+  });
+
+  it('shows dev inventory loading instead of the table or empty state', () => {
+    mockDevListLoading = true;
+    mockDevSecrets = [{ folder: '/shared', key: 'ONLY_KEY', version: 1, updatedAt: null }];
+    renderPage();
+    expect(container.textContent).toContain('Loading dev secrets…');
+    expect(container.textContent).not.toContain('ONLY_KEY');
+    expect(container.textContent).not.toContain('No dev secrets yet.');
+  });
+
+  it('shows production inventory error with Retry and no empty state', () => {
+    mockProdListError = 'boom';
+    renderPage();
+    goProduction();
+    const section = sectionByHeading('Production inventory (metadata only — no reveal)');
+    expect(section.textContent).toContain('Failed to load: boom');
+    expect(section.textContent).not.toContain('No production secrets yet.');
+    act(() => buttonByText('Retry').click());
+    expect(mockRefetch).toHaveBeenCalled();
+  });
+
+  it('labels a revealed dev secret and clears it after a matching write', () => {
+    mockDevSecrets = [{ folder: '/workloads/web', key: 'REVEAL_KEY', version: 1, updatedAt: null }];
+    mockDevReadResult = 'revealed-value';
+    renderPage();
+    act(() => buttonByText('Reveal').click());
+    expect(container.textContent).toContain('/workloads/web/REVEAL_KEY');
+    expect(container.textContent).toContain('revealed-value');
+
+    act(() => buttonByText('Edit').click());
+    typeIntoTextarea(textareaByLabel('Value'), 'replacement-value');
+    submitFormContaining('Create / update');
+    expect(container.textContent).not.toContain('revealed-value');
+  });
+
+  it.each(['peer sign-out', 'viewer change', 'session change'] as const)(
+    'clears revealed plaintext and discards a pending export on %s',
+    transition => {
+      mockDevSecrets = [{ folder: '/shared', key: 'PRIVATE_KEY', version: 1, updatedAt: null }];
+      mockDevReadResult = 'revealed-plaintext';
+      mockDeferDevExport = true;
+      const createObjectURL = jest.fn(() => 'blob:retired-export');
+      const originalURL = Object.getOwnPropertyDescriptor(globalThis, 'URL');
+      Object.defineProperty(globalThis, 'URL', {
+        configurable: true,
+        value: { createObjectURL, revokeObjectURL: jest.fn() },
+      });
+      try {
+        renderPage();
+        act(() => buttonByText('Reveal').click());
+        expect(container.textContent).toContain('revealed-plaintext');
+        act(() => buttonByText('Download .env.local').click());
+        expect(mockPendingDevExportOnSuccess).not.toBeNull();
+        mockResetDevRead.mockClear();
+        mockResetDevExport.mockClear();
+
+        if (transition === 'peer sign-out') {
+          const reload = jest.fn();
+          Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...window.location, reload },
+          });
+          const event = new Event('storage');
+          Object.defineProperties(event, {
+            key: { value: 'nextauth.message' },
+            newValue: { value: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }) },
+          });
+          act(() => {
+            window.dispatchEvent(event);
+          });
+          expect(reload).toHaveBeenCalledTimes(1);
+        } else {
+          if (transition === 'viewer change') mockBrowserUserId = 'admin-two';
+          else mockBrowserViewerAttempt = 'session-two';
+          renderPage();
+        }
+
+        expect(container.textContent).not.toContain('revealed-plaintext');
+        expect(mockResetDevRead).toHaveBeenCalledTimes(1);
+        expect(mockResetDevExport).toHaveBeenCalledTimes(1);
+        act(() => {
+          mockPendingDevExportOnSuccess?.(
+            { folders: [{ folder: '/shared', entries: [{ key: 'PRIVATE_KEY', value: 'late' }] }] },
+            mockPendingDevExportVariables
+          );
+        });
+        expect(createObjectURL).not.toHaveBeenCalled();
+      } finally {
+        if (originalURL) Object.defineProperty(globalThis, 'URL', originalURL);
+      }
+    }
+  );
+
+  it('does not reveal a response that lands after the viewer changes', () => {
+    mockDevSecrets = [{ folder: '/shared', key: 'PRIVATE_KEY', version: 1, updatedAt: null }];
+    renderPage();
+    mockDeferDevRead = true;
+    act(() => buttonByText('Reveal').click());
+    expect(mockPendingDevReadOnSuccess).not.toBeNull();
+
+    mockBrowserUserId = 'admin-two';
+    renderPage();
+    act(() => {
+      mockPendingDevReadOnSuccess?.(
+        { value: 'late-plaintext', version: 1 },
+        mockPendingDevReadVariables
+      );
+    });
+
+    expect(container.textContent).not.toContain('late-plaintext');
+  });
+
+  it('disables overlapping Reveal actions while a reveal is pending', () => {
+    mockDevSecrets = [{ folder: '/shared', key: 'ONLY_KEY', version: 1, updatedAt: null }];
+    mockDeferDevRead = true;
+    renderPage();
+    expect(buttonByText('Reveal').disabled).toBe(true);
+  });
+
+  it('accepts only the current reveal selection when an older read lands late', () => {
+    mockDevSecrets = [
+      { folder: '/shared', key: 'FIRST_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/web', key: 'SECOND_KEY', version: 1, updatedAt: null },
+    ];
+    renderPage();
+    const revealButtons = () =>
+      Array.from(container.querySelectorAll('button')).filter(
+        candidate => candidate.textContent?.trim() === 'Reveal'
+      );
+
+    mockDeferDevRead = true;
+    act(() => revealButtons()[0]?.click());
+    const staleReveal = mockPendingDevReadOnSuccess;
+    expect(staleReveal).not.toBeNull();
+
+    mockDeferDevRead = false;
+    mockDevReadResult = 'second-value';
+    act(() => revealButtons()[1]?.click());
+    expect(container.textContent).toContain('/workloads/web/SECOND_KEY');
+    expect(container.textContent).toContain('second-value');
+
+    act(() => staleReveal?.({ value: 'first-value', version: 1 }, mockPendingDevReadVariables));
+    expect(container.textContent).not.toContain('first-value');
+    expect(container.textContent).toContain('second-value');
+  });
+
+  it('does not mount DEV inventory for a production deep link', () => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '?tab=production', pathname: '/admin/secrets' },
+    });
+    renderPage();
+    expect(container.textContent).toContain('Request a production change');
+    expect(mockDevListCalls).toBe(0);
+  });
+
+  it('loads more active requests without sending direction, disables while refreshing, and uses cancelRefetch:false', async () => {
+    mockRequestsActiveHasMore = true;
+    mockRequestsActiveCursor = 'cursor-1';
+    mockRequestsFetching = false;
+    mockRequests = [
+      pendingRequest({
+        id: '77777777-7777-4777-8777-777777777777',
+        key: 'EXECUTED_KEY',
+        status: 'executed',
+        operation: 'update',
+      }),
+    ];
+    renderPage();
+    goProduction();
+    expect(sectionByHeading('Pending approvals').textContent).not.toContain('EXECUTED_KEY');
+    expect(sectionByHeading('Audit history').textContent).toContain('EXECUTED_KEY');
+
+    // Verify wire compatibility: page 1 sends {} and page 2 sends { activeCursor } only with signal.
+    const abortController = new AbortController();
+    await mockLastInfiniteOptions?.queryFn?.({
+      pageParam: undefined,
+      signal: abortController.signal,
+    });
+    await mockLastInfiniteOptions?.queryFn?.({
+      pageParam: 'cursor-1',
+      signal: abortController.signal,
+    });
+    expect(mockRawListRequestsQuery.mock.calls).toEqual([
+      [{}, { signal: abortController.signal }],
+      [{ activeCursor: 'cursor-1' }, { signal: abortController.signal }],
+    ]);
+
+    act(() => buttonByText('Load more active requests').click());
+    expect(mockFetchNextPage).toHaveBeenCalledWith({ cancelRefetch: false });
+
+    // While a post-mutation refresh is in flight, Load more stays disabled.
+    mockRequestsFetching = true;
+    renderPage();
+    goProduction();
+    expect(buttonByText('Load more active requests').disabled).toBe(true);
+    mockRequestsFetching = false;
+  });
+
+  it('invalidates an in-flight dev reveal when a matching write succeeds first', () => {
+    mockDevSecrets = [{ folder: '/workloads/web', key: 'RACE_KEY', version: 1, updatedAt: null }];
+    renderPage();
+    mockDeferDevRead = true;
+    act(() => buttonByText('Reveal').click());
+    const staleReveal = mockPendingDevReadOnSuccess;
+    expect(staleReveal).not.toBeNull();
+
+    act(() => buttonByText('Edit').click());
+    typeIntoTextarea(textareaByLabel('Value'), 'fresh-value');
+    submitFormContaining('Create / update');
+
+    act(() => staleReveal?.({ value: 'stale-old-value', version: 1 }, mockPendingDevReadVariables));
+    expect(container.textContent).not.toContain('stale-old-value');
+  });
+
+  it('still resolves and renders a tab when history.replaceState throws on mount', () => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '?tab=production', pathname: '/admin/secrets' },
+    });
+    const previousHistory = Object.getOwnPropertyDescriptor(window, 'history');
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      value: {
+        replaceState: () => {
+          throw new Error('SecurityError');
+        },
+      },
+    });
+    mockReauthFromSearch = true;
+    try {
+      renderPage();
+      expect(container.textContent).toContain('Request a production change');
+    } finally {
+      mockReauthFromSearch = false;
+      if (previousHistory !== undefined) {
+        Object.defineProperty(window, 'history', previousHistory);
+      } else {
+        delete (window as unknown as Record<string, unknown>).history;
+      }
+    }
+  });
+
+  it('disables approval challenge buttons while a challenge is pending', () => {
+    mockPermissions.isSuperadmin = true;
+    mockApprovalChallengePending = true;
+    mockRequests = [
+      pendingRequest({
+        id: '88888888-8888-4888-8888-888888888888',
+        key: 'CHALLENGE_KEY',
+        requesterSub: 'sub-other',
+      }),
+    ];
+    renderPage();
+    goProduction();
+    expect(buttonByText('Approve (super-admin)').disabled).toBe(true);
+    expect(buttonByText('Reject').disabled).toBe(true);
   });
 });

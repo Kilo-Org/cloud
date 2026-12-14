@@ -1,8 +1,17 @@
 import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import type { SignInDeps } from './deps';
+import { rateLimitedPage } from './flows';
 import { requestSession } from './handoff';
-import { escapeHtml, page, passkeyStepUpPage, unavailablePage } from './pages';
+import { anonymousWriteRetryAfter } from './limits';
+import { requestNetwork } from './network';
+import {
+  PRODUCTION_SECRETS_REAUTH_PATH,
+  escapeHtml,
+  page,
+  passkeyStepUpPage,
+  unavailablePage,
+} from './pages';
 import type { BrowserSession } from './store';
 
 /**
@@ -16,6 +25,7 @@ import type { BrowserSession } from './store';
 /** The admin page an operator returns to when `return_to` is absent or invalid. */
 const DEFAULT_RETURN_PATH = '/admin';
 const MAX_RETURN_LENGTH = 2048;
+const REAUTH_AWARE_ADMIN_PATHS = new Set(['/admin/secrets', '/admin/read-proxy']);
 
 /**
  * The absolute Web admin URL this page returns to. `candidate` may be a relative `/admin`
@@ -54,21 +64,30 @@ export function stepUpReturnUrl(
  * session has the columns the mint reads. The recovery is the Web admin page's re-auth
  * flow, which mints a fresh handle, never a UTS-only sign-in.
  */
-function recoveryHref(deps: SignInDeps): string {
-  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const recovery = '/admin/secrets?reauth_required=1';
-  return origin === null ? recovery : `${origin}${recovery}`;
+function recoveryHref(webOrigin: string, destination: URL): string {
+  if (REAUTH_AWARE_ADMIN_PATHS.has(destination.pathname)) {
+    const url = new URL(destination);
+    url.searchParams.set('reauth_required', '1');
+    return url.toString();
+  }
+  return `${webOrigin}${PRODUCTION_SECRETS_REAUTH_PATH}`;
 }
 
-function recoveryPage(deps: SignInDeps): Response {
-  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
-  const signInHref = origin === null ? signIn : `${origin}${signIn}`;
+function recoveryPage(webOrigin: string, destination: URL): Response {
+  const { pathname, search } = destination;
+  const callbackPath = `${pathname}${search}`;
+  const signInHref = `${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`;
+  const pageLabel =
+    pathname === '/admin/read-proxy'
+      ? 'admin read-proxy'
+      : pathname === '/admin/secrets'
+        ? 'admin secrets'
+        : 'admin re-authentication';
   return page(
     'Verify your identity',
     'message',
-    `<p>Return to the admin secrets page and sign in again through Kilo, then retry this action.</p>
-<p><a class="button" href="${escapeHtml(recoveryHref(deps))}">Return to the admin secrets page</a></p>
+    `<p>Return to the ${pageLabel} page and sign in again through Kilo, then retry this action.</p>
+<p><a class="button" href="${escapeHtml(recoveryHref(webOrigin, destination))}">Return to the ${pageLabel} page</a></p>
 <p><a href="${escapeHtml(signInHref)}">If you are signed out of Kilo, sign in here first</a></p>`,
     200
   );
@@ -81,9 +100,21 @@ export async function handlePasskeyStepUpPage(
   request: Request,
   deps: SignInDeps
 ): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    const response = page('Verify your identity', 'message', '<p>This page takes GET.</p>', 405);
+    response.headers.set('Allow', 'GET, HEAD');
+    return response;
+  }
+  // One network window bounds these page reads before any session read reaches the store.
+  const networkRetryAfter = anonymousWriteRetryAfter(
+    requestNetwork(request).clientIp,
+    'passkey_step_up_page'
+  );
+  if (networkRetryAfter !== null) return rateLimitedPage(networkRetryAfter, null);
   // The validated return target is also where a failed load retries, so it is read first.
   const url = new URL(request.url);
   const returnTo = stepUpReturnUrl(deps.config.environment, url.searchParams.get('return_to'));
+  const destination = new URL(returnTo, url);
   // The Web session that started this flow must be the issuer session behind the cookie.
   const expectedSessionId = url.searchParams.get('session_id');
   let session: BrowserSession | null;
@@ -97,21 +128,25 @@ export async function handlePasskeyStepUpPage(
     }
     return unavailablePage(
       classifyFailure(error, 'passkey_step_up_page') === 'retryable',
-      `${UTS_PASSKEY_STEP_UP_PATH}?${retryQuery.toString()}`
+      `${UTS_PASSKEY_STEP_UP_PATH}?${retryQuery.toString()}`,
+      null,
+      destination.toString(),
+      'Return to the admin page'
     );
   }
-  if (session === null || session.hasHandle !== true) return recoveryPage(deps);
+  const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
+  if (session === null || session.hasHandle !== true) return recoveryPage(webOrigin, destination);
   if (
     expectedSessionId !== null &&
     (!SESSION_ID.test(expectedSessionId) ||
       expectedSessionId.toLowerCase() !== session.sessionId.toLowerCase())
   ) {
-    return recoveryPage(deps);
+    return recoveryPage(webOrigin, destination);
   }
   return passkeyStepUpPage(
     returnTo,
     deps.config.relyingParty.rpId,
-    recoveryHref(deps),
+    recoveryHref(webOrigin, destination),
     session.sessionId
   );
 }

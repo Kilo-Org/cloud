@@ -156,6 +156,8 @@ export function foldSessionLiveSummary(
       }
       case 'session_close': {
         const reason = (item.data as { reason?: unknown } | null)?.reason;
+        // `superseded` hands the turn off to a queued follow-up, so it reports no
+        // failure, the same as `completed`.
         if (reason === 'error') failure = { kind: 'other' };
         else if (reason === 'interrupted') failure = { kind: 'cancelled' };
         break;

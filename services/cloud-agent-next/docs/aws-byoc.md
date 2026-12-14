@@ -38,6 +38,39 @@ Sandbox VMs hold no Worker credential. The proxy sends SCM credential headers ov
 each request, applies the headers the Worker returns, and sends the request from its own address.
 The proxy CA lives in SSM, so a proxy restart keeps sandbox trust.
 
+## Personal commit signing
+
+An EC2 sandbox signs Git commits with the user's personal GitHub signing key when the
+workspace's SCM grant carries one. The private key stays in `git-token-service`; the
+sandbox only posts raw commit bytes.
+
+- The wrapper runs `kilo-git-sign` as Git's `gpg.ssh.program`, and the platform sets
+  `KILO_GIT_SIGN_URL=http://10.84.0.10:3129/git-sign` for the workspace.
+- The stack proxy looks up the sandbox's live grant by source address and sends
+  `git_sign` over the link with the sandbox's runtime handle and the commit bytes.
+- `AwsStackProxy` validates the commit shape, asks the session's Durable Object for
+  the handle and fence, and the Sandbox Durable Object authenticates the grant row
+  against the live EC2 workspace. It then applies the workspace-wide unanimity rule
+  and the 1,000-attempts-per-UTC-day quota before `GIT_COMMIT_SIGNER` signs.
+- A refusal is final for that commit: 400 malformed bytes, 401 stale handle, 403
+  denied, 429 quota, 503 unavailable. Malformed bytes never consume quota.
+- The direct facade `POST /api/git-sign` stays 403 for EC2: only the authenticated
+  stack-proxy link can present the grant proof.
+
+### Rollout order
+
+1. Deploy `cloud-agent-next` first. It accepts stack-proxy protocol 3 and projects
+   `git.signing` for EC2 only when the connected proxy reports protocol 3.
+2. Then publish the signed SSM stack-proxy release (protocol 3). A proxy release
+   that sends protocol 3 to an older Worker fails the proof contract and closes the
+   link, which drops the stack's egress until the Worker is current. An older proxy
+   keeps working for egress after the Worker update; it never receives a signing
+   projection, so commits fail closed instead of posting to a missing endpoint.
+3. To roll back, restore the proxy release first, or roll the Worker back only to a
+   release that accepts protocol 3. A runtime that is already running keeps its signing
+   configuration until it restarts; after a proxy rollback its commits fail closed with
+   the shim's error instead of being signed.
+
 ## Network secrets
 
 An EC2 environment keeps each network secret value in the stack's SSM Parameter Store, as a

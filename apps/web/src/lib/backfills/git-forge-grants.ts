@@ -47,6 +47,7 @@ import {
   hasForgeGrantMetadataKey,
   migrateGitForgeGrant,
   revokeMigratedGitForgeGrant,
+  type GitForgeGrantCreation,
 } from '@/lib/integrations/platforms/git-forge-grants';
 import { GITHUB_USER_TOKEN_SCOPE } from '@/lib/integrations/platforms/github/forge-grant';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
@@ -158,6 +159,13 @@ export type GitForgeMigrationIntentRead =
 export type GitForgeMigrationIntentRetirement = 'retiring' | 'missing' | 'mismatch' | 'unavailable';
 
 /**
+ * How one fenced retirement settled. `retired` is the only outcome that confirms this attempt's
+ * grant is gone (marked `retiring`, unbound, and revoked in UTS); `superseded` and `bound` name
+ * an attempt a newer tick or a live binding now owns, so neither may cool the connection down.
+ */
+type RetirementOutcome = 'retired' | 'superseded' | 'bound' | 'unconfirmed';
+
+/**
  * The deployment's pending-mint queue. The default is a Redis hash; a test replaces it. Every
  * mutation is one atomic command, and every read keeps a missing entry apart from an unreachable
  * cache so a binder fails closed instead of committing over an unknown intent.
@@ -189,6 +197,16 @@ export type GitForgeReconcileCursorStore = {
   write(cursor: string | null): Promise<void>;
 };
 
+/**
+ * The bounded pause after UTS answered `subject_not_found` for one connection identity. A marker
+ * is an optimization only: an unreachable cache answers "not cooling down" and drops the write,
+ * so a Redis outage never halts migrations — the row simply retries on the next tick.
+ */
+export type GitForgeBackfillCooldownStore = {
+  isCoolingDown(key: string): Promise<boolean>;
+  record(key: string, ttlSeconds: number): Promise<void>;
+};
+
 /** The process-wide collaborators a test replaces; production uses the Redis defaults. */
 export type GitForgeBackfillDependencies = {
   cursorStore?: GitForgeBackfillCursorStore;
@@ -196,6 +214,7 @@ export type GitForgeBackfillDependencies = {
   /** Resolves the tick's lock, or null when another tick still holds it. */
   acquireLock?: () => Promise<GitForgeBackfillRunLock | null>;
   intentStore?: GitForgeMigrationIntentStore;
+  cooldownStore?: GitForgeBackfillCooldownStore;
 };
 
 const DEFAULT_BATCH_SIZES = {
@@ -218,6 +237,13 @@ const MIGRATION_INTENTS_KEY = 'git-forge-backfill:intents';
 const CURSOR_TTL_SECONDS = 86_400;
 /** An intent a week of ticks did not settle is left to the deployment's judgement. */
 const MIGRATION_INTENT_TTL_SECONDS = 7 * 86_400;
+/**
+ * How long a `subject_not_found` refusal cools its connection identity down. Six hours bounds the
+ * 404 → revoke → tombstone loop per tick while still re-trying the same day once UTS imports the
+ * subject; a changed identity (below) never waits it out.
+ */
+export const GIT_FORGE_SUBJECT_NOT_FOUND_COOLDOWN_TTL_SECONDS = 6 * 60 * 60;
+const SUBJECT_NOT_FOUND_COOLDOWN_KEY_PREFIX = 'git-forge-backfill:cooldown:';
 /** Matches the cron route's `maxDuration`: an overlapping tick is refused for its whole window. */
 const RUN_LOCK_TTL_SECONDS = 300;
 /** The reconciliation drain leaves the rest of the pending intents to later ticks. */
@@ -493,6 +519,31 @@ const redisIntentStore: GitForgeMigrationIntentStore = {
       return answer === 1;
     } catch {
       return false;
+    }
+  },
+};
+
+/**
+ * The `subject_not_found` cooldown markers, one Redis string per connection identity with the
+ * bounded TTL as its expiry. Failing open matches the cursor stores: no cache (or an outage)
+ * means no cooldown and a dropped marker, never a halted migration.
+ */
+const redisCooldownStore: GitForgeBackfillCooldownStore = {
+  async isCoolingDown(key) {
+    try {
+      const redis = await getDeferredRedisClient();
+      const raw: unknown = await redis.get(`${SUBJECT_NOT_FOUND_COOLDOWN_KEY_PREFIX}${key}`);
+      return raw !== null && raw !== undefined;
+    } catch {
+      return false;
+    }
+  },
+  async record(key, ttlSeconds) {
+    try {
+      const redis = await getDeferredRedisClient();
+      await redis.set(`${SUBJECT_NOT_FOUND_COOLDOWN_KEY_PREFIX}${key}`, '1', { ex: ttlSeconds });
+    } catch {
+      // A dropped marker only loses the cooldown; the next tick retries and re-records it.
     }
   },
 };
@@ -908,26 +959,32 @@ async function retireIntentSafely(
   store: GitForgeMigrationIntentStore,
   intent: GitForgeMigrationIntent,
   options?: { minted?: boolean }
-): Promise<boolean> {
+): Promise<RetirementOutcome> {
   try {
     const marked = await store.markRetiring(intent.connectionKey, intent.idempotencyKey);
     // Cannot persist `retire`: revoking now could still race a binder, so leave it for a later tick.
-    if (marked === 'unavailable') return false;
-    // Gone, or superseded by a newer attempt. Nothing is queued for this attempt: without a mint
-    // in this very call there is nothing left to revoke, while a delayed mint may still have
-    // committed before the entry left, so its exact grant is checked and revoked below.
-    if ((marked === 'missing' || marked === 'mismatch') && options?.minted !== true) return true;
+    if (marked === 'unavailable') return 'unconfirmed';
+    // Gone, or superseded by a newer attempt (K2). Nothing is queued for this attempt: without a
+    // mint in this very call there is nothing left to revoke, and the entry's new owner carries
+    // the grant's lifecycle — so this attempt is superseded, never a confirmed retirement. A
+    // delayed mint may still have committed before the entry left, so a mint from this very
+    // call falls through to be checked and revoked below.
+    if ((marked === 'missing' || marked === 'mismatch') && options?.minted !== true)
+      return 'superseded';
     const bound = await db.transaction(async tx => {
       await lockMigrationGrant(tx, intent.grantId);
       return await isGrantCurrentlyBound(tx, intent);
     });
     if (bound) {
       await store.remove(intent.connectionKey, intent.idempotencyKey);
-      return true;
+      return 'bound';
     }
     if (await revokeMigrationIntent(intent)) {
-      await store.remove(intent.connectionKey, intent.idempotencyKey);
-      return true;
+      const removed = await store.remove(intent.connectionKey, intent.idempotencyKey);
+      // Only the attempt that still owned its entry through conditional removal counts as retired;
+      // if another tick replaced the entry before removal, treat it as superseded so no stale
+      // cooldown defers the newer attempt.
+      return marked === 'retiring' && removed ? 'retired' : 'superseded';
     }
     // A retirement that lost its queued entry must not vanish with the failed call: the exact
     // grant is queued under its own key so reconciliation retries until UTS confirms it.
@@ -939,7 +996,7 @@ async function retireIntentSafely(
         grantId: intent.grantId,
       })
     );
-    return false;
+    return 'unconfirmed';
   } catch (error) {
     // One intent's bookkeeping failure never aborts the tick: it stays queued for the next one.
     console.error(
@@ -950,7 +1007,7 @@ async function retireIntentSafely(
         errorName: error instanceof Error ? error.name : 'unknown',
       })
     );
-    return false;
+    return 'unconfirmed';
   }
 }
 
@@ -978,20 +1035,62 @@ async function queueOrphanRevocation(
 }
 
 /**
- * Retires a final refusal's intent through the fenced path. Even a first claim can have been
+ * Retires one final refusal through the fenced path and, only on a confirmed retirement of a
+ * `subject_not_found` refusal, records its bounded cooldown. Even a first claim can have been
  * reused by an overlapping tick when the run lock fails open, so no refusal drops its intent
- * without confirming the grant is absent or retired in UTS.
+ * without confirming the grant is absent or retired in UTS. A superseded, bound or unconfirmed
+ * outcome never records the cooldown: a newer attempt (K2), a live binding, or an unconfirmed
+ * revocation still owns the connection identity the next tick must retry. Retryable (`unavailable`)
+ * and created results mint or keep their intent, so they retire nothing here.
  */
-async function abandonRefusedIntent(
-  store: GitForgeMigrationIntentStore,
-  claimed: { intent: GitForgeMigrationIntent }
-): Promise<void> {
-  await retireIntentSafely(store, claimed.intent);
+async function retireRefusal(input: {
+  intentStore: GitForgeMigrationIntentStore;
+  cooldownStore: GitForgeBackfillCooldownStore;
+  environment: UtsEnvironment;
+  intent: GitForgeMigrationIntent;
+  created: GitForgeGrantCreation;
+}): Promise<RetirementOutcome | null> {
+  if (input.created.kind !== 'denied' && input.created.kind !== 'subject_revoked') return null;
+  const outcome = await retireIntentSafely(input.intentStore, input.intent);
+  if (
+    outcome === 'retired' &&
+    input.created.kind === 'denied' &&
+    input.created.reason === 'subject_not_found'
+  ) {
+    await input.cooldownStore.record(
+      subjectNotFoundCooldownKey(input.environment, input.intent),
+      GIT_FORGE_SUBJECT_NOT_FOUND_COOLDOWN_TTL_SECONDS
+    );
+  }
+  return outcome;
+}
+
+/**
+ * The identity a `subject_not_found` cooldown is keyed by: the environment UTS was asked in,
+ * the connection generation, the consent subject, the organization and the exact scope set.
+ * Any of them changing (a credential rotation, a new owner, a scope change) or the TTL lapsing
+ * makes the next tick mint normally again — once the subject is imported into UTS, the same
+ * identity enrols without any further change.
+ */
+function subjectNotFoundCooldownKey(
+  environment: UtsEnvironment,
+  candidate: Pick<GitForgeMigrationIntent, 'connectionKey' | 'userId' | 'scopes' | 'org'>
+): string {
+  return JSON.stringify([
+    environment,
+    candidate.connectionKey,
+    candidate.userId,
+    candidate.org ?? null,
+    [...candidate.scopes].sort(),
+  ]);
 }
 
 function intentMatchesCandidate(
   existing: GitForgeMigrationIntent,
-  candidate: GitForgeMigrationIntent
+  candidate: Pick<
+    GitForgeMigrationIntent,
+    'userId' | 'org' | 'platform' | 'resourceId' | 'integrationId' | 'scopes'
+  >
 ): boolean {
   if (
     existing.userId !== candidate.userId ||
@@ -1022,9 +1121,30 @@ type ClaimedMigrationIntent =
 
 async function claimMigrationIntent(input: {
   store: GitForgeMigrationIntentStore;
+  cooldownStore: GitForgeBackfillCooldownStore;
   environment: UtsEnvironment;
   base: Omit<GitForgeMigrationIntent, 'idempotencyKey' | 'state' | 'createdAt' | 'grantId'>;
 }): Promise<ClaimedMigrationIntent> {
+  // Check the cooldown first so ordinary non-cooled-down rows stay at two Redis round trips
+  // (cooldown check + claim). Only when a cooldown marker is present do we check for an existing
+  // matching in-flight intent (K2) for this exact candidate and return it directly — never
+  // entering the claim/retire loop under cooldown, so a concurrent slot change can neither mint
+  // a fresh key nor retire another actor's intent.
+  if (
+    await input.cooldownStore.isCoolingDown(
+      subjectNotFoundCooldownKey(input.environment, input.base)
+    )
+  ) {
+    const existing = await input.store.read(input.base.connectionKey);
+    if (
+      existing.kind === 'found' &&
+      existing.intent.state === 'in_flight' &&
+      intentMatchesCandidate(existing.intent, input.base)
+    ) {
+      return { kind: 'ready', intent: existing.intent };
+    }
+    return { kind: 'deferred' };
+  }
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const idempotencyKey = `${input.base.connectionKey}:${randomUUID()}`;
     const candidate: GitForgeMigrationIntent = {
@@ -1047,8 +1167,10 @@ async function claimMigrationIntent(input: {
       return { kind: 'ready', intent: claimed.intent };
     }
     // The earlier attempt either lost its binding or belonged to a different subject/scope:
-    // retire it before minting under a fresh key for the current actor.
-    if (!(await retireIntentSafely(input.store, claimed.intent))) return { kind: 'deferred' };
+    // retire it before minting under a fresh key for the current actor. Every settled outcome
+    // except an unconfirmed retirement lets that fresh attempt proceed.
+    if ((await retireIntentSafely(input.store, claimed.intent)) === 'unconfirmed')
+      return { kind: 'deferred' };
   }
   return { kind: 'deferred' };
 }
@@ -1307,6 +1429,7 @@ async function runGithubBackfill(input: {
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
   intentStore: GitForgeMigrationIntentStore;
+  cooldownStore: GitForgeBackfillCooldownStore;
   utsEnvironment: UtsEnvironment | null;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
@@ -1349,6 +1472,7 @@ async function runGithubBackfill(input: {
       }
       const claimed = await claimMigrationIntent({
         store: input.intentStore,
+        cooldownStore: input.cooldownStore,
         environment,
         base: {
           connectionKey,
@@ -1372,16 +1496,17 @@ async function runGithubBackfill(input: {
         authorizedAt,
         idempotencyKey: intent.idempotencyKey,
       });
-      if (created.kind === 'subject_revoked') {
-        counts.deferred += 1;
-        await abandonRefusedIntent(input.intentStore, claimed);
-        continue;
-      }
       if (created.kind !== 'created') {
-        counts.failed += 1;
-        // A final refusal minted nothing. An ambiguous timeout keeps the intent in flight so the
-        // next eligible pass replays the same key instead of revoking a grant it never saw.
-        if (created.kind === 'denied') await abandonRefusedIntent(input.intentStore, claimed);
+        // `subject_revoked` counts deferred; every other refusal counts failed.
+        if (created.kind === 'subject_revoked') counts.deferred += 1;
+        else counts.failed += 1;
+        await retireRefusal({
+          intentStore: input.intentStore,
+          cooldownStore: input.cooldownStore,
+          environment,
+          intent: claimed.intent,
+          created,
+        });
         continue;
       }
       mintedGrantId = created.grantId;
@@ -1545,6 +1670,7 @@ async function runBitbucketWorkspaceBackfill(input: {
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
   intentStore: GitForgeMigrationIntentStore;
+  cooldownStore: GitForgeBackfillCooldownStore;
   utsEnvironment: UtsEnvironment | null;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
@@ -1605,6 +1731,7 @@ async function runBitbucketWorkspaceBackfill(input: {
       }
       const claimed = await claimMigrationIntent({
         store: input.intentStore,
+        cooldownStore: input.cooldownStore,
         environment,
         base: {
           connectionKey,
@@ -1629,14 +1756,17 @@ async function runBitbucketWorkspaceBackfill(input: {
         authorizedAt,
         idempotencyKey: prepared.idempotencyKey,
       });
-      if (created.kind === 'subject_revoked') {
-        counts.deferred += 1;
-        await abandonRefusedIntent(input.intentStore, claimed);
-        continue;
-      }
       if (created.kind !== 'created') {
-        counts.failed += 1;
-        if (created.kind === 'denied') await abandonRefusedIntent(input.intentStore, claimed);
+        // `subject_revoked` counts deferred; every other refusal counts failed.
+        if (created.kind === 'subject_revoked') counts.deferred += 1;
+        else counts.failed += 1;
+        await retireRefusal({
+          intentStore: input.intentStore,
+          cooldownStore: input.cooldownStore,
+          environment,
+          intent: claimed.intent,
+          created,
+        });
         continue;
       }
       mintedGrantId = created.grantId;
@@ -1792,6 +1922,7 @@ async function runBitbucketCodeReviewBackfill(input: {
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
   intentStore: GitForgeMigrationIntentStore;
+  cooldownStore: GitForgeBackfillCooldownStore;
   utsEnvironment: UtsEnvironment | null;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
@@ -1839,6 +1970,7 @@ async function runBitbucketCodeReviewBackfill(input: {
       const connectionKey = bitbucketCodeReviewConnectionKey(row.configId, row.integrationId);
       const claimed = await claimMigrationIntent({
         store: input.intentStore,
+        cooldownStore: input.cooldownStore,
         environment,
         base: {
           connectionKey,
@@ -1864,14 +1996,17 @@ async function runBitbucketCodeReviewBackfill(input: {
         authorizedAt,
         idempotencyKey: prepared.idempotencyKey,
       });
-      if (created.kind === 'subject_revoked') {
-        counts.deferred += 1;
-        await abandonRefusedIntent(input.intentStore, claimed);
-        continue;
-      }
       if (created.kind !== 'created') {
-        counts.failed += 1;
-        if (created.kind === 'denied') await abandonRefusedIntent(input.intentStore, claimed);
+        // `subject_revoked` counts deferred; every other refusal counts failed.
+        if (created.kind === 'subject_revoked') counts.deferred += 1;
+        else counts.failed += 1;
+        await retireRefusal({
+          intentStore: input.intentStore,
+          cooldownStore: input.cooldownStore,
+          environment,
+          intent: claimed.intent,
+          created,
+        });
         continue;
       }
       mintedGrantId = created.grantId;
@@ -2054,6 +2189,7 @@ async function runGitLabBackfill(input: {
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
   intentStore: GitForgeMigrationIntentStore;
+  cooldownStore: GitForgeBackfillCooldownStore;
   utsEnvironment: UtsEnvironment | null;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
@@ -2141,6 +2277,7 @@ async function runGitLabBackfill(input: {
         async request => {
           const claimed = await claimMigrationIntent({
             store: input.intentStore,
+            cooldownStore: input.cooldownStore,
             environment,
             base: {
               connectionKey,
@@ -2167,10 +2304,17 @@ async function runGitLabBackfill(input: {
           });
           if (created.kind === 'created') {
             claimState.mintedGrantId = created.grantId;
-          } else if (created.kind === 'denied' || created.kind === 'subject_revoked') {
+          } else {
             // A refused replay may have committed before the subject lost its consent: that
-            // grant is retired before the intent can leave.
-            await abandonRefusedIntent(input.intentStore, claimed);
+            // grant is retired before the intent can leave. The cooldown follows a confirmed
+            // retirement only, and only for a subject UTS does not know yet.
+            await retireRefusal({
+              intentStore: input.intentStore,
+              cooldownStore: input.cooldownStore,
+              environment,
+              intent: claimed.intent,
+              created,
+            });
           }
           return created;
         },
@@ -2270,6 +2414,7 @@ export async function runGitForgeGrantsBackfill(
     const cursorStore = dependencies.cursorStore ?? redisCursorStore;
     const reconcileCursorStore = dependencies.reconcileCursorStore ?? redisReconcileCursorStore;
     const intentStore = dependencies.intentStore ?? redisIntentStore;
+    const cooldownStore = dependencies.cooldownStore ?? redisCooldownStore;
     // One read for the tick: every intent derives its grant id in the exact environment the
     // mint will use, so the caller and UTS name the same grant before the mint is attempted.
     const utsEnvironment = (await gitForgeUtsConnection())?.environment ?? null;
@@ -2318,6 +2463,7 @@ export async function runGitForgeGrantsBackfill(
         cursor: await cursorStore.read('github'),
         cursorStore,
         intentStore,
+        cooldownStore,
         utsEnvironment,
       }),
       bitbucketWorkspace: await runBitbucketWorkspaceBackfill({
@@ -2326,6 +2472,7 @@ export async function runGitForgeGrantsBackfill(
         cursor: await cursorStore.read('bitbucket_workspace'),
         cursorStore,
         intentStore,
+        cooldownStore,
         utsEnvironment,
       }),
       bitbucketCodeReview: await runBitbucketCodeReviewBackfill({
@@ -2334,6 +2481,7 @@ export async function runGitForgeGrantsBackfill(
         cursor: await cursorStore.read('bitbucket_code_review'),
         cursorStore,
         intentStore,
+        cooldownStore,
         utsEnvironment,
       }),
       gitlab: await runGitLabBackfill({
@@ -2342,6 +2490,7 @@ export async function runGitForgeGrantsBackfill(
         cursor: await cursorStore.read('gitlab'),
         cursorStore,
         intentStore,
+        cooldownStore,
         utsEnvironment,
       }),
     };

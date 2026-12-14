@@ -9,6 +9,7 @@ import {
   ByokPrivateVertexModelFamilySchema,
   type ByokPrivateProviderCredentials,
 } from '@kilocode/db/schema-types';
+import { GatewayChatApiKindSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import * as z from 'zod';
 
 // Shared wire constraints for the BYOK procedures.
@@ -196,7 +197,6 @@ export const ProposedByokPrivateProviderDefinitionSchema = z.discriminatedUnion(
     .pick({
       type: true,
       api_kinds: true,
-      client_api: true,
       reasoning_format: true,
       send_max_completion_tokens: true,
     })
@@ -282,5 +282,5 @@ export const SetKiloCreditsFallbackInputSchema = OptionalOrganizationIdSchema.ex
 
 export const PreviewBYOKRoutingInputSchema = OptionalOrganizationIdSchema.extend({
   modelId: z.string().trim().min(1).max(256),
-  apiKind: z.enum(['chat_completions', 'responses', 'messages']).default('chat_completions'),
+  apiKind: GatewayChatApiKindSchema.default('chat_completions'),
 });

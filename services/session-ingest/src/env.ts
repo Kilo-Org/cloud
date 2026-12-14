@@ -7,7 +7,7 @@ import type { TenantConnectionDO } from './dos/TenantConnectionDO';
 
 /**
  * The production profile's bindings, required: `Cloudflare.Env` is the intersection of every
- * profile, so a binding a staging-only deployment omits is optional there.
+ * profile, so a binding a deployment omits is optional there.
  */
 type ProductionBindings = Required<
   Pick<
@@ -44,7 +44,7 @@ export type Env = ProductionBindings &
      * A profile or fixture that binds only the bundle keeps the PostgreSQL-only behavior.
      */
     STS?: BundleBinding & Partial<Pick<StsBinding, 'mintTokens'>>;
-    /** Session Sync's hosted lifecycle (delete, metadata); absent in the closed staging profile. */
+    /** Session Sync's hosted lifecycle (delete, metadata); absent in a deployment that binds none. */
     SESSION_SYNC?: Fetcher;
     O11Y: O11YBinding;
     NOTIFICATIONS: NotificationsBinding;

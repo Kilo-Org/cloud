@@ -194,9 +194,7 @@ describe('Cloud Agent Next Web sender', () => {
     expect(request.redirect).toBe('error');
     expect(request.headers.get(actionHeader)).toBe('Bearer cloud-agent-next:session.prepare');
     expect(request.headers.get('x-internal-api-key')).toBeNull();
-    // The isolated dev-stack grant: the local `web` identity at exactly
-    // LOCAL_STS_ISSUER holds cloud-agent-next:session.prepare (the hosted
-    // staging policy and the production grant stay untouched).
+    // This local grant is separate from the production grant.
     expect(mint.mock.calls).toEqual([
       ['development', { audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
     ]);

@@ -3,6 +3,7 @@ import * as z from 'zod';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { detectContextOverflow } from '@kilocode/web-shared/lib/ai-gateway/context-overflow';
+import type { ResponseIdRewrite } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -263,6 +264,8 @@ type MakeErrorReadableParams = {
   request: GatewayRequest | null;
   response: Response;
   userByokProviderIds: UserByokProviderId[] | null;
+  /** Replaces the response id of an upstream error body the readable error passes through. */
+  responseIds?: ResponseIdRewrite;
 };
 
 /**
@@ -285,6 +288,7 @@ async function rewriteUpstreamError({
   request,
   response,
   userByokProviderIds,
+  responseIds,
 }: MakeErrorReadableParams) {
   if (response.status < 400) {
     return undefined;
@@ -301,7 +305,12 @@ async function rewriteUpstreamError({
     const providerErrorResponse = await providerNotAllowedResponse(provider, response);
     if (providerErrorResponse) return providerErrorResponse;
 
-    const overflowResponse = await detectContextOverflow({ requestedModel, request, response });
+    const overflowResponse = await detectContextOverflow({
+      requestedModel,
+      request,
+      response,
+      responseIds,
+    });
     if (overflowResponse) return overflowResponse;
   }
 

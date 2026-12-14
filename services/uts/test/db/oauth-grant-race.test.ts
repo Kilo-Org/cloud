@@ -203,7 +203,7 @@ async function capture() {
         return {
           outcome: result.outcome,
           token_count: result.outcome === 'issued' ? result.tokenIds.length : 0,
-          feed_count: result.outcome === 'issued' ? 0 : result.feedEntries.length,
+          feed_count: 'feedEntries' in result ? result.feedEntries.length : 0,
         };
       },
       async () => {
@@ -219,7 +219,7 @@ async function capture() {
         return {
           outcome: result.outcome,
           token_count: result.outcome === 'issued' ? result.tokenIds.length : 0,
-          feed_count: result.outcome === 'issued' ? 0 : result.feedEntries.length,
+          feed_count: 'feedEntries' in result ? result.feedEntries.length : 0,
         };
       }
     );

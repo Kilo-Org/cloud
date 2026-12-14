@@ -2385,18 +2385,11 @@ describe('server /internal/* credential mode', () => {
       'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource';
     const legacy = await fetchWorker(new Request(`${metadata}/internal`), createEnv());
     expect(legacy.status).toBe(404);
-    // Staging has no deployment and no explicit local issuer, so STS stays closed there.
-    const staging = await fetchWorker(new Request(`${metadata}/internal`), {
-      ...createEnv(),
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
-      STS_ENVIRONMENT: 'staging',
-    });
-    expect(staging.status).toBe(404);
     // An explicit local issuer opens the loopback resource and names that same issuer.
     const local = await fetchWorker(new Request(`${metadata}/internal`), {
       ...createEnv(),
       INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
     expect(local.status).toBe(200);

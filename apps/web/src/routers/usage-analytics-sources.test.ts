@@ -761,7 +761,6 @@ async function insertRawUsage(raw: RawUsage): Promise<string> {
   await db.insert(microdollar_usage_metadata).values({
     id,
     created_at: raw.metadata === 'undated' ? null : raw.createdAt,
-    message_id: `message-${id}`,
     feature_id: await lookupId('feature', raw.feature),
     mode_id: await lookupId('mode', raw.mode),
     auto_model_id: await lookupId('autoModel', raw.autoModel),

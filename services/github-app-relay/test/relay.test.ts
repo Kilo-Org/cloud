@@ -3,6 +3,7 @@ import {
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
   STS_GITHUB_APP_RELAY,
+  STS_GITHUB_APP_RELAY_INSTALLATIONS,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
 } from '@kilocode/sts-contracts';
@@ -22,15 +23,20 @@ import {
   type StsVerifier,
 } from '../src/relay';
 import { createRelayServer } from '../src/server';
-import { BodyTooLargeError, MAX_STS_MINT_BODY_BYTES } from '../src/sts-github-app';
+import {
+  BodyTooLargeError,
+  MAX_STS_MINT_BODY_BYTES,
+  matchStsGithubAppTarget,
+  stsAppAssertionInstallation,
+} from '../src/sts-github-app';
 
 const PRODUCTION_ISSUER = 'https://sts.test';
-const STAGING_ISSUER = 'https://sts-staging.test';
+const DEVELOPMENT_ISSUER = 'https://sts-development.test';
 const INSTALLATION_TOKEN = ['ghs', 'installationtokenvalue'].join('_');
 
 type Issuer = {
   issuer: string;
-  environment: 'staging' | 'production';
+  environment: 'development' | 'production';
   kid: string;
   key: CryptoKey;
   jwks: JwksSource;
@@ -51,10 +57,10 @@ async function issuer(url: string, environment: Issuer['environment']): Promise<
 }
 
 let production: Issuer;
-let staging: Issuer;
+let development: Issuer;
 beforeAll(async () => {
   production = await issuer(PRODUCTION_ISSUER, 'production');
-  staging = await issuer(STAGING_ISSUER, 'staging');
+  development = await issuer(DEVELOPMENT_ISSUER, 'development');
 });
 
 async function stsToken(from: Issuer, overrides: Record<string, unknown> = {}): Promise<string> {
@@ -98,7 +104,7 @@ function setup(
   const upstream: Upstream[] = [];
   const logs: RelayLog[] = [];
   const relay = createRelay({
-    verifiers: [verifierOf(production), verifierOf(staging)],
+    verifiers: [verifierOf(production), verifierOf(development)],
     fetch: async (url, init) => {
       upstream.push({ url, init });
       return await answer(url, init);
@@ -328,6 +334,136 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     }
   });
 
+  it('resolves kwf-readonly to its own client id, installation, owner and slug', () => {
+    const kwf = STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'];
+    expect(kwf).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-readonly',
+      clientId: 'Iv23liMlEYSrUC604QEa',
+      installationId: 192631215,
+    });
+    const kwfPath = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${kwf.installationId}/access_tokens`;
+    expect(matchStsGithubAppTarget(kwfPath)).toEqual({
+      matched: true,
+      allowed: true,
+      route: {
+        name: 'sts-access-tokens',
+        method: 'POST',
+        upstreamPath: `/app/installations/${kwf.installationId}/access_tokens`,
+        installationName: 'kwf-readonly',
+      },
+    });
+    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: kwf.clientId }))).toBe(
+      'kwf-readonly'
+    );
+    expect(stsAppAssertionInstallation(stsAppAssertion())).toBe('kilo-maintainer');
+    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: 'other-client' }))).toBeNull();
+  });
+
+  it('relays kwf-readonly installation lookup and mint, and refuses cross-App assertions', async () => {
+    const kwf = STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'];
+    const kwfMintPath = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${kwf.installationId}/access_tokens`;
+    const kwfAssertion = stsAppAssertion({ iss: kwf.clientId });
+    const permissions = {
+      contents: 'read',
+      pull_requests: 'read',
+      checks: 'read',
+      statuses: 'read',
+    } as const;
+    const { relay, upstream } = setup(
+      async url => {
+        if (url.endsWith('/orgs/Kilo-Org/installation')) {
+          return Response.json({
+            id: kwf.installationId,
+            app_slug: kwf.appSlug,
+            account: { login: kwf.owner },
+          });
+        }
+        return Response.json(
+          {
+            token: INSTALLATION_TOKEN,
+            expires_at: STS_EXPIRY,
+            permissions: { ...permissions, metadata: 'read' },
+            repositories: [{ full_name: 'Kilo-Org/cloud' }],
+            repository_selection: 'selected',
+          },
+          { status: 201 }
+        );
+      },
+      { now: () => STS_NOW }
+    );
+    const stsAuth = `Bearer ${await stsMintToken(production)}`;
+
+    const lookup = await relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: stsAuth,
+        authorization: kwfAssertion,
+      })
+    );
+    expect(lookup.status).toBe(200);
+    expect(await lookup.json()).toEqual({
+      id: kwf.installationId,
+      app_slug: kwf.appSlug,
+      account: { login: kwf.owner },
+    });
+
+    const mint = await relay(
+      request(
+        kwfMintPath,
+        { [RELAY_AUTHORIZATION_HEADER]: stsAuth, authorization: kwfAssertion },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['cloud'], permissions }),
+        }
+      )
+    );
+    expect(mint.status).toBe(201);
+    expect(upstream.map(call => call.url)).toEqual([
+      'https://api.github.com/orgs/Kilo-Org/installation',
+      `https://api.github.com/app/installations/${kwf.installationId}/access_tokens`,
+    ]);
+
+    // A KWF assertion on the maintainer mint path, and the reverse, never reach GitHub.
+    for (const [target, authorization] of [
+      [STS_MINT_PATH, kwfAssertion],
+      [kwfMintPath, stsAppAssertion()],
+    ] as const) {
+      const refused = await relay(
+        request(
+          target,
+          { [RELAY_AUTHORIZATION_HEADER]: stsAuth, authorization },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['cloud'], permissions }),
+          }
+        )
+      );
+      expect(refused.status).toBe(400);
+      expect(refused.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('github_authorization_invalid');
+    }
+    expect(upstream).toHaveLength(2);
+  });
+
+  it('refuses a kwf-readonly lookup answered for another App', async () => {
+    const kwf = STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'];
+    const { relay } = setup(
+      async () =>
+        Response.json({
+          id: STS_GITHUB_APP_RELAY.installationId,
+          app_slug: STS_GITHUB_APP_RELAY.appSlug,
+          account: { login: STS_GITHUB_APP_RELAY.owner },
+        }),
+      { now: () => STS_NOW }
+    );
+    const response = await relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+        authorization: stsAppAssertion({ iss: kwf.clientId }),
+      })
+    );
+    expect(response.status).toBe(502);
+  });
+
   it.each([
     ['GET installation', 'GET', STS_INSTALL_PATH, { authorization: stsAppAssertion() }, {}],
     [
@@ -345,17 +481,17 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       {},
     ],
   ])(
-    'refuses a staging-signed STS token on %s even when staging verifier is configured',
+    'refuses a development-signed STS token on %s even when a development verifier is configured',
     async (_label, method, target, extraHeaders, overrides) => {
       const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
         now: () => STS_NOW,
-        verifiers: [verifierOf(staging), verifierOf(production)],
+        verifiers: [verifierOf(development), verifierOf(production)],
       });
       const response = await relay(
         request(
           target,
           {
-            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(staging)}`,
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(development)}`,
             ...extraHeaders,
           },
           { method, ...overrides }
@@ -389,7 +525,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     async (_label, method, target, extraHeaders, overrides) => {
       const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
         now: () => STS_NOW,
-        verifiers: [verifierOf(staging)],
+        verifiers: [verifierOf(development)],
       });
       const response = await relay(
         request(
@@ -435,7 +571,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
   ])('refuses %s without contacting GitHub', async (_label, makeToken, expectedStatus) => {
     const { relay, upstream } = setup(async () => new Response('unexpected', { status: 500 }), {
       now: () => STS_NOW,
-      verifiers: [verifierOf(production), verifierOf(staging)],
+      verifiers: [verifierOf(production), verifierOf(development)],
     });
     const token = await makeToken();
     const headers: Record<string, string> = { authorization: stsAppAssertion() };

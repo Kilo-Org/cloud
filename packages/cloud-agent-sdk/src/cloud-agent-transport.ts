@@ -271,21 +271,10 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
       event: NormalizedEvent,
       sourceVersion: 'v1' | 'v2'
     ): void {
-      if (event.type === 'background.invalidated') {
-        background?.invalidate();
-        return;
-      }
       if (event.type === 'agent-board.invalidated') {
         board?.invalidate();
         return;
       }
-      if (
-        backgroundEnabled &&
-        (event.type.startsWith('question.') ||
-          event.type.startsWith('permission.') ||
-          event.type === 'session.status')
-      )
-        background?.invalidate();
       if (event.type === 'cloud.status' && event.cloudStatus !== null) {
         if (event.cloudStatus.type === 'preparing' || event.cloudStatus.type === 'error') {
           liveReadsShouldRun = false;
@@ -295,12 +284,6 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           applyLiveReadState();
         }
       }
-      if (
-        event.type === 'message.part.updated' &&
-        event.part.type === 'tool' &&
-        event.part.tool.startsWith('background_')
-      )
-        background?.invalidate();
       if (event.type === 'bootstrap.complete') {
         finishReplay();
         return;
@@ -976,6 +959,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
         ),
       observeProjected: messages => sources.observeProjected(messages),
       retryBackgroundActivity: () => background?.retry(),
+      refreshBackgroundActivity: () => background?.invalidate(),
     };
   };
 }

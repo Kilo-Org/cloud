@@ -36,6 +36,11 @@ const CAUSE_BY_MESSAGE = new Map<string, string>([
     'Bitbucket pull request state superseded this review',
     'The Bitbucket pull request changed, so this review was replaced.',
   ],
+  [
+    'Pull request is no longer open',
+    'The pull request was merged or closed, so this review was cancelled.',
+  ],
+  ['Pull request was merged', 'The pull request was merged, so this review was cancelled.'],
 ]);
 
 function platformLabel(platform: string | null | undefined): string {
@@ -66,6 +71,16 @@ export function getCodeReviewCancellationCopy(input: {
     return {
       label,
       message: `${platformLabel(input.platform)} is disconnected, so this review was cancelled. Reconnect it, then re-run the review.`,
+    };
+  }
+
+  // A pull request closed unmerged can be reopened at the same commit, so this
+  // cause names the recovery step instead of the superseded wording below.
+  if (input.terminalReason === 'pull_request_closed') {
+    return {
+      label,
+      message:
+        'The pull request was closed before this review started. Reopen it, then retry the review.',
     };
   }
 

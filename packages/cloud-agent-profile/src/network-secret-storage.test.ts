@@ -43,18 +43,24 @@ describe('networkSecretAllocationStore', () => {
 });
 
 describe('networkSecretWrites', () => {
-  function fixture(referenced: string[] = []) {
+  function fixture(
+    referenced: string[] = [],
+    pinned?: (parameters: readonly string[]) => Promise<readonly string[]>
+  ) {
     const removed: string[][] = [];
     let next = 0;
-    const writes = networkSecretWrites({
-      put: async (_value, previous) =>
-        previous
-          ? { ...previous, version: previous.version + 1 }
-          : ref(`e${(++next).toString(16).padStart(2, '0')}`),
-      remove: async parameters => {
-        removed.push([...parameters]);
+    const writes = networkSecretWrites(
+      {
+        put: async (_value, previous) =>
+          previous
+            ? { ...previous, version: previous.version + 1 }
+            : ref(`e${(++next).toString(16).padStart(2, '0')}`),
+        remove: async parameters => {
+          removed.push([...parameters]);
+        },
       },
-    });
+      pinned
+    );
     const db = {
       select: () => ({
         from: () => ({ where: async () => referenced.map(text => ({ text })) }),
@@ -83,5 +89,26 @@ describe('networkSecretWrites', () => {
     writes.retire(draftCopy);
     await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
     expect(removed).toEqual([[ref('e1a').parameter]]);
+  });
+
+  it('keeps a parameter a live workspace still pins', async () => {
+    const pinned = ref('e1a');
+    const gone = ref('e2b');
+    const { writes, removed, db } = fixture([], async parameters =>
+      parameters.filter(parameter => parameter === pinned.parameter)
+    );
+    writes.retire(pinned);
+    writes.retire(gone);
+    await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
+    expect(removed).toEqual([[gone.parameter]]);
+  });
+
+  it('keeps every candidate when the pin lookup fails', async () => {
+    const { writes, removed, db } = fixture([], async () => {
+      throw new Error('Durable Object unavailable');
+    });
+    writes.retire(ref('e1a'));
+    await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
+    expect(removed).toEqual([]);
   });
 });

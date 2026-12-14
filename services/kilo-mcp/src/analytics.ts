@@ -70,6 +70,7 @@ export type SessionStartedInput = {
   identity: AnalyticsIdentity | null;
   protocolVersion?: string;
   clientName?: string;
+  sessionHash?: string;
 };
 
 export type ToolCalledInput = {
@@ -79,6 +80,8 @@ export type ToolCalledInput = {
   success: boolean;
   errorClass: string;
   latencyMs: number;
+  schemaLocations?: string[];
+  sessionHash?: string;
 };
 
 export type SearchPerformedInput = {
@@ -88,12 +91,17 @@ export type SearchPerformedInput = {
   queryTokenCount: number;
   queryCharBucket: QueryCharBucket;
   limit: number;
+  topPaths?: string[];
+  usedSemantic?: boolean;
+  sessionHash?: string;
 };
 
 export type CallRejectedInput = {
   identity: AnalyticsIdentity | null;
   reason: CallRejectedReason;
   path?: string;
+  schemaLocations?: string[];
+  sessionHash?: string;
 };
 
 export type OAuthSignInPhase = 'started' | 'succeeded' | 'failed';
@@ -146,11 +154,66 @@ export type OAuthSignInInput = {
   unverifiedTokenUserId?: string;
 };
 
+const SCHEMA_LOCATION_PATTERN = /^#[A-Za-z0-9/_~.-]{0,127}$/;
+const MAX_TELEMETRY_SCHEMA_LOCATIONS = 5;
+const SESSION_HASH_HEX_LENGTH = 16;
+const SESSION_HASH_DOMAIN = 'kilo-mcp-session-v1:';
+
+function sanitizeSchemaLocations(locations: string[] | undefined): string[] | undefined {
+  if (!locations || locations.length === 0) return undefined;
+  const safe: string[] = [];
+  for (const location of locations) {
+    if (!SCHEMA_LOCATION_PATTERN.test(location) || safe.includes(location)) continue;
+    safe.push(location);
+    if (safe.length >= MAX_TELEMETRY_SCHEMA_LOCATIONS) break;
+  }
+  return safe.length > 0 ? safe : undefined;
+}
+
+/**
+ * Derive a non-reversible, domain-separated 64-bit hex correlation hash from a
+ * raw MCP session identifier so multi-step retry loops can be grouped without
+ * logging raw session tokens or headers.
+ */
+export async function hashSessionId(raw: string | null | undefined): Promise<string | undefined> {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  try {
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`${SESSION_HASH_DOMAIN}${trimmed}`)
+    );
+    const bytes = new Uint8Array(digest);
+    let hex = '';
+    for (let i = 0; i < SESSION_HASH_HEX_LENGTH / 2; i += 1) {
+      hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Extract allowlisted static JSON Schema keyword locations from a failed call's
+ * `JsonRpcFailure.data.schemaLocations`, enforcing the privacy pattern here so
+ * arbitrary caller text can never reach telemetry.
+ */
+export function extractSchemaLocationsFromError(error: unknown): string[] | undefined {
+  if (!(error instanceof JsonRpcFailure)) return undefined;
+  const raw = error.data?.['schemaLocations'];
+  if (!Array.isArray(raw)) return undefined;
+  const strings = raw.filter((item): item is string => typeof item === 'string');
+  return sanitizeSchemaLocations(strings);
+}
+
 /** `kilo_mcp_session_started`. */
 export function sessionStartedEvent(input: SessionStartedInput): McpAnalyticsEvent {
   const properties: Record<string, unknown> = {};
   if (input.protocolVersion !== undefined) properties['protocolVersion'] = input.protocolVersion;
   if (input.clientName !== undefined) properties['clientName'] = input.clientName;
+  if (input.sessionHash !== undefined) properties['sessionHash'] = input.sessionHash;
   return { event: 'kilo_mcp_session_started', identity: input.identity, properties };
 }
 
@@ -163,21 +226,28 @@ export function toolCalledEvent(input: ToolCalledInput): McpAnalyticsEvent {
     latencyMs: input.latencyMs,
   };
   if (input.path !== undefined) properties['path'] = input.path;
+  const safeLocations = sanitizeSchemaLocations(input.schemaLocations);
+  if (safeLocations !== undefined) properties['schemaLocations'] = safeLocations;
+  if (input.sessionHash !== undefined) properties['sessionHash'] = input.sessionHash;
   return { event: 'kilo_mcp_tool_called', identity: input.identity, properties };
 }
 
 /** `kilo_mcp_search_performed`. */
 export function searchPerformedEvent(input: SearchPerformedInput): McpAnalyticsEvent {
+  const properties: Record<string, unknown> = {
+    hitCount: input.hitCount,
+    empty: input.empty,
+    queryTokenCount: input.queryTokenCount,
+    queryCharBucket: input.queryCharBucket,
+    limit: input.limit,
+  };
+  if (input.topPaths !== undefined) properties['topPaths'] = input.topPaths;
+  if (input.usedSemantic !== undefined) properties['usedSemantic'] = input.usedSemantic;
+  if (input.sessionHash !== undefined) properties['sessionHash'] = input.sessionHash;
   return {
     event: 'kilo_mcp_search_performed',
     identity: input.identity,
-    properties: {
-      hitCount: input.hitCount,
-      empty: input.empty,
-      queryTokenCount: input.queryTokenCount,
-      queryCharBucket: input.queryCharBucket,
-      limit: input.limit,
-    },
+    properties,
   };
 }
 
@@ -185,6 +255,9 @@ export function searchPerformedEvent(input: SearchPerformedInput): McpAnalyticsE
 export function callRejectedEvent(input: CallRejectedInput): McpAnalyticsEvent {
   const properties: Record<string, unknown> = { reason: input.reason };
   if (input.path !== undefined) properties['path'] = input.path;
+  const safeLocations = sanitizeSchemaLocations(input.schemaLocations);
+  if (safeLocations !== undefined) properties['schemaLocations'] = safeLocations;
+  if (input.sessionHash !== undefined) properties['sessionHash'] = input.sessionHash;
   return { event: 'kilo_mcp_call_rejected', identity: input.identity, properties };
 }
 

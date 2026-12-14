@@ -1,13 +1,12 @@
 import 'server-only';
 import { headers } from 'next/headers';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
-import { organizations, type Organization, type User } from '@kilocode/db/schema';
+import { type Organization, type User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { eq } from 'drizzle-orm';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { NextResponse } from 'next/server';
@@ -82,6 +81,7 @@ type AuthorizedOrgData = {
   webSessionId?: string;
   webSessionPepper?: string | null;
   browserSessionFamily?: 'uts';
+  utsBrowserSession?: GetAuthResponse['utsBrowserSession'];
   browserSessionSsoOrganization?: string;
 };
 const UUIDSchema = z.uuid();
@@ -127,6 +127,7 @@ function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
     ...(auth.browserSessionFamily === undefined
       ? {}
       : { browserSessionFamily: auth.browserSessionFamily }),
+    ...(auth.utsBrowserSession === undefined ? {} : { utsBrowserSession: auth.utsBrowserSession }),
     ...(auth.browserSessionSsoOrganization === undefined
       ? {}
       : { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }),
@@ -141,14 +142,11 @@ async function membershipSnapshot(tx: DrizzleTransaction, userId: string, organi
   const policy = await resolveEffectiveOrganizationSsoPolicy(member.organization.id, tx);
   if (policy.status !== 'required') return { memberRows, membershipSso: { status: policy.status } };
 
-  const [source] = await tx
-    .select({ workosOrganizationId: organizations.external_org_id })
-    .from(organizations)
-    .where(eq(organizations.id, policy.sourceOrganizationId));
-  const workosOrganizationId = source?.workosOrganizationId;
-  const membershipSso: MembershipSso = workosOrganizationId
-    ? { status: 'required', workosOrganizationId }
-    : { status: 'misconfigured' };
+  // The policy already read the effective source's WorkOS binding in this transaction.
+  const membershipSso: MembershipSso =
+    policy.workosOrganizationId === undefined
+      ? { status: 'misconfigured' }
+      : { status: 'required', workosOrganizationId: policy.workosOrganizationId };
   return { memberRows, membershipSso };
 }
 

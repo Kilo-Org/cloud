@@ -3,17 +3,17 @@ import {
   type GithubAppTokenResult,
   type GithubAppPermissionLevel,
 } from '@kilocode/sts-contracts';
-import type { GithubAppTokenDenialReason } from '../audit/denials';
+import { recordDenial, type GithubAppTokenDenialReason } from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { callCiObject, appTokenAuditCaller, recordCiDenial } from '../ci-serve';
+import { callCiObject, appTokenAuditCaller } from '../ci-serve';
 import {
   GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
 } from '../constants';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { githubAppTokenGrants, type GithubAppTokenGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -29,7 +29,7 @@ export function recordGithubAppTokenDenial(
   waitUntil: WaitUntil,
   reason: GithubAppTokenDenialReason
 ): void {
-  recordCiDenial(env, config, waitUntil, {
+  recordDenial(env, config, waitUntil, {
     kind: 'github_app_token',
     channel: 'http',
     reason,
@@ -98,8 +98,8 @@ function selectGrant(
 /**
  * A GitHub App installation token for a verified caller: the policy must list at least one
  * `github-app-token` grant (default deny; the loader admits one only on a GitHub policy bound to
- * a protected environment on `main`, or on a Vercel policy's production target with read-only
- * permissions). The caller may ask for a subset of one grant entry, never more and never a union
+ * a protected environment on `main`, or on a production Vercel or GCP policy with strictly
+ * read-only permissions). The caller may ask for a subset of one grant entry, never more and never a union
  * across entries. Then one object hop, bounded by
  * `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never retried (a creation may have made a token),
  * which enforces the workload's limits, signs the App JWT, mints the token and commits its audit
@@ -120,7 +120,7 @@ export async function serveGithubAppToken(
   if (!parsed.success) return { status: 'invalid_request' };
   const policy = input.policies.get(config.environment, caller.workload);
   const grants = policy === null ? [] : githubAppTokenGrants(policy);
-  if (grants.length === 0) {
+  if (policy === null || grants.length === 0) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordGithubAppTokenDenial(env, config, caller, waitUntil, reason);
     return { status: 'denied', reason };
@@ -138,6 +138,8 @@ export async function serveGithubAppToken(
   }
 
   const requestedAt = Date.now();
+  // Rollout step 2: bind the digest of the exact policy that admitted this caller.
+  const identityDigest = await policyIdentityDigest(policy);
   const result = await callCiObject({
     label: 'github app token',
     workload: caller.workload,
@@ -149,6 +151,7 @@ export async function serveGithubAppToken(
         repositories: matched.repositories,
         permissions: matched.permissions,
         requestedAt,
+        policyIdentityDigest: identityDigest,
       }),
     deadlineMs: GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   });
@@ -160,17 +163,8 @@ export async function serveGithubAppToken(
       expiresAt: new Date(result.expiresAt).toISOString(),
     };
   }
-  if (result.status === 'limited') {
-    recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
-    return result;
-  }
-  if (result.status === 'refused') {
-    recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
-    return { status: 'denied', reason: result.reason };
-  }
-  if (result.status === 'denied') {
-    recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
-    return result;
-  }
-  return result;
+  if (result.status === 'unavailable') return result;
+  // Every other answer is a refusal (limited, denied, or STS's own App setup), audited alike.
+  recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
+  return result.status === 'refused' ? { status: 'denied', reason: result.reason } : result;
 }

@@ -1,11 +1,16 @@
-import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
+import { touchLiveSession } from '../../bff/issuer-session';
+import { subjectNotRevoked } from '../../bff/session-queries';
+import { browserSessionProofMatches, type OrgAuthority } from '../../sso-authority/ports';
+import { orgAuthorityUnavailable } from '../../subjects/selected-sso';
 import {
   accounts,
   browserSessions,
   gatePasses,
   passkeyCredentials,
+  secretCrudConfirmations,
   stepUps,
   webauthnChallenges,
 } from '../../db/schema';
@@ -39,10 +44,22 @@ const now = sql<string>`now()`;
 const c = webauthnChallenges;
 const p = passkeyCredentials;
 
-export async function liveBrowserSession(tx: UtsDb, tokenHash: Uint8Array | null) {
+/**
+ * The live session a token names. `sessionSso` is the live authority of the session's stored
+ * WorkOS connection, resolved by the caller before the transaction: when it is supplied, a
+ * session whose stored proof no longer names that authority (a disabled or rotated connection)
+ * is not live, and a missing or unavailable authority fails closed. A caller that resolved no
+ * authority (no SSO port) leaves it out and the stored proof is not re-checked.
+ */
+export async function liveBrowserSession(
+  tx: UtsDb,
+  tokenHash: Uint8Array | null,
+  sessionSso?: OrgAuthority | null,
+  lockSession = false
+) {
   if (tokenHash === null) return;
   const b = browserSessions;
-  const [session] = await tx
+  const query = tx
     .select({
       id: b.id,
       accountId: b.accountId,
@@ -64,9 +81,19 @@ export async function liveBrowserSession(tx: UtsDb, tokenHash: Uint8Array | null
         eq(b.status, 'active'),
         eq(accounts.status, 'active'),
         gt(b.idleExpiresAt, now),
-        gt(b.expiresAt, now)
+        gt(b.expiresAt, now),
+        subjectNotRevoked(tx, b.accountId, b.createdAt)
       )
     );
+  // A caller that already holds `lockAccount` re-reads with the session row locked FOR SHARE,
+  // so a sign-out (which updates only `browser_sessions`) serializes against its writes:
+  // accounts first, then the session row, matching the session-end order, so no cycle. The
+  // first, naming read stays unlocked so it never takes the session row before the account.
+  const [session] = await (lockSession ? query.for('share') : query);
+  if (session && session.ssoConnectionId !== null && sessionSso !== undefined) {
+    if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+    if (!browserSessionProofMatches(sessionSso, session)) return undefined;
+  }
   return session;
 }
 
@@ -114,13 +141,42 @@ function usableChallenge(
   );
 }
 
-function insertChallenge(
+async function insertChallenge(
   tx: UtsDb,
   input: ChallengeInput,
   accountId: string | null,
   sessionId: string | null,
   userHandle: Uint8Array | null
 ) {
+  // A session ceremony keeps at most one challenge outstanding: a new one spends the session's
+  // earlier issued challenges of the same ceremony, so repeated option calls cannot pile up rows.
+  // The session row is locked first, so concurrent option calls of one session run one at a time
+  // and each sees the challenge the previous one issued. A challenge another transaction holds is
+  // being completed, which spends it and then touches this session: skipping it, instead of
+  // waiting, keeps that challenge-then-session lock order from meeting this session-then-challenge
+  // order.
+  if (sessionId !== null) {
+    await tx
+      .select({ id: browserSessions.id })
+      .from(browserSessions)
+      .where(eq(browserSessions.id, sessionId))
+      .for('no key update');
+    const superseded = tx
+      .select({ challengeHash: c.challengeHash })
+      .from(c)
+      .where(
+        and(
+          eq(c.browserSessionId, sessionId),
+          eq(c.ceremony, input.ceremony),
+          eq(c.status, 'issued')
+        )
+      )
+      .for('update', { skipLocked: true });
+    await tx
+      .update(c)
+      .set({ status: 'consumed', consumedAt: now })
+      .where(inArray(c.challengeHash, superseded));
+  }
   return tx.execute(sql`
     insert into ${c} (${col(c.challengeHash)}, ${col(c.ceremony)}, ${col(c.rpId)}, ${col(c.accountId)},
       ${col(c.browserSessionId)}, ${col(c.userHandle)}, ${col(c.expiresAt)})
@@ -129,13 +185,23 @@ function insertChallenge(
   `);
 }
 
-export async function createChallenge(tx: UtsDb, input: ChallengeInput): Promise<ChallengeResult> {
+export async function createChallenge(
+  tx: UtsDb,
+  input: ChallengeInput,
+  sessionSso?: OrgAuthority | null
+): Promise<ChallengeResult> {
   if (input.ceremony === 'sign_in') {
     await insertChallenge(tx, input, null, null, null);
     return { outcome: 'created', passkeys: [], registration: null };
   }
-  const live = await liveBrowserSession(tx, input.sessionTokenHash);
-  if (!live) return { outcome: 'no_session' };
+  const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
+  if (!live)
+    return { outcome: input.expectedSessionId !== undefined ? 'session_mismatch' : 'no_session' };
+  // The page named the session it was rendered for: the cookie must still be that session
+  // before any challenge is issued, and only a match renews the session.
+  if (input.expectedSessionId !== undefined && live.id !== input.expectedSessionId)
+    return { outcome: 'session_mismatch' };
+  await touchLiveSession(tx, live);
   if (input.ceremony === 'registration' && live.importedAt !== null)
     return { outcome: 'account_managed_by_web' };
   const credentials = await tx
@@ -164,6 +230,24 @@ export async function createChallenge(tx: UtsDb, input: ChallengeInput): Promise
     return { outcome: 'created', registration: null, passkeys };
   }
   if (credentials.length >= 20) return { outcome: 'limit_reached' };
+  // No gate pass, no challenge: this early check avoids starting WebAuthn when no open
+  // `passkey_add` pass exists. A registration challenge issued without one would let the browser
+  // create a credential the register statement must then refuse, orphaning it on the
+  // authenticator. `registerPasskey` rechecks and atomically consumes the pass under its lock.
+  const [gatePass] = await tx
+    .select({ id: gatePasses.id })
+    .from(gatePasses)
+    .where(
+      and(
+        eq(gatePasses.accountId, live.accountId),
+        eq(gatePasses.browserSessionId, live.id),
+        eq(gatePasses.action, 'passkey_add'),
+        eq(gatePasses.status, 'open'),
+        gt(gatePasses.expiresAt, now)
+      )
+    )
+    .limit(1);
+  if (!gatePass) return { outcome: 'gate_required' };
   const userHandle = credentials.at(-1)?.userHandle ?? input.newUserHandle;
   await insertChallenge(tx, input, live.accountId, live.id, userHandle);
   if (live.email === null || userHandle === null)
@@ -171,10 +255,27 @@ export async function createChallenge(tx: UtsDb, input: ChallengeInput): Promise
   return { outcome: 'created', registration: { accountEmail: live.email, userHandle }, passkeys };
 }
 
-export async function readAssertion(tx: UtsDb, input: AssertionInput): Promise<AssertionRead> {
+export async function readAssertion(
+  tx: UtsDb,
+  input: AssertionInput,
+  sessionSso?: OrgAuthority | null
+): Promise<AssertionRead> {
   const live =
-    input.ceremony === 'step_up' ? await liveBrowserSession(tx, input.sessionTokenHash) : undefined;
-  if (input.ceremony === 'step_up' && !live) return { outcome: 'unknown_challenge' };
+    input.ceremony === 'step_up'
+      ? await liveBrowserSession(tx, input.sessionTokenHash, sessionSso)
+      : undefined;
+  if (input.ceremony === 'step_up' && !live)
+    return {
+      outcome: input.expectedSessionId !== undefined ? 'session_mismatch' : 'unknown_challenge',
+    };
+  // The cookie may have been replaced by another tab since the options were issued. Only a
+  // match renews the session, and only once the challenge itself proves to be this ceremony's.
+  if (
+    live !== undefined &&
+    input.expectedSessionId !== undefined &&
+    live.id !== input.expectedSessionId
+  )
+    return { outcome: 'session_mismatch' };
   const [challenge] = await tx
     .select({ rpId: c.rpId, accountId: c.accountId })
     .from(c)
@@ -198,6 +299,7 @@ export async function readAssertion(tx: UtsDb, input: AssertionInput): Promise<A
       )
     );
   if (!key) return { outcome: 'unknown_passkey' };
+  if (live !== undefined) await touchLiveSession(tx, live);
   return {
     outcome: 'ok',
     ...key,
@@ -274,22 +376,48 @@ export async function completeSignIn(
   };
 }
 
-export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<StepUpResult> {
-  const live = await liveBrowserSession(tx, input.sessionTokenHash);
+/**
+ * Spends a verified step-up assertion: its challenge, issued to this session, and its passkey's
+ * counter move. The step-up page and the secret-CRUD confirmation both prove a passkey this way;
+ * what the proof then counts for is each caller's own write.
+ */
+export async function spendStepUpAssertion(
+  tx: UtsDb,
+  input: PasskeyUse,
+  session: { id: string; accountId: string }
+): Promise<'spent' | 'challenge_used' | 'counter_conflict'> {
+  const [challenge] = await tx
+    .update(c)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(usableChallenge(input.challengeHash, 'step_up', session.id))
+    .returning({ rpId: c.rpId });
+  if (!challenge) return 'challenge_used';
+  if (!(await usePasskey(tx, input, challenge.rpId, session.accountId))) return 'counter_conflict';
+  return 'spent';
+}
+
+export async function completeStepUp(
+  tx: UtsDb,
+  input: StepUpInput,
+  sessionSso?: OrgAuthority | null
+): Promise<StepUpResult> {
+  const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
   if (!live) return { outcome: 'no_session' };
   // The page was rendered for one session. If another tab replaced the cookie, the ceremony
   // must not stamp the new session's handle, and nothing of this challenge is consumed.
   if (input.expectedSessionId !== undefined && live.id !== input.expectedSessionId) {
     return { outcome: 'session_mismatch' };
   }
-  const [challenge] = await tx
-    .update(c)
-    .set({ status: 'consumed', consumedAt: now })
-    .where(usableChallenge(input.challengeHash, 'step_up', live.id))
-    .returning({ rpId: c.rpId });
-  if (!challenge) return { outcome: 'challenge_used' };
-  if (!(await usePasskey(tx, input, challenge.rpId, live.accountId)))
-    return { outcome: 'counter_conflict' };
+  // A secret-CRUD confirmation challenge counts for that one decision alone: the generic
+  // step-up spend must never accept a challenge a confirmation row references.
+  const [confirmation] = await tx
+    .select({ id: secretCrudConfirmations.id })
+    .from(secretCrudConfirmations)
+    .where(eq(secretCrudConfirmations.challengeHash, bytes(input.challengeHash)))
+    .limit(1);
+  if (confirmation) return { outcome: 'challenge_used' };
+  const spent = await spendStepUpAssertion(tx, input, live);
+  if (spent !== 'spent') return { outcome: spent };
   const s = stepUps;
   const { rows } = await tx.execute<{ id: string; expires_at: string }>(sql`
     insert into ${s} (${col(s.accountId)}, ${col(s.browserSessionId)}, ${col(s.purpose)}, ${col(s.passkeyCredentialId)}, ${col(s.challengeHash)}, ${col(s.expiresAt)})
@@ -297,9 +425,10 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
     returning ${s.id}, ${s.expiresAt}
   `);
   const stepUpId = rows[0].id;
-  // Fold the completed ceremony into the session's BFF handle, exactly as the secret-CRUD
-  // confirmation does: the mint's freshness check then sees the passkey proof this ceremony
-  // just made, even when the session signed in another way (`sso`) first. A UTS-only session
+  // Fold the completed ceremony into the session's BFF handle: the mint's freshness check then
+  // sees the passkey proof this ceremony just made, even when the session signed in another way
+  // (`sso`) first. Only the staff ceremony marks the proof `staff`, which the step-up-gated staff
+  // scopes require; any other step-up replaces the proof and clears that mark. A UTS-only session
   // has no handle columns, and `browser_sessions_handle_shape` allows either none or all.
   const updated = await tx
     .update(browserSessions)
@@ -308,6 +437,7 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
       handleAmr: sql`case when coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) @> ARRAY['passkey']::uts.auth_method[]
         then ${browserSessions.handleAmr}
         else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
+      handleStepUpPurpose: input.purpose === 'staff' ? 'staff' : null,
     })
     .where(
       and(
@@ -371,12 +501,20 @@ export async function recordPasskeyFailure(
 
 export async function registerPasskey(
   tx: UtsDb,
-  input: RegistrationInput
+  input: RegistrationInput,
+  sessionSso?: OrgAuthority | null
 ): Promise<RegistrationResult> {
-  const live = await liveBrowserSession(tx, input.sessionTokenHash);
-  if (live?.importedAt != null) return { outcome: 'account_managed_by_web' };
-  if (!live) return { outcome: 'no_session' };
-  if (!(await lockAccount(tx, live.accountId))) return { outcome: 'no_session' };
+  const initial = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
+  if (initial?.importedAt != null) return { outcome: 'account_managed_by_web' };
+  if (!initial) return { outcome: 'no_session' };
+  if (!(await lockAccount(tx, initial.accountId))) return { outcome: 'no_session' };
+  // A sign-out or subject revocation that committed between the first read and the account
+  // lock must not race this insert: re-read the session under the lock and require the same
+  // session and account before anything is stored.
+  const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso, true);
+  if (!live || live.id !== initial.id || live.accountId !== initial.accountId)
+    return { outcome: 'no_session' };
+  if (live.importedAt != null) return { outcome: 'account_managed_by_web' };
   const [challenge] = await tx
     .select({ rpId: c.rpId, userHandle: c.userHandle })
     .from(c)

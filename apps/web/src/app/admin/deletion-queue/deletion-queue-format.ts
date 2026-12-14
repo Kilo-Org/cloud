@@ -31,6 +31,10 @@ const STEP_LABELS: Record<string, { label: string; description: string }> = {
     label: 'Substack',
     description: 'Remove the exact-match subscriber',
   },
+  iterable: {
+    label: 'Iterable',
+    description: 'Submit GDPR forget request (delete and suppress)',
+  },
   anonymize: {
     label: 'Cloud user',
     description: 'Anonymize the Cloud account',

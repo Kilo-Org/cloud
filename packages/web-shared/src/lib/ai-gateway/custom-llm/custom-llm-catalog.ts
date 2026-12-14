@@ -28,7 +28,11 @@ export function requiresCustomLlmDataConsent(definition: CustomLlmDefinition): b
 
 /** Whether anonymous callers may use the custom LLM, provided its public id is also free. */
 export function allowsAnonymousCustomLlm(definition: CustomLlmDefinition): boolean {
-  return isPublicCustomLlm(definition) && !requiresCustomLlmDataConsent(definition);
+  return (
+    isPublicCustomLlm(definition) &&
+    definition.public.require_authentication !== true &&
+    !requiresCustomLlmDataConsent(definition)
+  );
 }
 
 export type PartnerCustomLlmDefinition = CustomLlmDefinition & {

@@ -37,6 +37,18 @@ function normalizeSearchParams(params: NextAppSearchParams): Record<string, stri
 // browser sessions are UTS retired it; with the UTS flag off the legacy page must still answer it.
 const RETIRED_SIGN_OUT_ERROR = 'SIGN-OUT-REQUIRED';
 
+/** Normalizes auth page search params and strips retired error codes without touching auth state. */
+export async function resolveAuthPageSearchParams(
+  searchParams: NextAppSearchParamsPromise
+): Promise<{ params: Record<string, string>; error: string | undefined }> {
+  const params = normalizeSearchParams(await searchParams);
+  const error =
+    params['error'] === RETIRED_SIGN_OUT_ERROR && utsBrowserSessionEnvironment() !== null
+      ? undefined
+      : params['error'];
+  return { params, error };
+}
+
 /**
  * Shared server-side logic for auth pages (sign in and sign up).
  * Checks if user is already logged in and redirects if so.
@@ -51,15 +63,11 @@ export async function getAuthPageProps(
   searchParams: NextAppSearchParamsPromise,
   loggedInRedirectPath?: string
 ): Promise<AuthPageProps> {
-  const params = normalizeSearchParams(await searchParams);
+  const { params, error } = await resolveAuthPageSearchParams(searchParams);
   const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
   // A browser whose UTS session could not be checked is still signed in: never offer it a sign-in.
   throwIfSessionCheckUnavailable(auth);
   const currentUser = auth.user;
-  const error =
-    params['error'] === RETIRED_SIGN_OUT_ERROR && utsBrowserSessionEnvironment() !== null
-      ? undefined
-      : params['error'];
 
   if (currentUser) {
     const accountMismatch = detectSsoAccountMismatch(params, currentUser.google_user_email);

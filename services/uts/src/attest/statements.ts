@@ -1,8 +1,14 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { auditClientId } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { appAttestKeys, authorizationCodes, codeAttestations } from '../db/schema';
+import {
+  appAttestKeys,
+  authorizationCodes,
+  codeAttestations,
+  playDecodeBudget,
+} from '../db/schema';
 import { bytes, col, dbInputError, requireInputs } from '../signin/identity-settlement';
+import { clientNetwork } from '../signin/rate-store';
 import { writeSignInAudit } from '../signin/store-effects';
 import type { AppAttestKey, ClaimInput, ClaimResult, SettleInput, SettleOutcome } from './store';
 
@@ -11,6 +17,22 @@ const expiredLease = sql<string>`now() - interval '15 seconds'`;
 const claim = codeAttestations;
 const code = authorizationCodes;
 const key = appAttestKeys;
+const budget = playDecodeBudget;
+/** The Play Integrity decodes one account's code exchanges may spend on one Pacific day. */
+const ACCOUNT_PLAY_DECODES_PER_DAY = 5;
+/**
+ * The Play Integrity decodes one client network's code exchanges may spend on one Pacific day,
+ * counted as an `account`-scope budget row keyed by the network, so no second budget table is
+ * needed. It bounds how fast one network can drain the project budget across many accounts.
+ */
+const NETWORK_PLAY_DECODES_PER_DAY = 20;
+/**
+ * The Play Integrity decodes every code exchange together may spend on one Pacific day: half of
+ * Google's default 10,000, beside the email start's own 5,000 (`email_start_play_decode_budget`).
+ */
+const EXCHANGE_PLAY_DECODES_PER_DAY = 5000;
+/** The day Google's Play Integrity quota resets on, as the `play_decode_budget_guard` trigger reads it. */
+const pacificDay = sql<string>`(now() at time zone 'America/Los_Angeles')::date`;
 
 export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promise<ClaimResult> {
   requireInputs(
@@ -28,6 +50,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
   const [storedCode] = await tx
     .select({
       status: code.status,
+      accountId: code.accountId,
       matches: sql<boolean>`
     (${code.expiresAt} > now() and ${code.clientKind} = 'first_party' and ${code.clientId} = ${input.clientId}
       and ${code.redirectUri} = ${input.redirectUri} and ${code.codeChallenge} = ${input.codeChallenge}
@@ -69,7 +92,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
     set ${col(claim.attestationType)} = excluded.attestation_type, ${col(claim.keyId)} = excluded.key_id,
     ${col(claim.claimId)} = excluded.claim_id, ${col(claim.claimedAt)} = now()
   `);
-  return { outcome: 'claimed', storedKey };
+  return { outcome: 'claimed', accountId: storedCode.accountId, storedKey };
 }
 
 export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Promise<SettleOutcome> {
@@ -132,6 +155,13 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
       .select({ accountId: code.accountId, clientId: code.clientId })
       .from(code)
       .where(eq(code.codeHash, hash));
+    // A refused Play verdict stops this account's decode spending for the rest of the Pacific
+    // day: exhaust its five-decode budget (each row may only rise by one per statement).
+    if (existing.type === 'play_integrity') {
+      while (await countPlayDecode(tx, 'account', owner.accountId, ACCOUNT_PLAY_DECODES_PER_DAY)) {
+        // Each counted decode raises the account row by one until the cap refuses it.
+      }
+    }
     await writeSignInAudit(
       tx,
       input.environment,
@@ -159,6 +189,78 @@ async function releaseClaim(tx: UtsDb, hash: Buffer, claimId: string) {
     .update(claim)
     .set({ claimedAt: expiredLease, claimId: sql`gen_random_uuid()` })
     .where(and(eq(claim.codeHash, hash), eq(claim.claimId, claimId)));
+}
+
+/** Counts one decode against one budget row of today's Pacific day; false once it holds `cap`. */
+async function countPlayDecode(
+  tx: UtsDb,
+  scope: 'account' | 'project',
+  budgetKey: string,
+  cap: number
+): Promise<boolean> {
+  const rows = await tx
+    .insert(budget)
+    .values({ scope, key: budgetKey, day: pacificDay, decodes: 1 })
+    .onConflictDoUpdate({
+      target: [budget.scope, budget.key, budget.day],
+      set: { decodes: sql`${budget.decodes} + 1` },
+      setWhere: sql`${budget.decodes} < ${cap}`,
+    })
+    .returning({ decodes: budget.decodes });
+  return rows.length !== 0;
+}
+
+/**
+ * Reserves one Play Integrity decode for a claimed code exchange before Google is asked: one of
+ * its account's 5, one of its network's 20 and one of the exchange's 5,000 on today's Pacific
+ * day, all or neither. False when any is spent. A reservation is never refunded, so a decode
+ * that fails still counts. A request without a connecting address counts against the shared
+ * unknown-network budget, never for free.
+ */
+export async function reservePlayDecode(
+  tx: UtsDb,
+  accountId: string,
+  clientIp?: string | null
+): Promise<boolean> {
+  requireInputs(accountId);
+  await tx.execute(sql`SAVEPOINT play_decode_budget`);
+  let reserved = await countPlayDecode(tx, 'account', accountId, ACCOUNT_PLAY_DECODES_PER_DAY);
+  if (reserved) {
+    reserved = await countNetworkPlayDecode(tx, clientIp ?? null, NETWORK_PLAY_DECODES_PER_DAY);
+  }
+  if (reserved) {
+    reserved = await countPlayDecode(tx, 'project', 'exchange', EXCHANGE_PLAY_DECODES_PER_DAY);
+  }
+  // Any budget refused after an earlier one counted: every count of this reservation goes back.
+  if (!reserved) await tx.execute(sql`ROLLBACK TO SAVEPOINT play_decode_budget`);
+  await tx.execute(sql`RELEASE SAVEPOINT play_decode_budget`);
+  return reserved;
+}
+
+/** Counts one decode against the network's budget row of today's Pacific day; false at its cap. */
+async function countNetworkPlayDecode(
+  tx: UtsDb,
+  clientIp: string | null,
+  cap: number
+): Promise<boolean> {
+  const rows = await tx
+    .insert(budget)
+    .values({
+      scope: 'account',
+      key:
+        clientIp === null
+          ? sql<string>`'network:0.0.0.0/32'`
+          : sql<string>`'network:' || ${clientNetwork(clientIp)}::text`,
+      day: pacificDay,
+      decodes: 1,
+    })
+    .onConflictDoUpdate({
+      target: [budget.scope, budget.key, budget.day],
+      set: { decodes: sql`${budget.decodes} + 1` },
+      setWhere: sql`${budget.decodes} < ${cap}`,
+    })
+    .returning({ decodes: budget.decodes });
+  return rows.length !== 0;
 }
 
 /**
@@ -209,12 +311,15 @@ export async function advanceAppAttestKey(
 }
 
 export async function maintainAttestationRows(tx: UtsDb) {
+  const unused = lt(key.lastUsedAt, sql`now() - interval '400 days'`);
   const stale = tx
     .select({ keyId: key.keyId })
     .from(key)
-    .where(lt(key.lastUsedAt, sql`now() - interval '400 days'`))
+    .where(unused)
     .orderBy(key.lastUsedAt)
     .limit(5000);
-  const { rowCount } = await tx.delete(key).where(sql`${key.keyId} in (${stale})`);
+  // Rechecked on the row itself: a key used between the subquery and the lock must survive, and
+  // deleting it would make the retention trigger roll back the whole batch.
+  const { rowCount } = await tx.delete(key).where(and(unused, sql`${key.keyId} in (${stale})`));
   return [{ kind: 'app_attest_keys', deleted: rowCount ?? 0 }];
 }

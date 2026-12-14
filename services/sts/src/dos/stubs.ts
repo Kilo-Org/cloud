@@ -11,13 +11,13 @@ import type { TokenKeySetDO } from './TokenKeySetDO';
 import type { TokenSignerDO } from './TokenSignerDO';
 import type { SecretCrudDO } from './SecretCrudDO';
 
-/** Durable Object names carry the environment so a staging object can never serve production. */
+/** Durable Object names carry the environment so a development object can never serve production. */
 export function bundleObjectName(environment: string, workload: string): string {
   return `${environment}:${workload}`;
 }
 
 /**
- * Secret-holding objects live in the `eu` jurisdiction in production and staging.
+ * Secret-holding objects live in the `eu` jurisdiction in production.
  * workerd enforces no residency, so local development and tests set `DO_JURISDICTION`
  * to `none` and address the same names in the default jurisdiction.
  */

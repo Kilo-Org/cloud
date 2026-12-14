@@ -84,7 +84,7 @@ export async function gitTokenServiceAuth(
       { kiloUserId, organizationId },
       {
         route: path,
-        environment: sender.environment === 'development' ? 'staging' : 'production',
+        environment: sender.environment,
         ...(options.unenrolledFallback ? { fallback: 'unenrolled' as const } : {}),
       },
       new TextEncoder().encode(body ?? '')

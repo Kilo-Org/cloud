@@ -104,11 +104,66 @@ function isNoInputSchema(inputSchema: Record<string, unknown>): boolean {
   return Object.keys(inputSchema).filter(key => key !== '$schema').length === 0;
 }
 
+const MAX_SCHEMA_LOCATIONS = 5;
+
 function describeViolations(errors: OutputUnit[]): string[] {
   return errors.map(error => {
     const where = error.instanceLocation !== '#' ? error.instanceLocation : '(root)';
     return `${where} (${error.keyword}): ${error.error}`;
   });
+}
+
+/**
+ * Check whether an RFC 6901 JSON Pointer resolves to a real node inside the
+ * static bundled schema. `@cfworker/json-schema` emits synthetic child errors
+ * for `additionalProperties: false` whose `keywordLocation` contains the
+ * caller's rejected property name (e.g. `#/callerKey`); resolving against
+ * `inputSchema` guarantees only static schema pointers ever leave this module.
+ */
+function pointerExistsInSchema(schema: Record<string, unknown>, pointer: string): boolean {
+  if (pointer === '#') return true;
+  if (!pointer.startsWith('#/')) return false;
+  let current: unknown = schema;
+  for (const rawSegment of pointer.slice(2).split('/')) {
+    const key = rawSegment.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (current === null || typeof current !== 'object') return false;
+    if (Array.isArray(current)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(key)) return false;
+      const index = Number(key);
+      if (index >= current.length) return false;
+      current = current[index];
+    } else {
+      if (!Object.prototype.hasOwnProperty.call(current, key)) return false;
+      current = (current as Record<string, unknown>)[key];
+    }
+  }
+  return true;
+}
+
+/**
+ * Extract unique leaf static JSON Schema keyword locations (e.g.
+ * `#/properties/query/type`) from validation failures. Every returned pointer
+ * is verified to exist in `inputSchema`, and parent container pointers (such as
+ * `#/properties`) are dropped when a more specific child pointer is present.
+ */
+function extractSchemaLocations(
+  errors: OutputUnit[],
+  inputSchema: Record<string, unknown>
+): string[] {
+  const valid: string[] = [];
+  for (const error of errors) {
+    // `@cfworker/json-schema` sets `keywordLocation = instanceLocation` on
+    // `false` boolean subschemas (e.g. `additionalProperties: false`), which
+    // would either leak a caller key or collide with an existing root keyword
+    // such as `#/type`. The real parent keyword error stays in `errors`.
+    if (error.keyword === 'false') continue;
+    const location = error.keywordLocation;
+    if (!location || valid.includes(location)) continue;
+    if (!pointerExistsInSchema(inputSchema, location)) continue;
+    valid.push(location);
+  }
+  const leaves = valid.filter(loc => !valid.some(other => other.startsWith(`${loc}/`)));
+  return leaves.slice(0, MAX_SCHEMA_LOCATIONS);
 }
 
 /**
@@ -301,17 +356,19 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
     throw new JsonRpcFailure(
       INVALID_PARAMS,
       `"${path}" takes no input; omit "input" for this endpoint.`,
-      { path }
+      { path, schemaLocations: ['#/noInput'] }
     );
   }
   if (sendInput && !schemaIsEmpty) {
     const { valid, errors } = validatorFor(row.inputSchema).validate(input);
     if (!valid) {
       const violations = describeViolations(errors);
+      const schemaLocations = extractSchemaLocations(errors, row.inputSchema);
+
       throw new JsonRpcFailure(
         INVALID_PARAMS,
         `Input does not match the published schema for "${path}": ${violations.join('; ')}`,
-        { path, violations }
+        { path, violations, ...(schemaLocations.length > 0 ? { schemaLocations } : {}) }
       );
     }
   }
@@ -323,10 +380,11 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
         `Input does not match the published schema for "${path}": (root): input is required (missing ${required
           .map(key => String(key))
           .join(', ')})`,
-        { path, violations: ['(root): input is required'] }
+        { path, violations: ['(root): input is required'], schemaLocations: ['#/required'] }
       );
     }
   }
+
   return sendInput;
 }
 
@@ -375,6 +433,7 @@ export async function forwardCatalogCall(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ text: string; truncated: boolean }> {
   return serializeWithCap(await fetchCatalogCall(options), options.maxResultBytes);
 }
@@ -385,6 +444,7 @@ export async function fetchCatalogCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
   if (auth.credential === 'uts') {
@@ -442,9 +502,15 @@ export async function fetchCatalogCall(options: {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
         ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
         body: JSON.stringify(sendInput ? input : {}),
       }
-    : { method: 'GET', headers, ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}) };
+    : {
+        method: 'GET',
+        headers,
+        ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      };
 
   let response: Response;
   try {
@@ -552,6 +618,7 @@ export async function callCatalogEndpoint(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, input, auth } = options;
   const row = catalogRowFor(catalog, path);
@@ -610,6 +677,7 @@ export async function callCatalogEndpoint(options: {
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.maxResultBytes ? { maxResultBytes: options.maxResultBytes } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
 }
 

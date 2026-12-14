@@ -39,7 +39,7 @@ beforeAll(async () => {
   };
 });
 
-const ENVIRONMENTS: UtsEnvironment[] = ['production', 'staging', 'development'];
+const ENVIRONMENTS: UtsEnvironment[] = ['production', 'development'];
 const policy = (
   { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: key, ...vars }: Settings,
   environment: UtsEnvironment,
@@ -49,9 +49,8 @@ const policy = (
 ) => attestationPolicy(readAttestationConfig(vars, secrets, environment), environment);
 
 describe('attestation policy', () => {
-  it('refuses the client in staging and production without any value', () => {
+  it('refuses the client in production without any value', () => {
     expect(policy({}, 'production')).toEqual({ kind: 'refused', problems: [] });
-    expect(policy({}, 'staging')).toEqual({ kind: 'refused', problems: [] });
   });
 
   it('serves the client without attestation in development without any value', () => {
@@ -119,12 +118,10 @@ describe('attestation policy', () => {
       });
       expect(development.settings.appAttest.rootCertificate).toEqual(new Uint8Array([0x30, 0x00]));
     }
-    for (const environment of ['staging', 'production'] as const) {
-      expect(policy(dev, environment)).toEqual({
-        kind: 'refused',
-        problems: ['ATTEST_DEV_ENDPOINTS'],
-      });
-    }
+    expect(policy(dev, 'production')).toEqual({
+      kind: 'refused',
+      problems: ['ATTEST_DEV_ENDPOINTS'],
+    });
   });
 
   it('refuses a development stand-in that is not on a loopback origin', () => {
@@ -164,10 +161,10 @@ describe('attestation policy', () => {
 
   it('keeps attestation off while none of its vars is set, whatever the bundle holds', () => {
     // The bundle delivers the key while no var is set: the vars are the switch, so attestation
-    // stays off. Development then serves the client without attestation; staging and production
-    // refuse it there, because the environment has not turned the method on.
+    // stays off. Development then serves the client without attestation; production refuses it
+    // there, because the environment has not turned the method on.
     const delivered = { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: serviceAccountKey };
-    expect(policy(delivered, 'staging')).toEqual({ kind: 'refused', problems: [] });
+    expect(policy(delivered, 'production')).toEqual({ kind: 'refused', problems: [] });
     expect(policy(delivered, 'development')).toEqual({ kind: 'unattested_development' });
   });
 

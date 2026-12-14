@@ -191,6 +191,9 @@ const server = createServer((request, response) => {
     if (request.method === 'GET' && path === `/zones/${ZONE}/workers/routes`) {
       return json({ success: true, errors: [], messages: [], result: routes });
     }
+    if (request.method === 'GET' && path === `/accounts/${ACCOUNT}/workers/domains`) {
+      return json({ success: true, errors: [], messages: [], result: [] });
+    }
     json({ success: false }, 404);
   })();
 });
@@ -328,7 +331,7 @@ check(
   body.policies
 );
 check(
-  /^sts-staging-ci-e2e-deploy-616161-\d+$/.test(body.name),
+  /^sts-development-ci-e2e-deploy-616161-\d+$/.test(body.name),
   'the token is named after the environment, workload and run',
   body.name
 );
@@ -346,11 +349,11 @@ for (const [what, claims] of [
   ],
   ['a pull_request job', { ...JOB_CLAIMS, event_name: 'pull_request' }],
   [
-    'a job of the staging GitHub environment',
+    'a job of the development GitHub environment',
     {
       ...JOB_CLAIMS,
-      environment: 'staging',
-      sub: 'repo:kilo-e2e@2002/ci-fixture@1001:environment:staging',
+      environment: 'development',
+      sub: 'repo:kilo-e2e@2002/ci-fixture@1001:environment:development',
     },
   ],
 ] as const) {
@@ -489,7 +492,7 @@ const mintedRow = deployEvents.find(
     event.type === 'ai.kilo.sts.deploy_token.minted' && event.attributes.tokenId === token.tokenId
 );
 check(
-  mintedRow?.stream === 'sts:staging:deploy-tokens' &&
+  mintedRow?.stream === 'sts:development:deploy-tokens' &&
     mintedRow.attributes.workload === 'ci-e2e-deploy' &&
     mintedRow.attributes.runId === '616161' &&
     mintedRow.attributes.permissionSet === 'e2e-deploy' &&

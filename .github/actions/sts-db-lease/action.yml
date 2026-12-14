@@ -22,7 +22,7 @@ inputs:
     required: false
     default: ''
   sts-url:
-    description: 'STS origin, https://sts.kiloapps.io or https://sts-staging.kiloapps.io; also the OIDC audience'
+    description: 'STS origin, https://sts.kiloapps.io; also the OIDC audience'
     required: false
     default: 'https://sts.kiloapps.io'
   fail-on-unconfirmed-revoke:

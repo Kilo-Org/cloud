@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { exportPKCS8, exportSPKI, generateKeyPair, importSPKI, jwtVerify } from 'jose';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type PlayIntegrityEndpoints,
   type PlayVerdict,
@@ -247,6 +247,107 @@ describe('playIntegrityDecoder', () => {
     expect(await decode(playIntegrityToken())).toEqual({ status: 'invalid_token' });
   });
 
+  it('answers retryable for oversized Google bodies and never follows a redirect', async () => {
+    const { key } = await serviceAccount();
+    const redirects: (string | undefined)[] = [];
+    let oversized: 'token' | 'decode' = 'decode';
+    const fetcher: typeof fetch = async (input, init) => {
+      redirects.push(init?.redirect);
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url === endpoints.tokenUri) {
+        return oversized === 'token'
+          ? new Response(JSON.stringify({ access_token: 'x'.repeat(20_000), expires_in: 3599 }), {
+              status: 200,
+            })
+          : Response.json({ access_token: 'stand-in', expires_in: 3599 });
+      }
+      return new Response(
+        JSON.stringify({ tokenPayloadExternal: rawVerdict(), pad: 'x'.repeat(70_000) }),
+        { status: 200 }
+      );
+    };
+    const decode = playIntegrityDecoder({
+      key,
+      packageName: PACKAGE,
+      endpoints,
+      fetcher,
+      now: Date.now,
+    });
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'upstream',
+    });
+    clearAccessTokens();
+    oversized = 'token';
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'credential',
+    });
+    expect(redirects).toEqual(['manual', 'manual', 'manual']);
+  });
+
+  it('refuses a redirect from the token endpoint without following it', async () => {
+    const { key } = await serviceAccount();
+    const redirects: (string | undefined)[] = [];
+    const urls: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      redirects.push(init?.redirect);
+      const url = input instanceof Request ? input.url : input.toString();
+      urls.push(url);
+      return new Response(null, {
+        status: 302,
+        headers: { Location: 'https://redirect.invalid/token' },
+      });
+    };
+    const decode = playIntegrityDecoder({
+      key,
+      packageName: PACKAGE,
+      endpoints,
+      fetcher,
+      now: Date.now,
+    });
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'credential',
+    });
+    expect(urls).toEqual([endpoints.tokenUri]);
+    expect(redirects).toEqual(['manual']);
+  });
+
+  it('refuses a redirect from the decode endpoint without following it', async () => {
+    const { key } = await serviceAccount();
+    const redirects: (string | undefined)[] = [];
+    const urls: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      redirects.push(init?.redirect);
+      const url = input instanceof Request ? input.url : input.toString();
+      urls.push(url);
+      if (url === endpoints.tokenUri) {
+        return Response.json({ access_token: 'stand-in', expires_in: 3599 });
+      }
+      return new Response(null, {
+        status: 307,
+        headers: { Location: 'https://redirect.invalid/decode' },
+      });
+    };
+    const decode = playIntegrityDecoder({
+      key,
+      packageName: PACKAGE,
+      endpoints,
+      fetcher,
+      now: Date.now,
+    });
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'upstream',
+    });
+    expect(urls).toEqual([
+      endpoints.tokenUri,
+      `${endpoints.apiBase}/${PACKAGE}:decodeIntegrityToken`,
+    ]);
+    expect(redirects).toEqual(['manual', 'manual']);
+  });
+
   it('drops an access token Google refuses, so the next decode gets a new one', async () => {
     const { key } = await serviceAccount();
     const refused = standIn(401);
@@ -311,6 +412,90 @@ describe('playIntegrityDecoder', () => {
     });
     await Promise.all([decode(playIntegrityToken()), decode(playIntegrityToken())]);
     expect(calls.filter(call => call.url === endpoints.tokenUri)).toHaveLength(1);
+  });
+
+  it('takes over at once from an exchange whose owner stopped stamping its entry', async () => {
+    const { key } = await serviceAccount();
+    let now = NOW;
+    let tokenCalls = 0;
+    const hung = Promise.withResolvers<Response>();
+    const fetcher: typeof fetch = async input => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url === endpoints.tokenUri) {
+        tokenCalls += 1;
+        // The first exchange never answers, as for an owner whose request was cancelled.
+        if (tokenCalls === 1) return hung.promise;
+        return Response.json({ access_token: 'taken-over', expires_in: 3599 });
+      }
+      return Response.json({ tokenPayloadExternal: rawVerdict() });
+    };
+    const decode = playIntegrityDecoder({
+      key,
+      packageName: PACKAGE,
+      endpoints,
+      fetcher,
+      now: () => now,
+    });
+    const abandoned = decode(playIntegrityToken());
+    await vi.waitFor(() => expect(tokenCalls).toBe(1));
+    // A cancelled request's heartbeat stops: its last stamp is now a full stale bound old.
+    now += 1_000;
+    expect(await decode(playIntegrityToken())).toMatchObject({ status: 'decoded' });
+    expect(tokenCalls).toBe(2);
+
+    hung.resolve(Response.json({ access_token: 'late', expires_in: 3599 }));
+    expect(await abandoned).toMatchObject({ status: 'decoded' });
+    expect(tokenCalls).toBe(2);
+  });
+
+  it('fails retryably without overwriting a live owner and self-stops an abandoned heartbeat', async () => {
+    const { key } = await serviceAccount();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      let now = NOW;
+      let tokenCalls = 0;
+      const held = Promise.withResolvers<Response>();
+      const fetcher: typeof fetch = async input => {
+        const url = input instanceof Request ? input.url : input.toString();
+        if (url === endpoints.tokenUri) {
+          tokenCalls += 1;
+          return held.promise;
+        }
+        return Response.json({ tokenPayloadExternal: rawVerdict() });
+      };
+      const decode = playIntegrityDecoder({
+        key,
+        packageName: PACKAGE,
+        endpoints,
+        fetcher,
+        now: () => now,
+      });
+      const owner = decode(playIntegrityToken());
+      await vi.waitFor(() => expect(tokenCalls).toBe(1));
+      expect(vi.getTimerCount()).toBe(1);
+
+      // Start a waiter while the owner is live, then keep the owner's heartbeat fresh up to
+      // t = 3 500 ms before crossing the waiter's 4 000 ms deadline at t = 4 100 ms.
+      const waiter = decode(playIntegrityToken());
+      for (let step = 0; step < 7; step += 1) {
+        now += 500;
+        vi.advanceTimersByTime(250);
+      }
+      now += 600;
+      await expect(waiter).resolves.toEqual({ status: 'unavailable', reason: 'credential' });
+      expect(tokenCalls).toBe(1);
+
+      // Past the owner's 4 s bound the heartbeat interval self-clears even while `held` is
+      // still unsettled (cancelled-request premise), leaving zero leaked intervals.
+      vi.advanceTimersByTime(250);
+      expect(vi.getTimerCount()).toBe(0);
+
+      held.resolve(Response.json({ access_token: 'live-owner', expires_in: 3599 }));
+      await expect(owner).resolves.toMatchObject({ status: 'decoded' });
+      expect(tokenCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('answers a failed token exchange as a credential failure and keeps no entry', async () => {

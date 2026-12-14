@@ -1,4 +1,5 @@
 import {
+  WaiterGate,
   abandoned,
   liveness,
   retryAfterSeconds,
@@ -22,6 +23,7 @@ import {
   verifyFeedHead,
   type RevocationFeed,
 } from './revocation';
+import { withTimeoutSignal } from './timeout';
 
 /** A bootstrap call that has not answered by then counts as a failure. */
 export const BOOTSTRAP_FETCH_TIMEOUT_MS = 5_000;
@@ -81,6 +83,8 @@ export function createBootstrap(
   keySet: KeySetCache,
   feed: RevocationFeed
 ): Bootstrap {
+  /** Bounds requests polling another request's bootstrap call; excess answers retryable 503. */
+  const waiters = new WaiterGate();
   let attempt: Attempt | null = null;
   let failure: Failure | null = null;
   let nextAttemptId = 1;
@@ -93,32 +97,35 @@ export function createBootstrap(
     failure = { attemptId: done.id, retryAt: at + retryMs };
   }
 
-  /** The list hash an unverified head payload names, or null when it does not parse as one. */
-  function candidateListHash(compact: string): string | null {
-    const jws = decodeJws(compact);
-    if (jws === null) return null;
-    const payload = FeedHeadPayloadSchema.safeParse(jws.payload);
-    return payload.success ? payload.data.list_hash : null;
-  }
-
   function start(scope: CallScope, at: number): Attempt {
     const started: Attempt = { ...liveness(scope, at), id: nextAttemptId++ };
     attempt = started;
     startOwned(scope, started, BOOTSTRAP_FETCH_TIMEOUT_MS, async answered => {
       try {
-        const answer = await source(AbortSignal.timeout(BOOTSTRAP_FETCH_TIMEOUT_MS));
+        const answer = await withTimeoutSignal(BOOTSTRAP_FETCH_TIMEOUT_MS, signal =>
+          source(signal)
+        );
         const keyAges = parseKeySetAges(answer.keyAges);
         if (keyAges === null) throw new Error('bootstrap answer without valid key ages');
-        // Hash and parse the list while the key set imports: the candidate hash comes from the
-        // unverified head payload, and nothing installs until the head verifies under a feed
-        // key of the imported set and names that same hash, so a cold start never waits
-        // serially behind slow signer key imports before touching the list.
-        const candidateHash = candidateListHash(answer.head);
+        // Decode the head once: its unverified payload names the candidate list hash, which lets
+        // the list be hashed and parsed while the key set imports, and the verification below
+        // reuses the same decode. Nothing installs until the head verifies under a feed key of
+        // the imported set and names that same hash.
+        const candidate = decodeJws(answer.head);
+        const candidatePayload =
+          candidate === null ? null : FeedHeadPayloadSchema.safeParse(candidate.payload);
+        const candidateHash =
+          candidatePayload !== null && candidatePayload.success
+            ? candidatePayload.data.list_hash
+            : null;
         const listPromise =
           candidateHash === null ? null : parseRevocationList(candidateHash, answer.list);
         listPromise?.catch(() => undefined);
         const keys = await importKeySet(answer.jwks, 'uts');
-        const head = await verifyFeedHead(answer.head, kid => keys.feedKeys.get(kid) ?? null);
+        const head = await verifyFeedHead(
+          candidate ?? answer.head,
+          kid => keys.feedKeys.get(kid) ?? null
+        );
         const list =
           listPromise !== null && candidateHash === head.listHash
             ? await listPromise
@@ -144,32 +151,47 @@ export function createBootstrap(
     return started;
   }
 
-  return {
-    async load(scope) {
-      let awaited: number | null = null;
-      for (;;) {
-        if (!needed()) return { status: 'ready' };
-        const now = Date.now();
-        if (
-          attempt !== null &&
-          (now >= attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS || abandoned(attempt, scope, now))
-        ) {
-          // Past its timeout, or its request was cancelled: a failed call, with the retry wait.
-          fail(attempt, Math.min(now, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS));
-          continue;
-        }
-        if (attempt !== null) {
-          awaited ??= attempt.id;
-          await sleep(scope, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS);
-          continue;
-        }
-        if (failure !== null && (failure.attemptId === awaited || now < failure.retryAt)) {
+  async function loadLoop(scope: CallScope): Promise<BootstrapRead> {
+    let awaited: number | null = null;
+    for (;;) {
+      if (!needed()) return { status: 'ready' };
+      const now = Date.now();
+      if (
+        attempt !== null &&
+        (now >= attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS || abandoned(attempt, scope, now))
+      ) {
+        // Past its timeout, or its request was cancelled: a failed call, with the retry wait.
+        fail(attempt, Math.min(now, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS));
+        continue;
+      }
+      if (attempt !== null) {
+        awaited ??= attempt.id;
+        const deadlineAt = attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS;
+        if (attempt.owner !== scope.id && !waiters.acquire(scope, deadlineAt, now)) {
           return {
             status: 'unavailable',
-            retryAfterSeconds: retryAfterSeconds(failure.retryAt, now),
+            retryAfterSeconds: 1,
           };
         }
-        awaited = start(scope, now).id;
+        await sleep(scope, deadlineAt);
+        continue;
+      }
+      if (failure !== null && (failure.attemptId === awaited || now < failure.retryAt)) {
+        return {
+          status: 'unavailable',
+          retryAfterSeconds: retryAfterSeconds(failure.retryAt, now),
+        };
+      }
+      awaited = start(scope, now).id;
+    }
+  }
+
+  return {
+    async load(scope) {
+      try {
+        return await loadLoop(scope);
+      } finally {
+        waiters.release(scope);
       }
     },
     prefetch(scope) {

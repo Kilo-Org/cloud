@@ -63,11 +63,12 @@ function setup(
   return { transport, read, events };
 }
 
-test('reads v2 inventory on connect, shell lifecycle events, completion, and reconnect', async () => {
+test('reads v2 inventory on connect, on a pushed change, and on reconnect', async () => {
   const { transport, read, events } = setup();
   transport.connect();
   await jest.advanceTimersByTimeAsync(100);
   expect(read).toHaveBeenCalledTimes(1);
+  // Transcript events no longer decide when to read: the pushed change does.
   connection.onEvent({
     eventId: 0,
     sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
@@ -83,7 +84,7 @@ test('reads v2 inventory on connect, shell lifecycle events, completion, and rec
     },
   });
   await jest.advanceTimersByTimeAsync(1000);
-  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(1);
   connection.onEvent({
     eventId: 0,
     sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
@@ -95,7 +96,10 @@ test('reads v2 inventory on connect, shell lifecycle events, completion, and rec
     },
   });
   await jest.advanceTimersByTimeAsync(1000);
-  expect(read).toHaveBeenCalledTimes(3);
+  expect(read).toHaveBeenCalledTimes(1);
+  transport.refreshBackgroundActivity?.();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(read).toHaveBeenCalledTimes(2);
   connection.onUnexpectedDisconnect?.();
   expect(events.at(-1)?.type === 'stopped' ? events.at(-2) : events.at(-1)).toMatchObject({
     type: 'background.activity',
@@ -103,7 +107,7 @@ test('reads v2 inventory on connect, shell lifecycle events, completion, and rec
   });
   connection.onReconnected?.();
   await jest.advanceTimersByTimeAsync(100);
-  expect(read).toHaveBeenCalledTimes(4);
+  expect(read).toHaveBeenCalledTimes(3);
   transport.destroy();
 });
 

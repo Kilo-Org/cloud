@@ -76,6 +76,11 @@ const AUTOMATIC_RETRY_TERMINAL_REASON_LIST = [
   'wrapper_failed',
   'delivery_failed',
   'session_import_failed',
+  // A hard-expired trial is an account state that can be restored without a code
+  // change. The recovery sweep reads the current entitlement before it restarts,
+  // so a review that failed for this cause is retried only once the organization
+  // can run again; a restart while it is still blocked spends no attempt.
+  'organization_unavailable',
   // An upstream refusal is incident-scoped: the same request has a real chance
   // of finishing once the incident clears. The reason covers a managed and an
   // unattributed refusal alike, and the attempt cap bounds how many runs a
@@ -146,6 +151,18 @@ export type CodeReviewRetryRefusalReason =
 
 /** The stored reviewer configuration row, as this module reads it. */
 export type ReviewerConfigRow = AgentConfigRow | null;
+
+/**
+ * A review cancelled by the late dispatch check because its pull request was
+ * closed unmerged. The same commit can be reopened, so both the webhook and a
+ * manual retry restart this row instead of treating it as superseded.
+ */
+export function isPullRequestClosedCancellation(review: {
+  status: string;
+  terminal_reason: string | null | undefined;
+}): boolean {
+  return review.status === 'cancelled' && review.terminal_reason === 'pull_request_closed';
+}
 
 /**
  * Whether the Code Reviewer configuration allows this review to run at all.

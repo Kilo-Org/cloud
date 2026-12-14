@@ -1,6 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
+  awsNetworkSecretReferences,
+  recordEnvironmentSecretRead,
+} from '../../environment-secret-reads.js';
+import {
   ENVIRONMENT_SETUP_LIMITS,
   getBuiltinAgentSettings,
   getModelContextLimits,
@@ -46,7 +50,7 @@ import {
   assertEnvironmentRepositoriesAccess,
   assertRepositoryAccessBeforeSessionCreation,
 } from '../../session/validate-repository-access.js';
-import type { TRPCContext } from '../../types.js';
+import type { Env, TRPCContext } from '../../types.js';
 import { isBuiltinMode } from '../schemas.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
 import { assertOrganizationMembership } from './organization-membership.js';
@@ -57,6 +61,10 @@ import {
   type WorkspaceSpawnConfiguration,
 } from '../../cloud-agent-authority.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
+import {
+  assertOrganizationAutomationAdmitted,
+  automationAdmissionOrigin,
+} from '../../session/organization-admission.js';
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
@@ -126,6 +134,50 @@ function environmentOwnerForSession(
  * A setup or verification session names its binding instead; that resolves the
  * run's draft even on an origin that has no implicit defaults.
  */
+type EnvironmentLookup = Parameters<typeof loadEnvironmentForSession>[1];
+
+/**
+ * Prove the AWS secret references a start just read survive cleanup. The marker must commit
+ * before the reference is accepted; if it cannot be recorded the start fails rather than run
+ * with a reference the cleanup may already have deleted. After the marker commits, the
+ * environment is read again: a cleanup that ran in between shows as a missing environment or
+ * changed references, and the start is refused.
+ */
+async function protectAwsSecretReferences(
+  env: Pick<Env, 'ENVIRONMENT_BUILD'>,
+  db: WorkerDb,
+  environment: EnvironmentForSession,
+  lookup: EnvironmentLookup
+): Promise<void> {
+  const before = awsNetworkSecretReferences(environment.layer);
+  if (before === '[]') return;
+  try {
+    await recordEnvironmentSecretRead(
+      env,
+      environment.reference.owner,
+      environment.reference.environmentId
+    );
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'The environment secret protection could not be recorded; retry',
+    });
+  }
+  const refreshed = await loadEnvironmentForSession(db, {
+    ...lookup,
+    environmentId: environment.reference.environmentId,
+  });
+  if (
+    refreshed.status !== 'match' ||
+    awsNetworkSecretReferences(refreshed.environment.layer) !== before
+  ) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'The environment changed while the session was being prepared; retry',
+    });
+  }
+}
+
 async function resolveEnvironment(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
   input: SessionCreateRequest,
@@ -142,7 +194,8 @@ async function resolveEnvironment(
   const repository = launchRepositoryIdentity(input.repository);
   if (!repository) return null;
 
-  const resolution = await loadEnvironmentForSession(db ?? getPgDb(ctx.env), {
+  const database = db ?? getPgDb(ctx.env);
+  const lookup: EnvironmentLookup = {
     owner: environmentOwnerForSession(ctx, input),
     repository,
     ...(binding
@@ -153,9 +206,11 @@ async function resolveEnvironment(
       : input.requestedEnvironment
         ? { environmentId: input.requestedEnvironment.id }
         : {}),
-  });
+  };
+  const resolution = await loadEnvironmentForSession(database, lookup);
   switch (resolution.status) {
     case 'match':
+      await protectAwsSecretReferences(ctx.env, database, resolution.environment, lookup);
       return resolution.environment;
     case 'none':
       return null;
@@ -749,6 +804,27 @@ export async function preflightSessionCreation(
   if (organizationId) {
     db = getPgDb(ctx.env);
     await assertOrganizationMembership(db, ctx.userId, organizationId);
+    const automationOrigin = automationAdmissionOrigin({
+      ...(ctx.internalServiceWorkload === undefined
+        ? {}
+        : { internalServiceWorkload: ctx.internalServiceWorkload }),
+      ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+      ...(request.options?.createdOnPlatform === undefined
+        ? {}
+        : { createdOnPlatform: request.options.createdOnPlatform }),
+    });
+    // An automation run for an access-blocked organization would register a
+    // session the runtime profile cannot serve, and its first turn would fail
+    // with organization_unavailable after a sandbox existed. The gate reads the
+    // current plan on every creation, so renewal needs no stored state.
+    if (automationOrigin !== null) {
+      await assertOrganizationAutomationAdmitted({
+        db,
+        organizationId,
+        origin: automationOrigin,
+        procedure,
+      });
+    }
   }
 
   if (policyOptions?.hostedAdditionalRepositoryIds?.length) {

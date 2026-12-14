@@ -199,7 +199,8 @@ test('a publication rollback restores the consumed claim so reloading finishes t
     userId,
     location: 'https://app.example.test/profile',
     expiresAt: '2099-01-01T00:00:00Z',
-    setCookies: ['__Host-kilo-web-session=issuer-credential; Path=/'],
+    credential: 'issuer-credential',
+    setCookies: [],
   };
   jest
     .mocked(completeBrowserSignIn)
@@ -211,6 +212,9 @@ test('a publication rollback restores the consumed claim so reloading finishes t
 
   const failed = await callback();
   expect(failed.status).toBe(503);
+  const failedHtml = await failed.text();
+  expect(failedHtml).toContain('Start sign-in again');
+  expect(failedHtml).toContain('href="/users/sign_in"');
   expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
   expect(releaseBrowserAuthority).toHaveBeenCalledTimes(1);
 
@@ -237,7 +241,8 @@ test('a failed claim restore keeps the reservation instead of destroying both', 
         userId: 'synthetic-reload-subject',
         location: 'https://app.example.test/profile',
         expiresAt: '2099-01-01T00:00:00Z',
-        setCookies: ['__Host-kilo-web-session=issuer-credential; Path=/'],
+        credential: 'issuer-credential',
+        setCookies: [],
       };
     });
   jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
@@ -247,6 +252,9 @@ test('a failed claim restore keeps the reservation instead of destroying both', 
 
   const failed = await callback();
   expect(failed.status).toBe(503);
+  const failedHtml = await failed.text();
+  expect(failedHtml).toContain('Start sign-in again');
+  expect(failedHtml).toContain('href="/users/sign_in"');
   expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
   // The proof never came back, so the reservation must stay: releasing it would destroy the only
   // remaining record of the operation.
@@ -263,7 +271,8 @@ test('a second publication failure keeps the reservation a reload already owns',
         userId: 'synthetic-reload-subject',
         location: 'https://app.example.test/profile',
         expiresAt: '2099-01-01T00:00:00Z',
-        setCookies: ['__Host-kilo-web-session=issuer-credential; Path=/'],
+        credential: 'issuer-credential',
+        setCookies: [],
       };
     });
   jest.mocked(publishBrowserAuthority).mockResolvedValue(null);
@@ -302,7 +311,6 @@ test('a late callback for a newer generation cannot exchange or release its rese
 
 test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome only', async kind => {
   const userId = 'synthetic-sensitive-subject';
-  const session = '__Host-kilo-web-session=issuer-credential; Path=/';
   const cleanup = `__Host-kilo-web-tx-${state}=; Path=/; Max-Age=0; Secure`;
   const publication = ['__Host-kilo-web-authority-new=synthetic'];
   jest.mocked(publishBrowserAuthority).mockResolvedValue(publication);
@@ -317,7 +325,8 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
             userId,
             location: 'https://app.example.test/profile',
             expiresAt: '2099-01-01T00:00:00Z',
-            setCookies: [session, cleanup],
+            credential: 'issuer-credential',
+            setCookies: [cleanup],
           }
         : {
             kind,
@@ -346,6 +355,25 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
   );
 });
 
+test('a failed callback audit records the platform-observed source address', async () => {
+  jest.mocked(completeBrowserSignIn).mockResolvedValueOnce({
+    kind: 'failed',
+    reason: 'account_refused',
+    code: 'account_blocked',
+    setCookies: [],
+  });
+  await GET(
+    new NextRequest(
+      `https://app.example.test/api/auth/uts/callback?${new URLSearchParams({ code, state })}`,
+      { headers: { 'x-vercel-forwarded-for': '198.51.100.7' } }
+    )
+  );
+  expect(recordAuthEvent).toHaveBeenCalledWith(
+    { route: '/api/auth/uts/callback', ip: '198.51.100.7' },
+    expect.objectContaining({ outcome: 'failure', failureReason: 'account_blocked' })
+  );
+});
+
 const realRecordAuthEvent =
   jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent;
 
@@ -368,7 +396,8 @@ test('a successful issuer callback writes a durable sign-in row attributed to th
         userId,
         location: 'https://app.example.test/profile',
         expiresAt: '2099-01-01T00:00:00Z',
-        setCookies: ['__Host-kilo-web-session=issuer-credential; Path=/'],
+        credential: 'issuer-credential',
+        setCookies: [],
       };
     });
 

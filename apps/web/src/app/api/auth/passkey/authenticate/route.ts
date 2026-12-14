@@ -7,10 +7,13 @@ import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import {
   createAuthenticationOptions,
+  passkeyCredentialExists,
   verifyAuthentication,
   verifyAuthenticationOwner,
+  verifyAuthenticationOwnerCredential,
   PasskeyVerificationError,
 } from '@/lib/auth/passkey';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { authenticationResponseSchema } from '@/lib/auth/passkey-response';
 import {
   auditAuthRoute,
@@ -36,6 +39,7 @@ import {
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
+  staleBrowserAuthorityCookies,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
@@ -124,7 +128,7 @@ async function scopedPasskeyRequest(
     });
   try {
     if (mode === 'refuse') return refuse('browser_session_refused');
-    const setup = bff.browserSessionSetup(undefined, undefined, 'existing');
+    const setup = bff.existingBrowserSessionSetup();
     if (setup === null) return refuse('browser_session_unavailable');
     const fetchSite = request.headers.get('sec-fetch-site');
     if (
@@ -151,7 +155,13 @@ async function scopedPasskeyRequest(
           kind: 'passkey_start',
           facts: 'passkey_reauth',
         });
-        return bff.browserSessionResponse({ status: 200, json: { challengeId, options } });
+        // The ceremony starts on the selected authority, so the answer also expires the
+        // predecessor generations this browser still sends; no binding preflight is needed.
+        return bff.browserSessionResponse({
+          status: 200,
+          json: { challengeId, options },
+          setCookies: staleBrowserAuthorityCookies(selected, cookieHeader, secure),
+        });
       }
       if (body.action === 'verify') {
         const claimed = await consumeBrowserContinuation(
@@ -161,7 +171,7 @@ async function scopedPasskeyRequest(
           null
         );
         if (claimed?.facts !== 'passkey_reauth') return refuse('browser_session_ended');
-        const owner = await verifyAuthenticationOwner(
+        const { userId: owner, credentialId } = await verifyAuthenticationOwnerCredential(
           body.challengeId,
           body.response,
           setup.appOrigin
@@ -170,7 +180,9 @@ async function scopedPasskeyRequest(
         await storeBrowserContinuation(receipt, authority, {
           kind: 'legacy_sign_in',
           user_id: owner,
-          facts: 'passkey_reauth',
+          // The credential that verified travels with the parked proof: the
+          // finish below refuses when it no longer belongs to the owner.
+          facts: { kind: 'passkey_reauth', credentialId },
         });
         return bff.browserSessionResponse({
           status: 200,
@@ -178,10 +190,16 @@ async function scopedPasskeyRequest(
         });
       }
       const proof = await readBrowserContinuation(body.receipt, 'legacy_sign_in');
+      // A receipt parked before the credential was bound into the facts (the
+      // bare 'passkey_reauth' string) names no credential to recheck, so it
+      // cannot finish: continuations are short-lived and the ceremony restarts.
+      const reauthFacts = z
+        .object({ kind: z.literal('passkey_reauth'), credentialId: z.string().min(1) })
+        .safeParse(proof?.facts);
       if (
         proof?.binding_hash !== authority.binding_hash ||
         proof.generation !== authority.generation ||
-        proof.facts !== 'passkey_reauth' ||
+        !reauthFacts.success ||
         proof.user_id === null
       )
         return refuse('browser_session_ended');
@@ -204,6 +222,10 @@ async function scopedPasskeyRequest(
       }
       if (!(await consumeBrowserContinuation(body.receipt, authority, 'legacy_sign_in', 'issue'))) {
         return refuse('browser_session_ended');
+      }
+      if (!(await passkeyCredentialExists(user.id, reauthFacts.data.credentialId))) {
+        await releaseBrowserAuthority(authority, body.receipt);
+        return refuse('browser_session_refused');
       }
       let published = false;
       try {
@@ -238,7 +260,11 @@ async function scopedPasskeyRequest(
         kind: 'passkey_start',
         user_id: subject,
       });
-      return bff.browserSessionResponse({ status: 200, json: { challengeId, options } });
+      return bff.browserSessionResponse({
+        status: 200,
+        json: { challengeId, options },
+        setCookies: staleBrowserAuthorityCookies(selected, cookieHeader, secure),
+      });
     }
     let verifiedOwner: string | null = null;
     if (body.action === 'verify') {
@@ -310,7 +336,13 @@ async function authenticate(
   web: WebPasskeyRequest | null,
   audit: AuthAuditRequest
 ): Promise<Response> {
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 64 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
   const parsed = requestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });

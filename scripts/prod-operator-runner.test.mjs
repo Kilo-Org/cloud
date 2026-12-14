@@ -136,12 +136,13 @@ function args(scriptId, mode, lane, argsJson = '[]', extra = []) {
   ];
 }
 
-test('the workflow choices are the four registry ids, in order', () => {
+test('the workflow choices are the registry ids, in order', () => {
   assert.deepEqual(SCRIPT_IDS, [
     'check-production-db-startup',
     'notify-auto-routing-pool-users-dry-run',
     'revoke-device-sessions-for-secret-rotation',
     'backfill-free-trial-end-at',
+    'cleanup-stale-membership-removals',
   ]);
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.script_id.options, SCRIPT_IDS);
   assert.deepEqual(Object.keys(SCRIPTS), SCRIPT_IDS);
@@ -838,6 +839,7 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
     batches: null,
     liveSessionsRemaining: null,
     totalSecretRotationRevoked: null,
+    unconfirmedRealtimeClosures: null,
   });
   assert.ok(!JSON.stringify(dry.summary).includes(SECRET));
 
@@ -857,6 +859,7 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
           'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
           'Batch 1: revoked 7 (total 7)',
           'Revoked: 7 in 1 batches',
+          'Unconfirmed realtime device-session closes: session-ingest 3, event-service 1',
           'Live device sessions remaining before cutoff: 0',
           'Sessions with reason secret_rotation: 7',
         ].join('\n'),
@@ -867,7 +870,71 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
   assert.equal(apply.summary.result.revokedTotal, 7);
   assert.equal(apply.summary.result.liveSessionsRemaining, 0);
   assert.equal(apply.summary.result.totalSecretRotationRevoked, 7);
+  assert.deepEqual(apply.summary.result.unconfirmedRealtimeClosures, {
+    sessionIngest: 3,
+    eventService: 1,
+  });
   assert.match(apply.argv, /--execute --yes/);
+  assert.doesNotMatch(apply.argv, /--require-realtime-close/);
+
+  assert.deepEqual(
+    buildCommand('revoke-device-sessions-for-secret-rotation', 'apply', [
+      '--created-before=2026-01-01T00:00:00Z',
+      '--retry-realtime-closes',
+      '--require-realtime-close',
+    ]),
+    [
+      '--filter',
+      'web',
+      'script',
+      'src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts',
+      '--created-before=2026-01-01T00:00:00Z',
+      '--retry-realtime-closes',
+      '--require-realtime-close',
+      '--execute',
+      '--yes',
+    ]
+  );
+});
+
+test('revoke with --require-realtime-close exits 1 but still parses unconfirmed closures', () => {
+  const result = runCli(
+    args(
+      'revoke-device-sessions-for-secret-rotation',
+      'apply',
+      'write',
+      JSON.stringify(['--created-before=2026-01-01T00:00:00Z', '--require-realtime-close'])
+    ),
+    {
+      env: {
+        ...leaseEnv('write'),
+        STUB_EXIT: '1',
+        STUB_STDERR: `Unconfirmed realtime device-session closes remain; rerun with --retry-realtime-closes.\nFatal: ${SECRET}\n`,
+        STUB_STDOUT: [
+          'Mode: execute',
+          'Created before: 2026-01-01T00:00:00.000Z',
+          'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
+          'Batch 1: revoked 7 (total 7)',
+          'Revoked: 7 in 1 batches',
+          'Closed realtime connections for 9 secret-rotation-revoked device sessions in 1 batches',
+          'Unconfirmed realtime device-session closes: session-ingest 3, event-service 1',
+          'Live device sessions remaining before cutoff: 0',
+          'Sessions with reason secret_rotation: 9',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary.exitCode, 1);
+  assert.equal(result.summary.parseStatus, 'parsed');
+  assert.equal(result.summary.result.revokedTotal, 7);
+  assert.equal(result.summary.result.totalSecretRotationRevoked, 9);
+  assert.deepEqual(result.summary.result.unconfirmedRealtimeClosures, {
+    sessionIngest: 3,
+    eventService: 1,
+  });
+  assert.match(result.argv, /--require-realtime-close/);
+  assert.ok(!JSON.stringify(result.summary).includes(SECRET));
 });
 
 test('backfill reports a parsed count', () => {
@@ -881,6 +948,86 @@ test('backfill reports a parsed count', () => {
   assert.deepEqual(result.summary.result, {
     alreadyComplete: false,
     backfilledOrganizations: 12,
+  });
+});
+
+test('cleanup-stale-membership-removals validates cutoff and parses dry-run and apply counts', () => {
+  assert.throws(
+    () =>
+      buildCommand('cleanup-stale-membership-removals', 'dry-run', [
+        '--removed-before=2099-01-01T00:00:00Z',
+      ]),
+    err => err instanceof OperatorArgumentError && err.code === 'removed_before_not_past'
+  );
+  assert.throws(
+    () =>
+      buildCommand('cleanup-stale-membership-removals', 'apply', [
+        '--removed-before=2026-12-01T00:00:00Z',
+        '--execute',
+      ]),
+    err => err instanceof OperatorArgumentError && err.code === 'runner_adds_execute'
+  );
+
+  const dryRun = runCli(
+    args(
+      'cleanup-stale-membership-removals',
+      'dry-run',
+      'read',
+      JSON.stringify(['--removed-before=2026-12-01T00:00:00Z'])
+    ),
+    {
+      env: {
+        ...leaseEnv('read'),
+        STUB_STDOUT: [
+          'Database host: db.example.test',
+          'Removed before: 2026-12-01T00:00:00.000Z',
+          'Mode: dry run',
+          'Stale removal tombstones before: 46 (organizations: 29)',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.doesNotMatch(dryRun.argv, /--execute/);
+  assert.deepEqual(dryRun.summary.result, {
+    mode: 'dry-run',
+    removedBefore: '2026-12-01T00:00:00.000Z',
+    staleRemovalsBefore: 46,
+    affectedOrganizationsBefore: 29,
+    deletedTotal: null,
+    staleRemovalsRemaining: null,
+  });
+
+  const apply = runCli(
+    args(
+      'cleanup-stale-membership-removals',
+      'apply',
+      'write',
+      JSON.stringify(['--removed-before=2026-12-01T00:00:00Z'])
+    ),
+    {
+      env: {
+        ...leaseEnv('write'),
+        STUB_STDOUT: [
+          'Database host: db.example.test',
+          'Removed before: 2026-12-01T00:00:00.000Z',
+          'Mode: execute',
+          'Stale removal tombstones before: 46 (organizations: 29)',
+          'Deleted: 46',
+          'Stale removal tombstones remaining before cutoff: 0',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(apply.status, 0, apply.stderr);
+  assert.match(apply.argv, /--execute --yes/);
+  assert.deepEqual(apply.summary.result, {
+    mode: 'apply',
+    removedBefore: '2026-12-01T00:00:00.000Z',
+    staleRemovalsBefore: 46,
+    affectedOrganizationsBefore: 29,
+    deletedTotal: 46,
+    staleRemovalsRemaining: 0,
   });
 });
 

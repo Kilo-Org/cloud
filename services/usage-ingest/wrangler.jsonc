@@ -19,7 +19,7 @@
   ],
   "preview_urls": false,
   "logpush": true,
-  // env.staging inherits this block. Traces stay off: a config that binds STS may not record
+  // Traces stay off: a config that binds STS may not record
   // traces (services/sts README, "Policy"), since a trace records outbound URLs. Workers Logs
   // stay on. Logpush is on in every block (services/sts/test/repo/worker-configs.test.ts), so
   // every billing publish and consume invocation reaches Axiom; the STS canary's Axiom signal
@@ -36,7 +36,7 @@
   "analytics_engine_datasets": [
     { "binding": "INTERNAL_AUTH_COUNTER", "dataset": "kilo_internal_auth" },
   ],
-  // The STS canary (services/usage-ingest README, "STS canary"); env.staging sets its own copy.
+  // The STS canary (services/usage-ingest README, "STS canary").
   "triggers": { "crons": ["*/5 * * * *"] },
   "services": [
     {
@@ -108,74 +108,6 @@
       },
     ],
   },
-  "env": {
-    "staging": {
-      "name": "usage-ingest-staging",
-      "logpush": true,
-      "workers_dev": true,
-      // An inherited `routes` would attach the production custom domain to the staging script.
-      "routes": [],
-      "vars": {
-        "USAGE_INGEST_PARALLELISM": "2",
-        "USAGE_WRITER_URL": "https://staging-app.kilo.ai/api/internal/usage/record",
-        "USAGE_INGEST_HEDGE_MODE": "on",
-        "USAGE_INGEST_HEDGE_DELAY_MS": "1000",
-        "USAGE_INGEST_HEDGE_PERCENT": "100",
-        "STS_CANARY_ENABLED": "true",
-        "STS_URL": "https://sts-staging.kiloapps.io",
-        "STS_ENVIRONMENT": "staging",
-        "WEB_STS_CANARY_URL": "https://staging-app.kilo.ai/api/internal/sts-canary",
-      },
-      "triggers": { "crons": ["*/5 * * * *"] },
-      "services": [
-        {
-          "binding": "STS",
-          "service": "sts-staging",
-          "entrypoint": "SecretsBroker",
-          "props": { "caller": "usage-ingest" },
-        },
-      ],
-      "queues": {
-        "producers": [
-          { "binding": "USAGE_INGEST_QUEUE", "queue": "usage-ingest-processing-staging-eu" },
-          { "binding": "USAGE_INGEST_DLQ", "queue": "usage-ingest-processing-dlq-staging-eu" },
-          { "binding": "USAGE_INGEST_HEDGE_QUEUE", "queue": "usage-ingest-processing-staging" },
-          { "binding": "USAGE_INGEST_ENKRYPT_QUEUE", "queue": "usage-ingest-enkrypt-staging-eu" },
-          {
-            "binding": "USAGE_INGEST_ENKRYPT_DLQ",
-            "queue": "usage-ingest-enkrypt-dlq-staging-eu",
-          },
-        ],
-        "consumers": [
-          {
-            "queue": "usage-ingest-processing-staging-eu",
-            "max_batch_size": 2,
-            "max_batch_timeout": 0,
-            "max_retries": 20,
-            "retry_delay": 60,
-            "max_concurrency": 200,
-            "dead_letter_queue": "usage-ingest-processing-dlq-staging-eu",
-          },
-          {
-            "queue": "usage-ingest-processing-staging",
-            "max_batch_size": 1,
-            "max_batch_timeout": 0,
-            "max_retries": 20,
-            "retry_delay": 60,
-            "max_concurrency": 25,
-            "dead_letter_queue": "usage-ingest-processing-dlq-staging",
-          },
-          {
-            "queue": "usage-ingest-enkrypt-staging-eu",
-            "max_batch_size": 1,
-            "max_batch_timeout": 0,
-            "max_retries": 20,
-            "retry_delay": 60,
-            "max_concurrency": 10,
-            "dead_letter_queue": "usage-ingest-enkrypt-dlq-staging-eu",
-          },
-        ],
-      },
-    },
-  },
+  // Production only. Declared empty so Wrangler refuses any `--env` (staging, preview).
+  "env": {},
 }

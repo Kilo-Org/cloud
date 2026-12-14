@@ -7,6 +7,7 @@ import {
   partialCapturedBody,
   rewriteJsonResponse,
   rewriteSseStream,
+  rewriteResponseId,
   rewriteResponseMetadata,
   rewriteUsage,
   startFirstByteKeepAlive,
@@ -41,6 +42,7 @@ type MessagesApiError = {
 export async function rewriteModelResponse_Messages({
   response,
   usageContext,
+  responseIds,
   capture,
   reasoningEffort,
   vercelRequestId,
@@ -63,6 +65,7 @@ export async function rewriteModelResponse_Messages({
           rewriteUsage(json.usage, usageContext, json.provider_metadata ?? json.providerMetadata);
         }
         rewriteResponseMetadata(json, usageContext);
+        rewriteResponseId(json, responseIds);
       },
     });
   }
@@ -129,6 +132,7 @@ export async function rewriteModelResponse_Messages({
               rewriteUsage(e.message.usage, usageContext, providerMetadata);
             }
             rewriteResponseMetadata(e.message, usageContext);
+            rewriteResponseId(e.message, responseIds);
           }
 
           if (json.type === 'message_delta') {
@@ -165,7 +169,7 @@ export async function rewriteModelResponse_Messages({
           'event: error\n' +
           'data: ' +
           JSON.stringify({
-            ...(generationId ? { id: generationId } : {}),
+            ...(generationId ? { id: responseIds.usageId } : {}),
             type: 'error',
             error: {
               type: 'api_error',

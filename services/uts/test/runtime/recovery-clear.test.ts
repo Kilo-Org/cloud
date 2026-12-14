@@ -3,7 +3,7 @@ import {
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_RECOVERY_CLEAR_PATH,
   UTS_RECOVERY_CLEAR_SCOPE,
-  UTS_RECOVERY_STAFF_TOKEN_HEADER,
+  UTS_STAFF_AUTHORIZATION_HEADER,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { developmentServiceTokens } from '../../src/dev';
@@ -78,7 +78,7 @@ const post = (authorization: string | null, body: unknown, staff = 'Bearer staff
     method: 'POST',
     headers: {
       ...(authorization === null ? {} : { Authorization: authorization }),
-      ...(staff === '' ? {} : { [UTS_RECOVERY_STAFF_TOKEN_HEADER]: staff }),
+      ...(staff === '' ? {} : { [UTS_STAFF_AUTHORIZATION_HEADER]: staff }),
     },
     body: JSON.stringify(body),
   });

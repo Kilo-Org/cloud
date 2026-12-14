@@ -16,7 +16,7 @@ import { logSafely } from './diagnostics';
 import { stsVerifyConfig, USAGE_INGEST_RESOURCE_ORIGINS, type StsEnv } from './sts';
 
 /**
- * Production requires STS without a selector. The staging publish switch preserves
+ * Production requires STS without a selector. The development publish switch preserves
  * the shared-secret default and can admit STS after its senders are configured.
  */
 type PublishAuthMode = 'legacy' | 'dual' | 'sts';
@@ -36,7 +36,7 @@ export type PublishAuthEnv = StsEnv & {
 export type PublishAuthFields = { auth?: 'legacy' | 'sts'; auth_caller?: string };
 
 function publishAuthMode(env: PublishAuthEnv): PublishAuthMode | null {
-  if (env.STS_ENVIRONMENT !== 'staging') return 'sts';
+  if (env.STS_ENVIRONMENT !== 'development') return 'sts';
   const value = env.USAGE_INGEST_PUBLISH_AUTH;
   if (value === undefined || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
@@ -77,7 +77,7 @@ const RECEIVER_ROUTES: Readonly<Record<PublishPath, InternalRouteContract>> = {
 };
 
 /** The local run's own origin, named by the receiver for the loopback issuer. */
-const PUBLISH_LOCAL_ORIGIN = 'http://localhost:8787';
+const PUBLISH_LOCAL_ORIGIN = USAGE_INGEST_RESOURCE_ORIGINS.development;
 
 /**
  * The one strict STS receiver of the publish routes: its verifier cache, workload check and RFC

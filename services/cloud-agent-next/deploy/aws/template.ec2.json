@@ -60,6 +60,12 @@
       "Default": "",
       "Description": "Optional Elastic IP allocation for egress. Leave empty to create a new address.",
       "AllowedPattern": "(eipalloc-[a-f0-9]{8,17})?"
+    },
+    "PermissionsBoundaryArn": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Optional IAM permissions boundary ARN attached to the stack controller and proxy roles.",
+      "AllowedPattern": "(arn:aws:iam::(aws|[0-9]{12}):policy/[A-Za-z0-9+=,.@_/-]+)?"
     }
   },
   "Resources": {
@@ -505,6 +511,17 @@
         "RoleName": {
           "Fn::Sub": "kilo-proxy-${InstallationId}"
         },
+        "PermissionsBoundary": {
+          "Fn::If": [
+            "HasPermissionsBoundary",
+            {
+              "Ref": "PermissionsBoundaryArn"
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
           "Statement": [
@@ -877,6 +894,17 @@
       "Properties": {
         "RoleName": {
           "Fn::Sub": "kilo-controller-${InstallationId}"
+        },
+        "PermissionsBoundary": {
+          "Fn::If": [
+            "HasPermissionsBoundary",
+            {
+              "Ref": "PermissionsBoundaryArn"
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
         },
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
@@ -1436,6 +1464,18 @@
           "Ref": "ProxyAmiId"
         },
         ""
+      ]
+    },
+    "HasPermissionsBoundary": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "PermissionsBoundaryArn"
+            },
+            ""
+          ]
+        }
       ]
     }
   }

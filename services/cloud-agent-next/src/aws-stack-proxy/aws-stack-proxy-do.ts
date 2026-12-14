@@ -9,6 +9,7 @@ import {
   awsStackProxyGrantSchema,
   awsStackProxyInstallationIdSchema,
   awsStackProxyMessageSchema,
+  awsStackProxySupportsGitSigning,
   type AwsStackProxyGrant,
   type AwsStackProxyMessage,
   type AwsStackProxyWorkerMessage,
@@ -155,7 +156,7 @@ export class AwsStackProxy extends DurableObject<Env> {
       case 'audit':
       case 'secret': {
         const grant = await this.grantFor(message.sandboxId, message.allocationId);
-        const reply = await answerStackProxyRequest(this.env, grant, message);
+        const reply = await answerStackProxyRequest(this.env, grant, message, this.ctx);
         if (socket.readyState === WebSocket.OPEN) this.send(socket, reply);
         return;
       }
@@ -183,10 +184,56 @@ export class AwsStackProxy extends DurableObject<Env> {
         if (carriesBody) this.bodyDecisions += 1;
         try {
           const grant = await this.grantFor(message.sandboxId, message.allocationId);
-          const reply = await answerStackProxyRequest(this.env, grant, message);
+          const reply = await answerStackProxyRequest(this.env, grant, message, this.ctx);
           if (socket.readyState === WebSocket.OPEN) this.send(socket, reply);
         } finally {
           if (carriesBody) this.bodyDecisions -= 1;
+        }
+        return;
+      }
+      case 'git_sign': {
+        // Signing exists only on protocol 3 and later; an older proxy never receives a
+        // negotiated projection, so its signing request is refused before any grant lookup.
+        if (!awsStackProxySupportsGitSigning(link.protocolVersion)) {
+          logger
+            .withFields({
+              reason: 'protocol_unsupported',
+              sandboxId: message.sandboxId,
+              allocationId: message.allocationId,
+            })
+            .warn('AWS stack proxy signing request refused');
+          if (socket.readyState === WebSocket.OPEN)
+            this.send(socket, {
+              type: 'git_sign_result',
+              id: message.id,
+              result: { kind: 'deny', status: 503 },
+            });
+          return;
+        }
+        // A commit object is at most 1 MiB, so it shares the body budget with GraphQL decisions.
+        if (this.bodyDecisions >= AWS_STACK_PROXY_MAX_BODY_DECISIONS) {
+          logger
+            .withFields({
+              reason: 'git_sign_body_limit',
+              sandboxId: message.sandboxId,
+              allocationId: message.allocationId,
+            })
+            .warn('AWS stack proxy signing request refused');
+          if (socket.readyState === WebSocket.OPEN)
+            this.send(socket, {
+              type: 'git_sign_result',
+              id: message.id,
+              result: { kind: 'deny', status: 503 },
+            });
+          return;
+        }
+        this.bodyDecisions += 1;
+        try {
+          const grant = await this.grantFor(message.sandboxId, message.allocationId);
+          const reply = await answerStackProxyRequest(this.env, grant, message, this.ctx);
+          if (socket.readyState === WebSocket.OPEN) this.send(socket, reply);
+        } finally {
+          this.bodyDecisions -= 1;
         }
         return;
       }

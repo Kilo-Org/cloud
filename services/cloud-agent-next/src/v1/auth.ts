@@ -22,32 +22,26 @@ import {
   UtsPatLookupResultSchema,
   feedReaderSources,
   resourceOriginOf,
-  utsScopeEntry,
-  type FeedReaderBinding,
+  utsVerifierScopeRegistry,
   type SandboxV1Scope,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { STS_UTS_SANDBOX_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { getWorkerDb } from '@kilocode/db/client';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { decodeProtectedHeader } from 'jose';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
-import { V1Failure, forbidden, unauthorized } from './errors.js';
+import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
 import type { V1RouteId } from './scopes.js';
 import { scopesForRoute, V1_ENTITLEMENT_EXEMPT_ROUTES, V1_PUBLIC_ROUTE_IDS } from './scopes.js';
 import type { V1Principal } from './admission.js';
-
-// The static `SANDBOX_V1_ROUTE_SCOPES` table lives beside the route list in `scopes.ts`, the one
-// module that also registers the routes, and is re-exported here as the spec names it.
-export { SANDBOX_V1_ROUTE_SCOPES, V1_PUBLIC_ROUTE_IDS, V1_ROUTES } from './scopes.js';
 
 /** The verified proof one `/v1` request carries into its handler. */
 export type V1Auth = {
@@ -76,27 +70,13 @@ function logRefusal(routeId: V1RouteId, reason: string, extra: Record<string, un
 
 function utsEnvironment(env: Env): UtsEnvironment | null {
   const value = env.ENVIRONMENT;
-  return value === 'production' || value === 'staging' || value === 'development' ? value : null;
+  return value === 'production' || value === 'development' ? value : null;
 }
 
 const authContext = new AsyncLocalStorage<{ env: Env; ctx?: HonoExecutionContext }>();
 
-function currentFeed(): FeedReaderBinding {
-  const feed = authContext.getStore()?.env.UTS_FEED;
-  if (feed === undefined) throw new Error('UTS feed binding is missing');
-  return feed;
-}
-
-// The verifier can keep its caches, but each RPC uses the current request's binding.
-const requestFeed: FeedReaderBinding = {
-  head: () => currentFeed().head(),
-  list: hash => currentFeed().list(hash),
-  bootstrap: () => currentFeed().bootstrap(),
-  jwks: () => currentFeed().jwks(),
-};
-
 function feedEnv(env: Env): { environment: string | undefined; feed: Env['UTS_FEED'] } {
-  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED && requestFeed };
+  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
 function waitFor(ctx: HonoExecutionContext | undefined) {
@@ -128,18 +108,25 @@ function userGateFor(environment: UtsEnvironment): UserGate {
 }
 
 type PatVerifier = Verifier<true>;
-const patVerifiers = new Map<UtsEnvironment, PatVerifier>();
+const patVerifiersByFeed = new WeakMap<
+  NonNullable<Env['UTS_FEED']>,
+  Map<UtsEnvironment, PatVerifier>
+>();
 
 /**
  * The Port B verifier. It is a dedicated `@kilocode/verify` instance with the `uts.pat` lookup
  * port: the actor's PAT is resolved only by `/internal/sandbox-pats/lookup`, authenticated with
- * the Cloud Agent workload's own STS token, and only for the three sandbox capabilities.
+ * the Cloud Agent workload's own STS token, and only for the three sandbox capabilities. Keyed
+ * per `env.UTS_FEED` binding so a steady isolate binding reuses one verifier and shares the
+ * isolate trust cache, while a different feed binding never reads a stale one.
  */
-function patVerifierFor(environment: UtsEnvironment): PatVerifier {
-  const held = patVerifiers.get(environment);
+function patVerifierFor(environment: UtsEnvironment, env: Env): PatVerifier {
+  if (env.UTS_FEED === undefined) throw new Error('UTS feed binding is missing');
+  let byEnv = patVerifiersByFeed.get(env.UTS_FEED);
+  const held = byEnv?.get(environment);
   if (held !== undefined) return held;
   const issuer = UTS_ENDPOINTS[environment].issuer;
-  const sources = feedReaderSources(requestFeed);
+  const sources = feedReaderSources(env.UTS_FEED);
   const lookup: PatLookup = async (hash, signal) => {
     const context = authContext.getStore();
     const caller = await readStsToken(context?.env.STS, STS_UTS_SANDBOX_PAT_LOOKUP, context?.ctx);
@@ -184,16 +171,15 @@ function patVerifierFor(environment: UtsEnvironment): PatVerifier {
       jwks: sources.jwks,
       revocation: sources.feed,
       bootstrap: sources.bootstrap,
-      scopeRegistry: (audience, scope) => {
-        const entry = utsScopeEntry(scope);
-        return entry !== null && entry.audience === audience
-          ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
-          : null;
-      },
+      scopeRegistry: utsVerifierScopeRegistry(),
       pat: { lookup, workload: AUDIENCE },
     },
   });
-  patVerifiers.set(environment, verifier);
+  if (byEnv === undefined) {
+    byEnv = new Map();
+    patVerifiersByFeed.set(env.UTS_FEED, byEnv);
+  }
+  byEnv.set(environment, verifier);
   return verifier;
 }
 
@@ -227,21 +213,15 @@ async function requireOrganization(
 ): Promise<void> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
   const refusal = await (async () => {
-    if (
-      !(await hasEffectiveOrganizationAccess(db, { kiloUserId: userId, organizationId: orgId }))
-    ) {
-      return 'organization_not_admitted';
-    }
-    if (
-      !(await admitsInteractiveOrganizationCredential(db, {
-        organizationId: orgId,
-        amr: credential?.amr,
-        ...(credential?.org === undefined ? {} : { tokenOrganizationId: credential.org }),
-        ...(credential?.sso_org === undefined ? {} : { ssoOrganizationId: credential.sso_org }),
-      }))
-    ) {
-      return 'sso_required';
-    }
+    const access = await readInteractiveOrganizationAccess(db, {
+      kiloUserId: userId,
+      organizationId: orgId,
+      amr: credential?.amr,
+      ...(credential?.org === undefined ? {} : { tokenOrganizationId: credential.org }),
+      ...(credential?.sso_org === undefined ? {} : { ssoOrganizationId: credential.sso_org }),
+    });
+    if (access === 'not_member') return 'organization_not_admitted';
+    if (access === 'sso_required') return 'sso_required';
     return null;
   })().catch(() => {
     throw new V1Failure(
@@ -292,11 +272,7 @@ async function workerTokenFor(
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
   }
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-  if (!secret)
-    throw new V1Failure(503, 'authentication_unavailable', 'Authentication unavailable', {
-      retryable: true,
-      retryAfterSeconds: 2,
-    });
+  if (!secret) throw authenticationUnavailable();
   const signed = await signModernKiloToken({
     userId,
     pepper: account.pepper,
@@ -324,14 +300,13 @@ function refusalFor(failure: VerifyFailure, routeId: V1RouteId): V1Failure {
   logRefusal(routeId, failure.reason ?? 'verification_failed');
   if (failure.status === 503 || failure.status === 429) {
     const retry = Number(failure.headers['retry-after'] ?? '2');
-    return new V1Failure(
-      failure.status,
-      failure.status === 429 ? 'authentication_rate_limited' : 'authentication_unavailable',
-      failure.status === 429
-        ? 'Too many authentication requests'
-        : 'Authentication is temporarily unavailable',
-      { retryable: true, retryAfterSeconds: Number.isFinite(retry) && retry > 0 ? retry : 2 }
-    );
+    const retryAfterSeconds = Number.isFinite(retry) && retry > 0 ? retry : 2;
+    return failure.status === 429
+      ? new V1Failure(429, 'authentication_rate_limited', 'Too many authentication requests', {
+          retryable: true,
+          retryAfterSeconds,
+        })
+      : authenticationUnavailable(retryAfterSeconds);
   }
   if (failure.status === 403) {
     return forbidden('insufficient_scope', 'The credential does not permit this route');
@@ -375,10 +350,7 @@ async function verifyInteractive(
       throw forbidden('org_mismatch', 'The token is bound to another organization');
     }
     if (decision.response.status >= 500) {
-      throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable', {
-        retryable: true,
-        retryAfterSeconds: 2,
-      });
+      throw authenticationUnavailable();
     }
     throw decision.response.status === 403
       ? forbidden('insufficient_scope', 'The credential does not permit this route')
@@ -419,10 +391,8 @@ async function verifyInteractive(
     token: workerToken,
     revalidate: async () => {
       if (Math.floor(Date.now() / 1000) >= claims.exp) return false;
-      const again = await authContext
-        .run({ env, ctx }, () =>
-          patVerifierFor(environment).checkUtsTokenRecord(record, { waitUntil, feed: 'refresh' })
-        )
+      const again = await userGateFor(environment)
+        .checkTokenRecord(record, feedEnv(env), waitUntil, 'refresh')
         .catch(() => null);
       return (
         again?.ok === true && (await revalidateOrganization(env, routeId, userId, org, claims))
@@ -453,12 +423,9 @@ async function verifyPat(
     throw unauthorized('The request has no client address');
   }
   if (env.UTS_FEED === undefined) {
-    throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable', {
-      retryable: true,
-      retryAfterSeconds: 2,
-    });
+    throw authenticationUnavailable();
   }
-  const verifier = patVerifierFor(environment);
+  const verifier = patVerifierFor(environment, env);
   const waitUntil = waitFor(ctx);
   const scopes = scopesForRoute(routeId);
   let last: VerifyFailure | null = null;
@@ -501,10 +468,8 @@ async function verifyPat(
         token: workerToken,
         revalidate: async () => {
           if (Math.floor(Date.now() / 1000) >= result.pat.expiresAt) return false;
-          const again = await authContext
-            .run({ env, ctx }, () =>
-              verifier.checkUtsPatRecord({ sub: subject, patId }, { waitUntil, feed: 'refresh' })
-            )
+          const again = await verifier
+            .checkUtsPatRecord({ sub: subject, patId }, { waitUntil, feed: 'refresh' })
             .catch(() => null);
           return (
             again?.ok === true && (await revalidateOrganization(env, routeId, subject, requestOrg))
@@ -560,9 +525,7 @@ export async function authenticateV1(
   // `@kilocode/verify` parses the bearer once; the unverified scope only picks the candidate
   // from the route's own list, and the verifier still enforces the exact scope.
   const hint = inspectBearerScope(authorization)?.scopeHint ?? null;
-  return await authContext.run({ env, ctx }, () =>
-    verifyInteractive(env, routeId, token, requestOrg, hint, ctx)
-  );
+  return verifyInteractive(env, routeId, token, requestOrg, hint, ctx);
 }
 
 /** Recheck the verified credential that issued a single-use preview ticket. */
@@ -574,15 +537,24 @@ export async function revalidatePreviewCredential(
 ): Promise<boolean> {
   const environment = utsEnvironment(env);
   if (environment === null || credential.exp <= Math.floor(Date.now() / 1000)) return false;
-  const checked = await authContext.run({ env, ctx }, () => {
-    const verifier = patVerifierFor(environment);
-    const options = { waitUntil: waitFor(ctx), feed: 'refresh' as const };
-    return credential.kind === 'pat'
-      ? verifier.checkUtsPatRecord({ sub: principal.userId, patId: credential.patId }, options)
-      : verifier.checkUtsTokenRecord({ sub: principal.userId, ...credential }, options);
-  });
+  if (env.UTS_FEED === undefined) {
+    throw authenticationUnavailable();
+  }
+  const waitUntil = waitFor(ctx);
+  const checked =
+    credential.kind === 'pat'
+      ? await patVerifierFor(environment, env).checkUtsPatRecord(
+          { sub: principal.userId, patId: credential.patId },
+          { waitUntil, feed: 'refresh' }
+        )
+      : await userGateFor(environment).checkTokenRecord(
+          { sub: principal.userId, ...credential },
+          feedEnv(env),
+          waitUntil,
+          'refresh'
+        );
   if (!checked.ok && checked.status === 503) {
-    throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable');
+    throw authenticationUnavailable();
   }
   if (!checked.ok) return false;
   if (principal.orgId !== null) {

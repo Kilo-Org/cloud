@@ -8,7 +8,6 @@ import { GET as getBalance } from '@/app/api/profile/balance/route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   generateApiToken,
-  generateWorkflowGatewayToken,
   generateCloudAgentWorkflowToken,
   TOKEN_EXPIRY,
 } from '@/lib/auth/kilo-token-signing';
@@ -63,39 +62,32 @@ test('null-pepper modern credentials enforce audiences and genuine rotation revo
   );
   const prepared = await prepareCloudAgentWorkflowUser(user);
   expect(prepared.api_token_pepper).toBeNull();
-  const gatewayToken = await generateWorkflowGatewayToken(prepared, { tokenSource: 'reviewer' });
   const controlToken = await generateCloudAgentWorkflowToken(prepared, {
     tokenSource: 'reviewer',
     expiresIn: 3600,
   });
 
-  for (const [token, audience, purpose] of [
-    [gatewayToken, 'kilo-gateway', 'delegated-workload'],
-    [controlToken, 'cloud-agent-next', 'internal-service'],
-  ]) {
-    const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'));
-    expect(claims).toMatchObject({
-      aud: audience,
-      apiTokenPepper: null,
-      tokenPurpose: purpose,
-      credentialExchange: false,
-    });
-    if (audience === 'cloud-agent-next') {
-      expect(claims).toMatchObject({ runtimeAdmission: { authorizationPepper: null } });
-    }
-    mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}` }));
-    const accepted = await getUserFromAuth({ adminOnly: false, expectedAudience: audience });
-    expect(accepted.authFailedResponse).toBeNull();
-    expect(accepted.user?.id).toBe(user.id);
-    const wrongAudience = await getUserFromAuth({ adminOnly: false });
-    expect(wrongAudience.authFailedResponse?.status).toBe(401);
-  }
+  const claims = jwt.verify(controlToken, getEnvVariable('NEXTAUTH_SECRET'));
+  expect(claims).toMatchObject({
+    aud: 'cloud-agent-next',
+    apiTokenPepper: null,
+    tokenPurpose: 'internal-service',
+    credentialExchange: false,
+    runtimeAdmission: { authorizationPepper: null },
+  });
+  mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${controlToken}` }));
+  const accepted = await getUserFromAuth({
+    adminOnly: false,
+    expectedAudience: 'cloud-agent-next',
+  });
+  expect(accepted.authFailedResponse).toBeNull();
+  expect(accepted.user?.id).toBe(user.id);
+  const wrongAudience = await getUserFromAuth({ adminOnly: false });
+  expect(wrongAudience.authFailedResponse?.status).toBe(401);
 
   mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${controlToken}` }));
   expect((await getCloudAgentBalance()).status).toBe(200);
   expect((await getBalance()).status).toBe(401);
-  mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${gatewayToken}` }));
-  expect((await getCloudAgentBalance()).status).toBe(401);
 
   mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${cliToken}` }));
   const balance = await getBalance();
@@ -109,7 +101,6 @@ test('null-pepper modern credentials enforce audiences and genuine rotation revo
 
   for (const [token, expectedAudience] of [
     [cliToken, 'kilo-api'],
-    [gatewayToken, 'kilo-gateway'],
     [controlToken, 'cloud-agent-next'],
   ]) {
     mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}` }));

@@ -10,7 +10,7 @@ const headerSchema = z.object({ alg: z.literal('ES256'), kid: z.string() });
 const claimsSchema = z.object({
   iss: z.literal(`${stsOrigin}/manager-auth`),
   aud: z.literal(`${managerOrigin}/identities/sts-local`),
-  sub: z.literal('sts:staging:refresher'),
+  sub: z.literal('sts:development:refresher'),
   exp: z.number().int(),
 });
 const keysetSchema = z.object({

@@ -16,7 +16,6 @@ const execFileAsync = promisify(execFile);
 const SCRIPT = path.join(import.meta.dirname, 'ci', 'sts-deploy-token.sh');
 const CATALOG_AI_SCRIPT = path.join(import.meta.dirname, 'ci', 'check-catalog-workers-ai.sh');
 const AUDIENCE = 'https://sts.kiloapps.io';
-const STAGING_AUDIENCE = 'https://sts-staging.kiloapps.io';
 const MINT_PATH = '/v1/ci/cloudflare-deploy-token';
 const REVOKE_PATH = '/v1/ci/cloudflare-deploy-token/revoke';
 const ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
@@ -413,27 +412,13 @@ test('test mode is refused inside GitHub Actions and calls nothing', async () =>
   assert.deepEqual(result.requests, []);
 });
 
-test('STS_ENVIRONMENT staging asks for the staging audience and sends to staging STS', async () => {
-  const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
-    env: { STS_DEPLOY_TOKEN_TEST: undefined, STS_ENVIRONMENT: 'staging' },
-    shim: 'fake',
-  });
-  assert.equal(result.code, 1);
-  const [oidc, mint] = result.curlArgs;
-  assert.ok(oidc.includes(`audience=${STAGING_AUDIENCE}`), oidc.join(' '));
-  assert.equal(mint.at(-1), `${STAGING_AUDIENCE}${MINT_PATH}`);
-});
-
-for (const value of [undefined, '', 'Production', 'development']) {
+for (const value of [undefined, '', 'Production', 'staging', 'development']) {
   test(`STS_ENVIRONMENT ${JSON.stringify(value)} is refused before any call`, async () => {
     const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
       env: { STS_ENVIRONMENT: value },
     });
     assert.equal(result.code, 1);
-    assert.equal(
-      errorLine(result.stdout),
-      '::error::STS_ENVIRONMENT must be production or staging'
-    );
+    assert.equal(errorLine(result.stdout), '::error::STS_ENVIRONMENT must be production');
     assert.deepEqual(result.requests, []);
   });
 }

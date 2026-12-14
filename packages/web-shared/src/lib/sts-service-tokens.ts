@@ -3,12 +3,15 @@ import { waitUntil } from '@vercel/functions';
 import {
   createHttpServiceTokens,
   ServiceTokenError,
+  type HeldServiceTokens,
   type ServiceTokenRequest,
-  type ServiceTokens,
 } from '@kilocode/service-token-client';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
-import { deploymentStsIdentity } from './sts-deployment-identity';
+import {
+  deploymentStsIdentity,
+  resetDeploymentStsIdentityCacheForTest,
+} from './sts-deployment-identity';
 import { localStsIssuerOf } from './sts-deployment';
 
 /**
@@ -19,9 +22,20 @@ import { localStsIssuerOf } from './sts-deployment';
  * sender's STS mode, so a deployment on its legacy credential never loads the client or the Vercel
  * OIDC exchange.
  */
-const clients = new Map<string, ServiceTokens>();
+declare global {
+  // Instrumentation and route modules can live in different Next.js bundle layers, each with its
+  // own module-level state: the client map every layer shares lives process-wide, so a token one
+  // layer minted is the token the others serve instead of a second client minting its own.
+  var __kilocodeStsServiceTokenClients: Map<string, HeldServiceTokens> | undefined;
+}
 
-function clientFor(issuer: string): ServiceTokens {
+function clientsByIssuer(): Map<string, HeldServiceTokens> {
+  globalThis.__kilocodeStsServiceTokenClients ??= new Map();
+  return globalThis.__kilocodeStsServiceTokenClients;
+}
+
+function clientFor(issuer: string): HeldServiceTokens {
+  const clients = clientsByIssuer();
   const held = clients.get(issuer);
   if (held !== undefined) return held;
   const client = createHttpServiceTokens({
@@ -30,6 +44,12 @@ function clientFor(issuer: string): ServiceTokens {
   });
   clients.set(issuer, client);
   return client;
+}
+
+/** Test-only: forget the memoized clients and deployment identities so a test starts clean. */
+export function resetStsServiceTokenClientsForTest(): void {
+  clientsByIssuer().clear();
+  resetDeploymentStsIdentityCacheForTest();
 }
 
 /**
@@ -119,19 +139,18 @@ export async function stsServiceTokenWithin(
   options: StsServiceTokenWithinOptions = {}
 ): Promise<string> {
   const issuer =
-    issuerOrEnvironment === 'production' || issuerOrEnvironment === 'staging'
+    issuerOrEnvironment === 'production' || issuerOrEnvironment === 'development'
       ? STS_ISSUERS[issuerOrEnvironment]
       : issuerOrEnvironment;
   const { timeoutMs, signal } = options;
+  // Without a deadline the caller's own signal is the only abort: the client takes it as is.
+  if (timeoutMs === undefined) return clientFor(issuer).get(request, lifetime, options);
   const controller = new AbortController();
   let timedOut = false;
-  const timer =
-    timeoutMs === undefined
-      ? undefined
-      : setTimeout(() => {
-          timedOut = true;
-          controller.abort(new StsTokenTimeoutError());
-        }, timeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new StsTokenTimeoutError());
+  }, timeoutMs);
   const onAbort = signal === undefined ? null : () => controller.abort(signal.reason);
   if (signal !== undefined) {
     if (signal.aborted) controller.abort(signal.reason);
@@ -183,17 +202,10 @@ export type HeldTokenRead =
   | { kind: 'failed'; error: unknown };
 
 /**
- * Reads still waiting for a token, one per STS issuer and scope. While one waits the client holds
- * no usable token for that scope, so a later read answers `not_held` without asking it.
- */
-const waiting = new Map<string, Promise<unknown>>();
-
-/**
  * For a best-effort sender that never waits on STS: the token when the client holds a usable one,
- * or its refusal when it refuses at once (a denial, or a backoff after a failed mint), both
- * answered within the current turn of the event loop. Otherwise `not_held` at once: the read, and
- * the mint it started, run on under `waitUntil`, so a later send finds the token. One such read
- * waits per issuer and scope; others answer `not_held` without a read of their own.
+ * or its refusal when it refuses at once (a denial, or a backoff after a failed mint). Otherwise
+ * `not_held` at once: the client starts or joins one mint for the scope under `waitUntil`, so a
+ * later send finds the token. The client answers from its own cache without a timer or I/O.
  *
  * It takes one explicit issuer: the loopback issuer a local run's `sts-local` serves, which a local
  * web build names in its own `STS_URL`, or an `STS_ISSUERS` entry.
@@ -202,26 +214,13 @@ export async function stsServiceTokenIfHeldFrom(
   issuer: string,
   request: ServiceTokenRequest
 ): Promise<HeldTokenRead> {
-  const key = `${issuer} ${request.scope}`;
-  if (waiting.has(key)) return { kind: 'not_held' };
-  const read: Promise<HeldTokenRead> = stsServiceTokenFrom(issuer, request).then(
-    token => ({ kind: 'token', token }),
-    (error: unknown) => ({ kind: 'failed', error })
-  );
-  // A held token or an immediate refusal settles in microtasks, before any timer fires.
-  const later = Promise.withResolvers<null>();
-  const timer = setTimeout(() => later.resolve(null), 0);
-  try {
-    const now = await Promise.race([read, later.promise]);
-    if (now !== null) return now;
-  } finally {
-    clearTimeout(timer);
+  const held = clientFor(issuer).getHeld(request, lifetime);
+  switch (held.status) {
+    case 'token':
+      return { kind: 'token', token: held.token };
+    case 'not_held':
+      return { kind: 'not_held' };
+    case 'unavailable':
+      return { kind: 'failed', error: held.error };
   }
-  // Reads that started together share the client's one mint; the first to wait is the one kept.
-  const settled: Promise<unknown> = read.finally(() => {
-    if (waiting.get(key) === settled) waiting.delete(key);
-  });
-  if (!waiting.has(key)) waiting.set(key, settled);
-  lifetime.waitUntil(settled);
-  return { kind: 'not_held' };
 }

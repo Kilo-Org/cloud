@@ -164,6 +164,7 @@ export type ApiKind =
   | 'chat_completions'
   | 'responses'
   | 'messages'
+  | 'generate_content'
   | 'fim_completions'
   | 'edit_completions'
   | 'embeddings'

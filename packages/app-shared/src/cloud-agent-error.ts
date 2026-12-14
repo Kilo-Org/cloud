@@ -29,6 +29,14 @@ export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
 
 /**
+ * The organization subscription gate's sentence for a trial that passed its
+ * enforcement window without a replacing entitlement. The mobile app maps this
+ * exact text to the plan-refusal copy, and Cloud Agent automation returns it
+ * when it refuses to start a run for the access-blocked organization.
+ */
+export const ORGANIZATION_TRIAL_EXPIRED_MESSAGE = 'Organization trial has expired.';
+
+/**
  * The Worker's answer for a Cloud Agent session it could not authorize because the
  * secret that seals the runtime authorization could not be read from the secret store.
  * The read is retryable, so the Worker answers SERVICE_UNAVAILABLE and the caller may
@@ -53,12 +61,27 @@ export function isRetryableSessionAuthorizationUnavailable(
  */
 export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
 
+/**
+ * The Worker's client error code for a management call whose target is the
+ * invoking workspace session. A workspace manages its direct children only, so
+ * the Worker refuses its own session by design. The code separates that
+ * expected refusal from a genuine cross-session target.
+ */
+export const CLOUD_AGENT_SELF_TARGET_ERROR_CODE = 'CLOUD_AGENT_SELF_TARGET';
+
 export const UNCONFIRMED_INITIAL_ADMISSION_MESSAGE =
   'Initial session admission could not be confirmed';
 
 export function isUnconfirmedInitialAdmission(code: string | undefined, message: string): boolean {
   return code === 'SERVICE_UNAVAILABLE' && message === UNCONFIRMED_INITIAL_ADMISSION_MESSAGE;
 }
+
+/**
+ * The Worker's refusal for a session it keeps no runtime state for. A caller
+ * that has already proved access from the database reads this as "not
+ * registered yet", not as a permanent absence.
+ */
+export const WORKER_SESSION_NOT_FOUND_MESSAGE = 'Session not found';
 
 export const SESSION_READ_UNAVAILABLE_MESSAGES = {
   getMetadata: 'Session metadata is temporarily unavailable',
@@ -69,12 +92,12 @@ export const SESSION_READ_UNAVAILABLE_MESSAGES = {
   getPreparationAttempts: 'Preparation attempts are temporarily unavailable',
   getLatestPreparationAttempt: 'Latest preparation attempt is temporarily unavailable',
   /**
-   * The artifacts list is a procedure, not a Session DO read: it reads session
-   * metadata but answers its own retryable copy. A session that exists in the
-   * database and is not registered in its DO yet is not missing, so the read
-   * answers this copy and the panel retries it.
+   * The artifacts reads are procedures, not Session DO reads: they read session
+   * metadata but answer their own retryable copy. A session that exists in the
+   * database and is not registered in its DO yet is not missing, so both the
+   * list and the download answer this copy and the panel retries it.
    */
-  listWorkspaceArtifacts: 'Workspace artifacts are temporarily unavailable',
+  workspaceArtifacts: 'Workspace artifacts are temporarily unavailable',
 } as const;
 
 export function sessionReadUnavailableMessage(error: unknown): string | undefined {

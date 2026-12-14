@@ -117,7 +117,7 @@ export const SecretKeySchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/);
 /** Canonical Infisical folders: `/workloads/<w>`, `/shared`, `/ci/<w>`. */
 export const SecretFolderSchema = z
   .string()
-  .regex(/^\/(shared|workloads\/[a-z0-9][a-z0-9-]*|ci\/[a-z0-9][a-z0-9-]*)$/);
+  .regex(/^\/(shared|(workloads|ci)\/[a-z0-9][a-z0-9-]{0,62})$/);
 
 export const MINTING_FOLDER_PATH = '/ci/minting';
 
@@ -274,6 +274,7 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'approver_revoked',
   'not_configured',
   'requester_limit_reached',
+  'not_in_production',
 ] as const;
 export type SecretCrudRefusalReason = (typeof SECRET_CRUD_REFUSAL_REASONS)[number];
 

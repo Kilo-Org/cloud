@@ -16,8 +16,9 @@ import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 
 /**
  * `workspace_` Cloud Agent sessions serve the web transcript from the Session
- * DO. Admin traces read it when the Session Sync and Session Ingest mirrors
- * have no messages or fail, so a mirror gap is not shown as an empty session.
+ * DO. Admin traces and the Code Review terminal read it when the Session Sync
+ * and Session Ingest mirrors have no messages or fail, so a mirror gap is not
+ * shown as an empty session.
  *
  * Only `workspace_` ids reach the page procedure; legacy `agent_` ids keep using
  * the ingest path. Reads use preview tool bodies, one whole-call deadline the

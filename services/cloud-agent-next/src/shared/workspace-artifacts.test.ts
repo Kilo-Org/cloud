@@ -4,6 +4,8 @@ import {
   validateWorkspaceArtifactPath,
   workspaceArtifactContentType,
   workspaceArtifactObjectKey,
+  workspaceArtifactRelativePathSchema,
+  WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS,
   WORKSPACE_ARTIFACT_MAX_DEPTH,
   WORKSPACE_ARTIFACT_MAX_FILES,
   WORKSPACE_ARTIFACT_MAX_PATH_BYTES,
@@ -96,14 +98,124 @@ describe('validateWorkspaceArtifactPath', () => {
   });
 });
 
-describe('workspace artifact helpers', () => {
-  it('keeps standalone wrapper limits aligned with the public API', () => {
+describe('standalone wrapper artifact rules', () => {
+  const deepPath = Array.from({ length: WORKSPACE_ARTIFACT_MAX_DEPTH + 1 }, () => 'dir').join('/');
+  const longPath = `${'a'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES)}/x`;
+  const atDepthPath = Array.from({ length: WORKSPACE_ARTIFACT_MAX_DEPTH }, () => 'dir').join('/');
+  // 1022 one-byte characters plus one two-byte character is exactly the limit.
+  const atBytesPath = `${'a'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES - 2)}é`;
+  // 1025 bytes: one over the limit, with all characters inside it.
+  const overBytesPath = `${'é'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES / 2)}a`;
+  // 1026 bytes but only 513 characters, so a character-length copy accepts it.
+  const overBytesMultibytePath = 'é'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES / 2 + 1);
+  /**
+   * The wrapper bundle cannot resolve workspace packages, so its shared module
+   * owns a copy of the path rules. This table proves the copy and the public
+   * contract answer the same for every refusal class, the exact limits and a
+   * valid path.
+   */
+  const cases: string[] = [
+    'reports/2026/summary.pdf',
+    'rapport-été.pdf',
+    '',
+    '../secret',
+    'reports/../secret',
+    'reports/./summary.pdf',
+    '.',
+    '/etc/passwd',
+    'reports//summary.pdf',
+    'reports\\summary.pdf',
+    'reports/\u0000summary.pdf',
+    '.git/config',
+    'reports/.hidden',
+    'node_modules/pkg/index.js',
+    'src/__pycache__/x.pyc',
+    'venv/bin/python',
+    'invoice\u202Efdp.exe',
+    'report\u200B.pdf',
+    'line\u2028break.txt',
+    'para\u2029break.txt',
+    'reports/cafe\u0301.txt',
+    deepPath,
+    longPath,
+    atDepthPath,
+    atBytesPath,
+    overBytesPath,
+    overBytesMultibytePath,
+  ];
+
+  it('accepts exactly the depth and byte limits on both copies', () => {
+    expect(new TextEncoder().encode(atBytesPath).byteLength).toBe(
+      WORKSPACE_ARTIFACT_MAX_PATH_BYTES
+    );
+    expect(atBytesPath.length).toBeLessThan(WORKSPACE_ARTIFACT_MAX_PATH_BYTES);
+    expect(validateWorkspaceArtifactPath(atDepthPath).ok).toBe(true);
+    expect(publicArtifacts.validateWorkspaceArtifactPath(atDepthPath).ok).toBe(true);
+    expect(validateWorkspaceArtifactPath(atBytesPath).ok).toBe(true);
+    expect(publicArtifacts.validateWorkspaceArtifactPath(atBytesPath).ok).toBe(true);
+  });
+
+  it('refuses the exact dot segment and a multibyte path over the byte limit on both copies', () => {
+    for (const path of ['reports/./summary.pdf', '.']) {
+      expect(validateWorkspaceArtifactPath(path)).toEqual({
+        ok: false,
+        reason: 'invalid_segment',
+      });
+      expect(publicArtifacts.validateWorkspaceArtifactPath(path)).toEqual({
+        ok: false,
+        reason: 'invalid_segment',
+      });
+    }
+    expect(validateWorkspaceArtifactPath(overBytesMultibytePath)).toEqual({
+      ok: false,
+      reason: 'too_long',
+    });
+    expect(publicArtifacts.validateWorkspaceArtifactPath(overBytesMultibytePath)).toEqual({
+      ok: false,
+      reason: 'too_long',
+    });
+    expect(new TextEncoder().encode(overBytesPath).byteLength).toBe(
+      WORKSPACE_ARTIFACT_MAX_PATH_BYTES + 1
+    );
+    expect(validateWorkspaceArtifactPath(overBytesPath)).toEqual({
+      ok: false,
+      reason: 'too_long',
+    });
+    expect(publicArtifacts.validateWorkspaceArtifactPath(overBytesPath)).toEqual({
+      ok: false,
+      reason: 'too_long',
+    });
+  });
+
+  it('matches the public validator on every case', () => {
+    for (const path of cases) {
+      expect(validateWorkspaceArtifactPath(path), path).toEqual(
+        publicArtifacts.validateWorkspaceArtifactPath(path)
+      );
+    }
+  });
+
+  it('matches the public schema acceptance on every case', () => {
+    for (const path of cases) {
+      expect(workspaceArtifactRelativePathSchema.safeParse(path).success, path).toBe(
+        publicArtifacts.workspaceArtifactRelativePathSchema.safeParse(path).success
+      );
+    }
+  });
+
+  it('keeps the standalone constants aligned with the public API', () => {
     expect(WORKSPACE_ARTIFACT_MAX_FILES).toBe(publicArtifacts.WORKSPACE_ARTIFACT_MAX_FILES);
     expect(WORKSPACE_ARTIFACT_MAX_PATH_BYTES).toBe(
       publicArtifacts.WORKSPACE_ARTIFACT_MAX_PATH_BYTES
     );
+    expect(WORKSPACE_ARTIFACT_MAX_DEPTH).toBe(publicArtifacts.WORKSPACE_ARTIFACT_MAX_DEPTH);
+    expect(WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS).toEqual(
+      publicArtifacts.WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS
+    );
   });
+});
 
+describe('workspace artifact helpers', () => {
   it('maps file extensions to content types and falls back to octet-stream', () => {
     expect(workspaceArtifactContentType('reports/summary.PDF')).toBe('application/pdf');
     expect(workspaceArtifactContentType('images/photo.png')).toBe('image/png');

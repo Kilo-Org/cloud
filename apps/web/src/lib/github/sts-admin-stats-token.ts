@@ -18,8 +18,7 @@ import { getCache } from '@vercel/functions';
  * The token the admin GitHub reads use: a Vercel production deployment mints the Kilo Maintainer
  * installation token from STS (`services/sts/policy/web.yaml` grants the `web` workload the
  * `pull_requests: read` and `members: read` permissions on the Kilo-Org repositories those reads
- * cover), and every other runtime reads `GITHUB_ADMIN_STATS_TOKEN`: local development, tests,
- * previews and the staging environment.
+ * cover), and every other runtime reads `GITHUB_ADMIN_STATS_TOKEN` from the environment.
  *
  * STS counts the mints of the whole `web` workload against one hourly budget, whatever instance or
  * region asks, so the deployment shares one installation token through the Vercel Runtime Cache

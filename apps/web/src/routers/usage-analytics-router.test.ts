@@ -1293,6 +1293,21 @@ describe('scopes', () => {
       domain: `analytics-sso-${crypto.randomUUID()}.example.test`,
     });
     try {
+      const withoutSso = utsCallerFor(user, { utsInteractiveSso: { amr: undefined } });
+      const withSso = utsCallerFor(user, { utsInteractiveSso: { amr: ['sso'] } });
+      for (const organizationIds of [
+        [orgA.id],
+        [orgA.id, orgA.id.toUpperCase()],
+        [orgB.id, orgA.id],
+      ]) {
+        const labels = { organizationIds, userIds: [user.id] };
+        await expect(withoutSso.resolveOrgUsers(labels)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        await expect(withSso.resolveOrgUsers(labels)).resolves.toMatchObject({
+          users: [{ id: user.id }],
+        });
+      }
       await expect(
         utsCallerFor(user, { utsInteractiveSso: { amr: undefined } }).getSummary({
           ...baseInput,

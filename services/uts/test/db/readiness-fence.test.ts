@@ -19,7 +19,7 @@ afterAll(() => database.drop());
 async function renew(
   acceptBy: number,
   generation: number,
-  environment: 'development' | 'staging' = 'staging'
+  environment: 'development' | 'production' = 'production'
 ) {
   const ready = await renewReadiness(new IdentityStore(app), environment, {
     accept_by: acceptBy,
@@ -35,7 +35,7 @@ async function renew(
 async function committed(generation: number) {
   const { rows } = await app.query(
     `SELECT 1 FROM uts.web_authority_readiness
-     WHERE environment = 'staging' AND generation = $1 AND fresh_until > clock_timestamp()`,
+     WHERE environment = 'production' AND generation = $1 AND fresh_until > clock_timestamp()`,
     [String(generation)]
   );
   return rows.length === 1 ? true : undefined;
@@ -63,7 +63,7 @@ it('accepts one monotone renewal and reports only the committed row', async () =
   expect(await renew(acceptBy, generation)).toMatchObject({ ready: true });
   expect(await committed(generation)).toBe(true);
   const { rows } = await app.query<{ fresh_until: string }>(
-    "SELECT fresh_until::text FROM uts.web_authority_readiness WHERE environment = 'staging' AND generation = $1",
+    "SELECT fresh_until::text FROM uts.web_authority_readiness WHERE environment = 'production' AND generation = $1",
     [String(generation)]
   );
   expect(rows).toHaveLength(1);

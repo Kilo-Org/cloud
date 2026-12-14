@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   uts_account_import_outbox as importOutbox,
@@ -79,48 +79,48 @@ export async function clearUtsAccountRecoveryInWeb(
       await deleteDeadRecoveryEvents(tx, subject);
       return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
     }
-    const [dead] = await tx
-      .select({ operationId: authorityOutbox.operation_id })
-      .from(authorityOutbox)
-      .where(
-        and(
-          eq(authorityOutbox.stream, 'user'),
-          eq(authorityOutbox.subject, subject),
-          eq(authorityOutbox.dead_reason, 'credential_recovery_required')
+    // A first clear always repairs; only a replay pays to see whether anything is left to fix.
+    let dead: { operationId: string } | undefined = undefined;
+    let stuckOrClaimed: { subjectKey: string } | undefined = undefined;
+    if (replayed) {
+      [dead] = await tx
+        .select({ operationId: authorityOutbox.operation_id })
+        .from(authorityOutbox)
+        .where(
+          and(
+            eq(authorityOutbox.stream, 'user'),
+            eq(authorityOutbox.subject, subject),
+            eq(authorityOutbox.dead_reason, 'credential_recovery_required')
+          )
         )
-      )
-      .limit(1);
-    const [stuck] = await tx
-      .select({ subjectKey: importOutbox.subject_key })
-      .from(importOutbox)
-      .where(
-        and(
-          eq(importOutbox.user_id, subject),
-          inArray(importOutbox.status, ['conflict', 'refused'])
+        .limit(1);
+      // One query answers both stuck states: an import left as `conflict`/`refused`, or one a
+      // tick still holds as a claim.
+      [stuckOrClaimed] = await tx
+        .select({ subjectKey: importOutbox.subject_key })
+        .from(importOutbox)
+        .where(
+          and(
+            eq(importOutbox.user_id, subject),
+            or(
+              inArray(importOutbox.status, ['conflict', 'refused']),
+              isNotNull(importOutbox.claim_id)
+            )
+          )
         )
-      )
-      .limit(1);
-    const [claimed] = await tx
-      .select({ subjectKey: importOutbox.subject_key })
-      .from(importOutbox)
-      .where(and(eq(importOutbox.user_id, subject), isNotNull(importOutbox.claim_id)))
-      .limit(1);
-    if (
-      replayed &&
-      dead === undefined &&
-      stuck === undefined &&
-      claimed === undefined &&
-      !blocked
-    ) {
-      return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
+        .limit(1);
+      if (dead === undefined && stuckOrClaimed === undefined && !blocked) {
+        return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
+      }
     }
-    if (!replayed || dead !== undefined || stuck !== undefined || claimed !== undefined) {
+    let version: number | null = null;
+    if (!replayed || dead !== undefined || stuckOrClaimed !== undefined) {
       await deleteDeadRecoveryEvents(tx, subject);
       // The bump also marks the account's copy pending at the new version; the reset below then
       // reopens the rows that bump cannot (a `conflict` row, or one already at a later version)
       // and clears the claim of an import still in flight, so it cannot settle as `conflict`.
       await advanceUserAuthorityVersion(tx, subject);
-      const version = (await readUserAuthorityVersion(tx, subject))?.version ?? null;
+      version = (await readUserAuthorityVersion(tx, subject))?.version ?? null;
       await tx
         .update(importOutbox)
         .set({
@@ -147,7 +147,9 @@ export async function clearUtsAccountRecoveryInWeb(
         kind: 'revoke',
         body: { actor: 'system:credential-recovery-clear', reason: 'access_block' },
       });
+      return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
     }
-    return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
+    // The repair branch already read the version this transaction published.
+    return version;
   });
 }

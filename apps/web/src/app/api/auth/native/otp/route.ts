@@ -1,6 +1,4 @@
-import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { randomUUID } from 'node:crypto';
 import {
   createSignInCode,
   deleteSignInCode,
@@ -9,6 +7,7 @@ import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import * as z from 'zod';
 import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
 const requestSchema = z.object({
@@ -35,18 +34,10 @@ async function enforceResponseFloor(startTime: number): Promise<void> {
  *
  * Enumeration resistance: an address rejected by the signup email rules or by
  * the domain blacklist gets the same 200 { success: true, challengeId } as an
- * eligible one. That challengeId maps to no row and verifies as INVALID_CODE,
- * identical to an eligible-but-wrong-code attempt, so the response never
- * reveals whether an account exists.
- *
- * That branch therefore answers INVALID_CODE at the token route, not the
- * SIGNUP-STEP-UP body: the code is reserved before the account is settled, so a
- * challenge with no row never reaches settlement. Only the
- * EMAIL-SIGNUP-DISABLED refusal issues a real code, and only that path reaches
- * settlement's step-up. The refused address's way out is the client's: the code
- * step offers the other sign-in methods beside the resend action, so a person
- * whose address was silently rejected can still finish a sign-in. Keep that
- * recovery in the code step if you change this branch.
+ * eligible one. It stores a nonredeemable challenge, so verification applies
+ * the same attempt limit. The code step offers other sign-in methods
+ * beside the resend action. EMAIL-SIGNUP-DISABLED still delivers the code so
+ * the exchange can return the sign-up step-up to shipped apps.
  *
  * The response diverges only where the client must act on the outcome: 400
  * INVALID_REQUEST when the body carries no valid email, 429 when the address
@@ -57,7 +48,13 @@ async function enforceResponseFloor(startTime: number): Promise<void> {
 export const POST = withRestTiming('/api/auth/native/otp', async (request: Request) => {
   const startTime = Date.now();
 
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 8 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
   const validation = requestSchema.safeParse(body);
 
   if (!validation.success) {
@@ -67,13 +64,16 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
 
   const { email } = validation.data;
 
-  const eligibility = await checkEmailSignInEligibility(email, request as NextRequest);
+  const eligibility = await checkEmailSignInEligibility(email, request);
   // Deliver the code so the response does not reveal account existence; the
   // token exchange refuses the signup with a step-up shipped apps can render.
   if (!eligibility.ok && eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED') {
     if (eligibility.errorCode === 'INVALID_EMAIL' || eligibility.errorCode === 'BLOCKED') {
+      const { challengeId } = await createSignInCode(getDeliveredEmailAddress(email), {
+        decoy: true,
+      });
       await enforceResponseFloor(startTime);
-      return NextResponse.json({ success: true, challengeId: randomUUID() });
+      return NextResponse.json({ success: true, challengeId });
     }
     await enforceResponseFloor(startTime);
     return NextResponse.json(

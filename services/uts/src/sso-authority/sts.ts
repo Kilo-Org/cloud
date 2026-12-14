@@ -1,5 +1,4 @@
 import {
-  resourceOriginOf,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
   UTS_SSO_RESOLVE_PATH,
@@ -7,15 +6,14 @@ import {
   UtsOrgsListResponseSchema,
   UtsSsoResolveResponseSchema,
 } from '@kilocode/uts-contracts';
-import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
-import type { PrincipalMintBinding } from '../workflow-grants/security-principal';
-import type { OrgsDirectory, SsoAuthority } from './ports';
+import { readBoundedText } from '../request-body';
+import { postWeb } from '../web-internal';
+import type { OrgsDirectory, SignInOrgAdmission, SsoAuthority } from './ports';
 
-function canMint(binding: Env['STS']): binding is NonNullable<Env['STS']> & PrincipalMintBinding {
-  return typeof binding?.mintTokens === 'function';
-}
+const ORGS_PURPOSE_HEADER = 'x-uts-orgs-purpose';
+const PENDING_WORKOS_INVITE_HEADER = 'x-uts-pending-workos-invite';
 
 /** The step of the call that refused it; ids and outcomes only, never a token or an input. */
 type AuthorityStage = 'unavailable' | 'token' | 'request' | 'http' | 'response';
@@ -60,62 +58,40 @@ async function readWebAnswer(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  call: { scope: string; path: string; body: unknown },
+  call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed'
-): Promise<unknown> {
+): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
-  const origin = resourceOriginOf(config.environment, 'kilo-api');
-  if (origin === null || !canMint(binding)) {
+  const posted = await postWeb(binding, config, context, call);
+  if (posted.status === 'unavailable') {
     logAuthorityFailed(event, {
       stage: 'unavailable',
-      reason: origin === null ? 'no_origin' : 'no_binding',
+      reason: posted.reason,
       elapsedMs: elapsed(),
     });
     return null;
   }
-  let read;
-  try {
-    read = await readStsToken(binding, { audience: 'web', scope: call.scope }, context);
-  } catch {
+  if (posted.status === 'token_failed') {
     logAuthorityFailed(event, {
       stage: 'token',
-      reason: 'threw',
+      reason: posted.reason,
       elapsedMs: elapsed(),
-      error: 'threw',
+      ...(posted.deniedReason === undefined ? {} : { deniedReason: posted.deniedReason }),
+      ...(posted.reason === 'threw' ? { error: 'threw' } : {}),
     });
     return null;
   }
-  if (read.kind !== 'token') {
-    logAuthorityFailed(event, {
-      stage: 'token',
-      reason: read.reason,
-      elapsedMs: elapsed(),
-      ...(read.deniedReason === undefined ? {} : { deniedReason: read.deniedReason }),
-    });
-    return null;
-  }
-  let response: Response;
-  try {
-    response = await fetch(new URL(call.path, origin), {
-      method: 'POST',
-      body: JSON.stringify(call.body),
-      headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(8_000),
-    });
-  } catch (error) {
+  if (posted.status === 'request_failed') {
     logAuthorityFailed(event, {
       stage: 'request',
       reason: 'failed',
       elapsedMs: elapsed(),
-      error:
-        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-          ? 'timeout'
-          : 'network',
+      error: posted.reason,
     });
     return null;
   }
+  const response = posted.response;
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     logAuthorityFailed(event, {
@@ -128,7 +104,11 @@ async function readWebAnswer(
   }
   let body: unknown;
   try {
-    body = await response.json();
+    // A faulty Web answer must never buffer unbounded in the mint isolate: cap the body well
+    // above any authority answer (an orgs list included) and treat overflow as invalid.
+    const text = await readBoundedText(response.body, 256 * 1024);
+    if (text === null) throw new Error('authority response too large');
+    body = JSON.parse(text) as unknown;
   } catch {
     logAuthorityFailed(event, {
       stage: 'response',
@@ -138,7 +118,7 @@ async function readWebAnswer(
     });
     return null;
   }
-  return body;
+  return { body, headers: response.headers };
 }
 
 /**
@@ -152,14 +132,14 @@ export function stsSsoAuthority(
   context: WaitUntil
 ): SsoAuthority {
   return async input => {
-    const body = await readWebAnswer(
+    const answer = await readWebAnswer(
       binding,
       config,
       context,
       { scope: UTS_SSO_RESOLVE_SCOPE, path: UTS_SSO_RESOLVE_PATH, body: input },
       'uts.sso_authority.failed'
     );
-    const parsed = UtsSsoResolveResponseSchema.safeParse(body);
+    const parsed = UtsSsoResolveResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return { outcome: 'retry' };
     if (parsed.data.outcome === 'misconfigured')
       console.warn(
@@ -180,14 +160,51 @@ export function stsOrgsDirectory(
   context: WaitUntil
 ): OrgsDirectory {
   return async input => {
-    const body = await readWebAnswer(
+    const answer = await readWebAnswer(
       binding,
       config,
       context,
       { scope: UTS_ORGS_LIST_SCOPE, path: UTS_ORGS_LIST_PATH, body: input },
       'uts.orgs_directory.failed'
     );
-    const parsed = UtsOrgsListResponseSchema.safeParse(body);
+    const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
     return parsed.success ? parsed.data : { outcome: 'retry' };
+  };
+}
+
+/**
+ * Live WorkOS sign-in admission for one imported account in one organization, read from Web's
+ * `/api/internal/uts/orgs/list` with `x-uts-orgs-purpose: signin`. Keeps the strict JSON body
+ * unchanged for rolling deploys and reads `x-uts-pending-workos-invite: 1` only for sign-in, never
+ * for consent pickers or token exchanges.
+ */
+export function stsSignInOrgAdmission(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil
+): SignInOrgAdmission {
+  return async input => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORGS_LIST_PATH,
+        body: input,
+        headers: { [ORGS_PURPOSE_HEADER]: 'signin' },
+      },
+      'uts.orgs_directory.failed'
+    );
+    const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
+    if (!parsed.success || parsed.data.outcome === 'retry') return 'unavailable';
+    if (parsed.data.outcome === 'not_found') return 'not_member';
+    const isMember = parsed.data.organizations.some(
+      item => item.id.toLowerCase() === input.appOrganizationId.toLowerCase()
+    );
+    if (isMember) return 'member';
+    return answer?.headers.get(PENDING_WORKOS_INVITE_HEADER) === '1'
+      ? 'pending_workos_invite'
+      : 'not_member';
   };
 }

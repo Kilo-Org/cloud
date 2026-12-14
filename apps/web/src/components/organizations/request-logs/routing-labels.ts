@@ -58,7 +58,7 @@ const BYOK_OUTCOME_LABELS: Record<string, string> = {
 
 const PAYER_LABELS: Record<string, string> = {
   none: 'Nobody',
-  'chatgpt-subscription': 'ChatGPT subscription',
+  'chatgpt-subscription': 'ChatGPT account',
   'customer-claude-organization': 'Claude organization',
 };
 
@@ -173,7 +173,7 @@ export function partnerInferenceProviderOf(
  * End users never see the word partner; the request log calls it a direct provider. */
 export function partnerName(partnerInferenceProvider: string | undefined): string {
   return partnerInferenceProvider
-    ? inferenceProviderNames([partnerInferenceProvider])
+    ? normalizePublicInferenceProvider(partnerInferenceProvider).name
     : 'the direct provider';
 }
 
@@ -278,9 +278,12 @@ const CHATGPT_SKIP_ONLY_REASON_LABELS: Record<string, string> = {
 };
 
 const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
+  reconnect: 'The ChatGPT connection must be reconnected',
   'not-connected': 'The ChatGPT connection is not connected',
   'refresh-failed': 'The ChatGPT connection could not be refreshed',
   'connector-gone': 'The account that connected the ChatGPT connection is gone',
+  'model-list-unavailable': 'Kilo could not check whether ChatGPT supports this model',
+  'unsupported-api-kind': 'ChatGPT connections require the Responses API',
 };
 
 const CHATGPT_SKIP_LABELS = { ...CHATGPT_SKIP_ONLY_REASON_LABELS, ...CHATGPT_SKIP_REASON_LABELS };
@@ -292,8 +295,8 @@ function describeChatGpt(
   switch (step.outcome) {
     case 'selected':
       return failure?.providerType === 'openai-chatgpt'
-        ? failedFirstRouteDetail('connected ChatGPT subscription', failure.next)
-        : 'Served by the connected ChatGPT subscription.';
+        ? failedFirstRouteDetail('ChatGPT connection', failure.next)
+        : 'Served by the ChatGPT connection.';
     case 'rejected':
       return step.reason === 'unreadable-credential'
         ? 'The ChatGPT connection could not be decrypted.'
@@ -340,7 +343,7 @@ const PARTNER_SKIP_REASON_LABELS: Record<string, string> = {
 function describePartnerSkip(step: RequestLogRoutingStep): string {
   const reason = step.reason ? lookup(PARTNER_SKIP_REASON_LABELS, step.reason) : '';
   if (!step.partner_inference_provider) return reason;
-  const partner = inferenceProviderNames([step.partner_inference_provider]);
+  const partner = partnerName(step.partner_inference_provider);
   const lowered = reason.charAt(0).toLowerCase() + reason.slice(1);
   return `${partner} was skipped: ${lowered}`;
 }
@@ -348,7 +351,7 @@ function describePartnerSkip(step: RequestLogRoutingStep): string {
 function describeKilo(step: RequestLogRoutingStep): string {
   const gateway = (step.gateway ? gatewayName(step.gateway) : null) ?? 'a Kilo gateway';
   if (step.partner_inference_provider) {
-    const partner = inferenceProviderNames([step.partner_inference_provider]);
+    const partner = partnerName(step.partner_inference_provider);
     return `Paid with Kilo credits, with ${partner} as the direct provider and ${gateway} as the fallback.`;
   }
   return `Paid with Kilo credits and routed through ${gateway}.`;
@@ -524,7 +527,7 @@ export type FirstRouteFailure = {
 };
 
 /**
- * Whether the first attempt, on the ChatGPT subscription or the Claude organization, failed, and
+ * Whether the first attempt, on the ChatGPT connection or the Claude organization, failed, and
  * where the request went next. Null when the first attempt served or is neither of those.
  */
 export function firstRouteFailureOf(
@@ -560,10 +563,6 @@ export function isPartnerFailover(attempts: readonly { provider_type?: string }[
   return attempts[0]?.provider_type === 'partner';
 }
 
-export function inferenceProviderNames(providers: string[]): string {
-  return listOf(providers.map(provider => normalizePublicInferenceProvider(provider).name));
-}
-
 /**
  * `failedOver`: the selected BYOK key failed and the request moved on to the owner's next key, or
  * to Kilo credits when it is `'kilo-credits'` (the key was the only BYOK attempt).
@@ -579,7 +578,7 @@ export function describeStep(
     firstRouteFailure,
   }: {
     failedOver?: FailedOver;
-    /** The first attempt, when it ran on the ChatGPT subscription or Claude organization and failed. */
+    /** The first attempt, when it ran on the ChatGPT connection or Claude organization and failed. */
     firstRouteFailure?: FirstRouteFailure | null;
     /** Why falling back to Kilo credits was allowed, from the routing record. */
     fallbackSource?: string;
@@ -618,7 +617,7 @@ export function describeStep(
       };
     case 'chatgpt':
       return {
-        title: 'ChatGPT subscription',
+        title: 'ChatGPT connection',
         detail: describeChatGpt(step, firstRouteFailure ?? undefined),
         tone,
       };

@@ -184,15 +184,22 @@ export function writable(
   return meta;
 }
 
-/** The user's rename wins over the CLI's auto-generated native session title. */
-export function effectiveTitle(db: Db, meta: Meta): string | null {
-  if (meta.title_override !== null) return meta.title_override;
+const DEFAULT_SESSION_TITLE_PATTERN =
+  /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+export function isPlaceholderTitle(title: string | null): boolean {
+  if (title === null) return true;
+  const trimmed = title.trim();
+  return trimmed === '' || DEFAULT_SESSION_TITLE_PATTERN.test(trimmed);
+}
+
+function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
   const entity = db
     .select({ value: entities.value })
     .from(entities)
-    .where(and(eq(entities.kind, 'session'), eq(entities.id, meta.session_id)))
+    .where(and(eq(entities.kind, 'session'), eq(entities.id, sessionID)))
     .get();
-  if (entity?.value === null || entity?.value === undefined) return null;
+  if (entity?.value === null || entity?.value === undefined) return undefined;
   try {
     const parsed: unknown = JSON.parse(entity.value);
     if (parsed !== null && typeof parsed === 'object' && 'title' in parsed) {
@@ -201,9 +208,24 @@ export function effectiveTitle(db: Db, meta: Meta): string | null {
       if (title === null) return null;
     }
   } catch {
-    return null;
+    return undefined;
   }
-  return null;
+  return undefined;
+}
+
+/**
+ * Effective display title precedence: user rename (`title_override`) -> real CLI entity title ->
+ * control-plane generated fallback (`generated_title`) -> placeholder CLI entity title.
+ */
+export function effectiveTitle(db: Db, meta: Meta): string | null {
+  if (meta.deleted_at !== null) return null;
+  if (meta.title_override !== null) return meta.title_override;
+  const entityTitle = readEntityTitle(db, meta.session_id);
+  if (entityTitle !== undefined && entityTitle !== null && !isPlaceholderTitle(entityTitle)) {
+    return entityTitle;
+  }
+  if (meta.generated_title !== null) return meta.generated_title;
+  return entityTitle ?? null;
 }
 
 /** The compact hosted binding the internal lifecycle routes return. */
@@ -332,6 +354,7 @@ export function register(
     cloud_agent_session_id: null,
     created_on_platform: null,
     title_override: null,
+    generated_title: null,
     position: 0,
     revision: 0,
     batches: 0,

@@ -31,6 +31,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
     '@kilocode/web-shared/lib/uts-bff/browser-session'
   ),
   browserSessionSetup: () => mockBrowserSessionSetup(),
+  existingBrowserSessionSetup: () => mockBrowserSessionSetup(),
   readBrowserSession: (...args: unknown[]) => mockReadBrowserSession(...args),
   readBrowserSessionForRequest: (...args: unknown[]) => mockReadBrowserSession(...args),
 }));

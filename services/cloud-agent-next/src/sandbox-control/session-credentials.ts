@@ -933,15 +933,15 @@ function withoutCachedScmCapability(scm: ScmGrant | undefined): ScmGrant | undef
 /**
  * The personal signing grant a capability issuance proved, or undefined. The
  * runtime keeps it only for a personal GitHub authorization on a provider that
- * proves the caller's egress: an unmarked provider cannot carry the strict
- * origin proof `/api/git-sign` requires.
+ * can prove the caller's egress: the runtime proxy origin header, or the AWS
+ * stack proxy's grant row for an EC2 sandbox.
  */
 function personalSigningGrant(
   issued: { source: 'user' | 'installation'; gitSigning?: GitHubCommitSigningGrant },
   provider: AgentSandboxProvider | undefined
 ): GitSigningGrant | undefined {
   if (issued.source !== 'user' || issued.gitSigning === undefined) return undefined;
-  if (provider === undefined || !PROVIDER_DESCRIPTORS[provider].addsRuntimeProxyOriginProof)
+  if (provider === undefined || PROVIDER_DESCRIPTORS[provider].commitSigningProof === null)
     return undefined;
   return issued.gitSigning;
 }
@@ -963,7 +963,7 @@ function sameGitSigning(left: GitSigningGrant, right: GitSigningGrant): boolean 
  */
 export function grantGitSigning(grant: SessionCredentialGrant): GitSigningGrant | null {
   if (grant.containmentEnabled === false) return null;
-  if (!PROVIDER_DESCRIPTORS[grant.provider].addsRuntimeProxyOriginProof) return null;
+  if (PROVIDER_DESCRIPTORS[grant.provider].commitSigningProof === null) return null;
   const signing = grant.scm?.signing;
   if (signing === undefined || grant.scm?.purpose !== 'github') return null;
   for (const entry of grant.additionalRepositories ?? []) {

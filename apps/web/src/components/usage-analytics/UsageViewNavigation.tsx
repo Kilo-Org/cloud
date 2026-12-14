@@ -16,11 +16,18 @@ export function usageViewTabs({
   hasEnterpriseUsageViews,
   isSalesDemo,
   canManageSpendAlerts,
+  isSupport = false,
 }: {
   hasEnterpriseUsageViews: boolean;
   isSalesDemo: boolean;
   canManageSpendAlerts: boolean;
+  isSupport?: boolean;
 }): UsageViewTab[] {
+  if (isSupport) {
+    return hasEnterpriseUsageViews
+      ? [{ value: 'ai-usage', label: 'AI usage' }]
+      : [{ value: 'overview', label: 'Usage' }];
+  }
   const usageTabs: UsageViewTab[] = !hasEnterpriseUsageViews
     ? [{ value: 'overview', label: 'Usage' }]
     : isSalesDemo

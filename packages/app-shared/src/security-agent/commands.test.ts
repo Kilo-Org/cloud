@@ -56,6 +56,12 @@ describe('security agent command helpers', () => {
     ).toBe('GitHub authorization needs attention. Re-authorize GitHub App, then retry.');
   });
 
+  it('uses neutral copy when the token service denies the association', () => {
+    expect(getSecurityCommandFailureMessage(command({ resultCode: 'GITHUB_TOKEN_DENIED' }))).toBe(
+      'Queued action failed. Retry action.'
+    );
+  });
+
   it('uses authored queue-admission copy instead of the backend detail', () => {
     expect(
       getSecurityCommandFailureMessage(

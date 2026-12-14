@@ -133,7 +133,7 @@ async function signingFixture() {
     const now = Math.floor(Date.now() / 1000);
     const claims = {
       iss: LOCAL_STS_ISSUER,
-      env: 'staging',
+      env: 'development',
       aud: audience,
       scope,
       sub: 'service:web',
@@ -256,8 +256,11 @@ it('enqueues only authenticated local Web receipts and reconciles the outbox, ho
           watermark = seq;
         },
       },
-      send: async payload => {
-        const wire = payload.fromSeq === 1 ? tainted : await encodeAuditBatch(payload);
+      encode: async ({ stream, fromSeq, toSeq, rows }) =>
+        fromSeq === 1
+          ? tainted
+          : await encodeAuditBatch({ schemaVersion: 1, stream, fromSeq, toSeq, events: rows }),
+      send: async wire => {
         const response = await ingress(target, wire, webToken);
         if (response.status !== 202) throw new Error(`HTTP ${response.status}`);
       },
@@ -336,7 +339,7 @@ it('allows only UTS completions on its exact environment queue and refuses relab
     id: crypto.randomUUID(),
     data: { ...access.data, attributes: { ...access.data.attributes, scope: 'uts:invented' } },
   };
-  const wrongSource = { ...utsEvent(1), source: 'kilo:credential-issuance:staging' };
+  const wrongSource = { ...utsEvent(1), source: 'kilo:credential-issuance:production' };
   const relabelled = { ...utsEvent(1), source: 'kilo:uts:development' };
   for (const { queue, payload, reason } of [
     {
@@ -356,7 +359,7 @@ it('allows only UTS completions on its exact environment queue and refuses relab
     },
     { queue: UTS_QUEUE, payload: batch(wrongSource, UTS_STREAM), reason: 'source_mismatch' },
     {
-      queue: 'kilo-audit-credential-issuance-uts-staging',
+      queue: 'kilo-audit-credential-issuance-uts',
       payload: valid,
       reason: 'environment_mismatch',
     },
@@ -407,7 +410,12 @@ it('quarantines a malformed C4 marker on a legacy queue without retaining its wi
   await deliver(queue, wire);
   const stored = await env.AUDIT_ARCHIVE.get(await directBatchKey(stream, legacy));
   if (stored === null) throw new Error('Missing legacy archive batch');
-  expect(new Uint8Array(await stored.arrayBuffer())).toEqual(new Uint8Array(wire));
+  const rawStored = new Uint8Array(await stored.arrayBuffer());
+  const storedText = await new Response(
+    new Blob([rawStored]).stream().pipeThrough(new DecompressionStream('gzip'))
+  ).text();
+  expect(JSON.parse(storedText)).toEqual(legacy);
+  expect(rawStored).not.toEqual(new Uint8Array(wire));
   expect(sink.requests.map(eventIds)).toEqual([[event.id]]);
 });
 
@@ -505,7 +513,7 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
     events: published,
   });
   const decoded = await decodeAuditBatch(encoded);
-  expect(streamRefusal(decoded, WEB_QUEUE, 'local')).toBeNull();
+  expect(streamRefusal(decoded, WEB_QUEUE, 'development')).toBeNull();
   expect(decoded.events.map(event => isCredentialIssuanceReceipt(event, 'web'))).toEqual([
     true,
     true,
@@ -521,7 +529,7 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
     data: { ...published[0].data, actor: { kind: 'system', id: 'uts' } },
   };
   expect(isCredentialIssuanceReceipt(wrongActor, 'web')).toBe(false);
-  expect(streamRefusal({ ...decoded, events: [wrongActor] }, WEB_QUEUE, 'local')).toBe(
+  expect(streamRefusal({ ...decoded, events: [wrongActor] }, WEB_QUEUE, 'development')).toBe(
     'invalid_credential_issuance_receipt'
   );
 
@@ -533,7 +541,7 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
     },
   };
   expect(isCredentialIssuanceReceipt(wrongFamily, 'web')).toBe(false);
-  expect(streamRefusal({ ...decoded, events: [wrongFamily] }, WEB_QUEUE, 'local')).toBe(
+  expect(streamRefusal({ ...decoded, events: [wrongFamily] }, WEB_QUEUE, 'development')).toBe(
     'invalid_credential_issuance_receipt'
   );
 
@@ -550,9 +558,9 @@ it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-ar
 
   const wrongEnvironment: AuditEvent = {
     ...published[0],
-    source: 'kilo:credential-issuance:staging',
+    source: 'kilo:credential-issuance:production',
   };
-  expect(streamRefusal({ ...decoded, events: [wrongEnvironment] }, WEB_QUEUE, 'local')).toBe(
+  expect(streamRefusal({ ...decoded, events: [wrongEnvironment] }, WEB_QUEUE, 'development')).toBe(
     'source_mismatch'
   );
 });

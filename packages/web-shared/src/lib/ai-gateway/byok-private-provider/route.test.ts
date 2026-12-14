@@ -5,6 +5,7 @@ import {
   type ByokPrivateProviderDefinition,
 } from '@kilocode/db/schema-types';
 import {
+  getByokPrivateModelBaseUrls,
   getByokPrivateModelRoute,
   getByokPrivateProviderBaseUrls,
   getByokPrivateProviderModelsUrl,
@@ -24,8 +25,7 @@ function standard(overrides: Partial<DefinitionOf<'standard'>> = {}) {
     credentials_type: 'api_key',
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
-    api_kinds: ['chat_completions', 'responses'],
-    client_api: 'responses',
+    api_kinds: ['responses', 'chat_completions'],
     disable_url_suffix: false,
     reasoning_format: 'reasoning-content',
     send_prompt_cache_key: true,
@@ -72,8 +72,7 @@ describe('getByokPrivateModelRoute', () => {
       expect(routeOf(standard())).toMatchObject({
         baseUrl: 'https://llm.acme.example/v1',
         requestFormat: 'standard',
-        apiKinds: ['chat_completions', 'responses'],
-        clientApiKind: 'responses',
+        apiKinds: ['responses', 'chat_completions'],
         upstreamModelId: 'upstream/m',
         responseTransforms: 'reasoning-content',
         sendPromptCacheKey: true,
@@ -107,13 +106,50 @@ describe('getByokPrivateModelRoute', () => {
     });
 
     it('serves Messages and Chat Completions from one provider', () => {
-      expect(
-        routeOf(standard({ api_kinds: ['messages', 'chat_completions'], client_api: 'messages' }))
-      ).toMatchObject({
+      expect(routeOf(standard({ api_kinds: ['messages', 'chat_completions'] }))).toMatchObject({
         requestFormat: 'standard',
         apiKinds: ['messages', 'chat_completions'],
-        clientApiKind: 'messages',
       });
+    });
+
+    it('sends Gemini generateContent to the base URL with the upstream model id', () => {
+      const definition = standard({
+        api_kinds: ['generate_content', 'chat_completions'],
+        models: [
+          { id: 'a', internal_id: 'gemini-2.5-flash', ...SIZE },
+          {
+            id: 'b',
+            internal_id: 'publishers/google/models/gemini-2.5-pro',
+            ...SIZE,
+          },
+        ],
+      });
+
+      expect(routeOf(definition, 0)).toMatchObject({
+        baseUrl: 'https://llm.acme.example/v1',
+        requestFormat: 'standard',
+        apiKinds: ['generate_content', 'chat_completions'],
+        generateContent: {
+          baseUrl: 'https://llm.acme.example/v1',
+          model: 'gemini-2.5-flash',
+        },
+      });
+      expect(routeOf(definition, 1).generateContent).toEqual({
+        baseUrl: 'https://llm.acme.example/v1',
+        model: 'publishers/google/models/gemini-2.5-pro',
+      });
+      expect(getByokPrivateModelBaseUrls(definition)).toEqual(['https://llm.acme.example/v1']);
+    });
+
+    it.each([
+      [['chat_completions']],
+      [['chat_completions', 'responses']],
+      [['messages', 'chat_completions']],
+    ] as const)('does not serve generateContent over %j', api_kinds => {
+      const route = routeOf(standard({ api_kinds: [...api_kinds] }));
+
+      expect(route.apiKinds).not.toContain('generate_content');
+      expect(route.generateContent).toBeNull();
     });
 
     it('sends a provider that turns the API path off to its full request URL', () => {
@@ -166,6 +202,16 @@ describe('getByokPrivateModelRoute', () => {
         const route = routeOf({ ...definition, send_max_completion_tokens: true }, 0);
 
         expect(route).toMatchObject({ renameMaxTokens: true, dropsReasoning: true });
+      });
+
+      it('uses the effective reasoning format to decide whether to drop reasoning', () => {
+        const model = { id: 'plain', internal_id: 'mistral-small-latest', ...SIZE };
+        expect(
+          routeOf(standard({ models: [{ ...model, reasoning_format: 'mistral-thinking' }] }))
+        ).toMatchObject({ responseTransforms: 'reasoning-content', dropsReasoning: true });
+        expect(
+          routeOf({ ...definition, models: [{ ...model, reasoning_format: 'reasoning-details' }] })
+        ).toMatchObject({ responseTransforms: null, dropsReasoning: false });
       });
     });
   });
@@ -221,7 +267,6 @@ describe('getByokPrivateModelRoute', () => {
         baseUrl,
         requestFormat: 'standard',
         apiKinds: [api],
-        clientApiKind: api,
         upstreamModelId: id,
         responseTransforms,
         sendPromptCacheKey: false,
@@ -324,8 +369,7 @@ describe('getByokPrivateModelRoute', () => {
         expect(routeOf(definition)).toMatchObject({
           baseUrl,
           requestFormat,
-          apiKinds: [api],
-          clientApiKind: api,
+          apiKinds: family === 'gemini' ? [api, 'generate_content'] : [api],
           upstreamModelId,
           responseTransforms,
           sendPromptCacheKey: false,
@@ -333,6 +377,31 @@ describe('getByokPrivateModelRoute', () => {
         });
       }
     );
+
+    it.each([
+      ['gemini-3.5-flash', 'publishers/google/models/gemini-3.5-flash'],
+      ['google/gemini-3.5-flash', 'publishers/google/models/gemini-3.5-flash'],
+    ])('sends Gemini %s to generateContent at the location root', (internalId, model) => {
+      const definition = vertex([{ id: 'm', internal_id: internalId, family: 'gemini', ...SIZE }]);
+
+      expect(routeOf(definition)).toMatchObject({
+        apiKinds: ['chat_completions', 'generate_content'],
+        generateContent: { baseUrl: LOCATION, model },
+      });
+      expect(getByokPrivateModelBaseUrls(definition)).toEqual([OPENAPI, LOCATION]);
+    });
+
+    it.each([
+      ['claude', 'claude-sonnet-5-5@default'],
+      ['mistral', 'mistral-medium-3'],
+      ['other', 'zai-org/glm-5.2-maas'],
+      ['other-responses', 'xai/grok-4'],
+    ] as const)('does not serve %s models over generateContent', (family, internalId) => {
+      const definition = vertex([{ id: 'm', internal_id: internalId, family, ...SIZE }]);
+
+      expect(routeOf(definition).apiKinds).not.toContain('generate_content');
+      expect(routeOf(definition).generateContent).toBeNull();
+    });
 
     it('serves Claude and Gemini from one provider on different URLs', () => {
       const definition = vertex([
@@ -366,7 +435,7 @@ describe('getByokPrivateModelRoute', () => {
 
     it("takes the provider's options for a model without its own", () => {
       const definition = standard({
-        extra_headers: { 'x-title': 'provider' },
+        extra_headers: { 'openai-project': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
         reasoning_effort_map: { xhigh: 'high' },
@@ -374,7 +443,7 @@ describe('getByokPrivateModelRoute', () => {
       });
 
       expect(routeOf(definition)).toMatchObject({
-        extraHeaders: { 'x-title': 'provider' },
+        extraHeaders: { 'openai-project': 'provider' },
         extraBody: { temperature: 0.2 },
         removeFromBody: ['stream_options'],
         reasoningEffortMap: { xhigh: 'high' },
@@ -383,13 +452,13 @@ describe('getByokPrivateModelRoute', () => {
 
     it("replaces the provider's options with the model's", () => {
       const definition = standard({
-        extra_headers: { 'x-title': 'provider' },
+        extra_headers: { 'openai-project': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
         reasoning_effort_map: { xhigh: 'high' },
         models: [
           model({
-            extra_headers: { 'x-title': 'model' },
+            extra_headers: { 'openai-project': 'model' },
             extra_body: { top_p: 0.5 },
             remove_from_body: ['usage'],
             reasoning_effort_map: { xhigh: 'medium' },
@@ -398,7 +467,7 @@ describe('getByokPrivateModelRoute', () => {
       });
 
       expect(routeOf(definition)).toMatchObject({
-        extraHeaders: { 'x-title': 'model' },
+        extraHeaders: { 'openai-project': 'model' },
         extraBody: { top_p: 0.5 },
         removeFromBody: ['usage'],
         reasoningEffortMap: { xhigh: 'medium' },
@@ -485,7 +554,6 @@ describe('getByokPrivateProviderModelsUrl', () => {
       standard({
         base_url: 'https://llm.acme.example/anthropic',
         api_kinds: ['messages'],
-        client_api: 'messages',
         credentials_type: 'x-api-key',
       }),
       'https://llm.acme.example/anthropic/models',

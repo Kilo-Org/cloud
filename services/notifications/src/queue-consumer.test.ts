@@ -15,11 +15,6 @@ type ReceiptCheckMessage = {
   ticketTokenPairs: TicketTokenPair[];
 };
 
-const OPEN_GATES: [string, { WORKER_ENV: string; NOTIFICATIONS_PUSH_ENABLED: string }][] = [
-  ['staging, switch true', { WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' }],
-  ['development, switch false', { WORKER_ENV: 'development', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
-];
-
 function fakeEnv(vars: Record<string, unknown> = {}): Env {
   return {
     WORKER_ENV: 'development',
@@ -203,43 +198,5 @@ describe('receipt queue consumer', () => {
       error: 'notifications_receipt_check_failed (Error)',
     });
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('device-secret');
-  });
-
-  it.each([
-    ['absent', {}],
-    ['false', { NOTIFICATIONS_PUSH_ENABLED: 'false' }],
-  ])('acks staging receipt work unread when the switch is %s', async (_label, vars) => {
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const getBundle = vi.fn();
-    const env = fakeEnv({ WORKER_ENV: 'staging', STS: { getBundle }, ...vars });
-    const { batch, ack, retry } = fakeBatch({
-      ticketTokenPairs: [{ ticketId: 'ticket-1', token: 'ExponentPushToken[staging]' }],
-    });
-
-    await queue(batch, env, { waitUntil: vi.fn() });
-
-    expect(ack).toHaveBeenCalledOnce();
-    expect(retry).not.toHaveBeenCalled();
-    expect(env.EXPO_ACCESS_TOKEN?.get).not.toHaveBeenCalled();
-    expect(getBundle).not.toHaveBeenCalled();
-    expect(checkPushReceipts).not.toHaveBeenCalled();
-  });
-
-  it.each(OPEN_GATES)('checks receipts in %s', async (_label, vars) => {
-    vi.mocked(checkPushReceipts).mockResolvedValueOnce({
-      staleTokens: [],
-      staleRegistrations: [],
-      receiptErrors: [],
-    });
-    const env = fakeEnv(vars);
-    const pairs = [{ ticketId: 'ticket-1', token: 'ExponentPushToken[device]' }];
-    const { batch, ack, retry } = fakeBatch({ ticketTokenPairs: pairs });
-
-    await queue(batch, env, { waitUntil: vi.fn() });
-
-    expect(env.EXPO_ACCESS_TOKEN?.get).toHaveBeenCalledOnce();
-    expect(checkPushReceipts).toHaveBeenCalledWith(pairs, 'access-token');
-    expect(ack).toHaveBeenCalledOnce();
-    expect(retry).not.toHaveBeenCalled();
   });
 });

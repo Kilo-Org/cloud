@@ -27,7 +27,9 @@ function verifySiteverifyCalls() {
 }
 
 beforeEach(() => {
-  global.fetch = jest.fn().mockResolvedValue(Response.json({ success: true }));
+  global.fetch = jest
+    .fn()
+    .mockImplementation(async () => Response.json({ success: true, hostname: 'localhost' }));
   process.env = {
     ...originalEnv,
     NEXTAUTH_SECRET: 'test-secret',
@@ -55,6 +57,66 @@ describe('POST /api/auth/verify-turnstile request body', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: 'Token is required' });
+  });
+});
+
+describe('POST /api/auth/verify-turnstile provider verification', () => {
+  const request = () => createRequest(JSON.stringify({ token: 'turnstile-token' }));
+
+  it('rejects oversized tokens without asking Siteverify', async () => {
+    const response = await POST(createRequest(JSON.stringify({ token: 'x'.repeat(2049) })));
+
+    expect(response.status).toBe(400);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['wrong hostname', { success: true, hostname: 'other.example' }, 200, 400],
+    ['missing hostname', { success: true }, 200, 503],
+    ['nonboolean success', { success: 'true', hostname: 'localhost' }, 200, 503],
+    ['provider unavailable', { success: true, hostname: 'localhost' }, 502, 503],
+  ] as const)('does not mint a cookie for %s', async (_label, payload, upstreamStatus, status) => {
+    jest
+      .mocked(global.fetch)
+      .mockResolvedValueOnce(Response.json(payload, { status: upstreamStatus }));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(status);
+    expect(response.cookies.get('turnstile_jwt')).toBeUndefined();
+  });
+
+  it('allows the documented dummy hostname only with the local test secret', async () => {
+    jest
+      .mocked(global.fetch)
+      .mockImplementation(async () => Response.json({ success: true, hostname: 'example.com' }));
+
+    const refused = await POST(request());
+    expect(refused.status).toBe(400);
+    expect(refused.cookies.get('turnstile_jwt')).toBeUndefined();
+
+    process.env.TURNSTILE_SECRET_KEY = '1x0000000000000000000000000000000AA';
+    const accepted = await POST(request());
+    expect(accepted.status).toBe(200);
+    expect(accepted.cookies.get('turnstile_jwt')).toBeDefined();
+  });
+
+  it('bounds the provider call and leaves a timeout retryable without minting a cookie', async () => {
+    const signal = AbortSignal.abort(new DOMException('Timed out', 'TimeoutError'));
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(signal);
+    try {
+      jest.mocked(global.fetch).mockImplementationOnce(async (_input, init) => {
+        init?.signal?.throwIfAborted();
+        return Response.json({ success: true, hostname: 'localhost' });
+      });
+
+      const response = await POST(request());
+
+      expect(response.status).toBe(503);
+      expect(response.cookies.get('turnstile_jwt')).toBeUndefined();
+    } finally {
+      timeout.mockRestore();
+    }
   });
 });
 

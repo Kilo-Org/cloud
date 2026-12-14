@@ -18,6 +18,8 @@ afterEach(() => {
 type FakeDbOptions = {
   authInvalidAt?: string | null;
   repositories?: string[];
+  /** Agent config returned by getOwnerConfig; default `{}`. */
+  config?: Record<string, unknown>;
   runtimeState?: Record<string, unknown>;
   /** Default true; false makes the claim `returning()` yield zero rows. */
   claimAcquired?: boolean;
@@ -37,6 +39,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
   const repositories = options.repositories ?? ['acme/widgets'];
   const sets: Array<Record<string, unknown>> = [];
   const wheres: string[] = [];
+  const inserts: Array<Record<string, unknown>> = [];
   let selectCount = 0;
   let updateCount = 0;
   let conflictReadArmed = false;
@@ -55,7 +58,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
         return [
           {
             id: 'agent-config',
-            config: {},
+            config: options.config ?? {},
             revision: 1,
             runtime_state: options.runtimeState ?? {},
           },
@@ -85,7 +88,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
     values: Record<string, unknown>,
     isClaim: boolean
   ): Array<Record<string, unknown>> => {
-    if (values.auth_invalid_reason === 'github_dependabot_401') return [{ id: 'integration-1' }];
+    if (typeof values.auth_invalid_reason === 'string') return [{ id: 'integration-1' }];
     if (isClaim) {
       if (options.claimAcquired === false) {
         conflictReadArmed = true;
@@ -138,15 +141,16 @@ function createFakeDb(options: FakeDbOptions = {}) {
       };
     },
     insert: () => ({
-      values: () => ({
-        onConflictDoUpdate: async () => undefined,
-      }),
+      values: (values: Record<string, unknown>) => {
+        inserts.push(values);
+        return { onConflictDoUpdate: async () => undefined };
+      },
     }),
     execute: async () => ({ rows: [] }),
     transaction: async (callback: (transaction: unknown) => Promise<unknown>) => callback(db),
   };
 
-  return { db, sets, wheres, selectCount: () => selectCount };
+  return { db, sets, wheres, inserts, selectCount: () => selectCount };
 }
 
 function isProgressWrite(values: Record<string, unknown>): boolean {
@@ -344,6 +348,179 @@ describe('Worker GitHub auth-invalid sync', () => {
     expect(wheres[releaseIndex]).toContain('sync_lease');
     expect(wheres[releaseIndex]).toContain("->>'runId'");
     expect(wheres[releaseIndex]).toContain('chunkIndex');
+  });
+
+  it('stops a denied token mint without retry, reauth state or grant changes', async () => {
+    const { db, sets } = createFakeDb({ repositories: ['acme/widgets', 'acme/api'] });
+    const denial = new Error('GitHub installation is not available through one active association');
+    denial.name = 'GitHubInstallationAccessDeniedError';
+    const gitTokenService = {
+      getToken: vi.fn(async () => {
+        throw denial;
+      }),
+    };
+    const fetchStub = stubFetch(new Response('unexpected'));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService: gitTokenService as never,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({
+      errors: 1,
+      authInvalid: 0,
+      authInvalidRepos: [],
+      reauthRequired: false,
+      commandResultCode: 'GITHUB_TOKEN_DENIED',
+      exhaustedBudget: false,
+      remainingRepoCount: 0,
+    });
+
+    expect(gitTokenService.getToken).toHaveBeenCalledTimes(1);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(sets.some(entry => 'auth_invalid_at' in entry || 'auth_invalid_reason' in entry)).toBe(
+      false
+    );
+  });
+
+  it('does not prune a missing selected repository when the token mint is denied', async () => {
+    const { db, sets } = createFakeDb({
+      repositories: ['acme/widgets'],
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [1, 2] },
+    });
+    const denial = new Error('GitHub installation is not available through one active association');
+    denial.name = 'GitHubInstallationAccessDeniedError';
+    const gitTokenService = {
+      getToken: vi.fn(async () => {
+        throw denial;
+      }),
+    };
+    const fetchStub = stubFetch(new Response('unexpected'));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService: gitTokenService as never,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({
+      errors: 1,
+      commandResultCode: 'GITHUB_TOKEN_DENIED',
+    });
+
+    expect(gitTokenService.getToken).toHaveBeenCalledTimes(1);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(sets.some(entry => 'config' in entry)).toBe(false);
+  });
+
+  it('asks the owner to reconnect when GitHub reports the installation gone, without a retry', async () => {
+    const { db, sets, inserts } = createFakeDb({ repositories: ['acme/widgets', 'acme/api'] });
+    const gone = Object.assign(new Error('Failed to generate GitHub installation token'), {
+      name: 'GitHubTokenGenerationError',
+      status: 404,
+      reason: 'no_installation_found',
+    });
+    const gitTokenService = {
+      getToken: vi.fn(async () => {
+        throw gone;
+      }),
+    };
+    const fetchStub = stubFetch(new Response('unexpected'));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService: gitTokenService as never,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({
+      errors: 0,
+      authInvalid: 1,
+      authInvalidRepos: ['acme/widgets'],
+      reauthRequired: true,
+      exhaustedBudget: false,
+      remainingRepoCount: 0,
+    });
+
+    // One mint attempt: the run stops before the second repository and the queue message succeeds.
+    expect(gitTokenService.getToken).toHaveBeenCalledTimes(1);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(sets).toContainEqual(
+      expect.objectContaining({ auth_invalid_reason: 'github_installation_not_found' })
+    );
+    expect(inserts).toContainEqual(
+      expect.objectContaining({
+        repo_full_name: 'acme/widgets',
+        last_failure_code: 'GITHUB_AUTH_INVALID',
+      })
+    );
+  });
+
+  it('does not prune a missing selected repository when GitHub reports the installation gone', async () => {
+    const { db, sets } = createFakeDb({
+      repositories: ['acme/widgets'],
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [1, 2] },
+    });
+    const gone = Object.assign(new Error('Failed to generate GitHub installation token'), {
+      name: 'GitHubTokenGenerationError',
+      status: 404,
+      reason: 'no_installation_found',
+    });
+    const gitTokenService = {
+      getToken: vi.fn(async () => {
+        throw gone;
+      }),
+    };
+    const fetchStub = stubFetch(new Response('unexpected'));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService: gitTokenService as never,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({
+      authInvalid: 1,
+      reauthRequired: true,
+      commandResultCode: 'GITHUB_AUTH_INVALID',
+    });
+
+    expect(gitTokenService.getToken).toHaveBeenCalledTimes(1);
+    expect(fetchStub).not.toHaveBeenCalled();
+    // The run never checked repository access, so the saved selection survives until reconnect.
+    expect(sets.some(entry => 'config' in entry)).toBe(false);
+  });
+
+  it('still fails the queue message for a transient token mint failure', async () => {
+    const { db, sets } = createFakeDb({ repositories: ['acme/widgets'] });
+    const failure = Object.assign(new Error('Failed to generate GitHub installation token'), {
+      name: 'GitHubTokenGenerationError',
+      status: 500,
+    });
+    const gitTokenService = {
+      getToken: vi.fn(async () => {
+        throw failure;
+      }),
+    };
+    const fetchStub = stubFetch(new Response('unexpected'));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService: gitTokenService as never,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).rejects.toBe(failure);
+
+    expect(gitTokenService.getToken).toHaveBeenCalledTimes(1);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(sets.some(entry => 'auth_invalid_reason' in entry)).toBe(false);
   });
 
   it('short-circuits a recent invalid marker before token minting or GitHub fetch', async () => {

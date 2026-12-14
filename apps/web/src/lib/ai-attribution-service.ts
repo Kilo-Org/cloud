@@ -48,8 +48,7 @@ async function attributionAdminRequestInit(
 ): Promise<RequestInit> {
   // `AI_ATTRIBUTION_ADMIN_SENDER_AUTH` (`service-sender-auth.ts`): `legacy` (also when unset) sends
   // `X-Admin-Secret`, as before; explicit `sts` sends only an STS token of the route's scope to the
-  // production origin, without following a redirect. The Worker has no staging STS verifier, so
-  // `sts` is refused outside Vercel production.
+  // production origin, without following a redirect. `sts` is refused outside Vercel production.
   const sender = resolveServiceSenderAuth({
     // Confirmed Vercel production resolves `sts` itself, so it never sends the admin secret.
     auth: process.env.AI_ATTRIBUTION_ADMIN_SENDER_AUTH,

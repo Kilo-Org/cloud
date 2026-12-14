@@ -83,7 +83,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     const input = [
       { alg: 'EdDSA', typ: 'at+jwt', kid: 'fixture-sts-key' },
       {
-        iss: STS_ISSUERS.staging,
+        iss: STS_ISSUERS.development,
         aud: 'git-token-service',
         sub: 'service:web',
         client_id: 'web',
@@ -92,7 +92,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
         jti: randomUUID(),
         scope: STS_GIT_TOKEN_SERVICE_ROUTES[TOKEN_PATH].scope,
         req: 'web',
-        env: 'staging',
+        env: 'development',
       },
     ]
       .map(part => base64Url(encoder.encode(JSON.stringify(part))))
@@ -212,7 +212,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
         keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
@@ -231,7 +231,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input instanceof Request ? input.url : input);
-        if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(jwks);
+        if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`) return Response.json(jwks);
         if (url === 'http://127.0.0.1:8890/login/oauth/access_token' && oauthResponse)
           return oauthResponse();
         throw new Error('Unexpected network destination');
@@ -424,7 +424,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     const assertion = await signGitUserAssertion(
       key,
       { kiloUserId: owner },
-      { route: TOKEN_PATH, environment: 'staging' },
+      { route: TOKEN_PATH, environment: 'development' },
       bytes
     );
     expect(await release(assertion)).toMatchObject({

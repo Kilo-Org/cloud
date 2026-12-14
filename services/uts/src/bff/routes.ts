@@ -5,7 +5,6 @@ import {
   type BrowserInheritedMembership,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
-  SessionHandleSchema,
   type TicketResponse,
   STS_SECRET_CRUD_APPROVE_SCOPE,
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
@@ -19,6 +18,7 @@ import {
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_DEVICE_LIST_PATH,
   UTS_RESOURCE_ORIGINS,
   UTS_TICKET_LIFETIME_SECONDS,
   UtsScopeSchema,
@@ -28,7 +28,7 @@ import {
   resourceOriginOf,
   ticketMappingOfScope,
 } from '@kilocode/uts-contracts';
-import { Buffer } from 'node:buffer';
+
 import { z } from 'zod';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { type Params, readForm } from '../oauth/params';
@@ -37,23 +37,22 @@ import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
 import { clientScopeRefusal } from '../scopes/policy';
 import { randomCredential, sha256 } from '../token/credentials';
-import { type JtiUse, authenticateWebClient } from './client-auth';
+import { type JtiUse, authenticateBrowserSessionCall } from './client-auth';
 import { type WebClientDeps, WEB_MINT_CLIENT } from './deps';
-import { handleRetryAfter } from './limits';
+
 import {
+  accountHeld,
   invalidClient,
   invalidSession,
   orgDenied,
   sessionFields,
-  slowDown,
   stepUpRequired,
-  webClientUnavailable,
 } from './responses';
 import type { HandleInput } from './store';
 
 /**
  * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `end` and `end-all`
- * under `/account/browser-sessions/`, and `/account/devices/revoke`. Each is a form POST with the
+ * under `/account/browser-sessions/`, and `/account/devices/{list,revoke}`. Each is a form POST with the
  * `kilo-web` client assertion for its exact URL and the session handle, and runs one SQL statement,
  * which also records the assertion's `jti`. A handle is counted against its per-isolate allowance
  * before the statement (src/bff/limits.ts). The revoking calls answer 200 only once a feed object
@@ -69,6 +68,7 @@ const BROWSER_SESSION_PATHS = [
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_DEVICE_LIST_PATH,
 ] as const;
 type BrowserSessionPath = (typeof BROWSER_SESSION_PATHS)[number];
 
@@ -136,7 +136,7 @@ function refusal(
   if (outcome === 'invalid_session') return invalidSession();
   if (outcome === 'org_denied' || outcome === 'staff_required') return orgDenied();
   if (outcome === 'temporarily_unavailable') {
-    return jsonResponse({ error: 'account_held' }, 503, { 'Retry-After': '2' });
+    return accountHeld();
   }
   return stepUpRequired();
 }
@@ -411,6 +411,11 @@ async function serve(
       if (result.outcome !== 'ended') return refusal(result.outcome);
       return await afterPublish(deps, result.feedEntries, { status: 'ended' });
     }
+    case UTS_DEVICE_LIST_PATH: {
+      const result = await deps.sessions(sessions => sessions.listDevices(input));
+      if (result.outcome !== 'listed') return refusal(result.outcome);
+      return jsonResponse({ devices: result.devices }, 200);
+    }
   }
 }
 
@@ -428,29 +433,15 @@ export async function handleBrowserSessionRequest(
     const form = await readForm(request);
     if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
     const nowMs = deps.now();
-    const keys = await deps.keys();
-    const auth = await authenticateWebClient(
+    const caller = await authenticateBrowserSessionCall(
       form.params,
-      keys,
+      await deps.keys(),
       `${deps.config.endpoints.issuer}${pathname}`,
-      Math.floor(nowMs / 1000)
+      nowMs,
+      deps.windows
     );
-    if (auth.status === 'unavailable') return webClientUnavailable();
-    if (auth.status !== 'authenticated') return invalidClient();
-    const handleParam = form.params.one('session_handle');
-    const handle =
-      handleParam.status === 'present' ? SessionHandleSchema.safeParse(handleParam.value) : null;
-    if (handle === null || !handle.success) {
-      return oauthError('invalid_request', 400, 'session_handle is required once');
-    }
-    const handleHash = await sha256(handle.data);
-    const retryAfter = handleRetryAfter(
-      deps.windows,
-      Buffer.from(handleHash).toString('base64url'),
-      nowMs
-    );
-    if (retryAfter !== null) return slowDown(retryAfter);
-    return await serve(pathname, form.params, deps, { handleHash, assertion: auth.assertion });
+    if (caller instanceof Response) return caller;
+    return await serve(pathname, form.params, deps, caller);
   } catch (error) {
     return failureResponse(error, 'browser_sessions');
   }

@@ -33,8 +33,8 @@
 --   2. apps/web/src/app/api/cron/cleanup-webhook-events/route.ts
 --        -> apps/web/src/lib/integrations/db/webhook-event-partitions.ts
 --           (CREATE TABLE ... PARTITION OF, ALTER TABLE ... DETACH PARTITION, DROP TABLE)
---   3. apps/web/src/lib/integrations/db/webhook-events.ts:98 and
---      apps/web/src/lib/integrations/platforms/bitbucket/webhook-events.ts:121
+--   3. apps/web/src/lib/integrations/db/webhook-events.ts and
+--      apps/web/src/lib/integrations/platforms/bitbucket/webhook-events.ts
 --        -> `withWebhookEventPartitions`, which provisions the day's partition on the write path
 --   4. apps/web/src/app/api/cron/analyze-partitioned-tables/route.ts (vercel.json schedule
 --      "analyze-partitioned-tables") -> apps/web/src/lib/analyze-partitioned-tables.ts, which
@@ -45,6 +45,12 @@
 --      and `apps/web/src/db/empty-database.ts` is the local `db:empty-database` script.
 -- Pass `-v runtime_ddl_relocated=true` only after those paths stop running as the runtime login. The
 -- script fails closed otherwise and never claims a strip it did not make.
+--
+-- A certified Stage 2 must say how those already-open sessions die: pass
+-- `-v terminate_runtime_sessions=true` for the drain below, or `-v pool_recycle_attested=true`
+-- to attest the pools are recycled (or logins quiesced) out of band right after this script.
+-- Stage 2 refuses to run with neither, so it never certifies a strip that live pooled owner
+-- sessions silently outlive.
 --
 -- POOLED SESSIONS: `REVOKE` does not change `current_user` in an already-open connection, and a
 -- PgBouncer/Supabase pooler keeps server sessions alive across client requests. The strip therefore
@@ -154,9 +160,18 @@
 \else
   \set terminate_runtime_sessions false
 \endif
+\if :{?pool_recycle_attested}
+\else
+  \set pool_recycle_attested false
+\endif
 
 BEGIN;
 
+-- Pin name resolution to the system catalog for the whole transaction: this script runs as
+-- `postgres`, and `public` is writable by the app roles it hardens, so an unqualified call
+-- must never resolve to an app-planted function or operator. App objects are named with an
+-- explicit schema; temp tables still resolve through the implicit `pg_temp` relation lookup.
+SET LOCAL search_path = pg_catalog;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
@@ -170,6 +185,7 @@ SET LOCAL kilo.drop_readonly_role = :'drop_readonly_role';
 SET LOCAL kilo.apply_runtime_strip = :'apply_runtime_strip';
 SET LOCAL kilo.runtime_ddl_relocated = :'runtime_ddl_relocated';
 SET LOCAL kilo.terminate_runtime_sessions = :'terminate_runtime_sessions';
+SET LOCAL kilo.pool_recycle_attested = :'pool_recycle_attested';
 
 -- Refuse a role-name collision or a reserved role before touching anything: a shared name would
 -- make one stage revoke the role another stage still needs.
@@ -201,6 +217,13 @@ BEGIN
               OR (current_setting('kilo.apply_runtime_strip')::boolean
                   AND current_setting('kilo.runtime_ddl_relocated')::boolean)) THEN
     RAISE EXCEPTION 'terminate_runtime_sessions=true requires a certified Stage 2 (apply_runtime_strip and runtime_ddl_relocated) or rollback=true';
+  END IF;
+  IF NOT current_setting('kilo.rollback')::boolean
+     AND current_setting('kilo.apply_runtime_strip')::boolean
+     AND current_setting('kilo.runtime_ddl_relocated')::boolean
+     AND NOT current_setting('kilo.terminate_runtime_sessions')::boolean
+     AND NOT current_setting('kilo.pool_recycle_attested')::boolean THEN
+    RAISE EXCEPTION 'a certified Stage 2 requires terminate_runtime_sessions=true (drain the pooled runtime sessions after the strip commits) or pool_recycle_attested=true (the pools are recycled or logins quiesced out of band right after this script); pooled sessions opened as the owner keep owner rights until they close';
   END IF;
 END $$;
 
@@ -255,7 +278,7 @@ BEGIN
   EXECUTE 'SELECT count(*) FROM pg_catalog.pg_auth_members WHERE member = $1 AND roleid = $2'
     INTO v_missing USING v_self_oid, v_owner_oid;
   IF v_missing = 0 THEN
-    RAISE EXCEPTION '%', format(
+    RAISE EXCEPTION '%', pg_catalog.format(
       'role %I is not a member of %I; run: GRANT %I TO %I WITH SET TRUE, ADMIN TRUE',
       current_user, current_setting('kilo.owner_role'),
       current_setting('kilo.owner_role'), current_user);
@@ -264,7 +287,7 @@ BEGIN
            WHERE m.member = $1 AND m.roleid = $2 AND m.set_option IS NOT TRUE'
     INTO v_missing USING v_self_oid, v_owner_oid;
   IF v_missing <> 0 THEN
-    RAISE EXCEPTION '%', format(
+    RAISE EXCEPTION '%', pg_catalog.format(
       'role %I has no SET option on %I; run: GRANT %I TO %I WITH SET TRUE',
       current_user, current_setting('kilo.owner_role'),
       current_setting('kilo.owner_role'), current_user);
@@ -273,7 +296,7 @@ BEGIN
            WHERE m.member = $1 AND m.roleid = $2 AND m.admin_option IS NOT TRUE'
     INTO v_missing USING v_self_oid, v_owner_oid;
   IF v_missing <> 0 THEN
-    RAISE EXCEPTION '%', format(
+    RAISE EXCEPTION '%', pg_catalog.format(
       'role %I has no ADMIN option on %I; run: GRANT %I TO %I WITH ADMIN TRUE',
       current_user, current_setting('kilo.owner_role'),
       current_setting('kilo.owner_role'), current_user);
@@ -292,7 +315,7 @@ BEGIN
       EXECUTE 'SELECT grantor FROM pg_catalog.pg_auth_members WHERE member = $1 AND roleid = $2'
         INTO v_grantor USING v_runtime_oid, v_owner_oid;
       IF v_grantor <> v_self_oid THEN
-        RAISE EXCEPTION '%', format(
+        RAISE EXCEPTION '%', pg_catalog.format(
           'membership of %I in %I was granted by %I; re-run this full Stage 2 script as the granting role (%I) or a superuser, so the DML grants and the membership revocation happen atomically inside one transaction',
           v_runtime, current_setting('kilo.owner_role'), v_grantor::regrole, v_grantor::regrole);
       END IF;
@@ -399,9 +422,9 @@ ORDER BY r.rolname;
     FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
     LOOP
       CONTINUE WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_runtime);
-      EXECUTE format('GRANT %I TO %I', v_owner, v_runtime);
-      EXECUTE format('ALTER ROLE %I SET role = %L', v_runtime, v_owner);
-      EXECUTE format('ALTER ROLE %I SET search_path = public', v_runtime);
+      EXECUTE pg_catalog.format('GRANT %I TO %I', v_owner, v_runtime);
+      EXECUTE pg_catalog.format('ALTER ROLE %I SET role = %L', v_runtime, v_owner);
+      EXECUTE pg_catalog.format('ALTER ROLE %I SET search_path = public', v_runtime);
     END LOOP;
   END $$;
 
@@ -418,13 +441,14 @@ ORDER BY r.rolname;
   BEGIN
     SELECT oid INTO v_oid FROM pg_catalog.pg_roles WHERE rolname = v_readonly;
     IF v_oid IS NULL THEN
-      EXECUTE format(
-        'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
+      EXECUTE pg_catalog.format(
+        'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4',
         v_readonly);
+      SELECT oid INTO v_oid FROM pg_catalog.pg_roles WHERE rolname = v_readonly;
     END IF;
-    EXECUTE format('ALTER ROLE %I SET default_transaction_read_only = on', v_readonly);
-    EXECUTE format('ALTER ROLE %I SET statement_timeout = %L', v_readonly, '30s');
-    EXECUTE format('ALTER ROLE %I SET search_path = public', v_readonly);
+    EXECUTE pg_catalog.format('ALTER ROLE %I SET default_transaction_read_only = on', v_readonly);
+    EXECUTE pg_catalog.format('ALTER ROLE %I SET statement_timeout = %L', v_readonly, '30s');
+    EXECUTE pg_catalog.format('ALTER ROLE %I SET search_path = public', v_readonly);
 
     -- The corrective flags, never the offending ones: this message must be safe to run as-is.
     SELECT array_remove(ARRAY[
@@ -434,11 +458,12 @@ ORDER BY r.rolname;
       CASE WHEN r.rolreplication THEN 'NOREPLICATION' END,
       CASE WHEN r.rolbypassrls THEN 'NOBYPASSRLS' END,
       CASE WHEN r.rolinherit THEN 'NOINHERIT' END,
-      CASE WHEN NOT r.rolcanlogin THEN 'LOGIN' END
+      CASE WHEN NOT r.rolcanlogin THEN 'LOGIN' END,
+      CASE WHEN r.rolconnlimit < 0 OR r.rolconnlimit > 4 THEN 'CONNECTION LIMIT 4' END
     ], NULL) INTO v_fix
     FROM pg_catalog.pg_roles r WHERE r.oid = v_oid;
     IF COALESCE(array_length(v_fix, 1), 0) <> 0 THEN
-      RAISE EXCEPTION '%', format(
+      RAISE EXCEPTION '%', pg_catalog.format(
         'reporting role %I has unsupported attributes; as a superuser run: ALTER ROLE %I %s',
         v_readonly, v_readonly, array_to_string(v_fix, ' '));
     END IF;
@@ -453,7 +478,7 @@ ORDER BY r.rolname;
     SELECT oid INTO v_oid FROM pg_catalog.pg_roles WHERE rolname = v_readonly;
     IF NOT pg_catalog.has_schema_privilege(v_oid, 'public', 'USAGE') THEN
       BEGIN
-        EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', v_readonly);
+        EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA public TO %I', v_readonly);
       EXCEPTION WHEN insufficient_privilege THEN
         RAISE EXCEPTION 'cannot grant USAGE on schema public to % as %; grant it as the schema owner',
           v_readonly, current_user;
@@ -463,8 +488,8 @@ ORDER BY r.rolname;
     -- PUBLIC still grants TEMP and CONNECT by default; revoke TEMP from PUBLIC on a deployment that
     -- needs no temporary tables if the reporting login must be unable to create them.
     BEGIN
-      EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), v_readonly);
-      EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), v_readonly);
+      EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), v_readonly);
+      EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), v_readonly);
     EXCEPTION WHEN insufficient_privilege THEN
       RAISE EXCEPTION 'cannot reduce database privileges of % as %', v_readonly, current_user;
     END;
@@ -472,7 +497,29 @@ ORDER BY r.rolname;
 
   -- Column grants run as the owner, which owns every relation they name. A missing or foreign
   -- relation fails closed: a renamed column means the watcher's query needs review.
+  -- A role switch can apply the new role's own GUC settings, so the pin is restated after
+  -- every switch in this script.
   SET LOCAL ROLE :"owner_role";
+  SET LOCAL search_path = pg_catalog;
+
+  \if :apply_runtime_strip
+    \if :runtime_ddl_relocated
+      -- Stage 2 removes PUBLIC access before the reporter's definer verification below.
+      DO $$
+      DECLARE
+        v_routine oid;
+      BEGIN
+        FOR v_routine IN
+          SELECT p.oid
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public' AND p.prosecdef AND p.proowner = current_user::regrole::oid
+        LOOP
+          EXECUTE pg_catalog.format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', v_routine::regprocedure);
+        END LOOP;
+      END $$;
+    \endif
+  \endif
 
   DO $$
   DECLARE
@@ -484,7 +531,7 @@ ORDER BY r.rolname;
     v_owner oid;
   BEGIN
     FOR v_table, v_columns IN
-      SELECT table_name, string_agg(format('%I', column_name), ', ' ORDER BY column_name)
+      SELECT table_name, string_agg(pg_catalog.format('%I', column_name), ', ' ORDER BY column_name)
       FROM kilo_watch_columns
       GROUP BY table_name
       ORDER BY table_name
@@ -499,11 +546,12 @@ ORDER BY r.rolname;
       IF v_owner <> v_owner_oid THEN
         RAISE EXCEPTION 'reporting relation public.% is owned by %; grant it as that owner', v_table, v_owner::regrole;
       END IF;
-      EXECUTE format('GRANT SELECT (%s) ON TABLE public.%I TO %I', v_columns, v_table, v_readonly);
+      EXECUTE pg_catalog.format('GRANT SELECT (%s) ON TABLE public.%I TO %I', v_columns, v_table, v_readonly);
     END LOOP;
   END $$;
 
   RESET ROLE;
+  SET LOCAL search_path = pg_catalog;
 
   -- Verify the reporting login's whole effective ACL against the allowlist, including anything
   -- inherited from PUBLIC: no table-level privilege anywhere, exactly the allowlisted columns, no
@@ -552,11 +600,11 @@ ORDER BY r.rolname;
              LATERAL pg_catalog.aclexplode(n.nspacl) a
         WHERE n.nspname = v_schema AND a.grantee = v_oid AND a.privilege_type = v_priv;
         IF v_direct <> 0 THEN
-          RAISE EXCEPTION '%', format(
+          RAISE EXCEPTION '%', pg_catalog.format(
             'reporting role %I holds %s directly on schema %I; run: REVOKE %s ON SCHEMA %I FROM %I',
             v_readonly, v_priv, v_schema, v_priv, v_schema, v_readonly);
         ELSE
-          RAISE EXCEPTION '%', format(
+          RAISE EXCEPTION '%', pg_catalog.format(
             'reporting role %I has %s on schema %I inherited from PUBLIC (a platform or managed extension such as pg_net). Do not revoke it from PUBLIC: a PUBLIC grant applies to every role, so revoking it affects every consumer, and it may fail on a platform-owned schema. The ACL source is PUBLIC; fail closed here and escalate to the platform owner to remove the PUBLIC grant on this schema (or confirm the extension can be disabled).',
             v_readonly, v_priv, v_schema);
         END IF;
@@ -567,7 +615,7 @@ ORDER BY r.rolname;
     -- (pg_net included) fails this check and names the exact revoke.
     FOR v_rel, v_relname IN
       SELECT p.oid,
-             format('%I.%I(%s)', n.nspname, p.proname,
+             pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
                     pg_catalog.pg_get_function_identity_arguments(p.oid))
       FROM pg_catalog.pg_proc p
       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
@@ -582,11 +630,11 @@ ORDER BY r.rolname;
              LATERAL pg_catalog.aclexplode(p.proacl) a
         WHERE p.oid = v_rel AND a.grantee = v_oid AND a.privilege_type = 'EXECUTE';
         IF v_direct <> 0 THEN
-          RAISE EXCEPTION '%', format(
+          RAISE EXCEPTION '%', pg_catalog.format(
             'reporting role %I holds EXECUTE directly on SECURITY DEFINER routine %s; run: REVOKE EXECUTE ON ROUTINE %s FROM %I',
             v_readonly, v_relname, v_relname, v_readonly);
         ELSE
-          RAISE EXCEPTION '%', format(
+          RAISE EXCEPTION '%', pg_catalog.format(
             'reporting role %I can execute SECURITY DEFINER routine %s through the default PUBLIC EXECUTE (a platform or managed extension). Do not revoke it from PUBLIC: a PUBLIC grant applies to every role, so revoking it affects every consumer, and it may fail on a platform-owned routine. The ACL source is PUBLIC; fail closed here and escalate to the platform owner to remove the PUBLIC grant on this routine (or confirm the extension can be disabled).',
             v_readonly, v_relname);
         END IF;
@@ -596,13 +644,15 @@ ORDER BY r.rolname;
        OR pg_catalog.has_database_privilege(v_oid, current_database(), 'CREATE') THEN
       RAISE EXCEPTION 'reporting role % holds CREATE; revoke it first', v_readonly;
     END IF;
-    -- A default ACL would grant the login something no allowlist entry names.
+    -- A default ACL would grant the login something no allowlist entry names. PUBLIC
+    -- (grantee 0) entries count too: every future object they cover would reach the
+    -- reporting login with no direct grant to find.
     SELECT count(*) INTO v_count
     FROM pg_catalog.pg_default_acl d,
          LATERAL pg_catalog.aclexplode(d.defaclacl) a
-    WHERE a.grantee = v_oid;
+    WHERE a.grantee IN (v_oid, 0);
     IF v_count <> 0 THEN
-      RAISE EXCEPTION 'reporting role % appears in % default ACL entr(ies); revoke them first', v_readonly, v_count;
+      RAISE EXCEPTION 'reporting role % or PUBLIC appears in % default ACL entr(ies); revoke them first', v_readonly, v_count;
     END IF;
 
     FOR v_rel, v_relname, v_schema, v_kind IN
@@ -610,7 +660,7 @@ ORDER BY r.rolname;
       FROM pg_catalog.pg_class c
       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname IN ('public', 'web_uts_import', 'web_uts_authority', 'web_desktop_auth')
-        AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+        AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
     LOOP
       IF v_kind = 'S' THEN
         IF pg_catalog.has_sequence_privilege(v_oid, v_rel, 'USAGE')
@@ -625,7 +675,7 @@ ORDER BY r.rolname;
         RAISE EXCEPTION 'reporting role % holds table-level SELECT on %; revoke it first',
           v_readonly, v_rel::regclass;
       END IF;
-      IF v_kind IN ('r', 'p') THEN
+      IF v_kind IN ('r', 'p', 'v', 'f') THEN
         FOREACH v_priv IN ARRAY ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']
         LOOP
           IF pg_catalog.has_table_privilege(v_oid, v_rel, v_priv) THEN
@@ -638,7 +688,7 @@ ORDER BY r.rolname;
         SELECT a.attname FROM pg_catalog.pg_attribute a
         WHERE a.attrelid = v_rel AND a.attnum > 0 AND NOT a.attisdropped
       LOOP
-        v_allowed := EXISTS (
+        v_allowed := v_schema = 'public' AND EXISTS (
           SELECT 1 FROM kilo_watch_columns w
           WHERE w.table_name = v_relname AND w.column_name = v_col
         );
@@ -650,7 +700,7 @@ ORDER BY r.rolname;
           RAISE EXCEPTION 'reporting role % can SELECT non-allowlisted column %.%',
             v_readonly, v_rel::regclass, v_col;
         END IF;
-        IF v_kind IN ('r', 'p') THEN
+        IF v_kind IN ('r', 'p', 'v', 'f') THEN
           FOREACH v_priv IN ARRAY ARRAY['INSERT', 'UPDATE', 'REFERENCES']
           LOOP
             IF pg_catalog.has_column_privilege(v_oid, v_rel, v_col, v_priv) THEN
@@ -670,6 +720,7 @@ ORDER BY r.rolname;
       -- postgres-owned `microdollar_usage_with_metadata` is not app-owned and must stay untouched.
       -- Object grants run as the owner; the watcher ACL verification above reset the role.
       SET LOCAL ROLE :"owner_role";
+      SET LOCAL search_path = pg_catalog;
 
       DO $$
       DECLARE
@@ -678,12 +729,13 @@ ORDER BY r.rolname;
         v_schema text;
         v_rel oid;
         v_rel_owner oid;
+        v_definer boolean;
       BEGIN
         FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
         LOOP
           FOREACH v_schema IN ARRAY ARRAY['public', 'web_uts_import', 'web_uts_authority', 'web_desktop_auth']
           LOOP
-            EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', v_schema, v_runtime);
+            EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA %I TO %I', v_schema, v_runtime);
             FOR v_rel, v_rel_owner IN
               SELECT c.oid, c.relowner
               FROM pg_catalog.pg_class c
@@ -694,7 +746,11 @@ ORDER BY r.rolname;
                 RAISE EXCEPTION 'table % is owned by %; the runtime cannot be granted DML on it',
                   v_rel::regclass, v_rel_owner::regrole;
               END IF;
-              EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO %I',
+              EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO %I',
+                v_rel::regclass, v_runtime);
+              -- DML is the whole runtime contract: the owner-era excess privileges that
+              -- empty, constrain or hook a table never carry into the stripped login.
+              EXECUTE pg_catalog.format('REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE %s FROM %I',
                 v_rel::regclass, v_runtime);
             END LOOP;
             FOR v_rel IN
@@ -703,13 +759,16 @@ ORDER BY r.rolname;
               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
               WHERE n.nspname = v_schema AND c.relkind = 'S'
             LOOP
-              EXECUTE format('GRANT USAGE, SELECT, UPDATE ON SEQUENCE %s TO %I',
+              EXECUTE pg_catalog.format('GRANT USAGE, SELECT, UPDATE ON SEQUENCE %s TO %I',
                 v_rel::regclass, v_runtime);
             END LOOP;
-            EXECUTE format(
+            EXECUTE pg_catalog.format(
               'ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I',
               v_schema, v_runtime);
-            EXECUTE format(
+            EXECUTE pg_catalog.format(
+              'ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLES FROM %I',
+              v_schema, v_runtime);
+            EXECUTE pg_catalog.format(
               'ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO %I',
               v_schema, v_runtime);
           END LOOP;
@@ -725,28 +784,32 @@ ORDER BY r.rolname;
             RAISE EXCEPTION 'public.microdollar_usage_view is owned by %; grant it as that owner',
               v_rel_owner::regrole;
           END IF;
-          EXECUTE format('GRANT SELECT ON TABLE public.microdollar_usage_view TO %I', v_runtime);
+          EXECUTE pg_catalog.format('GRANT SELECT ON TABLE public.microdollar_usage_view TO %I', v_runtime);
         END LOOP;
-        -- Functions live in `public` only. Owner-created ones lost their PUBLIC EXECUTE when the
-        -- lease setup revoked it; grant them explicitly and leave postgres-owned ones to PUBLIC.
-        FOR v_rel IN
-          SELECT p.oid
+        -- Grant invoker routines only and undo direct definer grants from earlier Stage 2 runs.
+        FOR v_rel, v_definer IN
+          SELECT p.oid, p.prosecdef
           FROM pg_catalog.pg_proc p
           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
           WHERE n.nspname = 'public' AND p.proowner = v_owner_oid
         LOOP
           FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
           LOOP
-            EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', v_rel::regprocedure, v_runtime);
+            IF v_definer THEN
+              EXECUTE pg_catalog.format('REVOKE EXECUTE ON ROUTINE %s FROM %I', v_rel::regprocedure, v_runtime);
+            ELSE
+              EXECUTE pg_catalog.format('GRANT EXECUTE ON ROUTINE %s TO %I', v_rel::regprocedure, v_runtime);
+            END IF;
           END LOOP;
         END LOOP;
         FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
         LOOP
-          EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO %I', v_runtime);
+          EXECUTE pg_catalog.format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM %I', v_runtime);
         END LOOP;
       END $$;
 
       RESET ROLE;
+      SET LOCAL search_path = pg_catalog;
 
       -- The session drain runs after this transaction commits.
     \else
@@ -761,6 +824,7 @@ ORDER BY r.rolname;
   \endif
 
   RESET ROLE;
+  SET LOCAL search_path = pg_catalog;
 
   \if :apply_runtime_strip
     \if :runtime_ddl_relocated
@@ -775,16 +839,18 @@ ORDER BY r.rolname;
         v_runtime text;
         v_runtime_oid oid;
         v_rel_oid oid;
+        v_definer text;
         v_missing integer;
         v_schema text;
+        v_priv text;
       BEGIN
         FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
         LOOP
           SELECT oid INTO v_runtime_oid FROM pg_catalog.pg_roles WHERE rolname = v_runtime;
           CONTINUE WHEN v_runtime_oid IS NULL;
 
-          EXECUTE format('ALTER ROLE %I RESET role', v_runtime);
-          EXECUTE format('REVOKE %I FROM %I', v_owner, v_runtime);
+          EXECUTE pg_catalog.format('ALTER ROLE %I RESET role', v_runtime);
+          EXECUTE pg_catalog.format('REVOKE %I FROM %I', v_owner, v_runtime);
 
           -- A runtime login must still reach every app schema after the membership goes. USAGE
           -- normally comes from PUBLIC; where a deployment revoked it, grant it as the schema owner.
@@ -792,7 +858,7 @@ ORDER BY r.rolname;
           LOOP
             IF NOT pg_catalog.has_schema_privilege(v_runtime_oid, v_schema, 'USAGE') THEN
               BEGIN
-                EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', v_schema, v_runtime);
+                EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA %I TO %I', v_schema, v_runtime);
               EXCEPTION WHEN insufficient_privilege THEN
                 RAISE EXCEPTION 'cannot grant USAGE on schema % to % as %; grant it as the schema owner',
                   v_schema, v_runtime, current_user;
@@ -800,17 +866,23 @@ ORDER BY r.rolname;
             END IF;
           END LOOP;
 
-          IF pg_catalog.has_schema_privilege(v_runtime_oid, 'public', 'CREATE') THEN
-            BEGIN
-              EXECUTE format('REVOKE CREATE ON SCHEMA public FROM %I', v_runtime);
-            EXCEPTION WHEN insufficient_privilege THEN
-              RAISE EXCEPTION 'role % holds CREATE on schema public and % cannot revoke it',
-                v_runtime, current_user;
-            END;
-          END IF;
+          FOR v_schema IN
+            SELECT n.nspname
+            FROM pg_catalog.pg_namespace n
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+          LOOP
+            IF pg_catalog.has_schema_privilege(v_runtime_oid, v_schema, 'CREATE') THEN
+              BEGIN
+                EXECUTE pg_catalog.format('REVOKE CREATE ON SCHEMA %I FROM %I', v_schema, v_runtime);
+              EXCEPTION WHEN insufficient_privilege THEN
+                RAISE EXCEPTION 'role % holds CREATE on schema % and % cannot revoke it',
+                  v_runtime, v_schema, current_user;
+              END;
+            END IF;
+          END LOOP;
           IF pg_catalog.has_database_privilege(v_runtime_oid, current_database(), 'CREATE') THEN
             BEGIN
-              EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), v_runtime);
+              EXECUTE pg_catalog.format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), v_runtime);
             EXCEPTION WHEN insufficient_privilege THEN
               RAISE EXCEPTION 'role % holds CREATE on the database and % cannot revoke it',
                 v_runtime, current_user;
@@ -862,7 +934,7 @@ ORDER BY r.rolname;
             SELECT p.oid
             FROM pg_catalog.pg_proc p
             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-            WHERE n.nspname = 'public'
+            WHERE n.nspname = 'public' AND NOT p.prosecdef
           LOOP
             IF NOT pg_catalog.has_function_privilege(v_runtime_oid, v_rel_oid, 'EXECUTE') THEN
               v_missing := v_missing + 1;
@@ -875,15 +947,79 @@ ORDER BY r.rolname;
             RAISE EXCEPTION 'role % lost SELECT on public.microdollar_usage_view', v_runtime;
           END IF;
 
+          -- The direct revokes above cannot reach a privilege inherited from PUBLIC or a
+          -- role membership: verify the effective privilege, so an inherited TRUNCATE,
+          -- REFERENCES or TRIGGER fails the strip instead of surviving it.
+          FOREACH v_schema IN ARRAY ARRAY['public', 'web_uts_import', 'web_uts_authority', 'web_desktop_auth']
+          LOOP
+            FOR v_rel_oid IN
+              SELECT c.oid
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = v_schema AND c.relkind IN ('r', 'p')
+            LOOP
+              FOREACH v_priv IN ARRAY ARRAY['TRUNCATE', 'REFERENCES', 'TRIGGER']
+              LOOP
+                IF pg_catalog.has_table_privilege(v_runtime_oid, v_rel_oid, v_priv) THEN
+                  RAISE EXCEPTION 'role % still holds % on table %; revoke it (including any PUBLIC or inherited grant) first',
+                    v_runtime, v_priv, v_rel_oid::regclass;
+                END IF;
+              END LOOP;
+            END LOOP;
+          END LOOP;
+
           -- The strip must be complete or the transaction rolls back.
+          SELECT pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
+                        pg_catalog.pg_get_function_identity_arguments(p.oid))
+          INTO v_definer
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          WHERE p.prosecdef
+            AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            AND n.nspname NOT LIKE 'pg_temp%'
+            AND n.nspname NOT LIKE 'pg_toast_temp%'
+            AND pg_catalog.has_function_privilege(v_runtime_oid, p.oid, 'EXECUTE')
+          LIMIT 1;
+          IF FOUND THEN
+            RAISE EXCEPTION 'runtime role % can execute SECURITY DEFINER routine %; remove its direct or inherited EXECUTE grant',
+              v_runtime, v_definer;
+          END IF;
+
+          IF EXISTS (
+            SELECT 1 FROM pg_catalog.pg_roles
+            WHERE oid = v_runtime_oid
+              AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication)
+          ) THEN
+            RAISE EXCEPTION 'runtime role % holds privileged role attributes; as a superuser run: ALTER ROLE % NOSUPERUSER NOCREATEROLE NOCREATEDB NOBYPASSRLS NOREPLICATION',
+              v_runtime, pg_catalog.format('%I', v_runtime);
+          END IF;
           IF pg_catalog.pg_has_role(v_runtime_oid, v_owner_oid, 'MEMBER') THEN
             RAISE EXCEPTION 'role % still is a member of %', v_runtime, v_owner;
           END IF;
-          IF pg_catalog.has_schema_privilege(v_runtime_oid, 'public', 'CREATE') THEN
-            RAISE EXCEPTION 'role % still holds CREATE on schema public', v_runtime;
+          -- Any other membership is an unverified privilege path (its grants, SET ROLE and
+          -- inheritance all bypass the checks above), owner or not.
+          SELECT count(*) INTO v_missing
+          FROM pg_catalog.pg_auth_members WHERE member = v_runtime_oid;
+          IF v_missing <> 0 THEN
+            RAISE EXCEPTION 'role % still holds % role membership(s); revoke every membership so the stripped login stands on its direct grants alone',
+              v_runtime, v_missing;
           END IF;
+          FOR v_schema IN
+            SELECT n.nspname
+            FROM pg_catalog.pg_namespace n
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+          LOOP
+            IF pg_catalog.has_schema_privilege(v_runtime_oid, v_schema, 'CREATE') THEN
+              RAISE EXCEPTION 'role % still holds CREATE on schema %', v_runtime, v_schema;
+            END IF;
+          END LOOP;
           IF pg_catalog.has_database_privilege(v_runtime_oid, current_database(), 'CREATE') THEN
             RAISE EXCEPTION 'role % still holds CREATE on the database', v_runtime;
+          END IF;
+          IF EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relowner = v_runtime_oid)
+            OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspowner = v_runtime_oid)
+            OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE proowner = v_runtime_oid) THEN
+            RAISE EXCEPTION 'role % still owns database objects', v_runtime;
           END IF;
         END LOOP;
       END $$;
@@ -915,6 +1051,7 @@ COMMIT;
 
   BEGIN;
 
+  SET LOCAL search_path = pg_catalog;
   SET LOCAL lock_timeout = '5s';
   SET LOCAL statement_timeout = '30s';
   SET LOCAL kilo.web_role = :'web_role';
@@ -922,28 +1059,43 @@ COMMIT;
 
   SELECT pg_catalog.pg_stat_clear_snapshot();
 
+  CREATE TEMP TABLE kilo_drain_scan ON COMMIT PRESERVE ROWS AS
+    SELECT pg_catalog.clock_timestamp() AS captured_at;
+
   CREATE TEMP TABLE kilo_drain_pids ON COMMIT PRESERVE ROWS AS
-    SELECT pid FROM pg_catalog.pg_stat_activity
+    SELECT pid, usename, datname, backend_start FROM pg_catalog.pg_stat_activity
     WHERE usename IN (current_setting('kilo.web_role'), current_setting('kilo.worker_role'))
       AND pid <> pg_backend_pid()
-      AND backend_start <= pg_catalog.clock_timestamp();
+      AND backend_start <= (SELECT captured_at FROM kilo_drain_scan);
 
   COMMIT;
 
   BEGIN;
 
+  SET LOCAL search_path = pg_catalog;
   SET LOCAL lock_timeout = '5s';
   SET LOCAL statement_timeout = '60s';
 
   DO $$
   DECLARE
-    v_pid integer;
+    v_backend record;
     v_terminated integer := 0;
     v_failed integer := 0;
   BEGIN
-    FOR v_pid IN SELECT pid FROM kilo_drain_pids
+    FOR v_backend IN SELECT pid, usename, datname, backend_start FROM kilo_drain_pids
     LOOP
-      IF pg_catalog.pg_terminate_backend(v_pid, 5000) THEN
+      -- A bare pid can be reused between the scan and now: signal only the backend that
+      -- still matches every captured field, never whichever process inherited the pid.
+      PERFORM pg_catalog.pg_stat_clear_snapshot();
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_stat_activity a
+        WHERE a.pid OPERATOR(pg_catalog.=) v_backend.pid
+          AND a.usename OPERATOR(pg_catalog.=) v_backend.usename
+          AND a.datname IS NOT DISTINCT FROM v_backend.datname
+          AND a.backend_start OPERATOR(pg_catalog.=) v_backend.backend_start
+      ) THEN
+        v_failed := v_failed + 1;
+      ELSIF pg_catalog.pg_terminate_backend(v_backend.pid, 5000) THEN
         v_terminated := v_terminated + 1;
       ELSE
         v_failed := v_failed + 1;
@@ -958,7 +1110,10 @@ COMMIT;
 
   BEGIN;
 
+  SET LOCAL search_path = pg_catalog;
   SET LOCAL statement_timeout = '30s';
+  SET LOCAL kilo.web_role = :'web_role';
+  SET LOCAL kilo.worker_role = :'worker_role';
 
   DO $$
   DECLARE
@@ -968,19 +1123,26 @@ COMMIT;
     FOR v_try IN 1..50
     LOOP
       PERFORM pg_catalog.pg_stat_clear_snapshot();
+      -- Re-scan, not only the captured pids: a backend that was still in its startup
+      -- window at the scan publishes afterwards with a `backend_start` at or before the
+      -- scan instant, so the settle loop keeps looking for exactly those. A backend that
+      -- connected after the scan opened under the stripped login and does not count.
       SELECT count(*) INTO v_remaining
       FROM pg_catalog.pg_stat_activity a
-      JOIN kilo_drain_pids d ON d.pid = a.pid;
+      WHERE a.usename IN (current_setting('kilo.web_role'), current_setting('kilo.worker_role'))
+        AND a.pid OPERATOR(pg_catalog.<>) pg_catalog.pg_backend_pid()
+        AND a.backend_start OPERATOR(pg_catalog.<=) (SELECT captured_at FROM kilo_drain_scan);
       EXIT WHEN v_remaining = 0;
       PERFORM pg_catalog.pg_sleep(0.1);
     END LOOP;
     IF v_remaining <> 0 THEN
-      RAISE EXCEPTION 'runtime drain incomplete: % post-commit backend(s) still alive', v_remaining;
+      RAISE EXCEPTION 'runtime drain incomplete: % backend(s) started at or before the post-commit scan still alive', v_remaining;
     END IF;
     RAISE NOTICE 'every backend visible at the post-commit scan has exited; this is not proof that no owner session remains (see the startup-window note). Recycle the pools or quiesce logins, then re-check.';
   END $$;
 
   DROP TABLE IF EXISTS kilo_drain_pids;
+  DROP TABLE IF EXISTS kilo_drain_scan;
 
   COMMIT;
 
@@ -993,6 +1155,7 @@ COMMIT;
 
   BEGIN;
 
+  SET LOCAL search_path = pg_catalog;
   SET LOCAL lock_timeout = '5s';
   SET LOCAL statement_timeout = '30s';
   SET LOCAL kilo.readonly_role = :'readonly_role';
@@ -1023,24 +1186,24 @@ COMMIT;
 
     -- Column grants are not covered by a table-level REVOKE; revoke them from the allowlist.
     FOR v_table, v_columns IN
-      SELECT table_name, string_agg(format('%I', column_name), ', ' ORDER BY column_name)
+      SELECT table_name, string_agg(pg_catalog.format('%I', column_name), ', ' ORDER BY column_name)
       FROM kilo_watch_columns
       GROUP BY table_name
     LOOP
-      IF to_regclass(format('public.%I', v_table)) IS NOT NULL THEN
-        EXECUTE format('REVOKE SELECT (%s) ON TABLE public.%I FROM %I', v_columns, v_table, v_readonly);
-        EXECUTE format('REVOKE ALL ON TABLE public.%I FROM %I', v_table, v_readonly);
+      IF to_regclass(pg_catalog.format('public.%I', v_table)) IS NOT NULL THEN
+        EXECUTE pg_catalog.format('REVOKE SELECT (%s) ON TABLE public.%I FROM %I', v_columns, v_table, v_readonly);
+        EXECUTE pg_catalog.format('REVOKE ALL ON TABLE public.%I FROM %I', v_table, v_readonly);
       END IF;
     END LOOP;
-    EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', v_readonly);
+    EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA public FROM %I', v_readonly);
     BEGIN
-      EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), v_readonly);
+      EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), v_readonly);
     EXCEPTION WHEN insufficient_privilege THEN
       NULL;
     END;
     -- No DROP OWNED BY: it can destroy any object the role owns, including a large object. Only
     -- the allowlisted grants were revoked, so DROP ROLE fails closed on anything unexpected.
-    EXECUTE format('DROP ROLE %I', v_readonly);
+    EXECUTE pg_catalog.format('DROP ROLE %I', v_readonly);
   END $$;
 
   DROP TABLE IF EXISTS kilo_watch_columns;

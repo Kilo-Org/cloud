@@ -53,14 +53,6 @@ function openAICompatibleModelsSource(url: string): MetadataSource<OpenAICompati
   };
 }
 
-// A models.dev per-model `provider.npm` names the SDK for the model's own endpoint. Several SDK
-// names, such as `@ai-sdk/mistral`, still speak Chat Completions, so only SDKs for the native
-// Gemini API, which the gateway cannot proxy, are excluded.
-const GEMINI_API_MODELS_DEV_SDKS: ReadonlySet<string> = new Set([
-  '@ai-sdk/google',
-  '@ai-sdk/google-vertex',
-]);
-
 const MODELS_DEV_OPENROUTER_ID = 'openrouter';
 
 type SyncContext = {
@@ -107,16 +99,13 @@ function toOpenAICompatibleRawModels(parsed: OpenAICompatibleModelsResponse): Ra
 
 export function parseModelsDevProviderModels(
   entry: unknown,
-  providerId: DirectUserByokInferenceProviderId,
   availableModelIds?: ReadonlySet<string>
 ): RawModel[] {
   const provider = ModelsDevProviderSchema.parse(entry);
   return Object.values(provider.models)
     .filter(
       model =>
-        isUsableModelsDevModel(model) &&
-        (!availableModelIds || availableModelIds.has(model.id)) &&
-        (!model.provider?.npm || !GEMINI_API_MODELS_DEV_SDKS.has(model.provider.npm))
+        isUsableModelsDevModel(model) && (!availableModelIds || availableModelIds.has(model.id))
     )
     .map(model => toRawModel(model));
 }
@@ -210,11 +199,11 @@ function modelsDevFetcher(
     async fetch(ctx) {
       const entry = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
       if (!metadataSource) {
-        return parseModelsDevProviderModels(entry, providerId);
+        return parseModelsDevProviderModels(entry);
       }
       const availableModels = await getMetadata(metadataSource, readDb);
       const availableModelIds = new Set(availableModels.data.map(model => model.id));
-      return parseModelsDevProviderModels(entry, providerId, availableModelIds);
+      return parseModelsDevProviderModels(entry, availableModelIds);
     },
   };
 }

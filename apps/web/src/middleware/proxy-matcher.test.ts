@@ -24,7 +24,11 @@ describe('proxy matcher', () => {
     ['/api/trpc/foo,admin.users.list.png', true],
     ['/api/users/avatar.webp', true],
     ['/admin/users', true],
+    ['/admin/users/x.png', true],
+    ['/admin/api/users/avatar.webp', true],
     ['/logo.png', false],
+    ['/%61dmin/users/x.png', true],
+    ['/foo%20bar.png', true],
     ['/favicon.ico', false],
     ['/_next/static/chunk.js', false],
     ['/_next/image?url=%2Flogo.png', false],
@@ -42,6 +46,7 @@ describe('proxy matcher', () => {
   test('the proxy config runs the shared matcher', () => {
     expect(config.matcher).toEqual([...PROXY_MATCHER]);
     expect(config.matcher).toContain('/api/:path*');
+    expect(config.matcher).toContain('/admin/:path*');
   });
 });
 

@@ -105,6 +105,14 @@ describe('classifyCloudAgentFailure', () => {
         source: 'run',
         stage: 'pre_dispatch',
         code: 'workspace_setup_failed',
+        workspaceSubtype: 'git_remote_server_error',
+      })
+    ).toEqual({ responsibility: 'platform', reason: 'source_control_server_error' });
+    expect(
+      classifyCloudAgentFailure({
+        source: 'run',
+        stage: 'pre_dispatch',
+        code: 'workspace_setup_failed',
         workspaceSubtype: 'git_pack_corrupt',
       })
     ).toEqual({ responsibility: 'platform', reason: 'source_control_repository_corrupt' });
@@ -257,6 +265,20 @@ describe('classifyCloudAgentFailure', () => {
           stage: 'agent_activity',
           code: 'assistant_error',
           assistantReason: 'rate_limited',
+          providerOwnership,
+        })
+      ).toEqual({ responsibility: 'provider', reason: 'rate_limited' });
+    }
+  });
+
+  it('keeps a confirmed account quota in the limit bucket regardless of ownership', () => {
+    for (const providerOwnership of [...CLOUD_AGENT_PROVIDER_OWNERSHIPS, undefined]) {
+      expect(
+        classifyCloudAgentFailure({
+          source: 'run',
+          stage: 'agent_activity',
+          code: 'assistant_error',
+          assistantReason: 'account_quota_exceeded',
           providerOwnership,
         })
       ).toEqual({ responsibility: 'provider', reason: 'rate_limited' });
@@ -441,6 +463,7 @@ const WORKSPACE_FAILURE_CLASSIFICATIONS = {
   git_ip_allow_list_blocked: { responsibility: 'user', reason: 'source_control_configuration' },
   git_rate_limited: { responsibility: 'platform', reason: 'rate_limited' },
   git_network_failed: { responsibility: 'platform', reason: 'source_control_network' },
+  git_remote_server_error: { responsibility: 'platform', reason: 'source_control_server_error' },
   git_pack_corrupt: { responsibility: 'platform', reason: 'source_control_repository_corrupt' },
   git_checkout_conflict: { responsibility: 'user', reason: 'source_control_configuration' },
   git_branch_missing: { responsibility: 'user', reason: 'source_control_configuration' },
@@ -576,6 +599,16 @@ const ASSISTANT_FAILURE_CLASSIFICATIONS: ReadonlyArray<{
   },
   {
     match: { code: ['assistant_error'], assistantReason: ['rate_limited'] },
+    expected: { responsibility: 'provider', reason: 'rate_limited' },
+  },
+  {
+    // A confirmed account quota is a limit on the model-serving path, so it
+    // keeps the provider bucket. The Code Review outcome reads the assistant
+    // reason itself to count it as an account limit.
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['account_quota_exceeded'],
+    },
     expected: { responsibility: 'provider', reason: 'rate_limited' },
   },
   {

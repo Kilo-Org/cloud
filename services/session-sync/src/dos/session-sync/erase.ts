@@ -46,8 +46,8 @@ export function tombstone(
   else if (kind === 'hosted') requireHosted(meta);
   if (meta.deleted_at !== null) {
     // A repeated delete still removes any title an older tombstone kept.
-    if (meta.title_override !== null) {
-      update(db, { title_override: null });
+    if (meta.title_override !== null || meta.generated_title !== null) {
+      update(db, { title_override: null, generated_title: null });
       const scrubbed = load(db);
       if (!scrubbed) throw new Error('The tombstoned session row is missing');
       return { state: toState(db, scrubbed), meta: scrubbed, created: false };
@@ -71,6 +71,7 @@ export function tombstone(
     blob_bytes: 0,
     // A permanent tombstone keeps no user-visible title from any path.
     title_override: null,
+    generated_title: null,
     updated_at: now,
     deleted_at: now,
     // A hosted tombstone fences the producer lease immediately: an in-flight runtime cannot

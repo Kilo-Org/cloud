@@ -471,7 +471,7 @@ describe('authorization server switch', () => {
       passThroughOnException: () => {},
     } as unknown as ExecutionContext;
 
-    function workerEnv(store: { getPendingAuthorization: unknown }): Env {
+    function workerEnv(store: { peekProtectedRequest: unknown }): Env {
       return {
         WORKER_ENV: 'development',
         WEB_BASE_URL: webBaseUrl,
@@ -495,7 +495,7 @@ describe('authorization server switch', () => {
     ])('answers %s %s with 404 without the legacy store or Web', async (method, path) => {
       const web = vi.fn<typeof fetch>();
       vi.stubGlobal('fetch', web);
-      const store = { getPendingAuthorization: vi.fn(async () => null) };
+      const store = { peekProtectedRequest: vi.fn(async () => ({ status: 'gone' })) };
       const response = await worker.fetch(
         new Request(`http://localhost:8815${path}`, {
           method,
@@ -505,7 +505,7 @@ describe('authorization server switch', () => {
         ctx
       );
       expect(response.status).toBe(404);
-      expect(store.getPendingAuthorization).not.toHaveBeenCalled();
+      expect(store.peekProtectedRequest).not.toHaveBeenCalled();
       expect(web).not.toHaveBeenCalled();
     });
   });
@@ -733,9 +733,62 @@ describe('UTS /mcp handler wiring', () => {
     vi.mocked(readUtsRequest).mockResolvedValue(caller(exchange, true));
     const response = await worker.fetch(rpc('tools/call', { name }), utsEnv({}), ctx);
     expect(await response.json()).toMatchObject({
-      error: { message: `Unknown tool "${name}". Available tools: search, call.` },
+      error: { message: `Unknown tool "${name}". Available tools: search, call, send_feedback.` },
     });
     expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it('publishes send_feedback for invoke grants and hides/refuses it for read-only grants', async () => {
+    const invokeExchange = vi.fn(async () => 'Bearer delegated');
+    vi.mocked(readUtsRequest).mockResolvedValue(caller(invokeExchange, true));
+    const invokeList = (await (await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)).json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    expect(invokeList.result.tools.map(t => t.name)).toEqual(['search', 'call', 'send_feedback']);
+
+    const readExchange = vi.fn(async () => 'Bearer delegated');
+    vi.mocked(readUtsRequest).mockResolvedValue(caller(readExchange, false));
+    const readList = (await (await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)).json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    expect(readList.result.tools.map(t => t.name)).toEqual(['search', 'call']);
+
+    const readRefused = await worker.fetch(
+      rpc('tools/call', { name: 'send_feedback', arguments: { feedback_text: 'test' } }),
+      utsEnv({}),
+      ctx
+    );
+    expect(await readRefused.json()).toMatchObject({
+      error: { message: 'Unknown tool "send_feedback". Available tools: search, call.' },
+    });
+    expect(readExchange).not.toHaveBeenCalled();
+
+    // Org-bound UTS invoke tokens cannot call personal-tenant `feedback.submit`;
+    // hide and refuse `send_feedback` instead of advertising an unusable tool.
+    const orgInvokeExchange = vi.fn(async () => 'Bearer delegated');
+    vi.mocked(readUtsRequest).mockResolvedValue({
+      ...caller(orgInvokeExchange, true),
+      organizationId,
+    });
+    const orgList = (await (await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)).json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    expect(orgList.result.tools.map(t => t.name)).toEqual(['search', 'call']);
+
+    const orgInit = (await (await worker.fetch(rpc('initialize', {}), utsEnv({}), ctx)).json()) as {
+      result: { instructions: string };
+    };
+    expect(orgInit.result.instructions).not.toContain('send_feedback');
+
+    const orgRefused = await worker.fetch(
+      rpc('tools/call', { name: 'send_feedback', arguments: { feedback_text: 'test' } }),
+      utsEnv({}),
+      ctx
+    );
+    expect(await orgRefused.json()).toMatchObject({
+      error: { message: 'Unknown tool "send_feedback". Available tools: search, call.' },
+    });
+    expect(orgInvokeExchange).not.toHaveBeenCalled();
   });
 
   it('runs the semantic stage behind the allowance and keeps only consent-catalog matches', async () => {

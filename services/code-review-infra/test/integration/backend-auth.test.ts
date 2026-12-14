@@ -165,11 +165,11 @@ describe('the review routes', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { env: testEnv } = makeEnv({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: LOCAL_STS,
     });
     const response = await call(app, 'dispatch', testEnv, {
-      Authorization: `Bearer ${await token('dispatch', { iss: LOCAL_STS, env: 'staging' })}`,
+      Authorization: `Bearer ${await token('dispatch', { iss: LOCAL_STS, env: 'development' })}`,
     });
     expect(response.status).toBe(400);
     // Cold it fetches the local key set, warm it reuses it; it never reaches the hosted issuer.
@@ -242,14 +242,14 @@ describe('the review routes', () => {
     ],
     [
       'another environment',
-      () => token('dispatch', { env: 'staging' }),
+      () => token('dispatch', { env: 'development' }),
       'dispatch',
       401,
       'invalid_token',
     ],
     [
       'another issuer',
-      () => token('dispatch', { iss: STS_ISSUERS.staging }),
+      () => token('dispatch', { iss: 'https://sts.example.test' }),
       'dispatch',
       401,
       'invalid_token',
@@ -368,7 +368,7 @@ describe('the review routes', () => {
   it('names the local origin and issuer when the deployment names the local STS', async () => {
     const { env: testEnv } = makeEnv({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
 

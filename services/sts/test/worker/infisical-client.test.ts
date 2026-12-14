@@ -9,7 +9,7 @@ const ACCESS_TOKEN = 'manager-access-token';
 const CONFIG: ManagerConfig = {
   baseUrl: 'https://manager.sts-test.invalid',
   projectId: 'project-1',
-  environmentSlug: 'staging',
+  environmentSlug: 'development',
   identityId: '49efdbc2-f186-4ae0-ba06-941d4b311b21',
   login: {
     issuer: 'sts',
@@ -54,6 +54,36 @@ function redirectTo(location: string): Response {
 }
 
 describe('InfisicalClient redirects', () => {
+  it('refuses an oversized login body instead of parsing it', async () => {
+    standInStep(
+      () => Response.json({ secrets: [] }),
+      () =>
+        Response.json({
+          accessToken: 'x'.repeat(70 * 1024),
+          expiresIn: 600,
+        })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    expect(await client.readFolder('/workloads', null)).toEqual({
+      status: 'unreachable',
+      detail: 'manager login response did not match',
+      retryAfterMs: null,
+    });
+  });
+
+  it('refuses a metadata inventory past the aggregate entry ceiling', async () => {
+    const entry = { id: 'i', secretKey: 'K', version: 1, type: 'shared' };
+    standInStep(call =>
+      call.url.pathname === '/api/v1/folders'
+        ? Response.json({ folders: [] })
+        : Response.json({ secrets: Array.from({ length: 50_001 }, () => entry) })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    expect(await client.listMetadataForCrud('development')).toEqual({
+      status: 'unreachable',
+      detail: 'manager inventory too large',
+    });
+  });
   afterEach(stubOfflineNetwork);
 
   it('refuses a login redirect without sending the JWT to its target', async () => {
@@ -71,6 +101,25 @@ describe('InfisicalClient redirects', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.redirect).toBe('manual');
     expect(calls[0]?.url.origin).toBe('https://manager.sts-test.invalid');
+  });
+
+  it('refuses a recursive result that cannot identify the folder of a secret', async () => {
+    standInStep(() =>
+      Response.json({
+        secrets: [
+          {
+            id: 'key-1',
+            secretKey: 'DUMMY_KEY',
+            secretValue: 'dummy',
+            version: 1,
+            type: 'shared',
+            secretValueHidden: false,
+          },
+        ],
+      })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    expect(await client.readFolder('/shared', null)).toMatchObject({ status: 'unreachable' });
   });
 
   it('refuses a folder-read redirect instead of re-sending the access token', async () => {
@@ -532,5 +581,159 @@ describe('InfisicalClient delete scan', () => {
     await expect(
       client.scanForDelete({ ...TARGET, isReference, deadlineMs: Date.now() - 1 })
     ).resolves.toEqual({ status: 'unreachable', detail: 'manager operation deadline exceeded' });
+  });
+});
+
+describe('InfisicalClient hasSecretForCrud and ensureFolderForCrud', () => {
+  afterEach(stubOfflineNetwork);
+
+  it('refuses an oversized declared manager body without waiting for cancellation', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    standInStep(
+      () =>
+        new Response(new ReadableStream({ cancel }), {
+          headers: { 'Content-Length': String(8 * 1024 * 1024 + 1) },
+        })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    const settled = vi.fn();
+    const read = client.hasSecretForCrud('production', '/workloads/web', 'SECRET').then(settled);
+    try {
+      await vi.waitFor(() =>
+        expect(settled).toHaveBeenCalledWith({
+          status: 'unreachable',
+          detail: 'manager crud read response did not match',
+        })
+      );
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      cleanup.resolve();
+      await read;
+    }
+  });
+
+  it('checks key existence metadata-only (viewSecretValue=false) and treats SecretPathNotFound as false', async () => {
+    const calls = standInStep(call => {
+      const path = call.url.searchParams.get('secretPath');
+      if (path === '/workloads/web') {
+        return Response.json({
+          secrets: [
+            {
+              id: 's1',
+              secretKey: 'EXISTING_KEY',
+              secretPath: '/workloads/web',
+              type: 'shared',
+              version: 2,
+              secretValue: '<hidden>',
+              secretValueHidden: true,
+            },
+          ],
+        });
+      }
+      if (path === '/workloads/missing') {
+        return Response.json({ error: 'SecretPathNotFound' }, { status: 404 });
+      }
+      return new Response('boom', { status: 500 });
+    });
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+
+    await expect(
+      client.hasSecretForCrud('production', '/workloads/web', 'EXISTING_KEY')
+    ).resolves.toEqual({ status: 'fresh', exists: true });
+    await expect(
+      client.hasSecretForCrud('production', '/workloads/web', 'OTHER_KEY')
+    ).resolves.toEqual({ status: 'fresh', exists: false });
+    await expect(
+      client.hasSecretForCrud('production', '/workloads/missing', 'ANY_KEY')
+    ).resolves.toEqual({ status: 'fresh', exists: false });
+    await expect(
+      client.hasSecretForCrud('production', '/workloads/err', 'ANY_KEY')
+    ).resolves.toMatchObject({ status: 'unreachable' });
+
+    const secretCalls = calls.filter(c => c.url.pathname === '/api/v4/secrets');
+    expect(secretCalls.length).toBeGreaterThan(0);
+    for (const c of secretCalls) {
+      expect(c.url.searchParams.get('viewSecretValue')).toBe('false');
+    }
+  });
+
+  it('creates missing folder segments parent-first, skips existing, recovers from races, and blocks /ci/minting', async () => {
+    const createdBodies: Array<{
+      workspaceId: string;
+      environment: string;
+      name: string;
+      path: string;
+    }> = [];
+    const tree: Record<string, string[]> = { '/': [], '/workloads': [] };
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        return Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 });
+      }
+      if (url.pathname === '/api/v1/folders' && (init?.method ?? 'GET') === 'GET') {
+        const path = url.searchParams.get('path') ?? '/';
+        return Response.json({ folders: (tree[path] ?? []).map(name => ({ name })) });
+      }
+      if (url.pathname === '/api/v1/folders' && init?.method === 'POST') {
+        const body = JSON.parse(typeof init.body === 'string' ? init.body : '') as {
+          workspaceId: string;
+          environment: string;
+          name: string;
+          path: string;
+        };
+        createdBodies.push(body);
+        tree[body.path] = [...(tree[body.path] ?? []), body.name];
+        return Response.json({ folder: { id: 'f', name: body.name } });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(client.ensureFolderForCrud('dev', '/workloads/web')).resolves.toEqual({
+      status: 'ok',
+    });
+    expect(createdBodies).toEqual([
+      { workspaceId: 'project-1', environment: 'dev', name: 'workloads', path: '/' },
+      { workspaceId: 'project-1', environment: 'dev', name: 'web', path: '/workloads' },
+    ]);
+
+    // Second call skips both existing segments.
+    createdBodies.length = 0;
+    await expect(client.ensureFolderForCrud('dev', '/workloads/web')).resolves.toEqual({
+      status: 'ok',
+    });
+    expect(createdBodies).toEqual([]);
+
+    // Concurrent creation race: POST fails 400, re-list sees folder -> ok.
+    let listCount = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        return Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 });
+      }
+      if (url.pathname === '/api/v1/folders' && (init?.method ?? 'GET') === 'GET') {
+        listCount += 1;
+        return Response.json({ folders: listCount === 1 ? [] : [{ name: 'shared' }] });
+      }
+      if (url.pathname === '/api/v1/folders' && init?.method === 'POST') {
+        return new Response('already exists', { status: 400 });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    await expect(client.ensureFolderForCrud('dev', '/shared')).resolves.toEqual({ status: 'ok' });
+
+    // List failure -> unreachable.
+    standInStep(() => new Response('down', { status: 500 }));
+    await expect(client.ensureFolderForCrud('dev', '/shared')).resolves.toMatchObject({
+      status: 'unreachable',
+    });
+
+    // /ci/minting hard-blocked with zero fetches.
+    const mintingCalls = standInStep(() => Response.json({}));
+    await expect(client.ensureFolderForCrud('dev', '/ci/minting')).resolves.toMatchObject({
+      status: 'unreachable',
+    });
+    expect(mintingCalls).toEqual([]);
   });
 });

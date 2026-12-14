@@ -6,8 +6,6 @@ import { toast } from 'sonner';
 import { z } from 'zod';
 import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
 
-export { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM };
-
 /**
  * The session family of this deployment's browser pages, as the root layout decides it from
  * `UTS_BROWSER_SESSIONS`: `nextauth`, NextAuth's own client as before; `uts`, the session the
@@ -21,12 +19,6 @@ export function useBrowserSessionMode(): BrowserSessionMode {
   return useContext(BrowserSessionModeContext);
 }
 
-/**
- * Whether `UTS_BROWSER_SESSIONS` selects the UTS browser sign-in here, as the root layout decides
- * it: a sign-in form starts the UTS authorization; otherwise it signs in with NextAuth as before.
- */
-export const UtsSignInContext = createContext(false);
-
 /** This browser's sign-out is not confirmed: every cookie stays, so repeating it reaches UTS. */
 export class SignOutUnfinishedError extends Error {
   constructor(
@@ -35,6 +27,13 @@ export class SignOutUnfinishedError extends Error {
   ) {
     super('The sign-out did not finish; try again');
     this.name = 'SignOutUnfinishedError';
+  }
+}
+
+class SignOutAccountChangedError extends SignOutUnfinishedError {
+  constructor() {
+    super(null);
+    this.name = 'SignOutAccountChangedError';
   }
 }
 
@@ -105,6 +104,12 @@ export function retryAfterSeconds(response: Response): number | null {
 }
 
 const revocationSchema = z.object({ revoked: z.boolean() });
+const sessionChangedSchema = z.object({ error: z.literal('session_changed') });
+
+async function isSignOutAccountChanged(response: Response): Promise<boolean> {
+  if (response.status !== 409) return false;
+  return sessionChangedSchema.safeParse(await response.json().catch(() => null)).success;
+}
 
 /**
  * The revocation answer's outcome: true revoked live sessions, false proved none were live for
@@ -199,7 +204,7 @@ export async function signOutBrowser(
 ): Promise<void> {
   if (mode === 'unresolved') throw new SignOutUnfinishedError(null);
   if (mode === 'nextauth') {
-    if (!revokeAllBrowsers) {
+    if (!revokeAllBrowsers && expectedUserId === undefined) {
       await signOut({ callbackUrl });
       return;
     }
@@ -211,7 +216,9 @@ export async function signOutBrowser(
         ? {}
         : {
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ expectedUserId }),
+            body: JSON.stringify(
+              revokeAllBrowsers ? { expectedUserId } : { expectedUserId, localOnly: true }
+            ),
           }),
     }).catch(() => {
       throw new SignOutUnfinishedError(
@@ -221,14 +228,17 @@ export async function signOutBrowser(
           : () =>
               signOutBrowser('nextauth', {
                 callbackUrl,
-                revokeAllBrowsers: true,
+                revokeAllBrowsers,
                 expectedUserId,
               })
       );
     });
     // A scoped browser authority refuses the legacy route: keep every cookie so the UTS end can
     // finish the sign-out this browser actually holds.
-    if (response.status === 409) throw new SignOutUnfinishedError(null);
+    if (response.status === 409) {
+      if (await isSignOutAccountChanged(response)) throw new SignOutAccountChangedError();
+      throw new SignOutUnfinishedError(null);
+    }
     // Only an affirmative revocation completes a global sign-out. Any other answer leaves the
     // session live at the server, so the browser keeps its cookies and the control offers a retry
     // instead of navigating away as if every browser had signed out.
@@ -242,7 +252,7 @@ export async function signOutBrowser(
           ? () =>
               signOutBrowser('nextauth', {
                 callbackUrl,
-                revokeAllBrowsers: true,
+                revokeAllBrowsers,
                 expectedUserId,
               })
           : undefined
@@ -255,11 +265,23 @@ export async function signOutBrowser(
     // proven-local answer is marked, so a later page can tell it from a confirmed global sign-out.
     const outcome = revocationOutcome(body);
     if (outcome === null) throw new SignOutUnfinishedError(null);
-    // The route already expired this request's NextAuth cookies in the same response. A second
-    // NextAuth sign-out would be unbound: a tab that signed in since could have its cookie
-    // discarded, or the request could fail after the server session was already gone.
-    if (outcome && response.headers.get('x-kilo-session-cleared') === '1') {
+    const boundLocal = !revokeAllBrowsers && expectedUserId !== undefined;
+    // The route already confirmed this browser holds no live session for the bound account
+    // (either it expired this request's cookies or proved no live session existed on a bound
+    // local retry). A second NextAuth sign-out would be unbound and could clear a newer sign-in.
+    if (response.headers.get('x-kilo-session-cleared') === '1' && (outcome || boundLocal)) {
       finishConfirmedSignOut(callbackUrl);
+      return;
+    }
+    if (boundLocal) throw new SignOutUnfinishedError(null);
+    // When a bound global revocation found no live session to revoke, preserve the account
+    // binding through the local-only path so another tab's newer sign-in is never cleared.
+    if (!outcome && expectedUserId !== undefined) {
+      await signOutBrowser('nextauth', {
+        callbackUrl: withLocalSignOutNotice(callbackUrl),
+        revokeAllBrowsers: false,
+        expectedUserId,
+      });
       return;
     }
     await signOut({ callbackUrl: outcome ? callbackUrl : withLocalSignOutNotice(callbackUrl) });
@@ -271,7 +293,10 @@ export async function signOutBrowser(
     ...(expectedUserId === undefined ? {} : { expectedUserId }),
   }).catch(() => null);
   if (response === null) throw new SignOutUnfinishedError(null);
-  if (!response.ok) throw new SignOutUnfinishedError(retryAfterSeconds(response));
+  if (!response.ok) {
+    if (await isSignOutAccountChanged(response)) throw new SignOutAccountChangedError();
+    throw new SignOutUnfinishedError(retryAfterSeconds(response));
+  }
   const body: unknown = await response.json().catch(() => null);
   if (response.status === 200 && endedEndSchema.safeParse(body).success) {
     finishConfirmedSignOut(callbackUrl);
@@ -317,6 +342,10 @@ export function useBrowserSignOut(): (options: BrowserSignOutAttemptOptions) => 
         // A real stop frees the shared control and the toast's retry to start once more.
         if (mode === 'uts') utsSignOutInFlight.current = false;
         options.onUnfinished?.();
+        if (error instanceof SignOutAccountChangedError) {
+          toast.error('Your sign-in changed. Refresh the page, then sign out.');
+          return false;
+        }
         if (!(error instanceof SignOutUnfinishedError)) throw error;
         const retry = error.resume;
         toast.error(

@@ -159,6 +159,23 @@ async function loadPending(
   return await methods.store(store => store.readSignUp(id, cookieHash));
 }
 
+/**
+ * Ends a pending row on a terminal create refusal, so a script that keeps the binder cannot
+ * replay it against Web and Bouncer. A failed consume only leaves the row to its expiry.
+ */
+async function consumePending(request: Request, id: string, methods: SignInMethods) {
+  const cookie = cookieHeaderBinder(request.headers.get('Cookie') ?? '', signUpCookieName(id));
+  if (cookie === null) return;
+  const cookieHash = await sha256(cookie);
+  await methods
+    .store(store => store.consumeSignUp(id, cookieHash))
+    .catch((error: unknown) =>
+      console.error(
+        JSON.stringify({ event: 'uts.signin.signup_consume_failed', error: String(error) })
+      )
+    );
+}
+
 function cardPage(
   pending: PendingSignUp,
   methods: SignInMethods,
@@ -189,6 +206,14 @@ function cardPage(
 async function readCard(request: Request, methods: SignInMethods): Promise<Response> {
   const id = ID_FORMAT.safeParse(new URL(request.url).searchParams.get('id'));
   if (!id.success) return expiredPage(appSignInHref(methods.config.environment));
+  // A request without the sign-up cookie reads no pending row and spends none of the shared
+  // card-read window legitimate reads need: it ends on the expired page before the charge.
+  if (cookieHeaderBinder(request.headers.get('Cookie') ?? '', signUpCookieName(id.data)) === null) {
+    return expiredPageWithCleared(request, id.data, appSignInHref(methods.config.environment));
+  }
+  // Every format-valid id and cookie reads the primary: the card's own window bounds them.
+  const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'signup_card_read');
+  if (retryAfter !== null) return rateLimitedPage(retryAfter, null);
   let pending: PendingSignUp | null;
   try {
     pending = await loadPending(request, id.data, methods);
@@ -201,8 +226,10 @@ async function readCard(request: Request, methods: SignInMethods): Promise<Respo
       appSignInHref(methods.config.environment)
     );
   }
-  if (pending === null)
-    return expiredPageWithCleared(request, id.data, appSignInHref(methods.config.environment));
+  // A read that matched no pending row ends nothing: clearing the binder cookie could kill
+  // an unrelated in-progress sign-up, and a stale binder expires by Max-Age on its own. Only
+  // a matched terminal outcome (the create POST below) ends the cookie.
+  if (pending === null) return expiredPage(appSignInHref(methods.config.environment));
   return cardPage(pending, methods, { notice: null });
 }
 
@@ -328,6 +355,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     return upstreamFailurePage(true, retry);
   }
   if (result === null) {
+    await consumePending(request, pending.id, methods);
     return withCleared(
       messagePage(
         'Create your Kilo account',
@@ -355,6 +383,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
       });
       const destination = await stepUpDestination(methods, pending, origin);
       if (destination === null) return upstreamFailurePage(true, retry);
+      await consumePending(request, pending.id, methods);
       if (providers.length === 0) {
         return withCleared(signUpStepUpUnavailablePage(appSignInHref(methods.config.environment)));
       }
@@ -363,8 +392,10 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
       return response;
     }
     case 'email_in_use':
+      await consumePending(request, pending.id, methods);
       return withCleared(existingAccountPage(back));
     case 'sso_required':
+      await consumePending(request, pending.id, methods);
       return withCleared(
         messagePage(
           'Sign in to Kilo',
@@ -374,6 +405,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
         )
       );
     case 'email_signup_disabled':
+      await consumePending(request, pending.id, methods);
       return withCleared(
         messagePage(
           'Create your Kilo account',
@@ -383,10 +415,12 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
         )
       );
     case 'invalid_email':
+      await consumePending(request, pending.id, methods);
       return withCleared(
         messagePage('Create your Kilo account', 'Enter a valid email address.', 400, back)
       );
     default:
+      await consumePending(request, pending.id, methods);
       return withCleared(
         messagePage(
           'Create your Kilo account',

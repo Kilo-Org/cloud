@@ -99,7 +99,7 @@ describe.skipIf(!databaseUrl)(
       const input = [
         { alg: 'EdDSA', typ: 'at+jwt', kid: 'fixture-sts-key' },
         {
-          iss: STS_ISSUERS.staging,
+          iss: STS_ISSUERS.development,
           aud: 'git-token-service',
           sub: 'service:web',
           client_id: 'web',
@@ -108,7 +108,7 @@ describe.skipIf(!databaseUrl)(
           jti: randomUUID(),
           scope: STS_GIT_TOKEN_SERVICE_ROUTES[RELEASE_PATH].scope,
           req: 'web',
-          env: 'staging',
+          env: 'development',
         },
       ]
         .map(part => base64Url(encoder.encode(JSON.stringify(part))))
@@ -253,7 +253,7 @@ describe.skipIf(!databaseUrl)(
         WORKER_ENV: uts.environment,
         UTS_FEED: uts.feed,
         INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-        STS_ENVIRONMENT: 'staging',
+        STS_ENVIRONMENT: 'development',
         STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
         GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
           keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
@@ -271,7 +271,8 @@ describe.skipIf(!databaseUrl)(
         'fetch',
         vi.fn(async (input: RequestInfo | URL) => {
           const url = String(input instanceof Request ? input.url : input);
-          if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(jwks);
+          if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`)
+            return Response.json(jwks);
           throw new Error('Unexpected network destination');
         })
       );
@@ -397,7 +398,7 @@ describe.skipIf(!databaseUrl)(
         signGitUserAssertion(
           key,
           { kiloUserId: member, organizationId },
-          { route: RELEASE_PATH, environment: 'staging' },
+          { route: RELEASE_PATH, environment: 'development' },
           Uint8Array.from(encoder.encode(JSON.stringify(body)))
         );
       const enrolledBody = {
@@ -425,7 +426,7 @@ describe.skipIf(!databaseUrl)(
       const legacyAssertion = await signGitUserAssertion(
         key,
         { kiloUserId: member, organizationId },
-        { route: RELEASE_PATH, environment: 'staging' },
+        { route: RELEASE_PATH, environment: 'development' },
         Uint8Array.from(encoder.encode(JSON.stringify(body)))
       );
 

@@ -229,7 +229,7 @@ patchedDependencies:
   '@expo/react-native-action-sheet@4.1.1': 6c5a51f63014cf72209ab55847db73304854dd6afe4d60241e0fc9d6853601db
   '@expo/router-server@58.0.22': c1be15e147a672b8b276b1e2f5d22c7a234bae8de20a18a1b437224ae9b6344b
   '@expo/ui@58.0.28': b35675a75ff6182ace064378cc454a3ffec42e92d2f3b85fae9ccfd59174967f
-  '@sentry/cloudflare@10.69.0': 7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980
+  '@sentry/cloudflare@10.69.0': 26b4462b7a8aaf730823e6692e1747808a3654ca0837cfecc06dc82bd190b36d
   '@shopify/flash-list@2.3.3': fb36de69e91c6d4bfd824a5f7f54281ed084da51f979169e3c8216a75260adf5
   eas-cli@27.9.0: c3f24e15c4ec8b5842f449f37fbd99380ea17cbe2209fa0923b9d8f97614831c
   expo-dev-launcher@58.0.20: 7ba3ff7110dbe4563648e254e484f69ad1e550adc93f6ac1436f5ebf222000ac
@@ -2033,6 +2033,25 @@ importers:
         specifier: catalog:vitest5
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@25.5.2)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@25.5.2)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
 
+  packages/sandbox-sdk:
+    dependencies:
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.12.4
+      '@typescript/native-preview':
+        specifier: 'catalog:'
+        version: 7.0.0-dev.20260707.2
+      tsx:
+        specifier: 'catalog:'
+        version: 4.23.15
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
   packages/scim-contracts:
     dependencies:
       '@kilocode/app-shared':
@@ -2200,6 +2219,9 @@ importers:
 
   packages/usage-contracts:
     dependencies:
+      '@kilocode/auto-routing-contracts':
+        specifier: workspace:*
+        version: link:../auto-routing-contracts
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2275,6 +2297,9 @@ importers:
       '@aws-sdk/client-s3':
         specifier: 3.1009.0
         version: 3.1009.0
+      '@google/genai':
+        specifier: 2.10.0
+        version: 2.10.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.6)(zod@4.6.7))(bufferutil@4.2.0)(utf-8-validate@6.0.6)
       '@kilocode/ai-gateway-secure-proxy-contracts':
         specifier: workspace:*
         version: link:../ai-gateway-secure-proxy-contracts
@@ -2842,7 +2867,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       '@sentry/cloudflare':
         specifier: 10.69.0
-        version: 10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))
+        version: 10.69.0(patch_hash=26b4462b7a8aaf730823e6692e1747808a3654ca0837cfecc06dc82bd190b36d)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))
       '@sentry/core':
         specifier: 10.69.0
         version: 10.69.0
@@ -3248,6 +3273,64 @@ importers:
       wrangler:
         specifier: 'catalog:'
         version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+
+  services/internal-read-proxy:
+    dependencies:
+      '@kilocode/secrets-client':
+        specifier: workspace:*
+        version: link:../../packages/secrets-client
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
+      '@kilocode/uts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/uts-contracts
+      '@kilocode/verify':
+        specifier: workspace:*
+        version: link:../../packages/verify
+      '@kilocode/worker-utils':
+        specifier: workspace:*
+        version: link:../../packages/worker-utils
+      aws4fetch:
+        specifier: 'catalog:'
+        version: 1.0.20
+      drizzle-orm:
+        specifier: 0.45.4
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@cloudflare/vitest-plugin':
+        specifier: 'catalog:'
+        version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+      '@cloudflare/workers-types':
+        specifier: 'catalog:'
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.12.4
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+      '@typescript/native-preview':
+        specifier: 'catalog:'
+        version: 7.0.0-dev.20260707.2
+      drizzle-kit:
+        specifier: 'catalog:'
+        version: 0.31.11
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: catalog:vitest5
+        version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
+      wrangler:
+        specifier: 'catalog:'
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/kilo-chat:
     dependencies:
@@ -30479,7 +30562,7 @@ snapshots:
       '@sentry/cli-win32-i686': 3.8.2
       '@sentry/cli-win32-x64': 3.8.2
 
-  '@sentry/cloudflare@10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))':
+  '@sentry/cloudflare@10.69.0(patch_hash=26b4462b7a8aaf730823e6692e1747808a3654ca0837cfecc06dc82bd190b36d)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@sentry/core': 10.69.0

@@ -87,7 +87,16 @@ export type AwsNetworkSecretStore = {
  * removes the parameters this request created, and a committed one removes those it retired. A
  * new value of a stored secret is a new version of its parameter, so a rollback keeps the old pin.
  */
-export function networkSecretWrites(aws: AwsNetworkSecretStore) {
+export function networkSecretWrites(
+  aws: AwsNetworkSecretStore,
+  /**
+   * The parameters a live workspace still pins. A workspace can outlive the row that saved its
+   * secret, so a candidate is deleted only when this lookup confirms no live workspace names it.
+   * A lookup failure protects every candidate: an orphaned parameter is recoverable, a broken
+   * running sandbox is not.
+   */
+  pinnedParameters?: (parameters: readonly string[]) => Promise<readonly string[]>
+) {
   const created = new Set<string>();
   const retired = new Set<string>();
   return {
@@ -109,7 +118,12 @@ export function networkSecretWrites(aws: AwsNetworkSecretStore) {
         throw error;
       }
       const unreferenced = await unreferencedParameters(db, [...retired]);
-      if (unreferenced.length > 0) await aws.remove(unreferenced).catch(() => undefined);
+      const pinned =
+        unreferenced.length === 0 || pinnedParameters === undefined
+          ? []
+          : await pinnedParameters(unreferenced).catch(() => unreferenced);
+      const deletable = unreferenced.filter(parameter => !pinned.includes(parameter));
+      if (deletable.length > 0) await aws.remove(deletable).catch(() => undefined);
       return result;
     },
   };

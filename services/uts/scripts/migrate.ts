@@ -203,6 +203,16 @@ try {
   });
   try {
     await client.connect();
+    if (values.apply) {
+      failure = 'Could not pin the database session search path.';
+      // The session pooler drops startup options, so pin the path in the session and check it,
+      // mirroring the read-only branch: reviewed DDL must never run on a pooler-default path.
+      await client.query('SET search_path = public');
+      const { rows } = await client.query<{ search_path: string }>('SHOW search_path');
+      if (rows[0]?.search_path !== 'public') {
+        throw new Error('The session search path is not pinned to public');
+      }
+    }
     if (!values.apply) {
       failure = 'Could not make the database session read-only.';
       // The session pooler drops startup options, so set read-only in the session and check it.

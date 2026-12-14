@@ -85,7 +85,7 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
  * - `INTERNAL_CREDENTIAL_ACCEPT` (default `legacy-only`);
  * - `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry;
  * - `STS_ISSUER`: a loopback issuer origin, used only by the loopback development receiver
- *   (`WORKER_ENV=development`, `STS_ENVIRONMENT=staging`).
+ *   (`WORKER_ENV=development`, `STS_ENVIRONMENT=development`).
  * - `STS_RESOURCE_ORIGIN`, this Worker's canonical origin: with the receiver's `resourcePath`, the
  *   RFC 9728 `resource` and the base of the challenge's metadata URL. Exactly an `https:` origin,
  *   or an `http:` origin on a loopback host, whatever the environment. Never the request's Host.
@@ -256,7 +256,7 @@ function stsRouteConfig(
   let issuer: string = STS_ISSUERS[resolved];
   if (
     env.WORKER_ENV === 'development' &&
-    resolved === 'staging' &&
+    resolved === 'development' &&
     Object.hasOwn(LOOPBACK_HOSTS, resource.hostname)
   ) {
     const configuredIssuer = env.STS_ISSUER;

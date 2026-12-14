@@ -446,6 +446,12 @@ describe('RoutingSections Kilo credits fallback', () => {
     provider_id: 'anthropic',
     reason: 'unreadable-credential',
   };
+  const unsupportedChatGptApiKind = { route: 'chatgpt', reason: 'unsupported-api-kind' };
+  const chatGptUnsupportedApiKindStep = {
+    step: 'chatgpt',
+    outcome: 'skipped',
+    reason: 'unsupported-api-kind',
+  };
 
   function fallbackRouting(overrides: Partial<RequestLogRoutingDetails>): RequestLogRoutingDetails {
     return { ...routing([]), owner_type: 'organization', byok_candidates: [], ...overrides };
@@ -508,6 +514,39 @@ describe('RoutingSections Kilo credits fallback', () => {
     );
     expect(text).not.toContain('Sent to');
   });
+
+  it.each([
+    ['fell-back', true],
+    ['refused', false],
+  ] as const)(
+    'explains the ChatGPT API mismatch in the step and %s fallback',
+    (outcome, enabled) => {
+      const document = render(
+        fallbackRouting({
+          api_kind: 'chat_completions',
+          byok_kilo_credits_fallback: enabled,
+          steps: [
+            chatGptUnsupportedApiKindStep,
+            { step: 'kilo-credits-fallback', outcome, reasons: [unsupportedChatGptApiKind] },
+            ...(outcome === 'fell-back' ? [kiloStep] : []),
+          ],
+          result:
+            outcome === 'fell-back' ? kiloResult : { kind: 'byok-kilo-credits-fallback-refused' },
+        })
+      );
+      const [chatGptStep, fallbackStep] = document.querySelectorAll(
+        '[aria-label="Provider selection steps"] li'
+      );
+      const mismatch = 'ChatGPT connections require the Responses API.';
+      expect(chatGptStep.textContent).toContain(mismatch);
+      expect(fallbackStep.textContent).toContain(`BYOK could not serve this request: ${mismatch}`);
+      expect(fallbackStep?.textContent).toContain(
+        outcome === 'fell-back'
+          ? "The organization allows falling back to Kilo credits, so it continued on Kilo's route."
+          : 'Falling back to Kilo credits is off for this organization, so the request failed and Kilo credits were not used.'
+      );
+    }
+  );
 
   it('shows a refusal that ends in an existing hard-failure result', () => {
     const text =
@@ -804,9 +843,9 @@ describe('RoutingSections Kilo credits fallback', () => {
 
     const text = document.body.textContent ?? '';
     expect(stepTexts(document)[0]).toContain(
-      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to Kilo credits.'
+      'Tried the ChatGPT connection first. It failed, so the request moved on to Kilo credits.'
     );
-    expect(text).not.toContain('Served by the connected ChatGPT subscription');
+    expect(text).not.toContain('Served by the ChatGPT connection');
     expect(text).toContain('Paid by: Kilo credits');
     expect(text).toContain(
       'The ChatGPT connection failed before this attempt, so the request fell back to Kilo credits'
@@ -817,7 +856,7 @@ describe('RoutingSections Kilo credits fallback', () => {
     const attempts = [...document.querySelectorAll('[aria-label="BYOK failover attempts"] li')].map(
       row => row.textContent ?? ''
     );
-    expect(attempts[0]).toContain('ChatGPT subscription');
+    expect(attempts[0]).toContain('ChatGPT connection');
     expect(attempts[0]).not.toContain('BYOK key');
     expect(attempts[1]).toContain('Kilo credits fallback');
   });
@@ -864,11 +903,11 @@ describe('RoutingSections Kilo credits fallback', () => {
 
     const text = document.body.textContent ?? '';
     expect(stepTexts(document)[0]).toContain(
-      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to the next BYOK key.'
+      'Tried the ChatGPT connection first. It failed, so the request moved on to the next BYOK key.'
     );
     expect(text).toContain('Sent to OpenRouter');
     expect(text).toContain('Paid by: OpenRouter key');
-    expect(text).not.toContain('Paid by: ChatGPT subscription');
+    expect(text).not.toContain('Paid by: ChatGPT account');
     expect(text).toContain('The ChatGPT connection failed before this attempt. See BYOK failover.');
     expect(text).not.toContain('BYOK key failed');
   });
@@ -881,8 +920,8 @@ describe('RoutingSections Kilo credits fallback', () => {
         ])
       ).body.textContent ?? '';
 
-    expect(text).toContain('Served by the connected ChatGPT subscription.');
-    expect(text).toContain('Paid by: ChatGPT subscription');
+    expect(text).toContain('Served by the ChatGPT connection.');
+    expect(text).toContain('Paid by: ChatGPT account');
   });
 
   it('says nothing was served when the Kilo credits fallback attempt failed after ChatGPT', () => {

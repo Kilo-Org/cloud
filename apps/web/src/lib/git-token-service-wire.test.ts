@@ -48,9 +48,10 @@ const mockPullRequest = jest.fn();
 const mockProviderFetch = jest.fn();
 let mockDestination = 'http://127.0.0.1:8802';
 const mockBrowserSetup = jest.fn();
-const mockBrowserAuthority = jest.fn();
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
   decodeBrowserSessionCookie: () => ({
     handle: 'fixture-browser-handle',
     binding: 'fixture-binding',
@@ -88,9 +89,6 @@ jest.mock('./integrations/platforms/github/forge-grant', () => ({
     return typeof grantId === 'string' ? { kind: 'bound', grantId } : { kind: 'not_connected' };
   },
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
-  readBrowserAuthority: (...args: unknown[]) => mockBrowserAuthority(...args),
-}));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
@@ -99,10 +97,19 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
-  createVercelStsSecretReader:
-    () =>
-    (...args: unknown[]) =>
-      mockReadSecret(...args),
+  createVercelStsSecretReader: () =>
+    Object.assign((...args: unknown[]) => mockReadSecret(...args), {
+      readMany: async (names: readonly string[]) => {
+        const values: Record<string, string> = {};
+        const missing: string[] = [];
+        for (const name of names) {
+          const value = await mockReadSecret(name);
+          if (value === undefined) missing.push(name);
+          else values[name] = value;
+        }
+        return { values, missing: new Set(missing) };
+      },
+    }),
 }));
 jest.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {} }), { virtual: true });
 // The receiver answers the live organization SSO policy from the real database; this wire test
@@ -207,7 +214,7 @@ const botOwner = { userId: bot, orgId: organizationId };
 const callbackUrl = `https://app.example.test/api/webhooks/bitbucket/${workspace.integrationId}`;
 const webhookFixture = 'fixture-webhook-value-for-local-tests-only';
 const expected = { authorizationId: '55555555-5555-4555-8555-555555555555', credentialVersion: 2 };
-const issuer = STS_ISSUERS.staging;
+const issuer = STS_ISSUERS.development;
 const disconnect = '/internal/github-user-authorizations/disconnect';
 const ghToken = '/internal/github-user-authorizations/token';
 const gitlab = '/internal/gitlab/credentials';
@@ -227,7 +234,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
     GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
     NEXTAUTH_SECRET: { get: nextAuthGet },
     INTERNAL_CREDENTIAL_ACCEPT: mode,
-    STS_ENVIRONMENT: 'staging',
+    STS_ENVIRONMENT: 'development',
     STS_RESOURCE_ORIGIN: `https://${crypto.randomUUID()}.git-token-verifier.test`,
     GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({ keys: [key] }),
   };
@@ -243,7 +250,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
       jti: crypto.randomUUID(),
       scope: STS_GIT_TOKEN_SERVICE_ROUTES[route].scope,
       req: workload,
-      env: 'staging',
+      env: 'development',
     })
       .setProtectedHeader({ typ: 'at+jwt', kid: 'fixture-sts-key', alg: 'EdDSA' })
       .sign(stsKey.privateKey);
@@ -326,7 +333,7 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
   env.GITLAB_CREDENTIALS_BEARER_ACCEPT = 'legacy-and-uts';
   mockServingEnvironment = uts.environment;
   mockDeployment.mockResolvedValue({
-    environment: 'staging',
+    environment: 'development',
     issuer: LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
   });
@@ -534,7 +541,11 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
     exp: Math.floor(Date.now() / 1000) + 240,
   };
   const token = await uts.mint(claims);
-  const browserMint = jest.fn(async () => ({ kind: 'ok', value: token }));
+  const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+  const browserMint = jest.fn(async () => ({
+    kind: 'ok',
+    value: { token, sessionDeadline: expiresAt },
+  }));
   mockDestination = 'http://localhost:8802';
   env.USER_BEARER_ACCEPT = 'legacy-and-uts';
   env.WORKER_ENV = uts.environment;
@@ -542,22 +553,27 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   mockBrowserSetup.mockReturnValue({
     environment: uts.environment,
     issuer: uts.issuer,
-    client: { mintAccountToken: browserMint },
-  });
-  mockBrowserAuthority.mockResolvedValue({
-    kind: 'current',
-    authority: { family: 'uts', user_id: userId },
-    credential: 'fixture-cookie',
+    client: { mintAccountTokenWithDeadline: browserMint },
   });
   mockDisconnect.mockResolvedValue(undefined);
   const session = {
     headersList: new Headers({ cookie: 'browser=fixture' }),
     scopedUtsBrowserSession: true,
     webSessionId: sid,
-    webSessionPepper: 'fixture-binding',
+    utsBrowserSession: {
+      handle: 'fixture-browser-handle',
+      expiresAt,
+      generation: sid,
+      reservationLive: false,
+      sso: null,
+    },
   };
   await disconnectStoredGitHubUserAuthorization(userId, expected, session);
-  expect(browserMint).toHaveBeenCalledWith('fixture-browser-handle', { scope: browserScope });
+  expect(browserMint).toHaveBeenCalledWith(
+    'fixture-browser-handle',
+    { scope: browserScope },
+    undefined
+  );
   expect(mockDisconnect).toHaveBeenCalledWith(userId, expected);
   expect(mockReadSecret).not.toHaveBeenCalled();
   expect(nextAuthGet).not.toHaveBeenCalled();
@@ -585,13 +601,11 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   );
   expect((await send(revoked)).status).toBe(401);
   expect((await send(captured, { ...expected, userId: 'other-user' })).status).toBe(400);
-  mockBrowserAuthority.mockResolvedValueOnce({
-    kind: 'current',
-    authority: { family: 'uts', user_id: 'other-user' },
-    credential: 'fixture-cookie',
-  });
   await expect(
-    disconnectStoredGitHubUserAuthorization(userId, expected, session)
+    disconnectStoredGitHubUserAuthorization(userId, expected, {
+      ...session,
+      utsBrowserSession: { ...session.utsBrowserSession, reservationLive: true },
+    })
   ).rejects.toThrow();
   expect(sent).toHaveLength(1);
 
@@ -649,11 +663,6 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
     issuer: uts.issuer,
     client: { mintAccountTokenWithDeadline: browserMint },
   });
-  mockBrowserAuthority.mockResolvedValue({
-    kind: 'current',
-    authority: { family: 'uts', user_id: userId },
-    credential: 'fixture-cookie',
-  });
   const listing = { status: 'available', repositories: [] };
   mockList.mockResolvedValue(listing);
   const session = {
@@ -662,15 +671,23 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
     scopedUtsBrowserSession: true,
     webSessionId: sid,
     webSessionPepper: 'fixture-binding',
+    utsBrowserSession: {
+      handle: 'fixture-browser-handle',
+      expiresAt: now + 3600,
+      generation: sid,
+      reservationLive: false,
+      sso: null,
+    },
   };
 
   await expect(
     fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
   ).resolves.toEqual(listing);
-  expect(browserMint).toHaveBeenCalledWith('fixture-browser-handle', {
-    scope: listScope,
-    org: organizationId,
-  });
+  expect(browserMint).toHaveBeenCalledWith(
+    'fixture-browser-handle',
+    { scope: listScope, org: organizationId },
+    undefined
+  );
   expect(mockList).toHaveBeenCalledWith(expect.anything(), org, undefined, undefined);
   expect(mockReadSecret).not.toHaveBeenCalled();
   expect(nextAuthGet).not.toHaveBeenCalled();
@@ -731,15 +748,13 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   ).resolves.toEqual({ status: 'not_connected' });
   expect(sent).toHaveLength(before);
 
-  // Another user's browser authority refuses before any request.
+  // Another user's browser session refuses before any request.
   process.env[senderFlag] = 'sts';
-  mockBrowserAuthority.mockResolvedValueOnce({
-    kind: 'current',
-    authority: { family: 'uts', user_id: 'other-user' },
-    credential: 'fixture-cookie',
-  });
   await expect(
-    fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
+    fetchBitbucketRepositoriesFromTokenService(userId, organizationId, {
+      ...session,
+      userId: 'other-user',
+    })
   ).resolves.toEqual({ status: 'not_connected' });
   expect(sent).toHaveLength(before);
 
@@ -921,7 +936,7 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   env.UTS_FEED = uts.feed;
   mockServingEnvironment = uts.environment;
   mockDeployment.mockResolvedValue({
-    environment: 'staging',
+    environment: 'development',
     issuer: LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
   });

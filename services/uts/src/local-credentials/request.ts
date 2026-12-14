@@ -1,6 +1,6 @@
 import { UTS_SANDBOX_WORKLOAD } from '@kilocode/uts-contracts';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import type { UtsConfig } from '../env';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { AuthorityPorts } from '../sso-authority/ports';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
@@ -35,16 +35,9 @@ export async function readLocalCredentialRequest(
     return localCredentialRefused();
   }
   if (!deps.connectionString) return localCredentialUnavailable();
-  if (!request.body) return jsonResponse({ error: 'invalid_request' }, 400);
-  try {
-    const bounded = await readBoundedStream(request.body, 8192);
-    if (!bounded.ok) return jsonResponse({ error: 'invalid_request' }, 413);
-    const body: unknown = JSON.parse(new TextDecoder().decode(bounded.bytes));
-    return {
-      body,
-      connectionString: deps.connectionString,
-    };
-  } catch {
-    return jsonResponse({ error: 'invalid_request' }, 400);
+  const body = await readBoundedJsonResult(request, 8192);
+  if (body.status !== 'ok') {
+    return jsonResponse({ error: 'invalid_request' }, body.status === 'too_large' ? 413 : 400);
   }
+  return { body: body.value, connectionString: deps.connectionString };
 }

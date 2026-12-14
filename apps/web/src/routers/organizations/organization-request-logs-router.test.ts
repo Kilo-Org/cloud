@@ -166,7 +166,7 @@ function usageRow(
 }
 
 function metadataRow(id: string, overrides: Partial<MetadataInsert> = {}): MetadataInsert {
-  return { id, message_id: `msg-${id}`, ...overrides };
+  return { id, ...overrides };
 }
 
 async function listIds(filters: ListFilters = {}): Promise<string[]> {
@@ -710,7 +710,6 @@ describe('organizations.requestLogs trpc router', () => {
         name,
         base_url: 'https://llm.example.com/v1',
         api_kinds: ['chat_completions' as const],
-        client_api: 'chat_completions' as const,
         reasoning_format: 'reasoning-content' as const,
         send_prompt_cache_key: false,
         send_max_completion_tokens: false,
@@ -1748,6 +1747,8 @@ describe('organizations.requestLogs trpc router', () => {
           auto_routing: null,
         },
         metadata: { status: 'not-configured' },
+        upstream_id: null,
+        gateway_region: null,
       });
     });
 

@@ -18,20 +18,20 @@ import {
   githubAppTokenMintedEvent,
   type GithubAppTokenAuditCaller,
 } from '../audit/events';
-import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { AuditLog, AlarmTracker } from '../audit/log';
 import {
   GITHUB_APP_INSTALLATIONS,
-  GITHUB_APP_PRIVATE_KEY_SECRET,
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
-  MINTING_CREDENTIAL_CACHE_MS,
+  STS_INTERNAL_IDENTITY,
   TOKEN_SIGNER_DEADLINE_MS,
   type GithubAppInstallationConfig,
 } from '../constants';
+import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../crypto/aes';
 import * as schema from '../db/github-app-token-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
-import { importAppPrivateKey, signAppJwt } from '../github/app-jwt';
+import { importAppPrivateKey, pkcs8Der, signAppJwt } from '../github/app-jwt';
 import {
   GITHUB_API_BASE,
   GithubAppTokens,
@@ -41,16 +41,23 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
   githubAppTokenGrants,
+  type GithubAppInstallationName,
   type GithubAppTokenGrant,
 } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
-import { GithubAppTokenCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
+import {
+  ensureSchemaVersion,
+  GithubAppTokenCallerSchema,
+  errorName,
+  retryAfterSeconds,
+  runKey,
+} from './common';
 import { getTokenSignerStub, pickTokenSignerShard } from './stubs';
 
 type GithubAppTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -60,6 +67,7 @@ const HOUR_MS = 60 * 60 * 1000;
 /** What STS asks the GitHub App token object for, after its policy check allowed the grant. */
 export type GithubAppTokenMintRequest = {
   environment: string;
+  policyIdentityDigest?: string;
   caller: GithubAppTokenAuditCaller;
   /** The policy's grant, as loaded. */
   grant: GithubAppTokenGrant;
@@ -72,6 +80,7 @@ export type GithubAppTokenMintRequest = {
 
 const GithubAppTokenMintRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
+  policyIdentityDigest: z.string().length(43).optional(),
   caller: GithubAppTokenCallerSchema,
   grant: GithubAppTokenGrantSchema,
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
@@ -91,10 +100,77 @@ export type GithubAppTokenMintResult =
   | { status: 'refused'; reason: 'not_configured' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
+/** KV prefix of the persisted (non-secret) installation record, one key per installation name. */
+const INSTALLATION_KV_PREFIX = 'github-app-installation-v1:';
+/** How long a persisted installation record is trusted without a fresh lookup. */
+const INSTALLATION_TTL_MS = 24 * 60 * 60 * 1000;
+const InstallationRecordSchema = z.strictObject({
+  id: z.number().int().positive(),
+  owner: z.string(),
+  slug: z.string(),
+  clientId: z.string(),
+  keyThumbprint: z.string(),
+  relayUrl: z.string().nullable(),
+  readAt: z.number(),
+});
+type InstallationRecord = z.infer<typeof InstallationRecordSchema>;
+
+/** KV key of the object-local key sealing outstanding-token revocation material. */
+const TOKEN_SEAL_KEY = 'github-token-seal-key';
+/** KV prefix of one sealed outstanding installation token per minted slot. */
+const TOKEN_REVOKE_PREFIX = 'github-token-revoke:';
+/** How often the alarm revalidates outstanding tokens against the compiled grants. */
+const TOKEN_REVOKE_CHECK_MS = 60_000;
+/** KV pages one revoke sweep scans per alarm; a full pass past this resumes on the next alarm. */
+export const MAX_REVOKE_PAGES_PER_ALARM = 2;
+/** KV key of the resumable `startAfter` cursor of an interrupted revoke sweep. */
+const TOKEN_REVOKE_CURSOR_KEY = 'github-token-revoke-cursor';
+const SealedRevocationSchema = z.strictObject({
+  sealed: z.strictObject({ iv: z.string().min(1), ciphertext: z.string().min(1) }),
+  workload: z.string().min(1),
+  installation: z.string().min(1),
+  repositories: z.array(z.string()),
+  permissions: z.record(z.string(), z.enum(['read', 'write'])),
+  expiresAt: z.number().int().positive(),
+});
+type SealedRevocation = z.infer<typeof SealedRevocationSchema>;
+/** `signAppJwt`'s lifetime: `exp` is this long after the signing time (plus sub-second truncation). */
+const APP_JWT_TTL_MS = 9 * 60 * 1000;
+
+/**
+ * One-way SHA-256 cache fingerprint of the normalized PKCS#8 DER key bytes, computed without
+ * ever importing the private key as extractable or materializing JWK private components.
+ */
+async function publicKeyThumbprint(pem: string): Promise<string | null> {
+  try {
+    const normalized = pem.includes('\\n') ? pem.replace(/\\n/g, '\n') : pem;
+    const digest = await crypto.subtle.digest('SHA-256', pkcs8Der(normalized));
+    return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return null;
+  }
+}
+
 const UNAVAILABLE = {
   status: 'unavailable',
   retryAfterSeconds: GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
 } as const;
+
+/** One installation resolution: the id, a setup fault, or a transient refusal. */
+type InstallationLookupOutcome =
+  | { status: 'ok'; installationId: number }
+  | {
+      status: 'not_configured';
+      problem: string;
+      httpStatus: number | null;
+      cause: GithubAppTokenFailureCause;
+    }
+  | {
+      status: 'unavailable';
+      retryAfterMs: number | null;
+      httpStatus: number | null;
+      cause: GithubAppTokenFailureCause;
+    };
 
 /**
  * One object per environment (design 6.1 job 3, 4.4): it mints GitHub App installation tokens for
@@ -102,7 +178,9 @@ const UNAVAILABLE = {
  * `MINTING_FOLDER`, signs the App JWT itself, enforces each workload's hourly and run-attempt
  * limits, and owns the `sts:<environment>:github-app-tokens` audit stream. A token is returned
  * only with its `github_app_token.minted` row committed. The App private key and its imported
- * CryptoKey live in memory only; no row or log ever holds them, the App JWT or the token. A stub
+ * CryptoKey live in memory only; no row or log ever holds them or the App JWT. A minted token is
+ * kept sealed under an object-local key until it expires, solely so the alarm can revoke it when
+ * its grant is withdrawn or narrowed; it never enters a row, a log or an audit event. A stub
  * can call every prototype method, so everything but `mint` and `alarm` is ECMAScript-private.
  */
 export class GithubAppTokenDO extends DurableObject<Env> {
@@ -114,19 +192,67 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   readonly #stream: string;
   readonly #manager: InfisicalClient;
   readonly #github: GithubAppTokens;
-  /** The imported App key, read through the manager at most once per cache period. */
-  readonly #privateKey = new MintingSecretCache<CryptoKey>(async () => {
-    const read = await this.#manager.readMintingSecret(GITHUB_APP_PRIVATE_KEY_SECRET);
-    if (read.status === 'missing') {
-      return { status: 'missing', detail: `${GITHUB_APP_PRIVATE_KEY_SECRET} is missing` };
+  readonly #alarm: AlarmTracker;
+  /**
+   * The imported App key and its public thumbprint per installation, read through the manager at
+   * most once per cache period each. The thumbprint names the key for cache validation; it holds
+   * no key material. One cache per installation keeps `kilo-maintainer` and `kwf-readonly` from
+   * ever cross-signing: each mint reads only its own installation's `privateKeySecret`.
+   */
+  readonly #privateKeys = new Map<
+    string,
+    MintingSecretCache<{ key: CryptoKey; thumbprint: string }>
+  >();
+  /** When the alarm next revalidates outstanding tokens; null while none are outstanding. */
+  #nextRevokeCheckAt: number | null = null;
+
+  /** The key cache for one installation, created on first use. */
+  #privateKeyFor(
+    installation: GithubAppInstallationName
+  ): MintingSecretCache<{ key: CryptoKey; thumbprint: string }> {
+    let cache = this.#privateKeys.get(installation);
+    if (cache !== undefined) return cache;
+    const privateKeySecret = GITHUB_APP_INSTALLATIONS[installation].privateKeySecret;
+    cache = new MintingSecretCache(async () => {
+      const read = await this.#manager.readMintingSecret(privateKeySecret);
+      if (read.status === 'missing') {
+        return { status: 'missing', detail: `${privateKeySecret} is missing` };
+      }
+      if (read.status !== 'ok') return { status: 'unavailable', detail: read.detail };
+      const key = await importAppPrivateKey(read.value);
+      if (key === null)
+        return { status: 'missing', detail: 'the app key is not an RSA private key' };
+      const thumbprint = await publicKeyThumbprint(read.value);
+      if (thumbprint === null) {
+        return { status: 'missing', detail: 'the app key public half could not be read' };
+      }
+      return { status: 'ok', value: { key, thumbprint } };
+    });
+    this.#privateKeys.set(installation, cache);
+    return cache;
+  }
+  /**
+   * The installation id resolved from the App JWT, with the `(owner, slug, clientId,
+   * keyThumbprint)` it was resolved under; memory only, mirrored in KV storage.
+   */
+  #installation: { name: string; record: InstallationRecord } | null = null;
+  /** Cold installation lookups in flight, by name, fenced by `#installationGeneration`. */
+  readonly #pendingInstallation = new Map<
+    string,
+    {
+      generation: number;
+      keyThumbprint: string;
+      startedAt: number;
+      promise: Promise<InstallationLookupOutcome>;
     }
-    if (read.status !== 'ok') return { status: 'unavailable', detail: read.detail };
-    const key = await importAppPrivateKey(read.value);
-    if (key === null) return { status: 'missing', detail: 'the app key is not an RSA private key' };
-    return { status: 'ok', value: key };
-  });
-  /** The installation id resolved from the App JWT; memory only. */
-  #installation: { name: string; id: number; readAt: number } | null = null;
+  >();
+  /** Bumped whenever installation caches are invalidated; older lookups never refill them. */
+  #installationGeneration = 0;
+  /** Bumped on 401 so an in-flight App JWT sign never resurrects a refused key. */
+  #jwtGeneration = 0;
+  /** The signed App JWT, cached per `(clientId, keyThumbprint)` until shortly before its `exp`. */
+  #appJwt: { clientId: string; keyThumbprint: string; jwt: string; expiresAtMs: number } | null =
+    null;
   /** Cached STS service token for `services/github-app-relay`; memory only. */
   #relayToken: { token: string; renewAt: number } | null = null;
   #pendingRelayToken: Promise<string | null> | null = null;
@@ -138,6 +264,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:github-app-tokens`;
+    this.#alarm = new AlarmTracker(ctx.storage);
     this.#manager = new InfisicalClient(config.minting, () =>
       signManagerAssertion(env, config, 'minting')
     );
@@ -154,7 +281,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
           }
     );
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.#db, migrations);
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
+        migrate(this.#db, migrations)
+      );
     });
   }
 
@@ -180,36 +309,36 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         : githubAppTokenGrants(bundledPolicy).filter(
             grant => grant.installation === input.grant.installation
           );
-    const grant =
-      candidates.find(candidate => {
-        const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
-          candidate.permissions;
-        return (
-          input.repositories.every(repository => candidate.repositories.includes(repository)) &&
-          Object.entries(input.permissions).every(([name, level]) => {
-            const allowed = allowedPermissions[name];
-            return allowed !== undefined && (level !== 'write' || allowed === 'write');
-          })
-        );
-      }) ?? candidates[0];
-    if (grant === undefined) return { status: 'denied', reason: 'grant_not_allowed' };
+    if (candidates.length === 0) return { status: 'denied', reason: 'grant_not_allowed' };
+    if (
+      bundledPolicy === null ||
+      (input.policyIdentityDigest !== undefined &&
+        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+    ) {
+      return UNAVAILABLE;
+    }
+    const asked = input.repositories;
+    // The one compiled grant that holds every asked repository and permission at its level.
+    const grant = candidates.find(candidate => {
+      const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
+        candidate.permissions;
+      return (
+        asked.every(repository => candidate.repositories.includes(repository)) &&
+        Object.entries(input.permissions).every(([name, level]) => {
+          const allowed = allowedPermissions[name];
+          return allowed !== undefined && (level !== 'write' || allowed === 'write');
+        })
+      );
+    });
+    if (grant === undefined) return { status: 'denied', reason: 'request_exceeds_grant' };
     const installationConfig: GithubAppInstallationConfig =
       GITHUB_APP_INSTALLATIONS[grant.installation];
-    // The loader refuses a grant outside the installation's list; this holds even for one that
+    // The loader refuses a grant outside the installation's owner; this holds even for one that
     // did not pass it, and for a stub caller.
-    const asked = input.repositories;
-    const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
-      grant.permissions;
     if (
       asked.some(
-        repository =>
-          !grant.repositories.includes(repository) ||
-          repository.slice(0, repository.indexOf('/')) !== installationConfig.owner
-      ) ||
-      Object.entries(input.permissions).some(([name, level]) => {
-        const allowed = allowedPermissions[name];
-        return allowed === undefined || (level === 'write' && allowed !== 'write');
-      })
+        repository => repository.slice(0, repository.indexOf('/')) !== installationConfig.owner
+      )
     ) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
@@ -281,7 +410,16 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     permissions: Record<string, 'read' | 'write'>,
     deadline: number
   ): Promise<GithubAppTokenMintResult> {
-    const key = await this.#privateKey.get();
+    // A relay mint runs beside the key read, so its latency hides under the manager read; a
+    // failed warm-up only logs inside `#relayTokenForGithub` and the client asks again later.
+    const relayWarm =
+      this.#config.githubAppRelayUrl === null
+        ? Promise.resolve(null)
+        : this.#relayTokenForGithub().then(
+            () => null,
+            () => null
+          );
+    const [key] = await Promise.all([this.#privateKeyFor(grant.installation).get(), relayWarm]);
     if (key.status !== 'ok') {
       console.error('sts: github app token refused: no usable app key', {
         workload: caller.workload,
@@ -294,7 +432,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
     let jwt: string;
     try {
-      jwt = await signAppJwt(key.value, installationConfig.clientId, Date.now());
+      jwt = await this.#jwtFor(key.value.key, installationConfig.clientId, key.value.thumbprint);
     } catch (error) {
       console.error('sts: github app token refused: the app JWT could not be signed', {
         workload: caller.workload,
@@ -303,7 +441,12 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
-    const installation = await this.#installationFor(jwt, grant.installation, installationConfig);
+    const installation = await this.#installationFor(
+      jwt,
+      grant.installation,
+      installationConfig,
+      key.value.thumbprint
+    );
     if (installation.status !== 'ok') {
       if (installation.status === 'not_configured') {
         console.error('sts: github app token refused: the app installation is not usable', {
@@ -352,7 +495,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       deadline
     );
     if (created.status === 'refused') {
-      this.#noteGithubRefusal(created.httpStatus);
+      this.#noteGithubRefusal(created.httpStatus, grant.installation);
       console.error('sts: github refused the github app installation token', {
         workload: caller.workload,
         status: created.httpStatus,
@@ -383,8 +526,13 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
     if (created.status === 'unavailable') {
-      // A relay refusal (401 with the relay's error header) says nothing about the App key: the
-      // relay's own token is evicted by the client.
+      // A 403 the relay could not prove came from GitHub may mean the relay pinned a different
+      // installation than the one cached here: drop the cached installation so the next mint
+      // re-resolves it through the current relay. A relay refusal (401 with the relay's error
+      // header) says nothing about the App key: the relay's own token is evicted by the client.
+      if (created.httpStatus === 403 && created.cause === 'relay_refused') {
+        this.#invalidateInstallation(grant.installation);
+      }
       console.error('sts: github app installation token creation unavailable', {
         workload: caller.workload,
         status: created.httpStatus,
@@ -447,6 +595,30 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       .set({ state: 'minted', expiresAt: created.token.expiresAt })
       .where(eq(schema.githubAppToken.slot, slot))
       .run();
+    try {
+      const sealed: SealedPayload = await sealJson(await this.#tokenSealKey(), {
+        token: created.token.token,
+      });
+      const revocation: SealedRevocation = {
+        sealed,
+        workload: caller.workload,
+        installation: grant.installation,
+        repositories: created.token.repositories,
+        permissions: created.token.permissions,
+        expiresAt: created.token.expiresAt,
+      };
+      this.ctx.storage.kv.put(`${TOKEN_REVOKE_PREFIX}${slot}`, revocation);
+      const checkAt = Date.now() + TOKEN_REVOKE_CHECK_MS;
+      if (this.#nextRevokeCheckAt === null || checkAt < this.#nextRevokeCheckAt) {
+        this.#nextRevokeCheckAt = checkAt;
+      }
+    } catch (error) {
+      // The token is audited and handed over either way; only early revocation is lost.
+      console.error('sts: github app token revocation material could not be sealed', {
+        workload: caller.workload,
+        reason: errorName(error),
+      });
+    }
     return {
       status: 'minted',
       token: created.token.token,
@@ -493,11 +665,56 @@ export class GithubAppTokenDO extends DurableObject<Env> {
 
   /**
    * GitHub refused the App JWT (401) or no longer knows the installation (404): drop what was
-   * cached, so the next mint reads a rotated key or resolves the installation again.
+   * cached, so the next mint reads a rotated key or resolves the installation again. A 401
+   * also drops the App JWT signed with the refused key and any installation resolved under
+   * it; a 404 drops the installation caches. Both bump the lookup generation, so a cold
+   * lookup already in flight never refills a cache this refusal cleared.
    */
-  #noteGithubRefusal(httpStatus: number | null): void {
-    if (httpStatus === 401) this.#privateKey.invalidate();
-    if (httpStatus === 404) this.#installation = null;
+  #noteGithubRefusal(httpStatus: number | null, installationName: string): void {
+    if (httpStatus === 401) {
+      this.#jwtGeneration += 1;
+      this.#privateKeys.get(installationName)?.invalidate();
+      this.#appJwt = null;
+      this.#invalidateInstallation(installationName);
+    }
+    if (httpStatus === 404) this.#invalidateInstallation(installationName);
+  }
+
+  /** Drops the memory and KV installation caches for one installation name. */
+  #invalidateInstallation(installationName: string): void {
+    this.#installationGeneration += 1;
+    if (this.#installation?.name === installationName) this.#installation = null;
+    this.#pendingInstallation.delete(installationName);
+    this.ctx.storage.kv.delete(`${INSTALLATION_KV_PREFIX}${installationName}`);
+  }
+
+  /**
+   * The signed App JWT for `(clientId, keyThumbprint)`, reused until 60 seconds before its
+   * `exp`. `signAppJwt` back-dates `iat` 60 seconds and lives 9 minutes past it, so the
+   * cached expiry is the signing time plus that span.
+   */
+  async #jwtFor(key: CryptoKey, clientId: string, keyThumbprint: string): Promise<string> {
+    const now = Date.now();
+    const cached = this.#appJwt;
+    if (
+      cached !== null &&
+      cached.clientId === clientId &&
+      cached.keyThumbprint === keyThumbprint &&
+      now < cached.expiresAtMs - 60_000
+    ) {
+      return cached.jwt;
+    }
+    const generation = this.#jwtGeneration;
+    const jwt = await signAppJwt(key, clientId, now);
+    if (this.#jwtGeneration === generation) {
+      this.#appJwt = {
+        clientId,
+        keyThumbprint,
+        jwt,
+        expiresAtMs: Math.floor(now / 1000) * 1000 + APP_JWT_TTL_MS,
+      };
+    }
+    return jwt;
   }
 
   /** Mints and caches STS's own short-lived service token for `services/github-app-relay`. */
@@ -516,7 +733,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         await getTokenSignerStub(this.env, this.#config, pickTokenSignerShard()).mint({
           environment: this.#config.environment,
           workload: STS_INTERNAL_WORKLOAD,
-          identity: 'sts-internal',
+          identity: STS_INTERNAL_IDENTITY,
           attestationExp: null,
           request: {
             tokens: [
@@ -544,34 +761,86 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     return issued.token;
   }
 
-  /** The installation id behind a policy's installation name, resolved once per cache period. */
+  /**
+   * The installation id behind a policy's installation name. Memory and KV storage each serve a
+   * record up to a day old resolved under the same `(owner, slug, clientId, keyThumbprint,
+   * relayUrl)` tuple; concurrent cold lookups for one name coalesce onto a single GitHub call,
+   * fenced by the invalidation generation, key thumbprint, and a 10 s staleness cap.
+   */
   async #installationFor(
     jwt: string,
     name: string,
-    installationConfig: GithubAppInstallationConfig
-  ): Promise<
-    | { status: 'ok'; installationId: number }
-    | {
-        status: 'not_configured';
-        problem: string;
-        httpStatus: number | null;
-        cause: GithubAppTokenFailureCause;
-      }
-    | {
-        status: 'unavailable';
-        retryAfterMs: number | null;
-        httpStatus: number | null;
-        cause: GithubAppTokenFailureCause;
-      }
-  > {
+    installationConfig: GithubAppInstallationConfig,
+    keyThumbprint: string
+  ): Promise<InstallationLookupOutcome> {
+    const matches = (record: InstallationRecord) =>
+      record.owner === installationConfig.owner &&
+      record.slug === installationConfig.slug &&
+      record.clientId === installationConfig.clientId &&
+      record.keyThumbprint === keyThumbprint &&
+      record.relayUrl === this.#config.githubAppRelayUrl;
+    const now = Date.now();
     const cached = this.#installation;
     if (
       cached !== null &&
       cached.name === name &&
-      Date.now() - cached.readAt < MINTING_CREDENTIAL_CACHE_MS
+      matches(cached.record) &&
+      now - cached.record.readAt < INSTALLATION_TTL_MS
     ) {
-      return { status: 'ok', installationId: cached.id };
+      return { status: 'ok', installationId: cached.record.id };
     }
+    const kvKey = `${INSTALLATION_KV_PREFIX}${name}`;
+    const stored = InstallationRecordSchema.safeParse(this.ctx.storage.kv.get(kvKey));
+    if (stored.success && matches(stored.data)) {
+      if (now - stored.data.readAt < INSTALLATION_TTL_MS) {
+        this.#installation = { name, record: stored.data };
+        return { status: 'ok', installationId: stored.data.id };
+      }
+    } else if (stored.success) {
+      // Resolved under another owner, slug, client, key, or relay: never served again.
+      this.ctx.storage.kv.delete(kvKey);
+      if (this.#installation?.name === name) this.#installation = null;
+      this.#installationGeneration += 1;
+    }
+    const pending = this.#pendingInstallation.get(name);
+    if (
+      pending !== undefined &&
+      pending.generation === this.#installationGeneration &&
+      pending.keyThumbprint === keyThumbprint &&
+      now - pending.startedAt < 10_000
+    ) {
+      return await pending.promise;
+    }
+    if (pending !== undefined) this.#pendingInstallation.delete(name);
+    const generation = this.#installationGeneration;
+    const promise = this.#resolveInstallation(
+      jwt,
+      name,
+      installationConfig,
+      keyThumbprint,
+      generation
+    ).finally(() => {
+      if (this.#pendingInstallation.get(name)?.promise === promise) {
+        this.#pendingInstallation.delete(name);
+      }
+    });
+    this.#pendingInstallation.set(name, {
+      generation,
+      keyThumbprint,
+      startedAt: now,
+      promise,
+    });
+    return await promise;
+  }
+
+  /** One cold GitHub installation lookup; caches its answer only if no refusal intervened. */
+  async #resolveInstallation(
+    jwt: string,
+    name: string,
+    installationConfig: GithubAppInstallationConfig,
+    keyThumbprint: string,
+    generation: number
+  ): Promise<InstallationLookupOutcome> {
     const lookup = await this.#github.installation(
       jwt,
       installationConfig.owner,
@@ -581,12 +850,24 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       // GitHub refusing the JWT or the installation is the App setup's fault; a relay refusal
       // only means the relay's own service token expired, which the client already evicted.
       if (lookup.status === 'not_configured' || lookup.cause !== 'relay_refused') {
-        this.#noteGithubRefusal(lookup.httpStatus);
+        this.#noteGithubRefusal(lookup.httpStatus, name);
       }
       return lookup;
     }
-    this.#installation = { name, id: lookup.installation.installationId, readAt: Date.now() };
-    return { status: 'ok', installationId: lookup.installation.installationId };
+    const record: InstallationRecord = {
+      id: lookup.installation.installationId,
+      owner: installationConfig.owner,
+      slug: installationConfig.slug,
+      clientId: installationConfig.clientId,
+      keyThumbprint,
+      relayUrl: this.#config.githubAppRelayUrl,
+      readAt: Date.now(),
+    };
+    if (this.#installationGeneration === generation) {
+      this.#installation = { name, record };
+      this.ctx.storage.kv.put(`${INSTALLATION_KV_PREFIX}${name}`, record);
+    }
+    return { status: 'ok', installationId: record.id };
   }
 
   /**
@@ -656,7 +937,106 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     return null;
   }
 
+  /** The object-local sealing key for outstanding-token revocation material, made on first use. */
+  async #tokenSealKey(): Promise<string> {
+    const stored = this.ctx.storage.kv.get<string>(TOKEN_SEAL_KEY);
+    if (stored !== undefined) return stored;
+    const created = createEncryptionKey();
+    this.ctx.storage.kv.put(TOKEN_SEAL_KEY, created);
+    return created;
+  }
+
+  /**
+   * Revokes every outstanding installation token whose workload no longer holds a grant
+   * covering its installation, repositories and permissions, and drops expired material.
+   * Withdrawing or narrowing a grant stops new mints in `mint`; this closes the rest.
+   */
+  async #revokeWithdrawnTokens(now: number): Promise<number | null> {
+    let nextCheck: number | null = null;
+    const index = GithubAppTokenDO.policyIndexOverride ?? policyIndex;
+    // `kv.list` alone stops at its default page (1000 entries): page with an explicit limit
+    // and `startAfter` cursor until a short page ends the scan, so a token sealed past the
+    // first page is still revalidated and revoked. One alarm scans at most
+    // `MAX_REVOKE_PAGES_PER_ALARM` pages; past that the cursor is persisted and the alarm
+    // returns promptly, so prune and reschedule still run, and the next alarm resumes.
+    let startAfter: string | undefined = this.ctx.storage.kv.get<string>(TOKEN_REVOKE_CURSOR_KEY);
+    let pages = 0;
+    for (;;) {
+      pages += 1;
+      const stored = this.ctx.storage.kv.list<unknown>({
+        prefix: TOKEN_REVOKE_PREFIX,
+        limit: 1000,
+        ...(startAfter === undefined ? {} : { startAfter }),
+      });
+      let scanned = 0;
+      for (const [key, value] of stored) {
+        scanned += 1;
+        startAfter = key;
+        const parsed = SealedRevocationSchema.safeParse(value);
+        if (!parsed.success) {
+          this.ctx.storage.kv.delete(key);
+          continue;
+        }
+        const entry = parsed.data;
+        if (entry.expiresAt <= now) {
+          this.ctx.storage.kv.delete(key);
+          continue;
+        }
+        nextCheck =
+          nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, entry.expiresAt);
+        const policy = index.get(this.#config.environment, entry.workload);
+        const grants = policy === null ? [] : githubAppTokenGrants(policy);
+        const covered = grants.some(
+          grant =>
+            grant.installation === entry.installation &&
+            entry.repositories.every(repository =>
+              grant.repositories.some(listed => listed.toLowerCase() === repository.toLowerCase())
+            ) &&
+            Object.entries(entry.permissions).every(([name, level]) => {
+              // GitHub adds `metadata: read` to every installation token, grant or not.
+              if (name === 'metadata' && level === 'read') return true;
+              const allowedByName: Readonly<Record<string, 'read' | 'write' | undefined>> =
+                grant.permissions;
+              const allowed = allowedByName[name];
+              return allowed !== undefined && (level === 'read' || allowed === 'write');
+            })
+        );
+        if (covered) continue;
+        let revoked = false;
+        try {
+          const opened = z
+            .strictObject({ token: z.string().min(1) })
+            .safeParse(await openJson(await this.#tokenSealKey(), entry.sealed));
+          if (opened.success) {
+            revoked = await this.#github.revokeInstallationToken(opened.data.token);
+          }
+        } catch (error) {
+          console.error('sts: github app token grant-withdrawn revocation failed', {
+            workload: entry.workload,
+            reason: errorName(error),
+          });
+        }
+        console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
+          workload: entry.workload,
+          revoked,
+        });
+        // One attempt per alarm until expiry: a failed revoke keeps its material for the next.
+        if (revoked) this.ctx.storage.kv.delete(key);
+      }
+      if (scanned < 1000) break;
+      if (pages >= MAX_REVOKE_PAGES_PER_ALARM) {
+        if (startAfter !== undefined) {
+          this.ctx.storage.kv.put(TOKEN_REVOKE_CURSOR_KEY, startAfter);
+        }
+        return now + 1_000;
+      }
+    }
+    this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
+    return nextCheck;
+  }
+
   async alarm(): Promise<void> {
+    this.#alarm.clear();
     const now = Date.now();
     let failed = false;
     try {
@@ -667,6 +1047,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         reason: errorName(error),
       });
     }
+    this.#nextRevokeCheckAt = await this.#revokeWithdrawnTokens(now);
     this.#db
       .delete(schema.githubAppToken)
       .where(lt(schema.githubAppToken.createdAt, now - GITHUB_APP_TOKEN_ROW_RETENTION_MS))
@@ -684,12 +1065,20 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       .orderBy(asc(schema.githubAppToken.createdAt))
       .limit(1)
       .get();
+    if (
+      this.#nextRevokeCheckAt === null &&
+      [...this.ctx.storage.kv.list({ prefix: TOKEN_REVOKE_PREFIX, limit: 1 })].length > 0
+    ) {
+      // A cold instance with sealed tokens from an earlier one still owes their revalidation.
+      this.#nextRevokeCheckAt = now + TOKEN_REVOKE_CHECK_MS;
+    }
     const candidates = [
+      this.#nextRevokeCheckAt,
       this.#audit.nextAlarmAt(now, failed),
       // One past retention: the alarm deletes rows strictly older than the cutoff.
       oldest === undefined ? null : oldest.createdAt + GITHUB_APP_TOKEN_ROW_RETENTION_MS + 1,
     ].filter((at): at is number => at !== null);
     if (candidates.length === 0) return;
-    await scheduleAlarmAt(this.ctx.storage, Math.max(Math.min(...candidates), now + 1_000));
+    await this.#alarm.scheduleAt(Math.max(Math.min(...candidates), now + 1_000));
   }
 }

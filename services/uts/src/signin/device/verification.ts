@@ -34,7 +34,14 @@ import { endSessionCookie, sessionCookieValue } from '../session';
 import { startSso } from '../sso/routes';
 import type { DeviceOrganization, PendingDevice, UserCodeSource } from '../store';
 import { type DeviceDeps, resolveDeviceClient } from './authorization';
-import { approvalSession, continuationOf, newContinuation } from './continuation';
+import {
+  approvalSession,
+  continuationOf,
+  newContinuation,
+  newTypedContinuation,
+  verifiedTypedBinding,
+  type TypedContinuationBinding,
+} from './continuation';
 import {
   type UserCodeKey,
   formatUserCode,
@@ -128,7 +135,11 @@ function firstPartyOrganizationFor(
 /**
  * Starts the selected organization's SSO flow for the approval page's refusal. The pending code
  * names the organization; the live session and the page's approval binding decide whether this
- * request may start it. The callback returns to `/device`, where the tab still holds the code.
+ * request may start it. The code rides a continuation (source included) to the return, so a
+ * typed code lands straight on its review after the SSO callback. The typed source is honored
+ * only when the approval binding proves, in constant time, that the page rendered it for the
+ * typed source; anything else falls back to `link`, the stricter tier, so a form edit can never
+ * upgrade a link code, and the typed continuation is sealed to this account and row.
  */
 async function startOrganizationSso(
   request: Request,
@@ -167,6 +178,23 @@ async function startOrganizationSso(
       return deviceCodeEntryPage(UNKNOWN_CODE, null);
     }
     const organization = read.organization;
+    const binding = params.one('approval_binding');
+    const expected = await firstPartyApprovalBinding(key, {
+      cookie,
+      code: normalized,
+      source: 'typed',
+      deviceCodeId: read.deviceCodeId,
+    });
+    const typed = binding.status === 'present' && matchesBinding(binding.value, expected);
+    const source: UserCodeSource = typed ? 'typed' : 'link';
+    const continuation =
+      source === 'typed'
+        ? await newTypedContinuation(key, {
+            accountId: read.accountId,
+            deviceCodeId: read.deviceCodeId,
+            normalized,
+          })
+        : newContinuation(normalized);
     const start = await beginConnectionFlow(
       request,
       deps.methods,
@@ -176,10 +204,13 @@ async function startOrganizationSso(
         sessionId: read.sessionId,
         activation: localSsoActivation(read.sessionId, organization.id),
       },
-      UTS_DEVICE_VERIFICATION_PATH,
+      continuation.location,
       'page'
     );
-    if (start.kind === 'started') return start.response;
+    if (start.kind === 'started') {
+      start.response.headers.append('Set-Cookie', continuation.cookie);
+      return start.response;
+    }
     return start.kind === 'changed'
       ? deviceMessagePage('Your sign-in changed. Start again.', 409)
       : unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
@@ -293,7 +324,8 @@ async function startStaleSso(
   accountId: string,
   sessionId: string,
   cookie: string,
-  failureReturnTo: string | null
+  failureReturnTo: string | null,
+  returnTo: string = UTS_DEVICE_VERIFICATION_PATH
 ): Promise<Response> {
   return await startSso(
     request,
@@ -301,11 +333,63 @@ async function startStaleSso(
     sso,
     new URLSearchParams(),
     accountEmail,
-    UTS_DEVICE_VERIFICATION_PATH,
+    returnTo,
     await approvalSession(cookie),
     { accountId, sessionId },
     failureReturnTo
   );
+}
+
+/**
+ * The stale-SSO start that keeps a code the user already entered: a fresh continuation carries
+ * it (in this browser's cookie, never a URL) to the entry page the SSO callback returns to, so
+ * the code is filled in there instead of typed again. Its cookie rides only on the page that
+ * leaves for WorkOS; a refused or failed start keeps no new continuation.
+ */
+async function staleSsoRedirect(
+  request: Request,
+  deps: DeviceDeps,
+  key: UserCodeKey,
+  device: PendingDevice,
+  cookie: string,
+  normalized: string,
+  source: UserCodeSource,
+  ssoAvailable: boolean,
+  noEligibleOrganization: boolean
+): Promise<Response | null> {
+  const sso = deps.methods.settings.sso;
+  if (
+    !ssoAvailable ||
+    !deviceNoPasskeyBlocked(source, device, noEligibleOrganization) ||
+    device.recent ||
+    !device.sso ||
+    sso.status !== 'on'
+  ) {
+    return null;
+  }
+  const continuation =
+    source === 'typed'
+      ? await newTypedContinuation(key, {
+          accountId: device.accountId,
+          deviceCodeId: device.deviceCodeId,
+          normalized,
+        })
+      : newContinuation(normalized);
+  // A refused or failed start sets no continuation cookie, so its failure pages must not link
+  // back to `?flow=`: the fresh sign-in gets this browser there instead.
+  const started = await startStaleSso(
+    request,
+    deps,
+    sso,
+    device.accountEmail,
+    device.accountId,
+    device.sessionId,
+    cookie,
+    UTS_DEVICE_VERIFICATION_PATH,
+    continuation.location
+  );
+  if (started.status === 200) started.headers.append('Set-Cookie', continuation.cookie);
+  return started;
 }
 
 /**
@@ -347,17 +431,18 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
   const fromUrl = url.searchParams.get('user_code');
   if (fromUrl !== null) return queryLinkRedirect(request, fromUrl);
   const continuation = continuationOf(request);
-  const handoff = continuation?.code ?? null;
+  let handoff = continuation?.code ?? null;
   const ended = (response: Response) => {
     if (continuation !== null) response.headers.append('Set-Cookie', continuation.endCookie);
     return response;
   };
   // A provider, SSO or email sign-in returns to this device page; the tab keeps the code.
-  const signIn = () =>
+  const signIn = (notice?: string) =>
     ended(
       signInPage({
         ...signInChoices(deps.methods, request, UTS_DEVICE_VERIFICATION_PATH),
         device: { handoff },
+        ...(notice === undefined ? {} : { notice }),
       })
     );
   if (cookie === null) return signIn();
@@ -367,11 +452,19 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
       store.readDeviceEntrySession(tokenHash, deps.config.relyingParty.rpId)
     );
     if (session === null) return signIn();
+    // A sealed typed continuation names the account that typed its code: verify its MAC now,
+    // before the code is handed to the tab or its source is honored for this session.
+    const typed: TypedContinuationBinding | null =
+      continuation === null
+        ? null
+        : await verifiedTypedBinding(request, await importUserCodeKey(deps.userCodeSecret));
+    if (typed !== null) handoff = formatUserCode(typed.normalized);
     const sso = deps.methods.settings.sso;
     const ssoStartAvailable = deps.methods.ssoStartAvailable;
-    // `approval` is read only for a stale SSO session, the one the entry page can start SSO for.
-    // Such a session with no passkey cannot approve, so sign it in through its organization
-    // first: the callback returns here with a recent session, and the user types the code once.
+    // The entry page reads the session's approval state whenever a session is present. A stale
+    // SSO session with no passkey cannot approve, so sign it in through its organization first:
+    // the callback returns here with a recent session. The continuation's code rides along as
+    // the flow's return path, so it is filled in on return instead of typed again.
     const approval = session.approval;
     if (
       approval !== null &&
@@ -398,12 +491,59 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
           session.accountId,
           session.sessionId,
           cookie,
-          continuation?.location ?? null
+          continuation?.location ?? null,
+          continuation?.location ?? UTS_DEVICE_VERIFICATION_PATH
         );
-        // Only the page that leaves for WorkOS ends the continuation: a refused or failed start
-        // keeps its cookie and its `?flow=` back link, so the retry still hands the code over.
-        return started.status === 200 ? ended(started) : started;
+        // The continuation stays alive for the return: ending it here would lose the code.
+        return started;
       }
+    }
+    // A stale non-SSO session with neither a passkey nor a fresh step-up cannot approve any
+    // code, so sign in again before the user types one, instead of after.
+    if (
+      approval !== null &&
+      !session.recent &&
+      !session.sso &&
+      !approval.hasPasskey &&
+      !approval.hasFreshStepUp
+    ) {
+      return signIn(
+        'Your sign-in is more than 10 minutes old and this account has no passkey. Sign in again, then enter the code from your device.'
+      );
+    }
+    // A typed continuation returning from SSO goes straight to its review only when its sealed
+    // binding names this session's account: the MAC proves this server minted it from that
+    // account's own typed POST, so the source stays `typed` and a no-passkey user on the fresh
+    // sign-in gets an enabled Approve instead of retyping. The look-up rechecks the pending
+    // row id, expiry, organization and freshness; its cookie ends here, not on a retryable
+    // failure whose way back still names this continuation. An account switch (or a forged
+    // cookie) downgrades the code to `link` below, the stricter tier.
+    if (typed !== null && typed.accountId === session.accountId && continuation !== null) {
+      const response = await renderDeviceLookup(request, deps, cookie, typed.normalized, 'typed', {
+        typedDeviceCodeId: typed.deviceCodeId,
+        retryReturnTo: continuation.location,
+      });
+      if (response.status !== 503) {
+        response.headers.append('Set-Cookie', continuation.endCookie);
+      }
+      return response;
+    }
+    // A code from a link (or a downgraded typed one) needs a passkey (or a fresh step-up) to
+    // approve: on a fresh session without either, drop the handed-over code and land on empty
+    // manual entry, where the same code typed passes on the recent sign-in. This holds when no
+    // continuation handed a code over at all (a fragment link or a tab-kept code): the page
+    // tells the script to discard both. The retry page ends the tab's kept code
+    // (src/signin/script.ts), so nothing refills the field.
+    if (approval !== null && session.recent && !approval.hasPasskey && !approval.hasFreshStepUp) {
+      return ended(
+        deviceCodeEntryPage(
+          handoff !== null
+            ? 'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.'
+            : null,
+          null,
+          true
+        )
+      );
     }
     return ended(deviceCodeEntryPage(null, handoff));
   } catch (error) {
@@ -439,6 +579,24 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
     linkedParam.status === 'present' && normalizeUserCode(linkedParam.value) === normalized
       ? 'link'
       : 'typed';
+  return await renderDeviceLookup(request, deps, cookie, normalized, source);
+}
+
+/**
+ * One look-up of a pending code, shared by the entry page's POST and by a typed continuation's
+ * return from SSO: expiry, organization eligibility and session freshness all come from this
+ * read, and the rendered page binds the source it shows. A stale SSO session that cannot
+ * approve goes through SSO first, keeping the code and its source in a fresh continuation.
+ */
+async function renderDeviceLookup(
+  request: Request,
+  deps: DeviceDeps,
+  cookie: string,
+  normalized: string,
+  source: UserCodeSource,
+  continuationOptions?: { typedDeviceCodeId?: string; retryReturnTo?: string | null }
+): Promise<Response> {
+  const entryPage = new URL(UTS_DEVICE_VERIFICATION_PATH, request.url).toString();
   try {
     const key = await importUserCodeKey(deps.userCodeSecret);
     const entry = {
@@ -448,6 +606,14 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
       rpId: deps.config.relyingParty.rpId,
     };
     const read = await deps.signIn(store => store.readDeviceCode(entry));
+    // A typed continuation is honored only for the pending row it was sealed to.
+    const effectiveSource =
+      source === 'typed' &&
+      continuationOptions?.typedDeviceCodeId !== undefined &&
+      (read.outcome === 'pending' || read.outcome === 'pending_third_party') &&
+      read.deviceCodeId !== continuationOptions.typedDeviceCodeId
+        ? 'link'
+        : source;
     switch (read.outcome) {
       case 'pending': {
         const client = identifyClient(read.clientId);
@@ -457,31 +623,27 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
         // would only delay the same refusal.
         const organization = firstPartyOrganizationFor(deps, read);
         const noEligibleOrganization = organization !== undefined && !organization.eligible;
-        const ssoAvailable = await ssoAvailableFor(deps, source, read, noEligibleOrganization);
-        const sso = deps.methods.settings.sso;
-        // The page would only say the session cannot approve: sign in through the organization
-        // first, and the callback returns here with a recent session.
-        if (
-          ssoAvailable &&
-          deviceNoPasskeyBlocked(source, read, noEligibleOrganization) &&
-          !read.recent &&
-          read.sso &&
-          sso.status === 'on'
-        ) {
-          return await startStaleSso(
-            request,
-            deps,
-            sso,
-            read.accountEmail,
-            read.accountId,
-            read.sessionId,
-            cookie,
-            null
-          );
-        }
+        const ssoAvailable = await ssoAvailableFor(
+          deps,
+          effectiveSource,
+          read,
+          noEligibleOrganization
+        );
+        const redirect = await staleSsoRedirect(
+          request,
+          deps,
+          key,
+          read,
+          cookie,
+          normalized,
+          effectiveSource,
+          ssoAvailable,
+          noEligibleOrganization
+        );
+        if (redirect !== null) return redirect;
         return deviceApprovalPage(
           formatUserCode(normalized),
-          source,
+          effectiveSource,
           name,
           read,
           deps.config.relyingParty.rpId,
@@ -491,60 +653,62 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           await firstPartyApprovalBinding(key, {
             cookie,
             code: normalized,
-            source,
+            source: effectiveSource,
             deviceCodeId: read.deviceCodeId,
           }),
           organization
         );
       }
       case 'pending_third_party': {
-        if (deps.thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
-        const client = await resolveDeviceClient(
-          deps.thirdParty.clients,
-          read.clientId,
-          entry.clientIp
-        );
+        const thirdParty = deps.thirdParty;
+        if (thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
+        const client = await resolveDeviceClient(thirdParty.clients, read.clientId, entry.clientIp);
         if (client instanceof Response) {
           return client.status === 503 || client.status === 429
-            ? unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH)
+            ? unavailablePage(
+                true,
+                continuationOptions?.retryReturnTo ?? UTS_DEVICE_VERIFICATION_PATH
+              )
             : deviceCodeEntryPage(UNKNOWN_CODE, null);
         }
         const lines = consentLines(read.scopes, deps.scopes);
         if (lines === null) return deviceCodeEntryPage(UNKNOWN_CODE, null);
         const picker = await consentOrganizationPicker(
-          deps.thirdParty.store,
+          (accountId, clientId) =>
+            thirdParty.store(store => store.consentOrganizations(accountId, clientId)),
           read.accountId,
           read.clientId,
           read.scopes,
           deps.scopes,
           null
         );
-        const context = { cookie, code: normalized, source, deviceCodeId: read.deviceCodeId };
+        const context = {
+          cookie,
+          code: normalized,
+          source: effectiveSource,
+          deviceCodeId: read.deviceCodeId,
+        };
         // An organization-only request with no eligible membership has no Approve to offer, so it
         // never shows the no-passkey recovery either.
         const noEligibleOrganization = !picker.allowPersonal && picker.organizations.length === 0;
-        const ssoAvailable = await ssoAvailableFor(deps, source, read, noEligibleOrganization);
-        const sso = deps.methods.settings.sso;
-        // A stale SSO session with no passkey cannot approve this request either: sign in through
-        // the organization first, and the callback returns here with a recent session.
-        if (
-          ssoAvailable &&
-          deviceNoPasskeyBlocked(source, read, noEligibleOrganization) &&
-          !read.recent &&
-          read.sso &&
-          sso.status === 'on'
-        ) {
-          return await startStaleSso(
-            request,
-            deps,
-            sso,
-            read.accountEmail,
-            read.accountId,
-            read.sessionId,
-            cookie,
-            null
-          );
-        }
+        const ssoAvailable = await ssoAvailableFor(
+          deps,
+          effectiveSource,
+          read,
+          noEligibleOrganization
+        );
+        const redirect = await staleSsoRedirect(
+          request,
+          deps,
+          key,
+          read,
+          cookie,
+          normalized,
+          effectiveSource,
+          ssoAvailable,
+          noEligibleOrganization
+        );
+        if (redirect !== null) return redirect;
         // A choice proof authenticates the displayed set, so the browser only has to echo the
         // chosen proof, not every organization on the page.
         const options = picker.organizations.map(org => org.id);
@@ -561,7 +725,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
         ]);
         return deviceApprovalPage(
           formatUserCode(normalized),
-          source,
+          effectiveSource,
           client.name,
           read,
           deps.config.relyingParty.rpId,
@@ -586,9 +750,11 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
         return deviceMessagePage(TOO_MANY, 429);
     }
   } catch (error) {
+    // A retryable failure keeps a typed continuation's cookie, so its back link names the
+    // continuation again; every other answer leaves for the bare device page.
     return unavailablePage(
       classifyFailure(error, 'device_page') === 'retryable',
-      UTS_DEVICE_VERIFICATION_PATH
+      continuationOptions?.retryReturnTo ?? UTS_DEVICE_VERIFICATION_PATH
     );
   }
 }
@@ -707,13 +873,7 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       );
     }
     const consent = thirdParty ?? { binding: body.approval_binding ?? '' };
-    const encoder = new TextEncoder();
-    // A missing or wrongly shaped proof never reaches the constant-time compare, which refuses
-    // different lengths.
-    if (
-      consent.binding.length !== expected.length ||
-      !timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))
-    ) {
+    if (!matchesBinding(consent.binding, expected)) {
       return jsonResponse({ error: 'client_denied' }, 404);
     }
     const sessionHash = await sha256(cookie);
@@ -749,4 +909,15 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       retryable ? { 'Retry-After': '2' } : {}
     );
   }
+}
+
+/** Constant-time string comparison by UTF-8 byte length so malformed non-ASCII never throws. */
+function matchesBinding(actual: string, expected: string): boolean {
+  const encoder = new TextEncoder();
+  const actualBytes = encoder.encode(actual);
+  const expectedBytes = encoder.encode(expected);
+  return (
+    actualBytes.byteLength === expectedBytes.byteLength &&
+    timingSafeEqual(actualBytes, expectedBytes)
+  );
 }

@@ -1,4 +1,6 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { readBoundedText } from '../request-body';
 import type { DirectTarget } from './postgres';
 
 const FETCH_TIMEOUT_MS = 10_000;
@@ -109,7 +111,16 @@ export class HyperdriveClient {
   }
 
   async #origin(response: Response): Promise<HyperdriveRead> {
-    const parsed = ConfigResponseSchema.safeParse(await response.json().catch(() => null));
+    const text = await readBoundedText(response.body, 64 * 1024).catch(() => null);
+    let body: unknown = null;
+    if (text !== null) {
+      try {
+        body = JSON.parse(text) as unknown;
+      } catch {
+        body = null;
+      }
+    }
+    const parsed = ConfigResponseSchema.safeParse(body);
     if (!parsed.success) return { status: 'refused', detail: 'config response did not match' };
     return { status: 'ok', origin: parsed.data.result.origin };
   }
@@ -127,11 +138,18 @@ export class HyperdriveClient {
     const url = `${this.options.baseUrl}/client/v4/accounts/${this.options.accountId}/hyperdrive/configs/${encodeURIComponent(configId)}`;
     let response: Response;
     try {
-      response = await this.fetcher(url, {
-        ...init,
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
+      response = await fetchWithTimeout(
+        this.fetcher,
+        url,
+        {
+          ...init,
+          // Never follow a redirect with the bearer token: a 3xx arrives as an answer and is
+          // refused below, as the manager client already does.
+          redirect: 'manual',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        },
+        FETCH_TIMEOUT_MS
+      );
     } catch {
       return { status: 'unreachable', detail: 'cloudflare request failed' };
     }

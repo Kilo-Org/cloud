@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { sql, eq, and, desc, inArray, isNull } from 'drizzle-orm';
+import { sql, eq, and, desc, inArray, isNull, DrizzleQueryError } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_session_retirements,
@@ -74,6 +74,7 @@ import {
 } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
+import { describeDbFailure, reportDbFailureOnce } from '../util/db-failure';
 import { findHostedShareIdentity } from '../services/worktree-session-manifest';
 import { readHostedSessionRevision, readHostedShareTitle } from '../services/hosted-share';
 import {
@@ -1391,11 +1392,26 @@ api.post('/session/:sessionId/ingest', async c => {
   const ingestRequestId = crypto.randomUUID();
   const kiloUserId = c.get('user_id');
   const expectedOrganizationId = c.get('utsUploadOrganizationId');
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: sessionId,
-    ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
-  });
+  // The access lookup is the first database read of an ingest, and it also covers a
+  // tenant-scoped upload. Label it here: an uncaught failure reports the route, not
+  // which operation failed. A failure the read already reported is not repeated.
+  let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
+  try {
+    accessibleSession = await resolveAccessibleKiloSession(c.env, {
+      kiloUserId,
+      kiloSessionId: sessionId,
+      ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+    });
+  } catch (error) {
+    // A Drizzle query error is a known database failure even when its cause is not
+    // classified, so it keeps the operation label. Any other throwable stays with the
+    // request boundary, which reports the route and method. Only a labeled failure is
+    // marked as already reported.
+    if (error instanceof DrizzleQueryError || describeDbFailure(error).reason !== 'unknown') {
+      reportDbFailureOnce('session_access_read', error);
+    }
+    throw error;
+  }
 
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);

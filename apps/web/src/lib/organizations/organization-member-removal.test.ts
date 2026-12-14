@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach, beforeEach } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   organizations,
   organization_invitations,
@@ -12,9 +12,15 @@ import {
   external_side_effect_outbox,
   shared_cloud_agent_sessions,
   claude_billing_connections,
+  uts_web_authority_intents,
   uts_web_authority_outbox,
+  uts_web_authority_versions,
+  kilocode_users,
 } from '@kilocode/db/schema';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUserInsert,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { createOrganizationUsage } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
 import {
@@ -34,6 +40,8 @@ import {
 import { removeUserFromOrganization } from './organization-member-removal';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
 jest.mock('@/lib/session-ingest-client', () => ({
   invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
@@ -43,6 +51,79 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
   closeCloudAgentOrgStreams: jest.fn().mockResolvedValue(undefined),
 }));
 
+// The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
+// stand-in that prepares every request.
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+  const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+  );
+  return {
+    ...actual,
+    runHeldWebAuthorityMutation: jest.fn(
+      (mutation: Parameters<typeof actual.runHeldWebAuthorityMutation>[0]) =>
+        actual.runHeldWebAuthorityMutation(mutation, {
+          ready: async () => true,
+          command: async (action, request) => ({
+            outcome: action === 'prepare' ? 'prepared' : 'committed',
+            intent_id: request.intent_id,
+            batch_digest: 'b'.repeat(64),
+            applied_count: 0,
+          }),
+          cancel: async () => null,
+          effect: async () => true,
+        })
+    ),
+  };
+});
+
+const authorityEnv = {
+  UTS_WEB_AUTHORITY_SCRUB: 'on',
+  UTS_WEB_AUTHORITY_OUTBOX: 'on',
+  UTS_WEB_ACCOUNT_COPY: 'off',
+  UTS_BROWSER_SESSIONS: 'off',
+};
+const authoritySubjects: string[] = [];
+
+async function withAuthority<T>(work: () => Promise<T>, extra: Record<string, string> = {}) {
+  const previous = process.env;
+  process.env = { ...previous, ...authorityEnv, ...extra };
+  try {
+    return await work();
+  } finally {
+    process.env = previous;
+  }
+}
+
+function authorityRows(subject: string) {
+  return db
+    .select({
+      stream: uts_web_authority_outbox.stream,
+      kind: uts_web_authority_outbox.kind,
+      body: uts_web_authority_outbox.body,
+    })
+    .from(uts_web_authority_outbox)
+    .where(eq(uts_web_authority_outbox.subject, subject))
+    .orderBy(asc(uts_web_authority_outbox.source_version));
+}
+
+async function enrollHeldSubject(subject: string) {
+  await db
+    .insert(uts_web_authority_versions)
+    .values({ stream: 'user', subject, source_version: 40, hold_required: true });
+}
+
+async function membershipOf(organizationId: string, userId: string) {
+  return db
+    .select({ role: organization_memberships.role })
+    .from(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.kilo_user_id, userId)
+      )
+    );
+}
+
 describe('removeUserFromOrganization', () => {
   beforeEach(() => {
     jest.mocked(invalidateOrganizationSessionAccess).mockClear();
@@ -50,6 +131,18 @@ describe('removeUserFromOrganization', () => {
   });
 
   afterEach(async () => {
+    const subjects = authoritySubjects.splice(0);
+    if (subjects.length > 0) {
+      await db
+        .delete(uts_web_authority_outbox)
+        .where(inArray(uts_web_authority_outbox.subject, subjects));
+      await db
+        .delete(uts_web_authority_intents)
+        .where(inArray(uts_web_authority_intents.subject, subjects));
+      await db
+        .delete(uts_web_authority_versions)
+        .where(inArray(uts_web_authority_versions.subject, subjects));
+    }
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(shared_cloud_agent_sessions);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -142,33 +235,244 @@ describe('removeUserFromOrganization', () => {
     expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
   });
 
-  test('invalidates session access without enqueuing a UTS authority event', async () => {
-    const owner = await insertTestUser();
-    const member = await insertTestUser();
-    const organization = await createOrganization('Removal authority Org', owner.id);
-    await addUserToOrganization(organization.id, member.id, 'member');
+  describe('membership-removed authority event', () => {
+    test('membership-removed: enqueues the exact removed event and invalidates session access', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id, owner.id);
+      const organization = await createOrganization('Removal authority Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'member');
 
-    const previous = process.env;
-    process.env = {
-      ...previous,
-      UTS_WEB_AUTHORITY_SCRUB: 'on',
-      UTS_WEB_AUTHORITY_OUTBOX: 'on',
-    };
-    try {
       await expect(
-        removeUserFromOrganization(organization.id, member.id, owner.id)
-      ).resolves.toBeDefined();
-    } finally {
-      process.env = previous;
-    }
+        withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id))
+      ).resolves.toEqual({ rowCount: 1, effects: [] });
 
-    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
-    await expect(
-      db
-        .select()
-        .from(uts_web_authority_outbox)
-        .where(inArray(uts_web_authority_outbox.subject, [member.id, organization.id]))
-    ).resolves.toEqual([]);
+      expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
+      await expect(authorityRows(member.id)).resolves.toEqual([
+        {
+          stream: 'user',
+          kind: 'membership-removed',
+          body: {
+            actor: `user:${owner.id}`,
+            org_id: organization.id,
+            change: 'removed',
+            notify: [owner.id],
+          },
+        },
+      ]);
+      await expect(authorityRows(owner.id)).resolves.toEqual([]);
+      await expect(
+        db
+          .select({ role: organization_membership_removals.previous_role })
+          .from(organization_membership_removals)
+          .where(eq(organization_membership_removals.kilo_user_id, member.id))
+      ).resolves.toEqual([{ role: 'member' }]);
+    });
+
+    test('membership-removed: notifies only eligible owners and admins, at most 64', async () => {
+      const prefix = `notify-${crypto.randomUUID()}`;
+      // Excluded accounts sort before every eligible one, so including any would shift the list.
+      const excluded = {
+        subject: `${prefix}-a-subject`,
+        blocked: `${prefix}-a-blocked`,
+        bot: `${prefix}-a-bot`,
+        member: `${prefix}-a-member`,
+        billing: `${prefix}-a-billing`,
+        elsewhere: `${prefix}-a-elsewhere`,
+      };
+      const eligible = Array.from(
+        { length: 70 },
+        (_, index) => `${prefix}-e-${String(index).padStart(3, '0')}`
+      );
+      await db.insert(kilocode_users).values([
+        ...eligible.map(id => defineTestUserInsert({ id })),
+        defineTestUserInsert({ id: excluded.subject }),
+        defineTestUserInsert({
+          id: excluded.blocked,
+          blocked_at: new Date().toISOString(),
+          blocked_reason: 'fixture',
+        }),
+        defineTestUserInsert({ id: excluded.bot, is_bot: true }),
+        defineTestUserInsert({ id: excluded.member }),
+        defineTestUserInsert({ id: excluded.billing }),
+        defineTestUserInsert({ id: excluded.elsewhere }),
+      ]);
+      authoritySubjects.push(excluded.subject);
+      const [creator, ...managers] = eligible;
+      const organization = await createOrganization('Notify cap Org', creator);
+      await createOrganization('Unrelated Org', excluded.elsewhere);
+      await db.insert(organization_memberships).values([
+        ...managers.map((id, index) => ({
+          organization_id: organization.id,
+          kilo_user_id: id,
+          role: index % 2 === 0 ? ('admin' as const) : ('owner' as const),
+        })),
+        { organization_id: organization.id, kilo_user_id: excluded.subject, role: 'admin' },
+        { organization_id: organization.id, kilo_user_id: excluded.blocked, role: 'admin' },
+        { organization_id: organization.id, kilo_user_id: excluded.bot, role: 'owner' },
+        { organization_id: organization.id, kilo_user_id: excluded.member, role: 'member' },
+        {
+          organization_id: organization.id,
+          kilo_user_id: excluded.billing,
+          role: 'billing_manager',
+        },
+      ]);
+
+      await withAuthority(() =>
+        removeUserFromOrganization(organization.id, excluded.subject, creator)
+      );
+
+      await expect(authorityRows(excluded.subject)).resolves.toEqual([
+        {
+          stream: 'user',
+          kind: 'membership-removed',
+          body: {
+            actor: `user:${creator}`,
+            org_id: organization.id,
+            change: 'removed',
+            notify: eligible.slice(0, 64),
+          },
+        },
+      ]);
+    });
+
+    test('membership-removed: an organization with no eligible manager still records the event', async () => {
+      const owner = await insertTestUser();
+      authoritySubjects.push(owner.id);
+      const organization = await createOrganization('Sole owner Org', owner.id);
+
+      await withAuthority(() => removeUserFromOrganization(organization.id, owner.id));
+
+      await expect(authorityRows(owner.id)).resolves.toEqual([
+        {
+          stream: 'user',
+          kind: 'membership-removed',
+          body: {
+            actor: 'system:organization-membership',
+            org_id: organization.id,
+            change: 'removed',
+            notify: [],
+          },
+        },
+      ]);
+    });
+
+    test('membership-removed: an aborted caller transaction rolls back the removal and the event', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id);
+      const organization = await createOrganization('Rollback Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'member');
+
+      await expect(
+        withAuthority(() =>
+          withWebAuthorityWriter(async tx => {
+            await removeUserFromOrganization(organization.id, member.id, owner.id, tx);
+            const inside = await tx
+              .select({ kind: uts_web_authority_outbox.kind })
+              .from(uts_web_authority_outbox)
+              .where(eq(uts_web_authority_outbox.subject, member.id));
+            expect(inside).toEqual([{ kind: 'membership-removed' }]);
+            throw new Error('caller aborted');
+          })
+        )
+      ).rejects.toThrow('caller aborted');
+
+      await expect(membershipOf(organization.id, member.id)).resolves.toEqual([{ role: 'member' }]);
+      await expect(authorityRows(member.id)).resolves.toEqual([]);
+      expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
+    });
+
+    test('membership-removed: a replayed removal records no second event', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id);
+      const organization = await createOrganization('Replay Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'member');
+
+      const first = await withAuthority(() =>
+        removeUserFromOrganization(organization.id, member.id, owner.id)
+      );
+      const replay = await withAuthority(() =>
+        removeUserFromOrganization(organization.id, member.id, owner.id)
+      );
+
+      expect(first.rowCount).toBe(1);
+      expect(replay).toEqual({ rowCount: 0, effects: [] });
+      await expect(authorityRows(member.id)).resolves.toEqual([
+        expect.objectContaining({ kind: 'membership-removed' }),
+      ]);
+    });
+
+    test('membership-removed: an enrolled subject commits the removal under a prepared hold', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id);
+      const organization = await createOrganization('Held removal Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'admin');
+      await enrollHeldSubject(member.id);
+
+      await expect(
+        withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id), {
+          UTS_WEB_AUTHORITY_HOLD: 'on',
+        })
+      ).resolves.toMatchObject({ rowCount: 1 });
+
+      await expect(membershipOf(organization.id, member.id)).resolves.toEqual([]);
+      expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
+      // The hold, not the outbox, carries an enrolled subject's effect.
+      await expect(authorityRows(member.id)).resolves.toEqual([]);
+      const [version] = await db
+        .select({ source_version: uts_web_authority_versions.source_version })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, member.id));
+      expect(version?.source_version).toBe(41);
+      const [intent] = await db
+        .select({
+          phase: uts_web_authority_intents.phase,
+          request: uts_web_authority_intents.request,
+        })
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, member.id));
+      expect(intent?.phase).toBe('committed');
+      expect(intent?.request).toMatchObject({
+        subject: member.id,
+        predecessor_version: 40,
+        effects: [
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: `user:${owner.id}`,
+              org_id: organization.id,
+              change: 'removed',
+              notify: [owner.id],
+              subject: member.id,
+              source_version: 41,
+            },
+          },
+        ],
+      });
+    });
+
+    test('membership-removed: an enrolled subject never loses its membership without a hold', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id);
+      const organization = await createOrganization('Unheld enrolled Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'member');
+      await enrollHeldSubject(member.id);
+
+      await expect(
+        withAuthority(() =>
+          withWebAuthorityWriter(tx =>
+            removeUserFromOrganization(organization.id, member.id, owner.id, tx)
+          )
+        )
+      ).rejects.toThrow('Enrolled authority mutation has no prepared hold');
+
+      await expect(membershipOf(organization.id, member.id)).resolves.toEqual([{ role: 'member' }]);
+      await expect(authorityRows(member.id)).resolves.toEqual([]);
+    });
   });
 
   test('should handle removing non-existent membership gracefully', async () => {

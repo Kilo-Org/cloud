@@ -12,8 +12,8 @@ import {
 function replayed(ref: string): Denial {
   return {
     channel: 'http',
-    reason: 'unknown_workload',
-    actor: 'github:999',
+    reason: 'identity_rejected',
+    actor: 'ci-configured',
     claims: { provider: 'github', repository_id: '999', ref },
   };
 }
@@ -78,15 +78,21 @@ describe('isolate denial buffer', () => {
     ]);
   });
 
-  it('counts distinct denials past the isolate limit as one overflow record per reason', async () => {
+  it('counts distinct denials past the per-actor limit as that actor’s overflow record', async () => {
     const subject = buffer();
     for (let index = 0; index < MAX_ISOLATE_DISTINCT_PER_MINUTE + 10; index += 1) {
       await subject.add(replayed(`refs/heads/branch-${index}`));
     }
-    expect(subject.sent).toHaveLength(MAX_ISOLATE_DISTINCT_PER_MINUTE + 1);
+    // One actor holds at most 20 named rows a minute; the rest is its own overflow row.
+    expect(subject.sent).toHaveLength(21);
     expect(subject.sent.at(-1)).toEqual([
       {
-        denial: { channel: 'http', reason: 'unknown_workload', actor: 'overflow', claims: {} },
+        denial: {
+          channel: 'http',
+          reason: 'identity_rejected',
+          actor: 'ci-configured',
+          claims: {},
+        },
         count: 1,
         overflow: true,
         minute: FIRST,
@@ -95,18 +101,92 @@ describe('isolate denial buffer', () => {
     subject.advance(60_000);
     await subject.add(replayed('refs/heads/next'));
     const ended = subject.sent.at(-1)?.find(entry => entry.overflow);
-    expect(ended?.count).toBe(9);
+    expect(ended?.count).toBe(MAX_ISOLATE_DISTINCT_PER_MINUTE + 10 - 20 - 1);
+  });
+
+  it('keeps a second actor’s denials named while a first actor floods distinct keys', async () => {
+    const subject = buffer();
+    for (let index = 0; index < 40; index += 1) {
+      await subject.add(replayed(`refs/heads/branch-${index}`));
+    }
+    const other: Denial = { ...replayed('refs/heads/other'), actor: 'other-workload' };
+    await subject.add(other);
+    expect(subject.sent.at(-1)).toEqual([
+      { denial: other, count: 1, overflow: false, minute: FIRST },
+    ]);
+    // Caller-chosen ids never take a named row: an unknown scope counts as its actor's overflow.
+    const probe: Denial = {
+      kind: 'token',
+      channel: 'http',
+      reason: 'unknown_scope',
+      actor: 'other-workload',
+      audience: 'sts',
+      scope: 'invented',
+      claims: {},
+    };
+    await subject.add(probe);
+    expect(subject.sent.at(-1)).toEqual([
+      {
+        denial: {
+          kind: 'token',
+          channel: 'http',
+          reason: 'unknown_scope',
+          actor: 'other-workload',
+          claims: {},
+        },
+        count: 1,
+        overflow: true,
+        minute: FIRST,
+      },
+    ]);
+  });
+
+  it('keeps every named slot available after unknown workloads', async () => {
+    const subject = buffer();
+    for (let i = 0; i < MAX_ISOLATE_DISTINCT_PER_MINUTE; i += 1) {
+      await subject.add({ ...replayed(`unknown-${i}`), reason: 'unknown_workload' });
+    }
+    for (let i = 0; i < MAX_ISOLATE_DISTINCT_PER_MINUTE; i += 1) {
+      await subject.add({ ...replayed(`named-${i}`), actor: `actor-${Math.floor(i / 20)}` });
+    }
+    expect(subject.sent.flat().filter(entry => !entry.overflow)).toHaveLength(
+      MAX_ISOLATE_DISTINCT_PER_MINUTE
+    );
+  });
+
+  it('runs one send in flight and carries concurrent denials on the next hop', async () => {
+    const instance = new DenialBuffer(() => Date.parse('2026-11-25T12:00:10.000Z'));
+    const earlier = Promise.withResolvers<void>();
+    const first = instance.add(() => earlier.promise, replayed('first'));
+    // While the first hop runs, a concurrent denial is only counted — no second hop races it.
+    expect(
+      instance.add(async () => {
+        throw new Error('must not run concurrently');
+      }, replayed('second'))
+    ).toBeNull();
+    earlier.resolve();
+    await first;
+    const batches: DenialCount[][] = [];
+    await instance.add(async counts => {
+      batches.push(counts);
+    }, replayed('third'));
+    expect(batches).toEqual([
+      [
+        { denial: replayed('second'), count: 1, overflow: false, minute: FIRST },
+        { denial: replayed('third'), count: 1, overflow: false, minute: FIRST },
+      ],
+    ]);
   });
 
   it('counts overflow per channel, not per reason alone', async () => {
     const subject = buffer();
     for (let index = 0; index < MAX_ISOLATE_DISTINCT_PER_MINUTE; index += 1) {
-      await subject.add(replayed(`refs/heads/branch-${index}`));
+      await subject.add({ ...replayed(`refs/heads/branch-${index}`), actor: `actor-${index}` });
     }
     await subject.add(replayed('refs/heads/http-overflow'));
     const workerDenial: Denial = {
       channel: 'worker-binding',
-      reason: 'unknown_workload',
+      reason: 'identity_rejected',
       actor: 'web',
       claims: {},
     };
@@ -138,15 +218,29 @@ describe('isolate denial buffer', () => {
     const hop = subject.add(revoke);
     expect(hop).not.toBeNull();
     await hop;
+    // `not_owner` probes carry a caller-chosen id, so each operation counts as its own
+    // per-actor overflow row — still kept apart.
     expect(subject.sent.at(-1)).toEqual([
-      { denial: revoke, count: 1, overflow: false, minute: FIRST },
+      {
+        denial: {
+          kind: 'deploy_token',
+          channel: 'http',
+          reason: 'not_owner',
+          actor: 'ci-deploy',
+          claims: {},
+          operation: 'revoke',
+        },
+        count: 1,
+        overflow: true,
+        minute: FIRST,
+      },
     ]);
   });
 
   it('counts create and revoke overflow rows separately', async () => {
     const subject = buffer();
     for (let index = 0; index < MAX_ISOLATE_DISTINCT_PER_MINUTE; index += 1) {
-      await subject.add(replayed(`refs/heads/branch-${index}`));
+      await subject.add({ ...replayed(`refs/heads/branch-${index}`), actor: `actor-${index}` });
     }
     const denial = (operation: 'create' | 'revoke'): Denial => ({
       kind: 'deploy_token',
@@ -272,5 +366,25 @@ describe('isolate denial buffer', () => {
       holds.push(waited);
     }
     expect(holds).toEqual([10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
+  });
+
+  it('saturates accumulated denial counts at 1,000,000 instead of poisoning the buffer', async () => {
+    const subject = buffer();
+    subject.fail(true);
+    const flood = replayed('refs/heads/flood');
+    await subject.add(flood);
+    for (let i = 0; i < 1_000_005; i += 1) {
+      void subject.add(flood);
+    }
+    subject.fail(false);
+    subject.advance(10_000);
+    await subject.add(flood);
+    expect(subject.sent.length).toBeGreaterThanOrEqual(1);
+    for (const batch of subject.sent) {
+      expect(DenialCountsSchema.safeParse(batch).success).toBe(true);
+      for (const entry of batch) {
+        expect(entry.count).toBeLessThanOrEqual(1_000_000);
+      }
+    }
   });
 });

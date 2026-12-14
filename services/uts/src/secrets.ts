@@ -61,7 +61,7 @@ export type SecretsEnv = {
   STS?: BundleBinding;
   /**
    * Development only: the local bundle as a JSON object of secret names to values, read in place
-   * of an unbound `STS` (`bundleBinding`). Staging and production never read it.
+   * of an unbound `STS` (`bundleBinding`). Production never reads it.
    */
   UTS_LOCAL_SECRETS?: string;
 };
@@ -94,7 +94,7 @@ export function localSecretBundle(setting: string, workload: string, names: read
     const bundle: BundleResult = {
       status: 'ok',
       workload,
-      environment: 'staging',
+      environment: 'development',
       etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
       stale: false,
       fetchedAt: new Date().toISOString(),
@@ -111,7 +111,7 @@ const localBinding = localSecretBundle('UTS_LOCAL_SECRETS', 'uts', UTS_SECRET_NA
 
 /**
  * The binding the UTS bundle comes from: `STS`, or in development without it the local bundle of
- * `UTS_LOCAL_SECRETS`. Undefined only when staging or production has no `STS` binding.
+ * `UTS_LOCAL_SECRETS`. Undefined only when production has no `STS` binding.
  */
 function bundleBinding(
   env: SecretsEnv,

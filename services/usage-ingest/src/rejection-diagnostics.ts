@@ -31,7 +31,6 @@ const fieldsByParent: Readonly<Record<string, readonly string[]>> = {
   ],
   metadata: [
     'id',
-    'message_id',
     'created_at',
     'http_x_forwarded_for',
     'http_x_vercel_ip_city',

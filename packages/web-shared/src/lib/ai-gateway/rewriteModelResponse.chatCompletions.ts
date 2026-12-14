@@ -15,6 +15,7 @@ import {
   rewriteJsonResponse,
   rewriteSseStream,
   rewriteUsage,
+  rewriteResponseId,
   rewriteResponseMetadata,
   startFirstByteKeepAlive,
   type FirstByteKeepAlive,
@@ -43,6 +44,7 @@ function addMissingToolCallType(toolCall: { id?: string | null; type?: string | 
 export async function rewriteModelResponse_ChatCompletions({
   response,
   usageContext,
+  responseIds,
   capture,
   reasoningEffort,
   vercelRequestId,
@@ -73,6 +75,7 @@ export async function rewriteModelResponse_ChatCompletions({
           rewriteUsage(usage, usageContext, providerMetadata);
         }
         rewriteResponseMetadata(json, usageContext);
+        rewriteResponseId(json, responseIds);
         for (const choice of json.choices ?? []) {
           if (choice.message) {
             const message = choice.message as OpenAI.ChatCompletionMessage & ResponseMetadata;
@@ -177,6 +180,7 @@ export async function rewriteModelResponse_ChatCompletions({
             rewriteUsage(json.usage, usageContext, providerMetadata);
           }
           rewriteResponseMetadata(json, usageContext);
+          rewriteResponseId(json, responseIds);
 
           const eventLine = event.event ? 'event: ' + event.event + '\n' : '';
           controller.enqueue(eventLine + 'data: ' + JSON.stringify(json) + '\n\n');
@@ -202,7 +206,7 @@ export async function rewriteModelResponse_ChatCompletions({
         responseReadError =>
           'data: ' +
           JSON.stringify({
-            ...(generationId ? { id: generationId } : {}),
+            ...(generationId ? { id: responseIds.usageId } : {}),
             error: {
               code: 503,
               message: responseReadError.message,

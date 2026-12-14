@@ -16,7 +16,7 @@ export type UsageRecordObservationContext = {
 function completionSuccessSampleRate(): number {
   const vercelEnv = process.env.VERCEL_ENV;
   if (vercelEnv !== 'production') {
-    if (process.env.VERCEL_TARGET_ENV === 'staging' || vercelEnv) return 1;
+    if (vercelEnv) return 1;
     if (process.env.NODE_ENV !== 'production') return 1;
   }
   const raw = process.env.USAGE_RECORD_COMPLETION_SAMPLE_RATE;

@@ -56,6 +56,28 @@ describe('withBoundedReplicaRead', () => {
     expect(rows.rows[0]).not.toEqual({ value: '10s' });
   });
 
+  test('opts into a read-only snapshot with the same time bounds', async () => {
+    const settings = await withBoundedReplicaRead(
+      async tx => {
+        const { rows } = await tx.execute(sql`
+        SELECT current_setting('transaction_isolation') AS isolation,
+          current_setting('transaction_read_only') AS read_only,
+          current_setting('statement_timeout') AS statement_timeout,
+          current_setting('lock_timeout') AS lock_timeout
+      `);
+        return rows[0];
+      },
+      { snapshot: true }
+    );
+
+    expect(settings).toEqual({
+      isolation: 'repeatable read',
+      read_only: 'on',
+      statement_timeout: '10s',
+      lock_timeout: '2s',
+    });
+  });
+
   test('recognizes a real statement timeout wrapped by Drizzle', async () => {
     const error = await withBoundedReplicaRead(async tx => {
       await tx.execute(sql`SET LOCAL statement_timeout = 50`);

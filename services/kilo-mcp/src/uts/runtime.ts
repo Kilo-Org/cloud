@@ -181,8 +181,8 @@ export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Respons
     pathname === AUTH_PATHS.authorize ||
     pathname === AUTH_PATHS.pairingStatus ||
     pathname === AUTH_PATHS.orgPicker ||
-    pathname === '/register' ||
-    pathname === '/.well-known/oauth-protected-resource'
+    pathname === AUTH_PATHS.register ||
+    pathname === AUTH_PATHS.protectedResource
   ) {
     return new Response(null, { status: 404 });
   }

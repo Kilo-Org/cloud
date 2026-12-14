@@ -1,203 +1,199 @@
 import type {
+  UtsOrgsListRequest,
   UtsOrgsListResponse,
   UtsSsoResolveRequest,
   UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
-import type { OrgsDirectory, SsoAuthority } from './ports';
 
-/** How long a definite answer serves without another Web call. */
-const POSITIVE_TTL_MS = 60_000;
-/** How long an absence serves; a policy may appear while the user is on the page. */
-const ABSENT_TTL_MS = 15_000;
-/**
- * The most answers one isolate keeps. A key is an address domain, a WorkOS connection or an app
- * organization, so a busy isolate could otherwise grow without bound.
- */
 const MAX_CACHE_ENTRIES = 1024;
 
-type Entry = { response: UtsSsoResolveResponse; at: number };
+/**
+ * How long an in-flight read may run before a waiting request stops polling it: covers both
+ * `WORKER_ATTEMPT_TIMEOUT_MS` (10 s) for cold STS token minting and `postWeb`'s 8 s HTTP timeout
+ * so a slow-but-healthy cold call does not trigger false `retry` answers or duplicate Web reads.
+ */
+const INFLIGHT_TTL_MS = 18_000;
+/** How often a coalesced request re-reads the in-flight slot it waits on. */
+const INFLIGHT_POLL_MS = 5;
 
 /**
- * `staleGraceMs` is how long a failed read may serve the last definite answer past its TTL. It
- * defaults to zero, because every authorization decision refuses on an outage; only a
- * non-authorizing UI hint may ask for a positive grace.
+ * One in-flight read, as plain data. Workers promises do not cross requests, so no promise is
+ * ever stored here: the request that owns the read publishes its plain answer (or its failure)
+ * into the slot, and every other request polls the slot or gives up at the deadline above.
  */
-export type SsoAuthorityCacheOptions = { staleGraceMs?: number };
+type InflightSlot<Result> = {
+  startedAt: number;
+  done: boolean;
+  failed: boolean;
+  result: Result | undefined;
+};
 
-/**
- * Per isolate. The SSO authority of an organization changes rarely, and a cold login or a grant
- * binding asks for it on the same organization repeatedly, so one answer serves every request
- * until it expires; a failed read falls back to the last good answer inside the grace window.
- */
-const entries = new Map<string, Entry>();
-const inFlight = new Map<string, Promise<UtsSsoResolveResponse>>();
+function memoizedPort<Request, Response>(
+  keyOf: (request: Request) => string | null,
+  retentionOf: (response: Response) => number | 'clear' | 'skip',
+  coalesceTimeout?: () => Response
+) {
+  const coalesce = coalesceTimeout !== undefined;
+  const entries = new Map<string, { response: Response; expiresAt: number }>();
+  const generations = new Map<string, number>();
+  // This port's own in-flight reads: one slot per cache key, deleted as soon as its owner
+  // settles or a waiter abandons it. A slot whose owner was cancelled never settles; the TTL
+  // above is what frees its key. Port-local so one port's reset never clears another's slots.
+  const inflightReads = new Map<string, InflightSlot<Response>>();
+  let sequence = 0;
 
-/** The cache key of a request: its kind and the one value the answer depends on. */
-function keyOf(request: UtsSsoResolveRequest): string {
-  switch (request.kind) {
-    case 'domain':
-      return `domain:${request.domain.toLowerCase()}`;
-    case 'connection':
-      return `connection:${request.workosConnectionId}`;
-    case 'organization':
-      return `organization:${request.appOrganizationId.toLowerCase()}`;
-  }
-}
-
-/**
- * How long one answer stays worth keeping. An absence is only a hint that the next request asks
- * again; only a definite success outlives its TTL, so a caller that opted into a stale grace can
- * still fall back to it.
- */
-function retentionOf(response: UtsSsoResolveResponse, staleGraceMs: number): number {
-  if (response.outcome === 'ok') return Math.max(POSITIVE_TTL_MS, staleGraceMs);
-  return response.outcome === 'not_found' ? ABSENT_TTL_MS : POSITIVE_TTL_MS;
-}
-
-/** Forgets every answer past its retention, then the oldest while the cache is over its cap. */
-function prune(now: number, staleGraceMs: number): void {
-  for (const [key, entry] of entries) {
-    if (now - entry.at >= retentionOf(entry.response, staleGraceMs)) entries.delete(key);
-  }
-  while (entries.size > MAX_CACHE_ENTRIES) {
-    const oldest = entries.keys().next();
-    if (oldest.done === true) return;
-    entries.delete(oldest.value);
-  }
-}
-
-/** Stores one definite answer as the newest entry, moving a refreshed key to the back. */
-function remember(
-  key: string,
-  response: UtsSsoResolveResponse,
-  now: number,
-  staleGraceMs: number
-): void {
-  entries.delete(key);
-  entries.set(key, { response, at: now });
-  prune(now, staleGraceMs);
-}
-
-/** Empties the cache; only a test needs it, because the store lives for the isolate. */
-export function resetSsoAuthorityCache(): void {
-  entries.clear();
-  inFlight.clear();
-}
-
-/**
- * Memoizes the authority port: one Web answer per organization per minute, one absence per
- * fifteen seconds, and one call at a time per key. A failed read is the caller's answer unless
- * this cache was built with a stale grace, which only a non-authorizing hint may choose. A
- * failure with no usable earlier answer returns `unavailable`, so every caller refuses instead of
- * failing open. An expired absence is never extended: a `retry` after one is the caller's answer,
- * never the stale `not_found`.
- */
-export function memoizeSsoAuthority(
-  inner: SsoAuthority,
-  options: SsoAuthorityCacheOptions = {}
-): SsoAuthority {
-  const staleGraceMs = Math.max(0, options.staleGraceMs ?? 0);
-  return async request => {
-    const key = keyOf(request);
-    const now = Date.now();
-    const entry = entries.get(key);
-    if (entry !== undefined) {
-      const ttl = entry.response.outcome === 'not_found' ? ABSENT_TTL_MS : POSITIVE_TTL_MS;
-      if (now - entry.at < ttl) return entry.response;
+  const trim = (map: Map<string, unknown>, cap: number) => {
+    while (map.size > cap) {
+      const oldest = map.keys().next();
+      if (oldest.done) return;
+      map.delete(oldest.value);
     }
-    const pending = inFlight.get(key);
-    if (pending !== undefined) return await pending;
-    const call = (async (): Promise<UtsSsoResolveResponse> => {
-      const response = await inner(request);
-      if (response.outcome !== 'retry') {
-        remember(key, response, Date.now(), staleGraceMs);
+  };
+
+  return {
+    reset: () => {
+      entries.clear();
+      generations.clear();
+      inflightReads.clear();
+    },
+    memoize: (inner: (request: Request) => Promise<Response>) => {
+      return async (request: Request): Promise<Response> => {
+        const key = keyOf(request);
+        if (key === null) return await inner(request);
+        const now = Date.now();
+        const entry = entries.get(key);
+        if (entry !== undefined && now < entry.expiresAt) return entry.response;
+
+        if (coalesce) {
+          // One HTTP read per key at a time: a request that misses while another read of the
+          // same key runs polls that read's plain-data slot instead of opening a second call.
+          // The poll is bounded by the slot's own deadline and this caller's deadline. If an
+          // abandoned slot is replaced by another waiter, subsequent waiters join that single
+          // replacement rather than overwriting it and issuing duplicate upstream HTTP reads.
+          const callerDeadline = now + INFLIGHT_TTL_MS;
+          const pollSlot = async (
+            target: InflightSlot<Response>
+          ): Promise<Response | undefined> => {
+            if (target.done && !target.failed && target.result !== undefined) return target.result;
+            if (!target.done && Date.now() - target.startedAt < INFLIGHT_TTL_MS) {
+              const deadline = Math.min(target.startedAt + INFLIGHT_TTL_MS, callerDeadline);
+              while (!target.done && Date.now() < deadline) {
+                const slept = Promise.withResolvers<void>();
+                setTimeout(slept.resolve, INFLIGHT_POLL_MS);
+                await slept.promise;
+              }
+              const cached = entries.get(key);
+              if (cached !== undefined && Date.now() < cached.expiresAt) return cached.response;
+              if (target.done && !target.failed && target.result !== undefined) {
+                return target.result;
+              }
+            }
+            return undefined;
+          };
+          const slot = inflightReads.get(key);
+          if (slot !== undefined) {
+            if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
+            const waited = !slot.done && Date.now() - slot.startedAt < INFLIGHT_TTL_MS;
+            if (waited) {
+              const answer = await pollSlot(slot);
+              if (answer !== undefined) return answer;
+            }
+            if (inflightReads.get(key) === slot) inflightReads.delete(key);
+            const replacement = inflightReads.get(key);
+            if (replacement !== undefined) {
+              if (Date.now() < callerDeadline) {
+                const replacedAnswer = await pollSlot(replacement);
+                if (replacedAnswer !== undefined) return replacedAnswer;
+              }
+              // Another waiter already owns a live replacement read: return retryable instead
+              // of overwriting that slot and issuing duplicate upstream HTTP reads.
+              return coalesceTimeout();
+            }
+            if (waited && Date.now() >= callerDeadline) {
+              return coalesceTimeout();
+            }
+          }
+        }
+
+        // Store only plain data; promises cannot cross requests. A read that finishes behind a
+        // newer request must not overwrite that request's answer.
+        const generation = ++sequence;
+        generations.delete(key);
+        generations.set(key, generation);
+        trim(generations, MAX_CACHE_ENTRIES * 2);
+        const slot: InflightSlot<Response> | null = coalesce
+          ? { startedAt: Date.now(), done: false, failed: false, result: undefined }
+          : null;
+        if (slot !== null) {
+          inflightReads.set(key, slot);
+          trim(inflightReads, MAX_CACHE_ENTRIES * 2);
+        }
+        let response: Response;
+        try {
+          response = await inner(request);
+        } catch (error) {
+          if (slot !== null) {
+            slot.failed = true;
+            slot.done = true;
+            if (inflightReads.get(key) === slot) inflightReads.delete(key);
+          }
+          throw error;
+        }
+        if (slot !== null) {
+          slot.result = response;
+          slot.done = true;
+          if (inflightReads.get(key) === slot) inflightReads.delete(key);
+        }
+        if (generations.get(key) !== generation) return response;
+        const retention = retentionOf(response);
+        if (retention !== 'skip') entries.delete(key);
+        if (typeof retention === 'number') {
+          // Count the TTL from the request's start so a slow answer cannot extend it.
+          entries.set(key, { response, expiresAt: now + retention });
+          const finished = Date.now();
+          for (const [cachedKey, cached] of entries) {
+            if (finished >= cached.expiresAt) entries.delete(cachedKey);
+          }
+          trim(entries, MAX_CACHE_ENTRIES);
+        }
         return response;
-      }
-      const previous = entries.get(key);
-      if (
-        staleGraceMs > 0 &&
-        previous !== undefined &&
-        previous.response.outcome === 'ok' &&
-        Date.now() - previous.at < staleGraceMs
-      ) {
-        return previous.response;
-      }
-      return response;
-    })();
-    inFlight.set(key, call);
-    try {
-      return await call;
-    } finally {
-      inFlight.delete(key);
-    }
+      };
+    },
   };
 }
 
 /**
- * How long one organization's membership answer serves. Shorter than the SSO authority's minute:
- * a role change or a removal must take effect quickly, and a stale answer cannot be served at all
- * past this point.
+ * No answer is retained across requests: every sequential authorization or issuance read is
+ * live, so a member removed, demoted, blocked, or placed under SSO enforcement after an
+ * earlier answer can never keep minting on it. Concurrent reads of one key still coalesce
+ * onto the single in-flight read (single-flight only, never a positive cache).
  */
-const ORGS_TTL_MS = 30_000;
-
-type OrgsEntry = { response: UtsOrgsListResponse; at: number };
-
-/**
- * Per isolate. The membership and role of an account in an organization changes rarely, and every
- * org-bound mint and refresh asks the same question, so one answer serves those requests for half
- * a minute.
- */
-const orgEntries = new Map<string, OrgsEntry>();
-const orgsInFlight = new Map<string, Promise<UtsOrgsListResponse>>();
-
-/** Forgets every answer past its retention, then the oldest while the cache is over its cap. */
-function pruneOrgs(now: number): void {
-  for (const [key, entry] of orgEntries) {
-    if (now - entry.at >= ORGS_TTL_MS) orgEntries.delete(key);
-  }
-  while (orgEntries.size > MAX_CACHE_ENTRIES) {
-    const oldest = orgEntries.keys().next();
-    if (oldest.done === true) return;
-    orgEntries.delete(oldest.value);
-  }
-}
-
-/** Empties the membership cache; only a test needs it, because the store lives for the isolate. */
-export function resetOrgsDirectoryCache(): void {
-  orgEntries.clear();
-  orgsInFlight.clear();
-}
-
-/**
- * Memoizes the organization port for the single-organization checks only: one Web answer per
- * account and organization for thirty seconds, one call at a time per key. Nothing else is kept:
- * an empty list or a `not_found` is asked again on the next request, so a newly added member works
- * at once, and a failed read is answered at once, never with a stale membership or role.
- */
-export function memoizeOrgsDirectory(inner: OrgsDirectory): OrgsDirectory {
-  return async request => {
-    const { appOrganizationId } = request;
-    if (appOrganizationId === undefined) return await inner(request);
-    const key = `${request.appUserId}:${appOrganizationId.toLowerCase()}`;
-    const now = Date.now();
-    const entry = orgEntries.get(key);
-    if (entry !== undefined && now - entry.at < ORGS_TTL_MS) return entry.response;
-    const pending = orgsInFlight.get(key);
-    if (pending !== undefined) return await pending;
-    const call = (async (): Promise<UtsOrgsListResponse> => {
-      const response = await inner(request);
-      if (response.outcome === 'ok' && response.organizations.length === 1) {
-        orgEntries.delete(key);
-        orgEntries.set(key, { response, at: Date.now() });
-        pruneOrgs(Date.now());
-      }
-      return response;
-    })();
-    orgsInFlight.set(key, call);
-    try {
-      return await call;
-    } finally {
-      orgsInFlight.delete(key);
+export const { memoize: memoizeSsoAuthority, reset: resetSsoAuthorityCache } = memoizedPort<
+  UtsSsoResolveRequest,
+  UtsSsoResolveResponse
+>(
+  request => {
+    switch (request.kind) {
+      case 'domain':
+        return `domain:${request.domain.toLowerCase()}`;
+      case 'connection':
+        return `connection:${request.workosConnectionId}`;
+      case 'organization':
+        return `organization:${request.appOrganizationId.toLowerCase()}`;
     }
-  };
-}
+  },
+  () => 'skip',
+  () => ({ outcome: 'retry' })
+);
+
+/** Single-organization membership reads are never retained across requests (see above). */
+export const { memoize: memoizeOrgsDirectory, reset: resetOrgsDirectoryCache } = memoizedPort<
+  UtsOrgsListRequest,
+  UtsOrgsListResponse
+>(
+  request =>
+    request.appOrganizationId === undefined
+      ? null
+      : `${request.appUserId}:${request.appOrganizationId.toLowerCase()}`,
+  () => 'skip'
+);

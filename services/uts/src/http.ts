@@ -11,6 +11,7 @@ import {
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
+  UTS_GRANTS_LIVE_PATH,
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UTS_BOT_KEY_LOOKUP_PATH,
@@ -55,7 +56,7 @@ import {
   signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { shardAccessTokenKeys } from './account/bearer';
+import { shardAccessTokenKeys } from './signer-keys';
 import { getSignerStub } from './dos/stubs';
 import { handleRevokeKid } from './keys/revoke-kid';
 import { recordKidRevocation } from './keys/revoke-store';
@@ -64,16 +65,20 @@ import { handleClearCredentialRecovery } from './recovery/clear';
 import { clearCredentialRecovery } from './recovery/store';
 import {
   handleAccountCheckRequest,
+  isAccountCheckPath,
   primaryAccountEmailCheck,
   primaryMailboxReservationCheck,
   replicaAccountCheck,
 } from './account/check';
 import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
-import { isBrowserSessionPath } from './bff/routes';
+import { handleBrowserSessionRequest, isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
+import type { WebClientDeps } from './bff/deps';
+import { webSessionAccess } from './bff/store';
+import { memoizeOrgsDirectory, memoizeSsoAuthority } from './sso-authority/cache';
 import { type HandleWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
-import { type AccountDeps, handleAccountRequest } from './account/routes';
+import { type AccountDeps, handleAccountRequest, isAccountPath } from './account/routes';
 import { type AccountPorts, identityStoreAccount } from './account/store';
 import { stsOrgsDirectory, stsSsoAuthority } from './sso-authority/sts';
 import { withIdentityStore } from './db/client';
@@ -81,7 +86,13 @@ import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env'
 import { identityStoreBinding, operatorStoreBinding } from './grants/binding';
 import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
-import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
+import {
+  type HandoffChoice,
+  type OAuthService,
+  handleOAuthRequest,
+  isOAuthPath,
+  oauthService,
+} from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
 import { handleBotKeyLookup, handlePatLookup, handleSandboxPatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
@@ -90,9 +101,12 @@ import {
   identityStoreBotKeyLookup,
   identityStorePatLookup,
   lookupBotKeyHash,
+  lookupLimiter,
   lookupPatHash,
   patStoreBinding,
+  patTargetKey,
 } from './pat/lookup';
+import type { PatLookupTarget } from './db/lookups';
 import { jsonResponse } from './responses';
 import { feedPublisher } from './revocation/publish';
 import type { ScopeRegistry } from './scopes/policy';
@@ -109,7 +123,7 @@ import {
 } from './subjects/bulk-readiness';
 import { accountImportDeps, subjectDeps } from './subjects/deps';
 import { importContinuityFor } from './subjects/import-continuity';
-import { handleInternalRequest } from './subjects/routes';
+import { handleInternalRequest, isInternalSubjectPath } from './subjects/routes';
 import { selectedOrganizationMcpCurrent } from './subjects/selected-organization-mcp';
 import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
@@ -141,8 +155,7 @@ import {
   type WorkflowGrantDeps,
   type WorkflowGrantMigrationDeps,
   type WorkflowTokenDeps,
-  handleBitbucketWorkspaceAccessTokenGrantRevoke,
-  handleBitbucketCodeReviewGrantRevoke,
+  handleBitbucketGrantRevoke,
   handleWorkflowGrantMigrateGitForgeRequest,
   handleWorkflowGrantMigrateGitForgeRevokeRequest,
   handleWorkflowGrantRequest,
@@ -187,7 +200,7 @@ export type MintOptions = {
    * workload narrow it per route.
    */
   botTokenCallers: ServiceTokenVerifier;
-  runtimeDelegationCallers?: ServiceTokenVerifier;
+  runtimeDelegationCallers: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
   recordMintCompletion?: RecordMintCompletion;
@@ -201,7 +214,10 @@ export type MintOptions = {
 };
 
 /** The deployed options; the STS checks need the request's context (`deployedStsCallers`). */
-const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCallers'> = {
+const DEPLOYED: Omit<
+  MintOptions,
+  'serviceTokens' | 'botTokenCallers' | 'runtimeDelegationCallers' | 'stsCallers'
+> = {
   authorizationHandoff: null,
   signer: null,
   scopes: utsScopeEntry,
@@ -209,28 +225,161 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
   metadataFetcher: (url, init) => fetch(url, init),
 };
 
+/** Sandbox PAT lookups never consume the gateway PAT/bot-key limiter's leases. */
+const sandboxPatLookupLimiter = lookupLimiter();
+const gatewayPatLookupLimiter = lookupLimiter();
+
 const delegationWindows = {
   issue: newExchangeWindows(),
   renew: newExchangeWindows(),
   revoke: newExchangeWindows(),
+  workspace: newExchangeWindows(),
 };
 /** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
 const workflowWindows: HandleWindows = new Map();
+/** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
+const browserSessionWindows: HandleWindows = new Map();
+const BITBUCKET_REVOKE_PATHS = new Map<string, 'workspace-access-token' | 'code-review'>([
+  [UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH, 'workspace-access-token'],
+  [UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH, 'code-review'],
+]);
+
+function readyStore(env: Env): string | null {
+  const binding = identityStoreBinding(env);
+  return binding.kind === 'ready' ? binding.connectionString : null;
+}
+
+function operatorRouteSetup(env: Env, ctx: ExecutionContext, config: UtsConfig, scope: string) {
+  const connectionString = readyStore(env);
+  if (connectionString === null) return temporarilyUnavailable();
+  // These writes require the dedicated operator binding, never the app login.
+  const operator = operatorStoreBinding(env);
+  if (operator.kind !== 'ready') {
+    return jsonResponse({ error: 'operator_store_unconfigured' }, 503, { 'Retry-After': '5' });
+  }
+  return {
+    operatorConnectionString: operator.connectionString,
+    staff: staffAdmission({
+      config,
+      context: ctx,
+      connectionString,
+      keys: shardAccessTokenKeys(env, config),
+      scope,
+      sso: stsSsoAuthority(env.STS, config, ctx),
+    }),
+    publish: feedPublisher(env, config, ctx),
+  };
+}
 
 /**
- * The live authority ports for a route whose request never reaches the oauth service, which is
- * the case only while the identity store is unprovisioned; those routes answer 503 first. The
- * ports stay unmemoized here rather than growing a second per-request cache.
+ * Live (unmemoized) authority ports for routes whose freshness contract requires a direct
+ * upstream read per request (such as Discord organization-bound streams), without constructing
+ * the OAuth service. A test entry's authority overrides (`mint`) apply as there.
  */
-function fallbackPorts(
+function liveAuthorityPorts(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
-  mint: MintOptions
+  mint: MintOptions | null
 ): AuthorityPorts {
   return {
-    orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
-    sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+    orgs: mint?.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
+    sso: mint?.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+  };
+}
+
+/**
+ * The memoized authority ports of a route outside the OAuth service. The memo is per isolate
+ * (src/sso-authority/cache.ts), so these answer exactly as the OAuth service's own ports do,
+ * without building that service.
+ */
+function memoizedAuthorityPorts(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions | null
+): AuthorityPorts {
+  const live = liveAuthorityPorts(env, ctx, config, mint);
+  return {
+    orgs: memoizeOrgsDirectory(live.orgs),
+    sso: memoizeSsoAuthority(live.sso),
+  };
+}
+
+/**
+ * The MCP organization pending-interactions scope gate, shared by the browser-session routes
+ * and the OAuth service so `/account/browser-sessions/token` enforces the exact same rollout
+ * gate as every other token route: the two MCP scopes stay unserved until STS grants Web both
+ * the STS liveness lookup and the forward token and both receivers are deployed.
+ */
+function gatedScopes(config: UtsConfig, scopes: ScopeRegistry): ScopeRegistry {
+  if (config.mcpOrgPendingInteractions === true) return scopes;
+  return scope =>
+    scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+    scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+      ? null
+      : scopes(scope);
+}
+
+/**
+ * The browser-session routes' deps alone, so a BFF request never builds the whole OAuth,
+ * sign-in and exchange dependency graph. The memoized authority ports are built only when an
+ * organization-bound statement actually invokes one of them; an account-only route (a session
+ * read, an end, a device list) never constructs the STS authority closures. A test entry's
+ * signer, scopes and authority overrides (`options`) apply exactly as through the OAuth
+ * service; the deployed entry's STS callers never reach these routes.
+ */
+function browserSessionDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  options: MintOptions | null,
+  connectionString: string
+): WebClientDeps {
+  let ports: AuthorityPorts | null = null;
+  const builtPorts = (): AuthorityPorts =>
+    (ports ??= memoizedAuthorityPorts(env, ctx, config, options));
+  const lazyPorts: AuthorityPorts = {
+    orgs: input => builtPorts().orgs(input),
+    sso: input => builtPorts().sso(input),
+  };
+  return {
+    config,
+    keys: () => webClientKeys(env),
+    sessions: webSessionAccess(connectionString, ctx, lazyPorts),
+    sign: options?.signer ?? signerAccess(env, config),
+    scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
+    publish: feedPublisher(env, config, ctx),
+    windows: browserSessionWindows,
+    now: Date.now,
+  };
+}
+
+/** One lookup answer, or the retryable 503 the unprovisioned PAT store answers. */
+type LookupAnswer<Answer> = Answer | { status: 'unavailable'; retryAfterSeconds: number };
+
+/**
+ * One PAT or bot-key lookup's store wiring: each request reads the lookup of its target, and an
+ * unprovisioned store answers a retryable 503 before any connection opens.
+ */
+function lookupRoute<Store, Answer>(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  store: (connectionString: string, ctx: ExecutionContext, target: PatLookupTarget) => Store,
+  lookup: (hash: string, store: Store, inFlightCap: number, targetKey: string) => Promise<Answer>
+): (hash: string, target: PatLookupTarget) => Promise<LookupAnswer<Answer>> {
+  return async (hash, target) => {
+    const binding = patStoreBinding(env);
+    if (binding.kind === 'unprovisioned') {
+      return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
+    }
+    return await lookup(
+      hash,
+      store(binding.connectionString, ctx, target),
+      patLookupsInFlight(config),
+      patTargetKey(target)
+    );
   };
 }
 
@@ -340,14 +489,10 @@ function workflowGrantDeps(
       binding.kind === 'ready' && ports !== null
         ? workflowGrantAccess(binding.connectionString, ctx, ports)
         : null,
-    ...(config.environment !== 'staging'
-      ? {
-          workSources:
-            binding.kind === 'ready' && ports !== null
-              ? workSources(binding.connectionString, ctx, ports)
-              : null,
-        }
-      : {}),
+    workSources:
+      binding.kind === 'ready' && ports !== null
+        ? workSources(binding.connectionString, ctx, ports)
+        : null,
     scopes: mint.scopes,
     policies: workflowTokenPolicies(env, mint.scopes),
     windows: workflowWindows,
@@ -378,6 +523,19 @@ function workflowTokenDeps(
   };
 }
 
+/** The migration routes' grant store, shared by the mint and its policy-free revoke route. */
+function workflowMigrationGrants(
+  env: Env,
+  ctx: ExecutionContext,
+  mint: MintOptions,
+  ports: AuthorityPorts | null
+): WorkflowGrantMigrationDeps['grants'] {
+  const binding = identityStoreBinding(env);
+  return binding.kind === 'ready' && ports !== null
+    ? workflowGrantAccess(binding.connectionString, ctx, ports)
+    : null;
+}
+
 /**
  * The audited `git-forge` migration mint (src/workflow-grants/): the same policies gate it, and
  * the STS admission of its one scope narrows it to the Web workload in production.
@@ -389,15 +547,11 @@ function workflowGrantMigrationDeps(
   mint: MintOptions,
   ports: AuthorityPorts | null
 ): WorkflowGrantMigrationDeps {
-  const binding = identityStoreBinding(env);
   return {
     config,
     callers: mint.serviceTokens,
     scopes: mint.scopes,
-    grants:
-      binding.kind === 'ready' && ports !== null
-        ? workflowGrantAccess(binding.connectionString, ctx, ports)
-        : null,
+    grants: workflowMigrationGrants(env, ctx, mint, ports),
     policies: workflowTokenPolicies(env, mint.scopes),
   };
 }
@@ -469,6 +623,64 @@ function isMachinePath(pathname: string): boolean {
   );
 }
 
+type OAuthCorsPolicy = { methods: string; headers: string };
+
+const OAUTH_DISCOVERY_CORS: OAuthCorsPolicy = {
+  methods: 'GET, OPTIONS',
+  headers: 'Accept',
+};
+
+const OAUTH_MACHINE_CORS: OAuthCorsPolicy = {
+  methods: 'POST, OPTIONS',
+  headers: 'Content-Type, Accept, Authorization, DPoP',
+};
+
+/**
+ * Stateless OAuth discovery and machine token endpoints allowed for cross-origin browser clients.
+ * Cookie-authenticated, sign-in, consent, account, and internal paths stay outside this allowlist.
+ */
+function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
+  switch (pathname) {
+    case UTS_AUTHORIZATION_SERVER_METADATA_PATH:
+    case UTS_PROTECTED_RESOURCE_METADATA_PATH:
+      return OAUTH_DISCOVERY_CORS;
+    case UTS_TOKEN_PATH:
+    case UTS_REVOKE_PATH:
+    case UTS_INTROSPECT_PATH:
+    case UTS_DEVICE_AUTHORIZATION_PATH:
+      return OAUTH_MACHINE_CORS;
+    default:
+      return null;
+  }
+}
+
+function oauthCorsPreflight(policy: OAuthCorsPolicy): Response {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': policy.methods,
+      'Access-Control-Allow-Headers': policy.headers,
+      'Access-Control-Max-Age': '86400',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+function withOAuthCorsHeaders(response: Response, policy: OAuthCorsPolicy): Response {
+  const headers = new Headers(response.headers);
+  headers.set('Access-Control-Allow-Origin', '*');
+  headers.set('Access-Control-Expose-Headers', 'Retry-After, WWW-Authenticate, DPoP-Nonce');
+  if (response.status === 405 && headers.has('Allow')) {
+    headers.set('Allow', policy.methods);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 /**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
@@ -487,6 +699,28 @@ export async function handleRequest(
 ): Promise<Response> {
   const config = readConfig(env);
   const { pathname } = new URL(request.url);
+  const cors = oauthCorsPolicy(pathname);
+  if (cors !== null && request.method === 'OPTIONS') {
+    if (
+      pathname !== UTS_AUTHORIZATION_SERVER_METADATA_PATH &&
+      identityStoreBinding(env).kind === 'unprovisioned'
+    ) {
+      return withOAuthCorsHeaders(jsonResponse({ error: 'not_found' }, 404), cors);
+    }
+    return oauthCorsPreflight(cors);
+  }
+  const response = await handleMintRequest(request, pathname, config, env, ctx, options);
+  return cors === null ? response : withOAuthCorsHeaders(response, cors);
+}
+
+async function handleMintRequest(
+  request: Request,
+  pathname: string,
+  config: UtsConfig,
+  env: Env,
+  ctx: ExecutionContext,
+  options: MintOptions | null
+): Promise<Response> {
   const favicon = serveUtsFavicon(request.method, pathname);
   if (favicon !== null) return favicon;
   if (pathname === '/') {
@@ -508,71 +742,64 @@ export async function handleRequest(
   // (and every sign-in page) names them, and a missing stylesheet must never strand the browser.
   if (pathname === SIGNIN_STYLE_PATH) return signInStyle(request);
   if (pathname === UTS_SIGNIN_SCRIPT_PATH) return signInScript(request);
-  if (pathname === UTS_PAT_LOOKUP_PATH) {
-    return await handlePatLookup(request, {
+  let deployed: ReturnType<typeof deployedStsCallers> | undefined;
+  const deployedOf = () => (deployed ??= deployedStsCallers(config, ctx));
+  if (pathname === UTS_PAT_LOOKUP_PATH || pathname === UTS_SANDBOX_PAT_LOOKUP_PATH) {
+    const sandbox = pathname === UTS_SANDBOX_PAT_LOOKUP_PATH;
+    const callers = deployedOf();
+    const handleLookup = sandbox ? handleSandboxPatLookup : handlePatLookup;
+    return await handleLookup(request, {
       environment: config.environment,
-      callers: deployedStsCallers(config, ctx).patLookupCallers,
-      lookup: async (hash, target) => {
-        const binding = patStoreBinding(env);
-        if (binding.kind === 'unprovisioned') {
-          return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
-        }
-        return await lookupPatHash(
+      callers: sandbox ? callers.sandboxPatLookupCallers : callers.patLookupCallers,
+      lookup: lookupRoute(env, ctx, config, identityStorePatLookup, (hash, store, cap, targetKey) =>
+        lookupPatHash(
           hash,
-          identityStorePatLookup(binding.connectionString, ctx, target),
-          patLookupsInFlight(env)
-        );
-      },
-      touch: patLastUsedTouch(env, ctx),
-    });
-  }
-  if (pathname === UTS_SANDBOX_PAT_LOOKUP_PATH) {
-    return await handleSandboxPatLookup(request, {
-      environment: config.environment,
-      callers: deployedStsCallers(config, ctx).sandboxPatLookupCallers,
-      lookup: async (hash, target) => {
-        const binding = patStoreBinding(env);
-        if (binding.kind === 'unprovisioned') {
-          return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
-        }
-        return await lookupPatHash(
-          hash,
-          identityStorePatLookup(binding.connectionString, ctx, target),
-          patLookupsInFlight(env)
-        );
-      },
+          store,
+          cap,
+          sandbox ? sandboxPatLookupLimiter : gatewayPatLookupLimiter,
+          undefined,
+          targetKey
+        )
+      ),
       touch: patLastUsedTouch(env, ctx),
     });
   }
   if (pathname === UTS_BOT_KEY_LOOKUP_PATH) {
     return await handleBotKeyLookup(request, {
       environment: config.environment,
-      callers: deployedStsCallers(config, ctx).patLookupCallers,
-      lookup: async (hash, target) => {
-        const binding = patStoreBinding(env);
-        if (binding.kind === 'unprovisioned') {
-          return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
-        }
-        return await lookupBotKeyHash(
-          hash,
-          identityStoreBotKeyLookup(binding.connectionString, ctx, target),
-          patLookupsInFlight(env)
-        );
-      },
+      callers: deployedOf().patLookupCallers,
+      lookup: lookupRoute(
+        env,
+        ctx,
+        config,
+        identityStoreBotKeyLookup,
+        (hash, store, cap, targetKey) =>
+          lookupBotKeyHash(hash, store, cap, gatewayPatLookupLimiter, undefined, targetKey)
+      ),
       touch: botKeyLastUsedTouch(env, ctx),
     });
   }
-  const mint = options ?? {
-    ...DEPLOYED,
-    scopes: utsScopeEntry,
-    ...deployedStsCallers(config, ctx),
-  };
+  if (isBrowserSessionPath(pathname)) {
+    const binding = identityStoreBinding(env);
+    if (binding.kind === 'unprovisioned') {
+      // The web BFF reads this as "not yet", never as "no such session".
+      return webClientUnavailable();
+    }
+    const handled = await handleBrowserSessionRequest(
+      request,
+      pathname,
+      browserSessionDeps(env, ctx, config, options, binding.connectionString)
+    );
+    if (handled !== null) return handled;
+  }
+  let deployedMint: MintOptions | undefined;
+  const mintOf = () => options ?? (deployedMint ??= { ...DEPLOYED, ...deployedOf() });
   if (pathname === UTS_SIGNUP_JA4_PATH) {
     const binding = identityStoreBinding(env);
     return await handleSignupJa4Registration(
       request,
       config,
-      mint.serviceTokens,
+      mintOf().serviceTokens,
       binding.kind === 'ready' ? signupJa4Access(binding.connectionString, ctx).register : null
     );
   }
@@ -582,23 +809,6 @@ export async function handleRequest(
     }
     return await managerKeySet(env, config);
   }
-  const discordStreamPath = Object.keys(DISCORD_RUN_STREAM_PATHS).find(
-    (path): path is keyof typeof DISCORD_RUN_STREAM_PATHS => path === pathname
-  );
-  if (discordStreamPath) {
-    const binding = identityStoreBinding(env);
-    if (binding.kind !== 'ready') return temporarilyUnavailable();
-    return handleDiscordStream(
-      request,
-      discordStreamPath,
-      config,
-      binding.connectionString,
-      ctx,
-      mint.serviceTokens,
-      botRuntimeLinkValidator(env.STS, config, ctx),
-      fallbackPorts(env, ctx, config, mint)
-    );
-  }
 
   const secrets = requestSecrets(env, config, ctx);
   // The MCP organization pending-interactions scopes stay unserved until `services/sts/policy/web.yaml`
@@ -607,140 +817,131 @@ export async function handleRequest(
   // the organization-bound grant's liveness route below stays gated.
   const mobileOrgPendingEnabled = config.mobileOrgPendingInteractions === true;
   const mcpOrgPendingEnabled = config.mcpOrgPendingInteractions === true;
-  const oauth = oauthService(
-    env,
-    ctx,
-    config,
-    {
-      ...mint,
-      scopes(scope) {
-        if (
-          (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
-            scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
-          !mcpOrgPendingEnabled
-        ) {
-          return null;
-        }
-        return mint.scopes(scope);
+  let oauth: OAuthService | null = null;
+  const oauthOf = (): OAuthService =>
+    (oauth ??= oauthService(
+      env,
+      ctx,
+      config,
+      {
+        ...mintOf(),
+        scopes: gatedScopes(config, mintOf().scopes),
       },
-    },
-    secrets
+      secrets
+    ));
+  // The non-OAuth routes' ports: the same isolate-wide memo the OAuth service reads, without
+  // constructing the OAuth service (and its secret deps) for a selected-org current, workflow,
+  // sandbox, runtime-handle, preview or work-grant request.
+  let light: AuthorityPorts | null = null;
+  const lightPorts = (): AuthorityPorts =>
+    (light ??= memoizedAuthorityPorts(env, ctx, config, mintOf()));
+
+  const discordStreamPath = Object.keys(DISCORD_RUN_STREAM_PATHS).find(
+    (path): path is keyof typeof DISCORD_RUN_STREAM_PATHS => path === pathname
   );
-  // The oauth service's own memoized ports serve the remaining org-bound routes too: one answer
-  // per account and organization per isolate, whichever route asks.
-  const authorityPorts: AuthorityPorts | null = oauth.kind === 'ready' ? oauth.deps.ports : null;
-  const delegationOperation =
-    pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
-      ? 'renew'
-      : pathname === UTS_RUNTIME_DELEGATION_PATHS.revoke
-        ? 'revoke'
-        : null;
-  const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
-  if (botIssue || delegationOperation !== null) {
-    const workspaceRuntimeEnabled = config.environment !== 'staging';
-    if (botIssue && !workspaceRuntimeEnabled) return jsonResponse({ error: 'not_found' }, 404);
-    if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const needsBotStore = config.environment !== 'staging' || delegationOperation === 'revoke';
-    const binding = needsBotStore ? identityStoreBinding(env) : null;
+  if (discordStreamPath) {
+    const connectionString = readyStore(env);
+    if (connectionString === null) return temporarilyUnavailable();
+    return handleDiscordStream(
+      request,
+      discordStreamPath,
+      config,
+      connectionString,
+      ctx,
+      mintOf().serviceTokens,
+      botRuntimeLinkValidator(env.STS, config, ctx),
+      liveAuthorityPorts(env, ctx, config, mintOf())
+    );
+  }
+  const exchangeRoute =
+    pathname === UTS_BOT_RUNTIME_ISSUE_PATH
+      ? ({ kind: 'bot' } as const)
+      : pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
+        ? ({ kind: 'renew' } as const)
+        : pathname === UTS_RUNTIME_DELEGATION_PATHS.revoke
+          ? ({ kind: 'revoke' } as const)
+          : null;
+  if (exchangeRoute !== null) {
+    const service = oauthOf();
+    if (service.kind !== 'ready') return temporarilyUnavailable();
+    const binding = identityStoreBinding(env);
     const botRuntime =
-      binding?.kind === 'ready'
+      binding.kind === 'ready'
         ? {
             config,
-            store:
-              authorityPorts === null
-                ? botRuntimeDelegations(binding.connectionString, ctx, workspaceRuntimeEnabled, {
-                    orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
-                    sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
-                  })
-                : botRuntimeDelegations(
-                    binding.connectionString,
-                    ctx,
-                    workspaceRuntimeEnabled,
-                    authorityPorts
-                  ),
-            validateLink: workspaceRuntimeEnabled
-              ? botRuntimeLinkValidator(env.STS, config, ctx)
-              : async () => 'invalid' as const,
-            ...(workspaceRuntimeEnabled
-              ? {
-                  validateAutomation: automationRuntimeLinkValidator(
-                    env.STS,
-                    config,
-                    ctx,
-                    env.WEBHOOK_RUNTIME_ADMISSION
-                  ),
-                }
-              : {}),
+            store: botRuntimeDelegations(binding.connectionString, ctx, service.deps.ports),
+            validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
+            validateAutomation: automationRuntimeLinkValidator(
+              env.STS,
+              config,
+              ctx,
+              env.WEBHOOK_RUNTIME_ADMISSION
+            ),
             publish: feedPublisher(env, config, ctx),
-            sign: oauth.deps.sign,
+            sign: service.deps.sign,
           }
         : undefined;
-    if (needsBotStore && botRuntime === undefined) return temporarilyUnavailable();
-    const runtime = oauth.deps.exchange?.runtime;
-    if (botIssue) {
-      const keys = oauth.deps.exchange?.keys;
-      if (botRuntime === undefined || runtime === undefined || keys === undefined)
-        return temporarilyUnavailable();
+    if (botRuntime === undefined) return temporarilyUnavailable();
+    const runtime = service.deps.exchange?.runtime;
+    if (exchangeRoute.kind === 'bot') {
+      const keys = service.deps.exchange?.keys;
+      if (runtime === undefined || keys === undefined) return temporarilyUnavailable();
       return await issueBotRuntime(request, botRuntime, {
-        callers: mint.serviceTokens,
+        callers: mintOf().serviceTokens,
         keys,
-        allowBot: workspaceRuntimeEnabled,
         pepper: runtime.pepper,
         now: Date.now,
         windows: delegationWindows.issue,
       });
     }
-    if (delegationOperation !== null) {
-      return await handleRuntimeDelegation(request, delegationOperation, {
-        config,
-        callers: mint.runtimeDelegationCallers,
-        runtime,
-        ...(botRuntime === undefined ? {} : { botRuntime }),
-        botRenewalEnabled: workspaceRuntimeEnabled,
-        sign: oauth.deps.sign,
-        now: Date.now,
-        windows: delegationWindows[delegationOperation],
-      });
-    }
+    return await handleRuntimeDelegation(request, exchangeRoute.kind, {
+      config,
+      callers: mintOf().runtimeDelegationCallers,
+      runtime,
+      botRuntime,
+      sign: service.deps.sign,
+      now: Date.now,
+      windows: delegationWindows[exchangeRoute.kind],
+    });
   }
   if (pathname === WORKTREE_GRANT_PATH || pathname === SIDEBAR_GRANT_PATH) {
     const worktree = pathname === WORKTREE_GRANT_PATH;
     const binding = identityStoreBinding(env);
-    const callers = mint.runtimeDelegationCallers;
-    if (oauth.kind !== 'ready' || binding.kind !== 'ready' || !oauth.deps.exchange || !callers) {
+    const service = oauthOf();
+    if (service.kind !== 'ready' || binding.kind !== 'ready' || !service.deps.exchange) {
       return temporarilyUnavailable();
     }
     const handleGrant = worktree ? handleWorktreeRuntimeGrant : handleWorkspaceSidebarGrant;
     return await handleGrant(request, {
-      callers,
-      keys: oauth.deps.exchange.keys,
-      sign: oauth.deps.sign,
+      callers: mintOf().runtimeDelegationCallers,
+      keys: service.deps.exchange.keys,
+      sign: service.deps.sign,
       config,
       connectionString: binding.connectionString,
       ctx,
-      ports: authorityPorts ?? {
-        orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
-        sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
-      },
+      ports: service.deps.ports,
+      publish: feedPublisher(env, config, ctx),
+      windows: delegationWindows.workspace,
     });
   }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
+    const service = oauthOf();
     const webClientReady =
-      oauth.kind === 'ready' && (await oauth.deps.web.keys()).status === 'ready';
-    const device = oauth.kind === 'ready' ? (await oauth.deps.secretDeps()).device.status : 'off';
+      service.kind === 'ready' && (await service.deps.web.keys()).status === 'ready';
+    const device =
+      service.kind === 'ready' ? (await service.deps.secretDeps()).device.status : 'off';
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
     // is not cached, so the next read lists it again once the bundle is back.
     return jsonResponse(
-      authorizationServerMetadata(config, oauth, webClientReady, device === 'served'),
+      authorizationServerMetadata(config, service, webClientReady, device === 'served'),
       200,
       { 'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300' }
     );
   }
-  const account = accountDeps(env, ctx, config, secrets, mint);
-  if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && account !== null) {
+  if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && readyStore(env) !== null) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
@@ -748,84 +949,82 @@ export async function handleRequest(
       'Cache-Control': 'public, max-age=300',
     });
   }
-  if (oauth.kind === 'ready') {
-    const response = await handleOAuthRequest(request, pathname, oauth.deps);
-    if (response !== null) return response;
-  } else if (isBrowserSessionPath(pathname)) {
-    // The web BFF reads this as "not yet", never as "no such session".
-    return webClientUnavailable();
+  if (isOAuthPath(pathname)) {
+    const service = oauthOf();
+    if (service.kind === 'ready') {
+      const response = await handleOAuthRequest(request, pathname, service.deps);
+      if (response !== null) return response;
+    }
   }
   const canary = {
     environment: config.environment,
     appUserId: config.accountImportCanaryId ?? null,
   };
-  const importContinuity = importContinuityFor(env, config, secrets);
-  const internal = await handleInternalRequest(request, pathname, {
-    bulkRequested: config.accountImportBulkReceiver === true,
-    selectedOrganizationMcpCurrent:
-      mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
-        ? selectedOrganizationMcpCurrent(
-            env,
-            ctx,
-            authorityPorts ?? fallbackPorts(env, ctx, config, mint)
-          )
-        : undefined,
-    selectedOrganizationMobileCurrent:
-      mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
-        ? selectedOrganizationMobileCurrent(
-            env,
-            ctx,
-            authorityPorts ?? fallbackPorts(env, ctx, config, mint)
-          )
-        : undefined,
-    bulk:
-      pathname === UTS_ACCOUNT_IMPORT_PATH ||
-      pathname === BULK_READINESS_PATH ||
-      pathname === BULK_HEARTBEAT_PATH
-        ? bulkReadinessDeps(env, config, ctx, importContinuity, mint.ssoAuthority)
-        : null,
-    importSsoPolicyEnabled: config.accountImportSsoPolicy === true,
-    serviceTokens: mint.serviceTokens,
-    canary,
-    subjects: subjectDeps(env, ctx, config, mint.ssoAuthority),
-    importSubjects:
-      pathname === UTS_ACCOUNT_IMPORT_PATH
-        ? accountImportDeps(env, ctx, config, importContinuity, undefined, mint.ssoAuthority)
-        : null,
-    readImportContinuity: importContinuity.read,
-  });
-  if (internal !== null) return internal;
-  const replica = env.IDENTITY_STORE_REPLICA;
-  const accountCheck = await handleAccountCheckRequest(request, pathname, {
-    serviceTokens: mint.serviceTokens,
-    canary,
-    check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
-    emailExists:
-      env.IDENTITY_STORE === undefined
-        ? undefined
-        : primaryAccountEmailCheck(env.IDENTITY_STORE.connectionString, ctx),
-    emailReserved:
-      env.IDENTITY_STORE === undefined
-        ? undefined
-        : primaryMailboxReservationCheck(env.IDENTITY_STORE.connectionString, ctx),
-  });
-  if (accountCheck !== null) return accountCheck;
-  const grantsLive = await handleGrantsLiveRequest(request, pathname, {
-    serviceTokens: mint.serviceTokens,
-    read:
-      env.IDENTITY_STORE === undefined
-        ? null
-        : identityStoreGrantsLive(env.IDENTITY_STORE.connectionString, ctx),
-  });
-  if (grantsLive !== null) return grantsLive;
+  if (isInternalSubjectPath(pathname)) {
+    const importContinuity = importContinuityFor(env, config, secrets);
+    const internal = await handleInternalRequest(request, pathname, {
+      bulkRequested: config.accountImportBulkReceiver === true,
+      selectedOrganizationMcpCurrent:
+        mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
+          ? selectedOrganizationMcpCurrent(env, ctx, lightPorts())
+          : undefined,
+      selectedOrganizationMobileCurrent:
+        mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
+          ? selectedOrganizationMobileCurrent(env, ctx, lightPorts())
+          : undefined,
+      bulk:
+        pathname === UTS_ACCOUNT_IMPORT_PATH ||
+        pathname === BULK_READINESS_PATH ||
+        pathname === BULK_HEARTBEAT_PATH
+          ? bulkReadinessDeps(env, config, ctx, importContinuity, mintOf().ssoAuthority)
+          : null,
+      importSsoPolicyEnabled: config.accountImportSsoPolicy === true,
+      serviceTokens: mintOf().serviceTokens,
+      canary,
+      subjects: subjectDeps(env, ctx, config, mintOf().ssoAuthority),
+      importSubjects:
+        pathname === UTS_ACCOUNT_IMPORT_PATH
+          ? accountImportDeps(env, ctx, config, importContinuity, undefined, mintOf().ssoAuthority)
+          : null,
+      readImportContinuity: importContinuity.read,
+    });
+    if (internal !== null) return internal;
+  }
+  if (isAccountCheckPath(pathname)) {
+    const replica = env.IDENTITY_STORE_REPLICA;
+    const accountCheck = await handleAccountCheckRequest(request, pathname, {
+      serviceTokens: mintOf().serviceTokens,
+      canary,
+      check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
+      emailExists:
+        env.IDENTITY_STORE === undefined
+          ? undefined
+          : primaryAccountEmailCheck(env.IDENTITY_STORE.connectionString, ctx),
+      emailReserved:
+        env.IDENTITY_STORE === undefined
+          ? undefined
+          : primaryMailboxReservationCheck(env.IDENTITY_STORE.connectionString, ctx),
+    });
+    if (accountCheck !== null) return accountCheck;
+  }
+  if (pathname === UTS_GRANTS_LIVE_PATH) {
+    const grantsLive = await handleGrantsLiveRequest(request, pathname, {
+      serviceTokens: mintOf().serviceTokens,
+      read:
+        env.IDENTITY_STORE === undefined
+          ? null
+          : identityStoreGrantsLive(env.IDENTITY_STORE.connectionString, ctx),
+    });
+    if (grantsLive !== null) return grantsLive;
+  }
   if (pathname === UTS_BOT_TOKEN_PATH) {
-    return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
+    return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mintOf()));
   }
   if (pathname === UTS_INTERNAL_BOT_ACCOUNT_PATH) {
     const binding = identityStoreBinding(env);
     return await handleInternalBotAccount(
       request,
-      mint.serviceTokens,
+      mintOf().serviceTokens,
       binding.kind === 'ready'
         ? bot => ensureInternalBotAccount(binding.connectionString, ctx, config.environment, bot)
         : null
@@ -835,7 +1034,7 @@ export async function handleRequest(
     const sandbox = await handleSandboxRequest(
       request,
       pathname,
-      sandboxRouteDeps(env, ctx, config, mint, authorityPorts)
+      sandboxRouteDeps(env, ctx, config, mintOf(), lightPorts())
     );
     if (sandbox !== null) return sandbox;
   }
@@ -844,9 +1043,9 @@ export async function handleRequest(
     return await handleRuntimeHandleRequest(request, {
       config,
       context: ctx,
-      callers: mint.serviceTokens,
+      callers: mintOf().serviceTokens,
       connectionString: binding.kind === 'ready' ? binding.connectionString : null,
-      ports: authorityPorts ?? fallbackPorts(env, ctx, config, mint),
+      ports: lightPorts(),
     });
   }
   if (pathname === UTS_PREVIEW_SESSION_PATH || pathname === UTS_PREVIEW_SESSION_VERIFY_PATH) {
@@ -854,88 +1053,73 @@ export async function handleRequest(
     return await handlePreviewSessionRequest(request, {
       config,
       context: ctx,
-      callers: mint.serviceTokens,
+      callers: mintOf().serviceTokens,
       connectionString: binding.kind === 'ready' ? binding.connectionString : null,
-      ports: authorityPorts ?? fallbackPorts(env, ctx, config, mint),
+      ports: lightPorts(),
     });
   }
   if (pathname === SESSION_INGEST_RUNTIME_TOKEN_PATH) {
     return await handleRuntimeTokenRequest(
       request,
-      runtimeTokenDeps(env, ctx, config, mint, authorityPorts)
+      runtimeTokenDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_GRANTS_PATH) {
     return await handleWorkflowGrantRequest(
       request,
       pathname,
-      workflowGrantDeps(env, ctx, config, mint, authorityPorts)
+      workflowGrantDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
     return await handleWorkflowTokenRequest(
       request,
-      workflowTokenDeps(env, ctx, config, mint, authorityPorts)
+      workflowTokenDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH) {
     return await handleWorkflowGrantMigrateGitForgeRequest(
       request,
-      workflowGrantMigrationDeps(env, ctx, config, mint, authorityPorts)
+      workflowGrantMigrationDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH) {
+    // The revoke handler never reads scopes or policies: build only the deps it names, so
+    // this route constructs no unused workflow policies.
     return await handleWorkflowGrantMigrateGitForgeRevokeRequest(request, {
-      ...workflowGrantMigrationDeps(env, ctx, config, mint, authorityPorts),
+      config,
+      callers: mintOf().serviceTokens,
+      grants: workflowMigrationGrants(env, ctx, mintOf(), lightPorts()),
       publish: feedPublisher(env, config, ctx),
     });
   }
-  if (pathname === UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH) {
-    return await handleBitbucketWorkspaceAccessTokenGrantRevoke(request, {
-      ...workflowTokenDeps(env, ctx, config, mint, authorityPorts),
-      publish: feedPublisher(env, config, ctx),
-    });
-  }
-  if (pathname === UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH) {
-    return await handleBitbucketCodeReviewGrantRevoke(request, {
-      ...workflowTokenDeps(env, ctx, config, mint, authorityPorts),
-      publish: feedPublisher(env, config, ctx),
-    });
+  const bitbucketRevoke = BITBUCKET_REVOKE_PATHS.get(pathname);
+  if (bitbucketRevoke !== undefined) {
+    return await handleBitbucketGrantRevoke(
+      request,
+      {
+        ...workflowTokenDeps(env, ctx, config, mintOf(), lightPorts()),
+        publish: feedPublisher(env, config, ctx),
+      },
+      bitbucketRevoke
+    );
   }
   if (pathname === UTS_WORK_GRANT_DERIVE_PATH) {
-    const binding = identityStoreBinding(env);
-    if (binding.kind !== 'ready') return temporarilyUnavailable();
+    const connectionString = readyStore(env);
+    if (connectionString === null) return temporarilyUnavailable();
     return await handleWorkSourceDerive(request, {
       config,
-      callers: mint.serviceTokens,
-      store: workSources(
-        binding.connectionString,
-        ctx,
-        authorityPorts ?? fallbackPorts(env, ctx, config, mint)
-      ),
+      callers: mintOf().serviceTokens,
+      store: workSources(connectionString, ctx, lightPorts()),
       validateLink: workGrantLinkValidator(env.STS, config, ctx),
     });
   }
   if (pathname === UTS_KEYS_REVOKE_KID_PATH) {
-    const binding = identityStoreBinding(env);
-    if (binding.kind !== 'ready') return temporarilyUnavailable();
-    // The write needs the operator capability (`uts_kid_revoker`, 0048) on its dedicated
-    // binding. Until an environment provisions it, the route
-    // fails closed before the signer removes anything, and never falls back to the app login.
-    const operatorBinding = operatorStoreBinding(env);
-    if (operatorBinding.kind !== 'ready') {
-      return jsonResponse({ error: 'operator_store_unconfigured' }, 503, { 'Retry-After': '5' });
-    }
-    const staffKeys = shardAccessTokenKeys(env, config);
+    const setup = operatorRouteSetup(env, ctx, config, UTS_KEYS_REVOKE_KID_SCOPE);
+    if (setup instanceof Response) return setup;
     return await handleRevokeKid(request, {
-      callers: mint.serviceTokens,
-      staff: staffAdmission({
-        config,
-        context: ctx,
-        connectionString: binding.connectionString,
-        keys: staffKeys,
-        scope: UTS_KEYS_REVOKE_KID_SCOPE,
-      }),
+      callers: mintOf().serviceTokens,
+      staff: setup.staff,
       removeKid: async kid => {
         const signer = signerOfTokenKid(kid);
         if (signer === null) return { status: 'unknown_kid' };
@@ -958,7 +1142,7 @@ export async function handleRequest(
       },
       record: (kid, removal, staff) =>
         withIdentityStore(
-          operatorBinding.connectionString,
+          setup.operatorConnectionString,
           ctx,
           store =>
             store.transaction(tx =>
@@ -972,32 +1156,19 @@ export async function handleRequest(
             ),
           { connectionTimeoutMillis: 5_000 }
         ),
-      publish: feedPublisher(env, config, ctx),
+      publish: setup.publish,
     });
   }
 
   if (pathname === UTS_RECOVERY_CLEAR_PATH) {
-    const binding = identityStoreBinding(env);
-    if (binding.kind !== 'ready') return temporarilyUnavailable();
-    // The write needs the operator capability (`uts_kid_revoker`, 0048/0051) on its dedicated
-    // binding, the same one the key removal uses. Until an environment provisions it, the route
-    // fails closed before anything is written, and never falls back to the app login.
-    const operatorBinding = operatorStoreBinding(env);
-    if (operatorBinding.kind !== 'ready') {
-      return jsonResponse({ error: 'operator_store_unconfigured' }, 503, { 'Retry-After': '5' });
-    }
+    const setup = operatorRouteSetup(env, ctx, config, UTS_RECOVERY_CLEAR_SCOPE);
+    if (setup instanceof Response) return setup;
     return await handleClearCredentialRecovery(request, {
-      callers: mint.serviceTokens,
-      staff: staffAdmission({
-        config,
-        context: ctx,
-        connectionString: binding.connectionString,
-        keys: shardAccessTokenKeys(env, config),
-        scope: UTS_RECOVERY_CLEAR_SCOPE,
-      }),
+      callers: mintOf().serviceTokens,
+      staff: setup.staff,
       record: input =>
         withIdentityStore(
-          operatorBinding.connectionString,
+          setup.operatorConnectionString,
           ctx,
           store =>
             clearCredentialRecovery(store, {
@@ -1010,30 +1181,29 @@ export async function handleRequest(
             }),
           { connectionTimeoutMillis: 5_000 }
         ),
-      publish: feedPublisher(env, config, ctx),
+      publish: setup.publish,
     });
   }
 
   if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {
-    const binding = identityStoreBinding(env);
-    if (binding.kind !== 'ready') return temporarilyUnavailable();
+    const connectionString = readyStore(env);
+    if (connectionString === null) return temporarilyUnavailable();
     return await handleWorkSourceRevoke(request, {
       config,
-      callers: mint.serviceTokens,
-      store: workSources(
-        binding.connectionString,
-        ctx,
-        authorityPorts ?? fallbackPorts(env, ctx, config, mint)
-      ),
+      callers: mintOf().serviceTokens,
+      store: workSources(connectionString, ctx, lightPorts()),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
       revokeGitForgeGrant: (grantId: string, scope: string) =>
-        revokeGitForgeGrant(binding.connectionString, ctx, config.environment, grantId, scope),
+        revokeGitForgeGrant(connectionString, ctx, config.environment, grantId, scope),
     });
   }
-  if (account !== null) {
-    const response = await handleAccountRequest(request, pathname, account);
-    if (response !== null) return response;
+  if (isAccountPath(pathname)) {
+    const account = accountDeps(env, ctx, config, secrets, mintOf());
+    if (account !== null) {
+      const response = await handleAccountRequest(request, pathname, account);
+      if (response !== null) return response;
+    }
   }
   if (prefersHtml(request) && !isMachinePath(pathname)) {
     const appOrigin = appOriginOf(config.environment);

@@ -63,7 +63,7 @@ const CASES = [
 
 let github: TestProvider;
 let production: IdentityVerifier;
-let staging: IdentityVerifier;
+let development: IdentityVerifier;
 
 beforeAll(async () => {
   github = await createProvider(ISSUER, AUDIENCE);
@@ -73,7 +73,7 @@ beforeAll(async () => {
     fetch: providerFetch([github]).fetch,
   };
   production = new IdentityVerifier({ ...options, environment: 'production' });
-  staging = new IdentityVerifier({ ...options, environment: 'staging' });
+  development = new IdentityVerifier({ ...options, environment: 'development' });
 });
 
 function claims(entry: (typeof CASES)[number], event = 'workflow_dispatch') {
@@ -105,7 +105,7 @@ describe.each(CASES)('$workload', entry => {
       const token = await signToken(github, claims(entry, event));
       const result = await production.verify(token);
       expect(result).toMatchObject({ status: 'verified', workload: entry.workload });
-      expect(await staging.verify(token)).toMatchObject({
+      expect(await development.verify(token)).toMatchObject({
         status: 'denied',
         reason: 'environment_mismatch',
       });

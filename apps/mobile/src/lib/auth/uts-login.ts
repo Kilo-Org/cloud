@@ -1,28 +1,18 @@
 import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
-  type TokenResponse,
   UTS_AUTHORIZE_PATH,
-  UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { Platform } from 'react-native';
 
 import { hasAttestationCapability } from './admission';
-import { addUtsAttestation } from './uts-attestation';
 import { openMobileUtsBrowser } from './uts-browser';
+import { exchangeMobileCode } from './uts-code-exchange';
 import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
-import {
-  nativeWidgetKeySchema,
-  readScopedTokens,
-  refreshGrantSchema,
-  requestUtsTokens,
-  revokeMobileGrant,
-  tokenSelection,
-} from './uts-protocol';
+import { nativeWidgetKeySchema, revokeMobileGrant, tokenSelection } from './uts-protocol';
 import { type MobileUtsSession } from './uts-session';
 import { createUtsWidgetKey, deleteUtsWidgetKey, widgetUtsSupported } from './uts-widget-key';
 
@@ -167,40 +157,11 @@ async function authorizeWithKey(
     PROFILE_SCOPE,
     ...scopes.filter(scope => scope !== PROFILE_SCOPE).slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
   ];
-  const form = tokenSelection(initialScopes);
-  form.set('grant_type', UTS_GRANT_TYPES.authorizationCode);
-  form.set('redirect_uri', MOBILE_UTS_REDIRECT);
-  form.set('code', result.code);
-  form.set('code_verifier', verifier);
-  form.set('device_platform', Platform.OS);
-  const attestation = await addUtsAttestation(form, result.code);
-  if (!isSignInActive(signal)) {
-    return null;
-  }
-  let response: TokenResponse | undefined = undefined;
-  try {
-    response = await requestUtsTokens(key, form);
-  } catch (error) {
-    if (
-      !isSignInActive(signal) ||
-      !(error instanceof MobileUtsError) ||
-      error.code !== 'attestation_required' ||
-      attestation !== 'assertion'
-    ) {
-      throw error;
-    }
-    await addUtsAttestation(form, result.code, true);
-    if (!isSignInActive(signal)) {
-      return null;
-    }
-    response = await requestUtsTokens(key, form);
-  }
-  const refreshToken = refreshGrantSchema.parse(response.refresh_token);
-  try {
-    const { subject, tokens } = readScopedTokens(response, initialScopes);
-    return { key, refreshToken, subject, tokens };
-  } catch (error) {
-    await revokeMobileGrant(refreshToken).catch(() => undefined);
-    throw error;
-  }
+  return exchangeMobileCode({
+    key,
+    verifier,
+    code: result.code,
+    initialScopes,
+    isSignInActive: () => isSignInActive(signal),
+  });
 }

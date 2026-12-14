@@ -34,51 +34,41 @@ it('clamps large safe attempts before exponentiation and never resets count when
   expect(usageRetryDelaySeconds(10, true, () => 0)).toBe(300);
 });
 
-it.each([undefined, 'staging'])(
-  'commits20 native retries without changing capacity/default delay (%s)',
-  env => {
-    const config = unstable_readConfig({
-      config: fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href),
-      ...(env ? { env } : {}),
-    });
-    expect(config.queues.consumers).toEqual([
-      expect.objectContaining({
-        max_retries: 20,
-        retry_delay: 60,
-        max_concurrency: env === 'staging' ? 200 : 225,
-        max_batch_timeout: 0,
-        max_batch_size: env === 'staging' ? 2 : 6,
-        queue:
-          env === 'staging' ? 'usage-ingest-processing-staging-eu' : 'usage-ingest-processing-eu',
-        dead_letter_queue:
-          env === 'staging'
-            ? 'usage-ingest-processing-dlq-staging-eu'
-            : 'usage-ingest-processing-dlq-eu',
-      }),
-      expect.objectContaining({
-        max_retries: 20,
-        retry_delay: 60,
-        max_concurrency: 25,
-        max_batch_timeout: 0,
-        max_batch_size: 1,
-        queue: env === 'staging' ? 'usage-ingest-processing-staging' : 'usage-ingest-processing',
-        dead_letter_queue:
-          env === 'staging' ? 'usage-ingest-processing-dlq-staging' : 'usage-ingest-processing-dlq',
-      }),
-      expect.objectContaining({
-        max_retries: 20,
-        retry_delay: 60,
-        max_concurrency: env === 'staging' ? 10 : 50,
-        max_batch_timeout: 0,
-        max_batch_size: 1,
-        queue: env === 'staging' ? 'usage-ingest-enkrypt-staging-eu' : 'usage-ingest-enkrypt-eu',
-        dead_letter_queue:
-          env === 'staging' ? 'usage-ingest-enkrypt-dlq-staging-eu' : 'usage-ingest-enkrypt-dlq-eu',
-      }),
-    ]);
-    expect(config.vars.USAGE_INGEST_PARALLELISM).toBe('2');
-  }
-);
+it('commits 20 native retries without changing capacity/default delay', () => {
+  const config = unstable_readConfig({
+    config: fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href),
+  });
+  expect(config.queues.consumers).toEqual([
+    expect.objectContaining({
+      max_retries: 20,
+      retry_delay: 60,
+      max_concurrency: 225,
+      max_batch_timeout: 0,
+      max_batch_size: 6,
+      queue: 'usage-ingest-processing-eu',
+      dead_letter_queue: 'usage-ingest-processing-dlq-eu',
+    }),
+    expect.objectContaining({
+      max_retries: 20,
+      retry_delay: 60,
+      max_concurrency: 25,
+      max_batch_timeout: 0,
+      max_batch_size: 1,
+      queue: 'usage-ingest-processing',
+      dead_letter_queue: 'usage-ingest-processing-dlq',
+    }),
+    expect.objectContaining({
+      max_retries: 20,
+      retry_delay: 60,
+      max_concurrency: 50,
+      max_batch_timeout: 0,
+      max_batch_size: 1,
+      queue: 'usage-ingest-enkrypt-eu',
+      dead_letter_queue: 'usage-ingest-enkrypt-dlq-eu',
+    }),
+  ]);
+  expect(config.vars.USAGE_INGEST_PARALLELISM).toBe('2');
+});
 
 it.each([
   [0, 1],

@@ -3,6 +3,7 @@ import {
   googleEmailIsAuthoritative,
   ImportedIdentitySchema,
   providerSubjectKeys,
+  type AccountImportContinuityRead,
   type UtsEnvironment,
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
@@ -32,6 +33,12 @@ export type SignupIdentity = { provider: UtsOAuthProvider | 'email'; subject: st
 
 type ImportedIdentity = z.output<typeof ImportedIdentitySchema>;
 
+/** Provider registration evidence readback, for reuse by the first post-provisioning snapshot. */
+export type SignupImportPlanContinuityRegistrations = Extract<
+  AccountImportContinuityRead,
+  { status: 'read' }
+>['registrations'];
+
 export type SignupImportPlan =
   | {
       importable: true;
@@ -40,6 +47,12 @@ export type SignupImportPlan =
       hostedDomain: string;
       providerAccountId: string;
       identity: SignupIdentity;
+      /**
+       * Registration evidence this planning already read back, when the continuity decision
+       * needed it. The caller passes it into the first post-provisioning snapshot read so a
+       * qualifying account is built once, qualified, instead of read unqualified, then re-read.
+       */
+      continuityRegistrations?: SignupImportPlanContinuityRegistrations;
     }
   | { importable: false; reason: string; retry?: true };
 
@@ -119,15 +132,18 @@ function validIdentity(identity: ImportedIdentity): ImportedIdentity | null {
  * write, against the same continuity and identity-contract rules the mirror applies, so an
  * unimportable provider is refused without creating an account the copy would reject.
  */
-export async function planSignupImport(input: {
-  provider: UtsOAuthProvider | 'email';
-  subject: string;
-  email: string;
-  emailVerified: boolean;
-  clientId?: string;
-  hostedDomain?: string;
-  environment: UtsEnvironment;
-}): Promise<SignupImportPlan> {
+export async function planSignupImport(
+  input: {
+    provider: UtsOAuthProvider | 'email';
+    subject: string;
+    email: string;
+    emailVerified: boolean;
+    clientId?: string;
+    hostedDomain?: string;
+    environment: UtsEnvironment;
+  },
+  options?: { readContinuity?: ReturnType<typeof createUtsImportContinuityReader> }
+): Promise<SignupImportPlan> {
   const { provider, email } = input;
   if (provider === 'email') {
     const identity: ImportedIdentity = {
@@ -205,7 +221,10 @@ export async function planSignupImport(input: {
             verifiedEmail: storedProof.verifiedEmail,
             workosConnectionId: null,
             workosOrganizationId: null,
-            sourceEnvironment: storedProof.sourceEnvironment,
+            sourceEnvironment:
+              storedProof.sourceEnvironment === 'staging'
+                ? undefined
+                : storedProof.sourceEnvironment,
             observedAt: storedProof.observedAt,
           };
     const row = {
@@ -216,11 +235,12 @@ export async function planSignupImport(input: {
       observed: continuityProof !== null,
     };
     let context: ContinuityContext = continuity;
+    let registrations: SignupImportPlanContinuityRegistrations | undefined;
     let decision = resolveContinuityIdentity(row, continuityProof, context);
     if (decision.status === 'needs_registration') {
       let read;
       try {
-        read = await createUtsImportContinuityReader()();
+        read = await (options?.readContinuity ?? createUtsImportContinuityReader())();
       } catch {
         return { importable: false, reason: 'uts_registration_unavailable', retry: true };
       }
@@ -230,7 +250,8 @@ export async function planSignupImport(input: {
         return { importable: false, reason: 'uts_registration_unavailable', retry: true };
       if (read.status === 'invalid')
         return { importable: false, reason: 'uts_registration_evidence_invalid' };
-      context = { ...continuity, uts: read.registrations };
+      registrations = read.registrations;
+      context = { ...continuity, uts: registrations };
       decision = resolveContinuityIdentity(row, continuityProof, context);
     }
     if (decision.status === 'refused')
@@ -256,6 +277,7 @@ export async function planSignupImport(input: {
       hostedDomain,
       providerAccountId,
       identity,
+      ...(registrations === undefined ? {} : { continuityRegistrations: registrations }),
     };
   }
 

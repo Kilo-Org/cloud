@@ -18,7 +18,7 @@ import {
 import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { senderStsEnvironmentOf } from '@kilocode/web-shared/lib/sts-deployment';
+import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
@@ -42,7 +42,7 @@ export async function queryOrgPendingInteractions(
       message: 'Pending interactions are temporarily unavailable',
     });
   const worker = resourceOriginOf(environment, 'cloud-agent-next');
-  const senderEnvironment = senderStsEnvironmentOf(process.env);
+  const senderEnvironment = stsEnvironmentOfRuntime(process.env);
   const local = environment === 'development' && senderEnvironment === 'development';
   const production =
     environment === 'production' &&
@@ -61,6 +61,14 @@ export async function queryOrgPendingInteractions(
       grant.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
         ? UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
         : UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH;
+    // Both credentials are independent; start the forward mint beside the lookup mint so they
+    // share one round-trip, but settle the forward mint into a value immediately: its failure
+    // must never preempt the UTS `current` check or the database lookup below, and never surface
+    // as an unhandled rejection while those run.
+    const forwardResultPromise = mint(STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD).then(
+      token => ({ ok: true as const, token }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
     const lookupProof = await untilAborted(
       mint(STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT),
       signal
@@ -93,10 +101,9 @@ export async function queryOrgPendingInteractions(
       signal
     );
     if (!session) throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    const forwardProof = await untilAborted(
-      mint(STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD),
-      signal
-    );
+    const forwardResult = await untilAborted(forwardResultPromise, signal);
+    if (!forwardResult.ok) throw forwardResult.error;
+    const forwardProof = forwardResult.token;
     const workerClient = createTRPCUntypedClient({
       links: [
         httpLink({

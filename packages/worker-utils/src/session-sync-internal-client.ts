@@ -77,6 +77,16 @@ function parsedBy<T>(schema: Schema<T>): (value: unknown) => T | undefined {
   };
 }
 
+function isTimeoutError(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === 'TimeoutError'
+  );
+}
+
 async function call<T>(
   config: SessionSyncInternalClientConfig,
   method: 'POST' | 'PATCH' | 'DELETE',
@@ -85,6 +95,7 @@ async function call<T>(
   parse: (value: unknown) => T | undefined
 ): Promise<SessionSyncInternalResult<T>> {
   const send = config.fetch ?? fetch;
+  const signal = AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   let response: Response;
   try {
     response = await send(`${trimOrigin(config.origin)}${path}`, {
@@ -97,10 +108,13 @@ async function call<T>(
         'content-type': 'application/json',
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      signal,
     });
-  } catch {
+  } catch (error) {
     // The error is not echoed: a transport message can carry the origin or a header.
+    if (isTimeoutError(error, signal)) {
+      return refusal(null, 'timeout', 'The Session Sync request timed out');
+    }
     return refusal(null, 'transport_error', 'The Session Sync request did not complete');
   }
 
@@ -116,19 +130,33 @@ async function call<T>(
     );
   }
 
-  let text: string;
-  try {
-    if (!response.body) text = '';
-    else {
+  let bytes: Uint8Array | null = null;
+  if (response.body) {
+    try {
       const read = await readBoundedStream(response.body, MAX_RESPONSE_BYTES);
       if (!read.ok)
         return refusal(response.status, 'invalid_response', 'The response is too large');
-      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
+      bytes = read.bytes;
+    } catch (error) {
+      if (response.status >= 400 && response.status < 500) {
+        return refusal(response.status, 'http_error', `The service answered ${response.status}`);
+      }
+      if (isTimeoutError(error, signal)) {
+        return refusal(null, 'timeout', 'The Session Sync response timed out');
+      }
+      return refusal(null, 'transport_error', 'The Session Sync response stream failed');
     }
-  } catch {
-    return refusal(response.status, 'invalid_response', 'The response could not be read');
   }
 
+  let text: string;
+  try {
+    text =
+      bytes === null
+        ? ''
+        : new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    return refusal(response.status, 'invalid_response', 'The response is not valid UTF-8');
+  }
   let value: unknown;
   try {
     value = text === '' ? null : JSON.parse(text);

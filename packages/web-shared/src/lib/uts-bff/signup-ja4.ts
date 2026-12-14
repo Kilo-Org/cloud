@@ -140,9 +140,7 @@ export async function registerSignupJa4(
 ): Promise<void> {
   const runtime = dependencies.runtime ?? process.env;
   if (!utsSignupJa4ForwardingEnabled(runtime)) return;
-  // The exact production deployment, the custom `staging` environment, or a local/test process
-  // outside Vercel (the deployments that serve `kilo-web`); an ordinary preview never forwards.
-  // The setup this call was built from must name that same serving environment.
+  // Only production and local development serve `kilo-web`. The setup must match the runtime.
   if (utsBrowserSessionServingEnvironment(runtime) !== setup.environment) return;
   const ja4 = requestJa4(request);
   if (ja4 === null) return;

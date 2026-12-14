@@ -19,6 +19,16 @@ export type SsoAuthority = (input: UtsSsoResolveRequest) => Promise<UtsSsoResolv
 export type OrgsDirectory = (input: UtsOrgsListRequest) => Promise<UtsOrgsListResponse>;
 
 /**
+ * Whether an imported account may complete a WorkOS sign-in for one organization: either it holds
+ * an active membership, or Web attested a live, unexpired WorkOS restoration invitation newer than
+ * any removal tombstone so the browser can reach `/users/accept-invite/[token]`.
+ */
+export type SignInOrgAdmission = (input: {
+  appUserId: string;
+  appOrganizationId: string;
+}) => Promise<'member' | 'pending_workos_invite' | 'not_member' | 'unavailable'>;
+
+/**
  * One normalized answer. `ok` carries the whole authority so a caller binds a session without a
  * second call; `absent` is a provider or policy fact that does not exist (never an error);
  * `misconfigured` is a state the app refuses to apply, with its fixed reason; `unavailable` means
@@ -174,15 +184,24 @@ export async function resolveOrgAuthority(
   orgId: string,
   options: OrgAuthorityOptions = {}
 ): Promise<OrgAuthorityAnswer> {
-  const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+  const requireSsoAuthority = options.requireSsoAuthority === true;
+  // A scope that always carries the organization's WorkOS proof needs the live authority
+  // whatever the membership says, so both reads go out together; the membership answer still
+  // decides first, and a failed authority stays retryable.
+  const [membership, requiredAuthority]: [OrgMembership, OrgAuthority | null] = requireSsoAuthority
+    ? await Promise.all([
+        orgMembershipOf(ports.orgs, accountId, orgId),
+        ssoAuthorityForOrganization(ports.sso, orgId),
+      ])
+    : [await orgMembershipOf(ports.orgs, accountId, orgId), null];
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
   if (membership.kind === 'absent') return { kind: 'not_member' };
   const { organization } = membership;
   const required = organization.ssoEnforcement === 'required';
-  if (!required && options.requireSsoAuthority !== true) {
+  if (!required && !requireSsoAuthority) {
     return { kind: 'member', organization, sso: { kind: 'not_checked' } };
   }
-  const sso = await ssoAuthorityForOrganization(ports.sso, orgId);
+  const sso = requiredAuthority ?? (await ssoAuthorityForOrganization(ports.sso, orgId));
   // A policy that requires SSO, or a scope that requires its evidence, cannot be decided without
   // a live authority: a failed read is a retryable refusal, never a terminal denial.
   if (sso.kind === 'unavailable') return { kind: 'unavailable' };

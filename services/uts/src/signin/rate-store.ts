@@ -1,17 +1,4 @@
-import {
-  type SQL,
-  type SQLWrapper,
-  and,
-  eq,
-  exists,
-  gte,
-  gt,
-  isNotNull,
-  isNull,
-  lte,
-  or,
-  sql,
-} from 'drizzle-orm';
+import { type SQL, type SQLWrapper, and, eq, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -24,8 +11,6 @@ import {
   networkEmailSignInStarts,
   networkEmailStartAttestations,
   networkUserCodeFailures,
-  refreshGrants,
-  thirdPartyGrantFamilies,
 } from '../db/schema';
 import { writeCodeStopNotice } from './store-effects';
 
@@ -36,9 +21,15 @@ const dayAgo = sql<string>`now() - interval '1 day'`;
 const accountCodeLimit = 10;
 const networkCodeLimit = 30;
 const networkStartLimit = 30;
-// At six attempts per fixed one-hour window, 25 intersecting windows spend at most 150 decodes
-// of the project's 5,000 on one network during a UTC day.
+// Six attempts per fixed one-hour window, and 3 per fixed 24-hour day window, bound what one
+// network spends of the project's 5,000 daily email-start decodes.
 const networkAttestationLimit = 6;
+/**
+ * Three decode-spending device proofs per network per fixed day window (the window starts at
+ * the day's first attempt and ends 24 hours later, it does not roll per attempt): cheap IPv4
+ * /24 or IPv6 /48 networks must not drain the project-wide 5,000 email-start decodes.
+ */
+const networkAttestationDailyLimit = 3;
 /**
  * The unauthenticated email start's Play Integrity decodes a day, project-wide: half of Google's
  * default 10,000, so the start can never spend the quota `POST /token`'s own decodes need.
@@ -48,6 +39,16 @@ const EMAIL_START_PLAY_DAILY_BUDGET = 5000;
 export function clientNetwork(clientIp: string | null, v4Mask = 24) {
   const ip = sql`${clientIp}::inet`;
   return sql<string>`network(set_masklen(${ip}, case family(${ip}) when 4 then ${v4Mask} else 48 end))::inet`;
+}
+
+/**
+ * The counter key of a request's network: its /24 or /48, or the shared unknown-network
+ * bucket when the request carries no connecting address. An address is present on every
+ * Cloudflare request, so a missing one (a non-Cloudflare ingress) must share one small
+ * budget rather than skip the cap every identified network is held to.
+ */
+export function networkKey(clientIp: string | null, v4Mask = 24) {
+  return clientIp === null ? '0.0.0.0/32' : clientNetwork(clientIp, v4Mask);
 }
 
 export async function accountOfEmail(tx: UtsDb, email: string) {
@@ -87,25 +88,6 @@ export async function claimSessionDeniedAudit(tx: UtsDb, id: string) {
   return rows.length !== 0;
 }
 
-export async function claimGrantDeniedAudit(
-  tx: UtsDb,
-  kind: 'first_party' | 'third_party',
-  id: string
-) {
-  const table = kind === 'first_party' ? refreshGrants : thirdPartyGrantFamilies;
-  const rows = await tx
-    .update(table)
-    .set({ deniedAuditedAt: now })
-    .where(
-      and(
-        eq(table.id, id),
-        or(isNull(table.deniedAuditedAt), lte(table.deniedAuditedAt, minuteAgo))
-      )
-    )
-    .returning({ id: table.id });
-  return rows.length !== 0;
-}
-
 function nextWindow(expired: SQL, startedAt: SQLWrapper) {
   return sql`case when ${expired} then ${now} else ${startedAt} end`;
 }
@@ -125,13 +107,13 @@ async function reserveUserCodeAttempt(tx: UtsDb, accountId: string, clientIp: st
       setWhere: or(expired, sql`${account.failures} < ${accountCodeLimit}`),
     })
     .returning({ failures: account.failures });
-  if (reserved === undefined || clientIp === null) return reserved !== undefined;
+  if (reserved === undefined) return false;
 
   const network = networkUserCodeFailures;
   const networkExpired = lte(network.windowStartedAt, hourAgo);
   const [networkAttempt] = await tx
     .insert(network)
-    .values({ clientNetwork: clientNetwork(clientIp), failures: 1, windowStartedAt: now })
+    .values({ clientNetwork: networkKey(clientIp), failures: 1, windowStartedAt: now })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {
@@ -169,18 +151,18 @@ export type EmailNetworkStartCount =
 /**
  * Counts one email start of the address's network; refused once the network has started 30 this
  * hour already, with the seconds its window has left. A request without a connecting address
- * names no network and counts nothing.
+ * counts against the shared unknown-network bucket, never for free.
  */
 export async function countEmailNetworkStart(
   tx: UtsDb,
   clientIp: string | null
 ): Promise<EmailNetworkStartCount> {
-  if (clientIp === null) return { allowed: true };
+  const key = networkKey(clientIp);
   const network = networkEmailSignInStarts;
   const expired = lte(network.windowStartedAt, hourAgo);
   const rows = await tx
     .insert(network)
-    .values({ clientNetwork: clientNetwork(clientIp), starts: 1, windowStartedAt: now })
+    .values({ clientNetwork: key, starts: 1, windowStartedAt: now })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {
@@ -196,38 +178,58 @@ export async function countEmailNetworkStart(
       retryAfter: sql<number>`greatest(1, ceil(extract(epoch from ${network.windowStartedAt} + interval '1 hour' - now())))::int`,
     })
     .from(network)
-    .where(eq(network.clientNetwork, clientNetwork(clientIp)));
+    .where(eq(network.clientNetwork, key));
   return { allowed: false, retryAfterSeconds: window?.retryAfter ?? 3600 };
 }
 
 /**
- * Counts device-proof attempts per network before they can spend the shared Play Integrity
- * quota. Failed proofs never spend a send. Requests without an address share a bucket disjoint
- * from the /24 and /48 buckets used for verified connecting addresses.
+ * Counts Play Integrity proof attempts per network before they can spend the shared Play
+ * Integrity quota: six per fixed hour and three per fixed day window, both counted or neither.
+ * Only decode-spending proofs count here; an App Attest proof spends no Google quota and takes
+ * no slot. Failed proofs never spend a send. Requests without an address share a bucket
+ * disjoint from the /24 and /48 buckets used for verified connecting addresses. A refusal
+ * waits for every full window to end. One refused verdict spends only its own counted attempt;
+ * nothing here stops a network early for its day.
  */
 export async function countEmailStartAttestationAttempt(
   tx: UtsDb,
   clientIp: string | null
 ): Promise<EmailNetworkStartCount> {
-  const key = clientIp === null ? '0.0.0.0/32' : clientNetwork(clientIp);
+  const key = networkKey(clientIp);
   const network = networkEmailStartAttestations;
-  const expired = lte(network.windowStartedAt, hourAgo);
+  const hourExpired = lte(network.windowStartedAt, hourAgo);
+  // A row from before the daily window (NULL start, zero attempts) has not started its day.
+  const dayExpired = sql`(${network.dayStartedAt} is null
+    or ${network.dayStartedAt} <= now() - interval '24 hours')`;
   const rows = await tx
     .insert(network)
-    .values({ clientNetwork: key, attempts: 1, windowStartedAt: now })
+    .values({
+      clientNetwork: key,
+      attempts: 1,
+      windowStartedAt: now,
+      dayStartedAt: now,
+      dayAttempts: 1,
+    })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {
-        attempts: sql`case when ${expired} then 1 else ${network.attempts} + 1 end`,
-        windowStartedAt: nextWindow(expired, network.windowStartedAt),
+        attempts: sql`case when ${hourExpired} then 1 else ${network.attempts} + 1 end`,
+        windowStartedAt: nextWindow(hourExpired, network.windowStartedAt),
+        dayAttempts: sql`case when ${dayExpired} then 1 else ${network.dayAttempts} + 1 end`,
+        dayStartedAt: nextWindow(dayExpired, network.dayStartedAt),
       },
-      setWhere: sql`${expired} or ${network.attempts} < ${networkAttestationLimit}`,
+      setWhere: sql`(${hourExpired} or ${network.attempts} < ${networkAttestationLimit})
+        and (${dayExpired} or ${network.dayAttempts} < ${networkAttestationDailyLimit})`,
     })
     .returning({ attempts: network.attempts });
   if (rows.length !== 0) return { allowed: true };
+  const hourWait = sql`case when ${network.attempts} >= ${networkAttestationLimit}
+    then ${network.windowStartedAt} + interval '1 hour' - now() else interval '0' end`;
+  const dayWait = sql`case when ${network.dayAttempts} >= ${networkAttestationDailyLimit}
+    then ${network.dayStartedAt} + interval '24 hours' - now() else interval '0' end`;
   const [window] = await tx
     .select({
-      retryAfter: sql<number>`greatest(1, ceil(extract(epoch from ${network.windowStartedAt} + interval '1 hour' - now())))::int`,
+      retryAfter: sql<number>`greatest(1, ceil(extract(epoch from greatest(${hourWait}, ${dayWait}))))::int`,
     })
     .from(network)
     .where(eq(network.clientNetwork, key));
@@ -237,13 +239,14 @@ export async function countEmailStartAttestationAttempt(
 /**
  * Counts one Play Integrity decode of the unauthenticated native email start against the
  * project-wide daily budget; false once the day's 5000 are spent, whatever isolate asks. The
- * budget day is the database's UTC date, so every isolate shares one count.
+ * budget day is the database's Pacific date, the day Google's quota resets on, so every isolate
+ * shares one count.
  */
 export async function countEmailStartPlayDecode(tx: UtsDb): Promise<boolean> {
   const budget = emailStartPlayDecodeBudget;
   const rows = await tx
     .insert(budget)
-    .values({ budgetDay: sql`(now() at time zone 'utc')::date`, decodes: 1 })
+    .values({ budgetDay: sql`(now() at time zone 'America/Los_Angeles')::date`, decodes: 1 })
     .onConflictDoUpdate({
       target: budget.budgetDay,
       set: { decodes: sql`${budget.decodes} + 1` },
@@ -253,30 +256,32 @@ export async function countEmailStartPlayDecode(tx: UtsDb): Promise<boolean> {
   return rows.length !== 0;
 }
 
-export async function emailNetworkAtLimit(tx: UtsDb, clientIp: string) {
-  const network = networkEmailCodeFailures;
-  const limited = exists(
-    tx
-      .select({ one: sql`1` })
-      .from(network)
-      .where(
-        and(
-          eq(network.clientNetwork, clientNetwork(clientIp)),
-          gte(network.failures, networkCodeLimit),
-          gt(network.windowStartedAt, hourAgo)
-        )
-      )
-  );
-  const { rows } = await tx.execute<{ at_limit: boolean }>(sql`select ${limited} as at_limit`);
-  return rows[0].at_limit;
+/**
+ * Charges one email code entry to its network; false when the network already entered 30 wrong
+ * codes this hour, and the entry must not be compared at all. A correct entry only proves the
+ * network is under its cap: its charge runs in a savepoint it rolls back, which keeps the row
+ * locks the caller took before it. The charge holds the counter row's lock until the caller
+ * commits, so a concurrent entry waits for this one's outcome instead of reading a stale count.
+ */
+export async function chargeEmailCodeEntry(
+  tx: UtsDb,
+  clientIp: string | null,
+  correct: boolean
+): Promise<boolean> {
+  if (!correct) return await countEmailNetworkFailure(tx, clientIp);
+  await tx.execute(sql`SAVEPOINT email_code_entry`);
+  const allowed = await countEmailNetworkFailure(tx, clientIp);
+  await tx.execute(sql`ROLLBACK TO SAVEPOINT email_code_entry`);
+  await tx.execute(sql`RELEASE SAVEPOINT email_code_entry`);
+  return allowed;
 }
 
-export async function countEmailNetworkFailure(tx: UtsDb, clientIp: string) {
+async function countEmailNetworkFailure(tx: UtsDb, clientIp: string | null) {
   const network = networkEmailCodeFailures;
   const expired = lte(network.windowStartedAt, hourAgo);
   const rows = await tx
     .insert(network)
-    .values({ clientNetwork: clientNetwork(clientIp), failures: 1, windowStartedAt: now })
+    .values({ clientNetwork: networkKey(clientIp), failures: 1, windowStartedAt: now })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {
@@ -304,17 +309,20 @@ export function exhaustSignInCodes(tx: UtsDb, emailHash: Buffer) {
 }
 
 /**
- * Counts one wrong code entry of the address; true when this entry activated the mailbox stop (the
- * day's 20th failure), so the caller answers `codes_stopped` on that same entry.
+ * Counts one wrong code entry against the address's limit row (`limitHash`, the send-limit
+ * address); true when this entry activated the mailbox stop (the day's 20th failure), so the
+ * caller answers `codes_stopped` on that same entry. The stop exhausts the entered address's codes
+ * (`codeEmailHash`).
  */
 export async function countEmailCodeFailure(
   tx: UtsDb,
   environment: string,
-  emailHash: Buffer,
+  limitHash: Buffer,
+  codeEmailHash: Buffer,
   email: string
 ) {
   const limits = emailCodeLimits;
-  const address = and(eq(limits.purpose, 'sign_in'), eq(limits.emailHash, emailHash));
+  const address = and(eq(limits.purpose, 'sign_in'), eq(limits.emailHash, limitHash));
   const dayExpired = lte(limits.dayStartedAt, dayAgo);
   const [count] = await tx
     .update(limits)
@@ -335,7 +343,7 @@ export async function countEmailCodeFailure(
     .where(and(address, or(eq(limits.status, 'open'), lte(limits.stoppedUntil, now))))
     .returning({ purpose: limits.purpose });
   if (stopped.length === 0) return false;
-  await exhaustSignInCodes(tx, emailHash);
+  await exhaustSignInCodes(tx, codeEmailHash);
   const holder = await accountOfEmail(tx, email);
   if (holder) await writeCodeStopNotice(tx, environment, holder.id, 'failed_entries');
   return true;

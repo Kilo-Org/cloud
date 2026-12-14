@@ -10,9 +10,15 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { readBoundedText } from '../request-body';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  admitServiceCaller,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
+import { slowDown } from '../exchange/endpoint';
+import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
 import type { SignerAccess } from '../token/mint';
 import type { RuntimeTokenStore } from './store';
 
@@ -39,7 +45,12 @@ export type RuntimeTokenDeps = {
   /** Null until the identity store's primary config is bound; every call then answers 503. */
   mint: RuntimeTokenStore | null;
   nowSeconds: () => number;
+  /** Per-isolate caller attempt budget, charged before the store. */
+  windows?: ExchangeWindows;
 };
+
+/** This isolate's runtime-mint budgets when the caller wires none. */
+const RUNTIME_TOKEN_WINDOWS = newExchangeWindows();
 
 const MAX_BODY_BYTES = 1024;
 
@@ -51,38 +62,20 @@ export async function handleRuntimeTokenRequest(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
 
-  const check = await deps.callers(
-    request.headers.get('Authorization'),
-    SESSION_INGEST_RUNTIME_MINT_STS_SCOPE
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
+    workload => workload === SESSION_INGEST_RUNTIME_ACTOR
   );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${SESSION_INGEST_RUNTIME_MINT_STS_SCOPE}"`,
-      });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(check.retryAfterSeconds),
-      });
-    case 'workload_refused':
-    case 'verified':
-      break;
-  }
-  if (check.workload !== SESSION_INGEST_RUNTIME_ACTOR) {
-    console.warn(
-      JSON.stringify({
-        event: 'uts.internal.workload_refused',
-        scope: SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
-        workload: check.workload,
-      })
-    );
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
+  if (caller instanceof Response) return caller;
+  const callerWait = exchangeRetryAfter(
+    deps.windows ?? RUNTIME_TOKEN_WINDOWS,
+    'caller',
+    caller.workload,
+    Date.now()
+  );
+  if (callerWait !== null) return slowDown('caller', callerWait);
   const store = deps.mint;
   if (store === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
@@ -90,19 +83,12 @@ export async function handleRuntimeTokenRequest(
     });
   }
 
-  let body: unknown;
-  const contentType = request.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-  if (contentType === 'application/json') {
-    const text = await readBoundedText(request.body, MAX_BODY_BYTES);
-    if (text !== null) {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = undefined;
-      }
-    }
-  }
-  const parsed = SessionIngestRuntimeTokenRequestSchema.safeParse(body);
+  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, {
+    requireJsonContentType: true,
+  });
+  const parsed = SessionIngestRuntimeTokenRequestSchema.safeParse(
+    body.status === 'ok' ? body.value : undefined
+  );
   if (!parsed.success) {
     return oauthError('invalid_request', 400, 'the body names parent_id, root_session_id, org_id');
   }
@@ -111,15 +97,17 @@ export async function handleRuntimeTokenRequest(
   try {
     const stored = await store({
       environment: deps.config.environment,
-      workload: check.workload,
+      workload: caller.workload,
       parentId,
       rootSessionId,
       orgId,
       maxLifetimeSeconds: SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
     });
     // The expiry is the statement's absolute one, never past the parent's; this clock only caps
-    // the lifetime and refuses an expiry it already sees as past.
+    // the lifetime and refuses an expiry it already sees as past. The token's `iat` is the
+    // store's DB mint time, never this clock read after the transaction.
     const now = deps.nowSeconds();
+    const issuedAt = stored.outcome === 'issued' ? (stored.issuedAt ?? now) : now;
     const expiresAt =
       stored.outcome === 'issued'
         ? Math.min(stored.expiresAt, now + SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS)
@@ -141,7 +129,7 @@ export async function handleRuntimeTokenRequest(
       aud: audienceOfScope(SESSION_INGEST_RUNTIME_WRITE_SCOPE),
       sub: stored.accountId,
       client_id: SESSION_INGEST_RUNTIME_ACTOR,
-      iat: now,
+      iat: issuedAt,
       jti: stored.tokenId,
       scope: SESSION_INGEST_RUNTIME_WRITE_SCOPE,
       ...(orgId === null ? {} : { org: orgId }),
@@ -157,7 +145,7 @@ export async function handleRuntimeTokenRequest(
     const answer: SessionIngestRuntimeTokenResponse = {
       access_token: signed.tokens[0],
       token_type: 'Bearer',
-      expires_in: expiresAt - now,
+      expires_in: expiresAt - issuedAt,
       scope: SESSION_INGEST_RUNTIME_WRITE_SCOPE,
     };
     return jsonResponse(answer, 200, { Pragma: 'no-cache' });

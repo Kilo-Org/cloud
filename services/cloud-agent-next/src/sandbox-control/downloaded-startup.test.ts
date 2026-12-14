@@ -14,7 +14,11 @@ import {
   validateRuntimeArtifactGrant,
 } from './runtime-artifact-grant.js';
 import { registerRuntimeArtifactRoutes } from './runtime-artifact-routes.js';
-import { STARTUP_FAILURES, registerStartupFailureRoute } from './startup-failure.js';
+import {
+  STARTUP_FAILURES,
+  registerStartupFailureRoute,
+  startupFailureReportSchema,
+} from './startup-failure.js';
 import { mintSandboxLaunchCredential } from './credential.js';
 import {
   RUNTIME_BASE_ABI,
@@ -799,8 +803,33 @@ describe('startup failure admission', () => {
       [JSON.stringify({ allocationId, code: 'artifact_invalid' }), 204],
       [JSON.stringify({ allocationId, code: 'environment_restore_unavailable' }), 204],
       [JSON.stringify({ allocationId, code: 'environment_restore_failed' }), 204],
+      [
+        JSON.stringify({
+          allocationId,
+          code: 'install_interrupted',
+          lock: 'held',
+          lockHolderPid: 42,
+          lockHolderCommand: 'sh',
+          stage: 'lock',
+          causeCode: 'ENOSPC',
+        }),
+        204,
+      ],
       [JSON.stringify({ allocationId: crypto.randomUUID(), code: 'artifact_invalid' }), 400],
       [JSON.stringify({ allocationId, code: 'unknown' }), 400],
+      [JSON.stringify({ allocationId, code: 'install_interrupted', lock: 'unknown' }), 400],
+      [
+        // Text outside the fixed vocabularies cannot fail the report; the
+        // boundary replaces it with `unknown` instead of forwarding it.
+        JSON.stringify({
+          allocationId,
+          code: 'install_interrupted',
+          lockHolderCommand: 'customer process',
+          stage: 'customer_step',
+          causeCode: 'E_CUSTOM',
+        }),
+        204,
+      ],
       ['x'.repeat(1025), 413],
     ] as const)
       expect(
@@ -812,7 +841,103 @@ describe('startup failure admission', () => {
           )
         ).status
       ).toBe(status);
-    expect(dispatches).toBe(3);
+    expect(dispatches).toBe(5);
+  });
+  it('forwards the bounded lock diagnostic for the failure line', async () => {
+    const app = new Hono<HonoContext>();
+    registerStartupFailureRoute(app);
+    const forwarded: unknown[] = [];
+    const env = {
+      NEXTAUTH_SECRET: secret,
+      SANDBOX_CONTROL: {
+        getByName() {
+          return {
+            async reportStartupFailure(input: unknown) {
+              forwarded.push(input);
+              return true;
+            },
+          };
+        },
+      },
+    } as unknown as Env;
+    const allocationId = crypto.randomUUID();
+    const token = mintSandboxLaunchCredential(
+      { sandboxId: 'sbx_test', allocationId, credential: 'a'.repeat(64) },
+      secret
+    );
+    const response = await app.request(
+      '/sandbox-control/sbx_test/startup-failure',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          allocationId,
+          code: 'install_interrupted',
+          lock: 'held',
+          lockHolderPid: 42,
+          lockHolderCommand: 'sh',
+          stage: 'lock',
+        }),
+      },
+      env
+    );
+    expect(response.status).toBe(204);
+    expect(forwarded).toEqual([
+      {
+        allocationId,
+        code: 'install_interrupted',
+        credential: 'a'.repeat(64),
+        lock: 'held',
+        lockHolderPid: 42,
+        lockHolderCommand: 'sh',
+        stage: 'lock',
+      },
+    ]);
+  });
+  it('replaces text outside the fixed diagnostic vocabulary with unknown', () => {
+    const parsed = startupFailureReportSchema.parse({
+      allocationId: crypto.randomUUID(),
+      code: 'install_interrupted',
+      lock: 'held',
+      lockHolderPid: 12,
+      lockHolderCommand: 'customer-process',
+      stage: 'customer_step',
+      causeCode: 'E_CUSTOM',
+    });
+    expect(parsed).toMatchObject({
+      lockHolderCommand: 'unknown',
+      stage: 'unknown',
+      causeCode: 'unknown',
+    });
+  });
+  it.each([
+    ['a number', 42],
+    ['an object', { name: 'sh' }],
+    ['an array', ['sh']],
+    ['null', null],
+    ['a boolean', true],
+  ])('replaces %s diagnostic value with unknown', (_label, value) => {
+    const parsed = startupFailureReportSchema.parse({
+      allocationId: crypto.randomUUID(),
+      code: 'install_interrupted',
+      lockHolderCommand: value,
+      stage: value,
+      causeCode: value,
+    });
+    expect(parsed).toMatchObject({
+      lockHolderCommand: 'unknown',
+      stage: 'unknown',
+      causeCode: 'unknown',
+    });
+  });
+  it('rejects an unknown diagnostic key', () => {
+    expect(
+      startupFailureReportSchema.safeParse({
+        allocationId: crypto.randomUUID(),
+        code: 'install_interrupted',
+        processName: 'customer-process',
+      }).success
+    ).toBe(false);
   });
   it('maps only permanent codes to the public pre-dispatch contract', () => {
     for (const value of Object.values(STARTUP_FAILURES)) {
@@ -823,5 +948,13 @@ describe('startup failure admission', () => {
         });
     }
     expect(STARTUP_FAILURES.base_incompatible.reason).toBeNull();
+    // The exhausted-retry reason is not a startup code, so the loop above never
+    // covers it: pin its telemetry classification exactly.
+    expect(classifyControlPlaneFailure('runtime_startup_failed', 'pre_dispatch', 'failed')).toEqual(
+      {
+        stage: 'pre_dispatch',
+        code: 'wrapper_start_failed',
+      }
+    );
   });
 });

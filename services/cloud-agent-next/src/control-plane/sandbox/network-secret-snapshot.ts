@@ -96,6 +96,26 @@ export function readWorkspaceNetworkSecretGrants(
   }
 }
 
+/** The SSM parameters named by every stored snapshot, route and workspace alike. */
+export function networkSecretAwsParameters(
+  db: Pick<ReturnType<typeof drizzle>, 'select'>
+): string[] {
+  const parameters = new Set<string>();
+  for (const row of db
+    .select({ secrets: networkSecretSnapshots.secrets })
+    .from(networkSecretSnapshots)
+    .all()) {
+    try {
+      for (const grant of networkSecretGrantsSchema.parse(JSON.parse(row.secrets))) {
+        if ('aws' in grant) parameters.add(grant.aws.parameter);
+      }
+    } catch {
+      // A malformed snapshot cannot name a parameter; it keeps no value resolvable.
+    }
+  }
+  return [...parameters];
+}
+
 export function deleteNetworkSecretSnapshot(
   db: Pick<ReturnType<typeof drizzle>, 'delete'>,
   scopeId: string

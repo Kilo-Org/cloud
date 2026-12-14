@@ -38,7 +38,7 @@ function postRequest() {
 
 function envWith(send: ReturnType<typeof vi.fn>): Env {
   return {
-    STS_ENVIRONMENT: 'staging',
+    STS_ENVIRONMENT: 'development',
     USAGE_INGEST_PUBLISH_SECRET: 'secret',
     USAGE_INGEST_QUEUE: { send },
   } as unknown as Env;

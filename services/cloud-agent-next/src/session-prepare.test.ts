@@ -51,18 +51,32 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
   };
 });
 
-vi.mock('./db/pg.js', () => ({
-  getPgDb: vi.fn(() => ({
-    mockedDb: true,
-    select: vi.fn(() => ({
-      from: vi.fn(() => ({
-        where: vi.fn(() =>
-          Object.assign(Promise.resolve([]), { limit: organizationMembershipLimitMock })
-        ),
+vi.mock('./db/pg.js', () => {
+  // The membership read is the only query in this suite that answers rows. The
+  // automation admission gate reads `organizations` and then
+  // `organization_seats_purchases`; this suite has no organization fixture, so
+  // both answer empty and the gate admits the caller.
+  const tableName = (table: unknown) =>
+    String((table as Record<symbol, unknown>)[Symbol.for('drizzle:Name')]);
+  return {
+    getPgDb: vi.fn(() => ({
+      mockedDb: true,
+      select: vi.fn(() => ({
+        from: vi.fn((table: unknown) => ({
+          where: vi.fn(() => {
+            if (tableName(table) === 'organizations') {
+              return { limit: vi.fn(async () => []) };
+            }
+            return Object.assign(Promise.resolve([]), {
+              limit: organizationMembershipLimitMock,
+              orderBy: vi.fn(() => ({ limit: vi.fn(async () => []) })),
+            });
+          }),
+        })),
       })),
     })),
-  })),
-}));
+  };
+});
 
 vi.mock('./telemetry/session-reports.js', () => ({
   createCloudAgentSessionReport: vi.fn().mockResolvedValue(undefined),

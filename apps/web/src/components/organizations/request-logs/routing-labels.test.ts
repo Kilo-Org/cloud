@@ -249,7 +249,7 @@ describe('describeStep for the ChatGPT connection', () => {
     ['unavailable', 'No ChatGPT connection is available.'],
   ])('describes a skipped step with reason %s', (reason, detail) => {
     expect(describeStep({ step: 'chatgpt', outcome: 'skipped', reason })).toEqual({
-      title: 'ChatGPT subscription',
+      title: 'ChatGPT connection',
       detail,
       tone: 'skipped',
     });
@@ -258,9 +258,12 @@ describe('describeStep for the ChatGPT connection', () => {
 
 describe('describeStep for the ChatGPT connection skipped for the fallback reasons', () => {
   test.each([
+    ['reconnect', 'The ChatGPT connection must be reconnected.'],
     ['not-connected', 'The ChatGPT connection is not connected.'],
     ['refresh-failed', 'The ChatGPT connection could not be refreshed.'],
     ['connector-gone', 'The account that connected the ChatGPT connection is gone.'],
+    ['model-list-unavailable', 'Kilo could not check whether ChatGPT supports this model.'],
+    ['unsupported-api-kind', 'ChatGPT connections require the Responses API.'],
   ])('describes a skipped step with reason %s', (reason, detail) => {
     expect(describeStep({ step: 'chatgpt', outcome: 'skipped', reason }).detail).toBe(detail);
   });
@@ -391,6 +394,14 @@ describe('describeStep for the Kilo credits fallback', () => {
       'The account that connected the ChatGPT connection is gone',
     ],
     [
+      { route: 'chatgpt', reason: 'model-list-unavailable' },
+      'Kilo could not check whether ChatGPT supports this model',
+    ],
+    [
+      { route: 'chatgpt', reason: 'unsupported-api-kind' },
+      'ChatGPT connections require the Responses API',
+    ],
+    [
       { route: 'claude-billing', reason: 'unavailable' },
       'The Claude organization link cannot bill',
     ],
@@ -486,13 +497,13 @@ describe('describeStep for a first route that failed upstream', () => {
       'chatgpt',
       'openai-chatgpt',
       'kilo-credits',
-      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to Kilo credits.',
+      'Tried the ChatGPT connection first. It failed, so the request moved on to Kilo credits.',
     ],
     [
       'chatgpt',
       'openai-chatgpt',
       'byok-key',
-      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to the next BYOK key.',
+      'Tried the ChatGPT connection first. It failed, so the request moved on to the next BYOK key.',
     ],
     [
       'claude-billing',
@@ -519,7 +530,7 @@ describe('describeStep for a first route that failed upstream', () => {
         { step: 'chatgpt', outcome: 'selected' },
         { firstRouteFailure: { providerType: 'claude-billing', next: 'kilo-credits' } }
       ).detail
-    ).toBe('Served by the connected ChatGPT subscription.');
+    ).toBe('Served by the ChatGPT connection.');
   });
 });
 

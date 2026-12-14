@@ -9,7 +9,7 @@ function claims(overrides: Partial<SignableClaims> = {}): SignableClaims {
     sub: 'user-1',
     client_id: 'kilo-cli',
     iat: 1_800_000_000,
-    jti: 'jti-1',
+    jti: '24fe3a4b-f063-43c9-85a2-22ea9733801c',
     scope: 'gateway:models.read',
     env: 'production',
     ...overrides,
@@ -22,9 +22,9 @@ describe('SignableClaimsSchema', () => {
   it('accepts the RFC 9068 claims with the Kilo claims and a nested actor chain', () => {
     const parsed = SignableClaimsSchema.parse(
       claims({
-        org: 'org-1',
+        org: '9c29d4fa-ef23-4f90-b2d8-d0bb2215bdac',
         req: 'cloud-agent',
-        sid: 'grant-1',
+        sid: '60223b50-29a9-491c-aa4e-22e9921874bf',
         auth_time: 1_799_999_000,
         amr: ['passkey'],
         act: { sub: 'service:a', client_id: 'a', act: { sub: 'service:b' } },
@@ -63,6 +63,22 @@ describe('SignableClaimsSchema', () => {
     }
     expect(accepts({ ...bound, bot_purpose: 'slack-bot', bot_provider: 'discord' })).toBe(false);
     expect(accepts({ ...claims(), bot_purpose: 'slack-bot', bot_provider: 'slack' })).toBe(false);
+  });
+
+  it('admits a delegation id only on a personal Cloud Agent gateway inference lease', () => {
+    const lease = claims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      exp: 1_800_000_300,
+      act: { sub: 'cloud-agent-next' },
+      sid: '60223b50-29a9-491c-aa4e-22e9921874bf',
+      dlg: '96e54677-4ce1-448f-9bdd-d6fed6443364',
+    });
+    expect(accepts(lease)).toBe(true);
+    expect(accepts({ ...lease, dlg: 'lease-1' })).toBe(false);
+    expect(accepts({ ...lease, act: { sub: 'kilo-mcp' } })).toBe(false);
+    expect(accepts({ ...lease, req: 'cloud-agent-next' })).toBe(false);
+    expect(accepts(claims({ dlg: '96e54677-4ce1-448f-9bdd-d6fed6443364' }))).toBe(false);
   });
 
   it('refuses a lifetime over 1 hour and an exp not after iat', () => {

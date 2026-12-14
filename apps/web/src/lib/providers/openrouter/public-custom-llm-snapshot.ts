@@ -17,7 +17,7 @@ export type SnapshotExtraModel = {
 /**
  * Lists each available public custom LLM under every inference provider it
  * declares. Public custom LLMs are assumed to retain prompts, and to train on
- * them unless the definition sets `may_train_on_prompts: false`.
+ * them unless the model is paid and the definition sets `may_train_on_prompts: false`.
  */
 export async function buildPublicCustomLlmSnapshotModels(
   customLlms: readonly CustomLlm[],
@@ -30,7 +30,8 @@ export async function buildPublicCustomLlmSnapshotModels(
         return [];
       }
       const shortRequestPricing = definition.pricing?.[0].pricing;
-      const training = definition.may_train_on_prompts !== false;
+      const isFree = await isFreeModel(public_id);
+      const training = isFree || definition.may_train_on_prompts !== false;
       const model: OpenRouterModel = {
         slug: normalizeModelId(public_id),
         name: definition.display_name,
@@ -43,7 +44,7 @@ export async function buildPublicCustomLlmSnapshotModels(
         updated_at: updatedAt,
         endpoint: {
           provider_display_name: 'Other',
-          is_free: await isFreeModel(public_id),
+          is_free: isFree,
           pricing: shortRequestPricing
             ? {
                 prompt: formatPricePerToken(shortRequestPricing.prompt_per_million),

@@ -95,9 +95,6 @@ function environmentOf(runtime: ReceiptsRuntime): CredentialIssuanceEnvironment 
   const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === undefined && target === undefined) return 'development';
   if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && (target === 'staging' || target === 'preview')) {
-    return 'staging';
-  }
   return null;
 }
 
@@ -178,4 +175,18 @@ export function credentialIssuanceRecorder(
       logGap('scheduler_unavailable');
     }
   };
+}
+
+/**
+ * Records the receipt for a prepared successful response, then returns that response. Every
+ * caller commits and signs the returned credential before the response exists, so the receipt can
+ * only describe a completed issuance.
+ */
+export async function withCredentialIssuanceReceipt<R extends Response>(
+  response: R,
+  observation: WebCredentialIssuanceObservation
+): Promise<R> {
+  const record = credentialIssuanceRecorder();
+  if (record) await record(observation);
+  return response;
 }

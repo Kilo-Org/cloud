@@ -53,6 +53,10 @@ import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { isCouncilEntitledForOwner } from '@/lib/code-reviews/core/council-entitlement';
 import {
+  logAutomatedReviewAdmissionSkipped,
+  readAutomatedReviewAdmission,
+} from '@/lib/code-reviews/core/organization-admission';
+import {
   automatedReviewBranchExclusion,
   type BranchExclusionScope,
 } from '@/lib/code-reviews/core/branch-exclusions';
@@ -499,7 +503,11 @@ type RestartRefusalReason =
   /** The owner asks the sweep to skip bot-authored pull requests. */
   | 'bot_pull_request'
   /** The current configuration would run this pull request as a standard review. */
-  | 'review_type_not_selected';
+  | 'review_type_not_selected'
+  /** The organization's trial is access-blocked, so a restart could not run. */
+  | 'organization_access_blocked'
+  /** The organization's entitlement could not be read, so a restart is too uncertain. */
+  | 'admission_check_failed';
 
 type RestartAdmission =
   /** The current configuration admits the restart; the row saves it a read. */
@@ -576,44 +584,64 @@ async function admitRestart(params: {
   review: CloudAgentCodeReview;
   pull: OpenPullRequest;
 }): Promise<RestartAdmission> {
-  if (getManualCodeReviewConfig(params.review) !== null) {
-    return { admitted: true, agentConfig: null };
+  const manualConfig = getManualCodeReviewConfig(params.review);
+  let agentConfig: ReviewerConfigRow | null = null;
+
+  // A manual review keeps the request a person made, so the configuration
+  // rules below do not apply to it. The entitlement gate still does: an
+  // unattended restart must not spend a run on a session the Worker refuses.
+  if (manualConfig === null) {
+    const storedConfig = await getAgentConfigForOwner(params.owner, 'code_review', PLATFORM.GITHUB);
+    const parsedConfig = RestartConfigSchema.safeParse(storedConfig?.config);
+    if (!parsedConfig.success) return { admitted: false, reason: 'config_unreadable' };
+    const config = parsedConfig.data;
+
+    if (
+      config.repository_selection_mode === 'selected' &&
+      Array.isArray(config.selected_repository_ids) &&
+      !config.selected_repository_ids.includes(params.pull.baseRepoId)
+    ) {
+      return { admitted: false, reason: 'repository_not_selected' };
+    }
+
+    // Match the handler's precedence: an excluded branch takes priority over the bot rule.
+    const branchExclusionScope = automatedReviewBranchExclusion(config, {
+      repositoryId: params.pull.baseRepoId,
+      headBranch: params.pull.headRef,
+    });
+    if (branchExclusionScope !== null) {
+      return { admitted: false, reason: 'branch_excluded', exclusionScope: branchExclusionScope };
+    }
+
+    const skipBotPullRequests = config.skip_bot_pull_requests ?? true;
+    if (skipBotPullRequests && params.pull.authorType === 'Bot') {
+      return { admitted: false, reason: 'bot_pull_request' };
+    }
+
+    const reviewTypeSelected = await isStoredReviewTypeStillSelected({
+      owner: params.owner,
+      review: params.review,
+      pull: params.pull,
+      config,
+    });
+    if (!reviewTypeSelected) return { admitted: false, reason: 'review_type_not_selected' };
+
+    agentConfig = storedConfig ?? null;
   }
 
-  const agentConfig = await getAgentConfigForOwner(params.owner, 'code_review', PLATFORM.GITHUB);
-  const parsedConfig = RestartConfigSchema.safeParse(agentConfig?.config);
-  if (!parsedConfig.success) return { admitted: false, reason: 'config_unreadable' };
-  const config = parsedConfig.data;
-
-  if (
-    config.repository_selection_mode === 'selected' &&
-    Array.isArray(config.selected_repository_ids) &&
-    !config.selected_repository_ids.includes(params.pull.baseRepoId)
-  ) {
-    return { admitted: false, reason: 'repository_not_selected' };
+  // The webhook path skips a fresh delivery for an access-blocked organization;
+  // an existing review's restart is the same admission. This runs after every
+  // configuration refusal above, so the skip event counts only restarts that
+  // would otherwise start. The next sweep re-reads the plan, so renewal needs
+  // no stored state.
+  const admission = await readAutomatedReviewAdmission(params.owner, PLATFORM.GITHUB);
+  if (admission === 'access_blocked') {
+    logAutomatedReviewAdmissionSkipped(PLATFORM.GITHUB);
+    return { admitted: false, reason: 'organization_access_blocked' };
   }
-
-  // Match the handler's precedence: an excluded branch takes priority over the bot rule.
-  const branchExclusionScope = automatedReviewBranchExclusion(config, {
-    repositoryId: params.pull.baseRepoId,
-    headBranch: params.pull.headRef,
-  });
-  if (branchExclusionScope !== null) {
-    return { admitted: false, reason: 'branch_excluded', exclusionScope: branchExclusionScope };
+  if (admission === 'check_failed') {
+    return { admitted: false, reason: 'admission_check_failed' };
   }
-
-  const skipBotPullRequests = config.skip_bot_pull_requests ?? true;
-  if (skipBotPullRequests && params.pull.authorType === 'Bot') {
-    return { admitted: false, reason: 'bot_pull_request' };
-  }
-
-  const reviewTypeSelected = await isStoredReviewTypeStillSelected({
-    owner: params.owner,
-    review: params.review,
-    pull: params.pull,
-    config,
-  });
-  if (!reviewTypeSelected) return { admitted: false, reason: 'review_type_not_selected' };
 
   return { admitted: true, agentConfig };
 }
@@ -721,7 +749,9 @@ async function recoverPullRequest(params: {
         summary.skippedRetryRefused += 1;
         if (admission.reason === 'branch_excluded') {
           logBranchExclusionSkip(scope, admission.exclusionScope);
-        } else {
+        } else if (admission.reason !== 'organization_access_blocked') {
+          // The access-blocked admission logged its own skip event; every other
+          // refusal has only this line.
           logExceptInTest('[recoverMissedReviews] Restart refused by the current configuration', {
             reviewId: existingReview.id,
             reason: admission.reason,

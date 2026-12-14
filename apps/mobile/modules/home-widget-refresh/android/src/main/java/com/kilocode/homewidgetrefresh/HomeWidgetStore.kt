@@ -214,9 +214,15 @@ internal object HomeWidgetStore {
   @Synchronized fun data(context: Context): JSONObject? = prefs(context).getString("data", null)?.let { JSONObject(it) }
   @Synchronized fun schedule(context: Context, replace: Boolean = false) {
     val current = config(context)
-    if (current != null && current.optJSONObject("uts") == null) {
-      // A pre-UTS config carries no child grant this build can renew: retire it, keeping the
-      // frame the widget already shows, so it stops waking forever.
+    val utsGrant = current?.optJSONObject("uts")
+    val utsKey = utsGrant?.text("key")
+    if (current != null && (utsGrant == null || HomeWidgetUts.isRetiredStagingKey(utsKey))) {
+      // A pre-UTS or retired staging config carries no child grant this build can renew:
+      // delete any retired staging device key and disable background refresh, keeping the
+      // rendered frame so it stops waking forever without contacting staging.
+      if (utsKey != null && HomeWidgetUts.isRetiredStagingKey(utsKey)) {
+        runCatching { HomeWidgetUts.deleteKey(utsKey) }
+      }
       disableBackground(context)
       return
     }
@@ -275,7 +281,12 @@ internal object HomeWidgetStore {
     synchronized(this) {
       if (suspended(context)) return null
       config = config(context) ?: return null
-      if (config.optJSONObject("uts") == null) {
+      val utsGrant = config.optJSONObject("uts")
+      val utsKey = utsGrant?.text("key")
+      if (utsGrant == null || HomeWidgetUts.isRetiredStagingKey(utsKey)) {
+        if (utsKey != null && HomeWidgetUts.isRetiredStagingKey(utsKey)) {
+          runCatching { HomeWidgetUts.deleteKey(utsKey) }
+        }
         disableBackground(context)
         return null
       }

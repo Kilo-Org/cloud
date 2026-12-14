@@ -20,7 +20,7 @@
 export type WaitUntil = (promise: Promise<unknown>) => void;
 
 /** How often a request waiting on another request's call looks at the shared state again. */
-export const POLL_MS = 25;
+export const POLL_MS = 5;
 
 /** Longest a request's `waitUntil` keeps an unanswered call alive after the request returns. */
 export const KEEP_ALIVE_MS = 30_000;
@@ -30,6 +30,59 @@ export const HEARTBEAT_MS = 100;
 
 /** A pending call its owner has not marked alive for this long belongs to a cancelled request. */
 export const ABANDONED_AFTER_MS = 1_000;
+
+/**
+ * At most this many requests may wait on another request's dependency call at once, per
+ * dependency gate. Excess callers get a retryable unavailability instead of joining the poll
+ * fan-out, so a slow dependency cannot accumulate unbounded unauthenticated waiters.
+ */
+export const MAX_WAITERS_PER_DEPENDENCY = 128;
+
+/**
+ * A per-dependency waiter admission gate, keyed by the waiting request's call scope so one
+ * request holds at most one slot per dependency however often it polls. Plain isolate data;
+ * `release` must run on every exit path of the waiting call.
+ */
+/** Fallback slot lifetime when a caller omits an explicit attempt deadline. */
+const DEFAULT_WAITER_TTL_MS = 30_000;
+
+export class WaiterGate {
+  readonly #limit: number;
+  readonly #held = new Map<object, number>();
+
+  constructor(limit: number = MAX_WAITERS_PER_DEPENDENCY) {
+    this.#limit = limit;
+  }
+
+  /**
+   * Admits `key` (idempotently) until `deadlineAt`; false when the gate is full and `key` holds
+   * no slot. Sweeps slots whose deadline has passed when full, so a workerd request cancelled
+   * mid-wait without running `finally` cannot permanently occupy a slot.
+   */
+  acquire(key: object, deadlineAt?: number, now = Date.now()): boolean {
+    const expiresAt = deadlineAt ?? now + DEFAULT_WAITER_TTL_MS;
+    if (this.#held.has(key)) {
+      this.#held.set(key, expiresAt);
+      return true;
+    }
+    if (this.#held.size >= this.#limit) {
+      for (const [heldKey, heldUntil] of this.#held) {
+        if (heldUntil <= now) this.#held.delete(heldKey);
+      }
+      if (this.#held.size >= this.#limit) return false;
+    }
+    this.#held.set(key, expiresAt);
+    return true;
+  }
+
+  release(key: object): void {
+    this.#held.delete(key);
+  }
+
+  get active(): number {
+    return this.#held.size;
+  }
+}
 
 type Owned = {
   settled: Promise<void>;

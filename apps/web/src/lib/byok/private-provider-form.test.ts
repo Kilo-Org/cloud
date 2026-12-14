@@ -45,7 +45,6 @@ const STANDARD = {
   name: 'Gateway',
   base_url: 'https://api.example.com/v1',
   api_kinds: ['chat_completions'],
-  client_api: 'chat_completions',
   disable_url_suffix: false,
   reasoning_format: 'reasoning-content',
   send_prompt_cache_key: false,
@@ -71,7 +70,6 @@ function filledForm(): PrivateProviderForm {
     project: 'my-project',
     location: 'us-central1',
     api_kinds: ['chat_completions', 'responses'],
-    client_api: 'responses',
     reasoning_format: 'reasoning',
     send_prompt_cache_key: true,
     send_max_completion_tokens: true,
@@ -85,7 +83,6 @@ describe('toPrivateProviderForm', () => {
     expect(toPrivateProviderForm(null)).toMatchObject({
       type: 'standard',
       api_kinds: ['chat_completions'],
-      client_api: 'chat_completions',
       reasoning_format: 'reasoning-content',
       send_prompt_cache_key: false,
       send_max_completion_tokens: false,
@@ -98,7 +95,6 @@ describe('toPrivateProviderForm', () => {
       {
         ...STANDARD,
         api_kinds: ['chat_completions', 'responses'],
-        client_api: 'responses',
       },
       {
         ...STANDARD,
@@ -111,14 +107,12 @@ describe('toPrivateProviderForm', () => {
         ...STANDARD,
         credentials_type: 'service_account',
         api_kinds: ['messages'],
-        client_api: 'messages',
         disable_url_suffix: true,
       },
       {
         ...STANDARD,
         credentials_type: 'x-api-key',
         api_kinds: ['messages', 'responses'],
-        client_api: 'messages',
         send_prompt_cache_key: true,
       },
       {
@@ -178,7 +172,6 @@ describe('buildPrivateProviderDefinition', () => {
         standard: [
           'base_url',
           'api_kinds',
-          'client_api',
           'disable_url_suffix',
           'reasoning_format',
           'send_prompt_cache_key',
@@ -201,12 +194,9 @@ describe('buildPrivateProviderDefinition', () => {
     const responsesOnly = build({
       ...filledForm(),
       api_kinds: ['responses'],
-      client_api: 'chat_completions',
     });
     expect(responsesOnly.success && responsesOnly.data).toMatchObject({
       api_kinds: ['responses'],
-      // The client API only shows when there is a choice.
-      client_api: 'responses',
       reasoning_format: 'reasoning-content',
       send_prompt_cache_key: true,
       send_max_completion_tokens: false,
@@ -215,7 +205,6 @@ describe('buildPrivateProviderDefinition', () => {
     const messagesOnly = build({
       ...filledForm(),
       api_kinds: ['messages'],
-      client_api: 'messages',
     });
     expect(messagesOnly.success && messagesOnly.data).toMatchObject({
       reasoning_format: 'reasoning-content',
@@ -225,11 +214,21 @@ describe('buildPrivateProviderDefinition', () => {
 
     const chatCompletions = build({ ...filledForm(), api_kinds: ['chat_completions'] });
     expect(chatCompletions.success && chatCompletions.data).toMatchObject({
-      client_api: 'chat_completions',
       reasoning_format: 'reasoning',
       send_prompt_cache_key: true,
       send_max_completion_tokens: true,
     });
+  });
+
+  test('accepts Gemini alone and preserves the selected API order when a model overrides it', () => {
+    const definition: ByokPrivateProviderDefinition = {
+      ...STANDARD,
+      api_kinds: ['generate_content', 'messages'],
+      models: [{ ...MODEL, api_kinds: ['messages', 'generate_content'] }],
+    };
+    expect(build(toPrivateProviderForm(definition))).toEqual({ success: true, data: definition });
+    const gemini = { ...STANDARD, api_kinds: ['generate_content' as const] };
+    expect(build(toPrivateProviderForm(gemini))).toEqual({ success: true, data: gemini });
   });
 
   test('saves the endpoint or family the upstream id suggests when the model has none', () => {
@@ -377,11 +376,42 @@ describe('request options', () => {
     );
   });
 
+  test('round-trips per-model API and request options, including explicit false and inheritance', () => {
+    const definition: ByokPrivateProviderDefinition = {
+      ...STANDARD,
+      api_kinds: ['chat_completions', 'responses'],
+      send_prompt_cache_key: true,
+      send_max_completion_tokens: true,
+      models: [
+        MODEL,
+        {
+          ...MODEL,
+          id: 'custom',
+          api_kinds: ['responses', 'chat_completions'],
+          reasoning_format: 'reasoning',
+          send_prompt_cache_key: false,
+          send_max_completion_tokens: false,
+        },
+      ],
+    };
+    const form = toPrivateProviderForm(definition);
+    expect(build(form)).toEqual({ success: true, data: definition });
+    const changed = build({ ...form, api_kinds: ['responses'] });
+    if (!changed.success) throw new Error(changed.errors.join('\n'));
+    expect(changed.data.models[1]).toEqual({
+      ...MODEL,
+      id: 'custom',
+      api_kinds: ['responses'],
+      send_prompt_cache_key: false,
+    });
+    expect(build({ ...form, api_kinds: ['messages'] }).success).toBe(false);
+  });
+
   test('round-trips provider-level request options', () => {
     const definition = {
       ...provider,
       disable_url_suffix: true,
-      extra_headers: { 'anthropic-version': '2023-06-01', 'x-title': 'Kilo' },
+      extra_headers: { 'anthropic-version': '2023-06-01', 'openai-project': 'Kilo' },
       extra_body: { top_k: 40, thinking: { type: 'enabled' } },
       remove_from_body: ['tools.*.function.strict', 'stream_options'],
       reasoning_effort_map: { xhigh: 'high' as const, max: 'high' as const },
@@ -394,7 +424,7 @@ describe('request options', () => {
       disable_url_suffix: true,
       extra_headers: [
         { name: 'anthropic-version', value: '2023-06-01' },
-        { name: 'x-title', value: 'Kilo' },
+        { name: 'openai-project', value: 'Kilo' },
       ],
       remove_from_body: 'tools.*.function.strict\nstream_options',
     });
@@ -412,7 +442,7 @@ describe('request options', () => {
     const definition: ByokPrivateProviderDefinition = {
       ...provider,
       disable_url_suffix: true,
-      extra_headers: { 'x-title': 'Kilo' },
+      extra_headers: { 'openai-project': 'Kilo' },
       extra_body: { top_k: 40 },
       remove_from_body: ['stream_options'],
       reasoning_effort_map: { max: 'high' as const },
@@ -450,7 +480,7 @@ describe('request options', () => {
       ...formFor({}),
       extra_headers: [
         { name: '', value: '' },
-        { name: ' x-title ', value: ' Kilo ' },
+        { name: ' openai-project ', value: ' Kilo ' },
       ],
       remove_from_body: '\n  a.b  \n\n',
       reasoning_effort_map: [{ from: '' as const, to: '' as const }],
@@ -460,7 +490,7 @@ describe('request options', () => {
     const result = build(form);
 
     expect(result.success && result.data).toMatchObject({
-      extra_headers: { 'x-title': 'Kilo' },
+      extra_headers: { 'openai-project': 'Kilo' },
       remove_from_body: ['a.b'],
     });
     expect(result.success && result.data).not.toHaveProperty('extra_body');
@@ -514,10 +544,10 @@ describe('request options', () => {
     const result = build({
       ...formFor({}),
       extra_headers: [
-        { name: 'x-title', value: '' },
+        { name: 'openai-project', value: '' },
         { name: '', value: 'v' },
-        { name: 'x-title', value: 'a' },
-        { name: 'X-Title', value: 'b' },
+        { name: 'openai-project', value: 'a' },
+        { name: 'OpenAI-Project', value: 'b' },
       ],
       reasoning_effort_map: [
         { from: 'max', to: '' },
@@ -527,9 +557,9 @@ describe('request options', () => {
     });
 
     expect(!result.success && result.errors).toEqual([
-      'Extra headers: enter a value for x-title',
+      'Extra headers: enter a value for openai-project',
       'Extra headers: choose a header name for each value',
-      'Extra headers: X-Title is set more than once',
+      'Extra headers: OpenAI-Project is set more than once',
       'Reasoning effort map: choose both efforts of each row',
       'Reasoning effort map: xhigh is mapped more than once',
     ]);
@@ -1038,7 +1068,6 @@ describe('applyModelsDevProposal', () => {
     name: 'OpenRouter',
     base_url: 'https://openrouter.ai/api/v1',
     api_kinds: ['chat_completions' as const],
-    client_api: 'chat_completions' as const,
     reasoning_format: 'reasoning-details' as const,
     send_max_completion_tokens: false,
   };
@@ -1103,7 +1132,6 @@ describe('applyModelsDevProposal', () => {
       type: 'standard',
       base_url: 'https://openrouter.ai/api/v1',
       api_kinds: ['chat_completions'],
-      client_api: 'chat_completions',
       reasoning_format: 'reasoning-details',
       send_max_completion_tokens: false,
       // A proposed base URL is an API root.
@@ -1117,14 +1145,12 @@ describe('applyModelsDevProposal', () => {
         {
           ...openRouter,
           api_kinds: ['responses', 'chat_completions'],
-          client_api: 'responses',
           send_max_completion_tokens: true,
         },
         []
       )
     ).toMatchObject({
       api_kinds: ['responses', 'chat_completions'],
-      client_api: 'responses',
       send_max_completion_tokens: true,
     });
   });
@@ -1138,7 +1164,7 @@ describe('applyModelsDevProposal', () => {
   test('keeps the request options of the provider', () => {
     const form = {
       ...toPrivateProviderForm(null),
-      extra_headers: [{ name: 'x-title', value: 'Kilo' }],
+      extra_headers: [{ name: 'openai-project', value: 'Kilo' }],
       extra_body: '{"top_k": 40}',
       remove_from_body: 'a.b',
       reasoning_effort_map: [{ from: 'max' as const, to: 'high' as const }],

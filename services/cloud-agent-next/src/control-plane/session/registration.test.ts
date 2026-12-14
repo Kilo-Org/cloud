@@ -519,6 +519,17 @@ describe('migrated origin permissions', () => {
     expect(Object.keys(agentBash ?? {}).some(pattern => publisherRules.includes(pattern))).toBe(
       true
     );
+    // The pull metadata read is one exact command for this session's own pull
+    // request; any added argument takes no decision.
+    expect(resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/42')).toBe(
+      'allow'
+    );
+    expect(
+      resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/42 -sX PATCH')
+    ).toBeUndefined();
+    expect(
+      resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/43')
+    ).toBeUndefined();
     // The session policy alone allows the read pattern to swallow the comment
     // write, which the stored entry refuses solely through the publisher rules.
     const command = 'gh pr diff 1 | gh pr comment 2 -b x';

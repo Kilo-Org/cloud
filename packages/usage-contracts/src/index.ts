@@ -74,7 +74,6 @@ const CoreUsageSchema = z.object({
 const UsageMetadataSchema = z.object({
   ...RoutingUsageMetadataSchema.shape,
   id: z.string(),
-  message_id: z.string(),
   created_at: z.iso.datetime(),
   http_x_forwarded_for: z.string().nullable(),
   http_x_vercel_ip_city: z.string().nullable(),
@@ -159,7 +158,9 @@ export type BouncerUsageEventEnqueue = z.infer<typeof BouncerUsageEventEnqueueSc
  *   with them stripped and they are never persisted.
  *   The same holds for the keys in `RETIRED_USAGE_KEYS`, except that senders
  *   still put them on the wire through `toUsageRecordWireBody` until every
- *   receiver runs this schema.
+ *   receiver runs this schema. That includes `metadata.message_id`: the upstream
+ *   response id is archived in R2 and never persisted, so a receiver that still
+ *   requires the key gets the `'<missing>'` sentinel.
  * - `created_at` is validated as strict ISO 8601. Both `core.created_at` and
  *   `metadata.created_at` come from `new Date().toISOString()` on the sender, so
  *   this holds by construction. It would NOT hold for a value read back out of
@@ -198,6 +199,9 @@ const RETIRED_USAGE_KEYS = {
     has_middle_out_transform: null,
     upstream_id: null,
     moderation_latency: null,
+    // A string, unlike the null keys above: older receivers declare `message_id: z.string()`, so
+    // null would fail their parse.
+    message_id: '<missing>',
   },
 } as const;
 

@@ -2,7 +2,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { experimental_readRawConfig } from 'wrangler';
 
-export const supportedEnvironments = ['staging', 'production'];
+export const supportedEnvironments = ['production'];
 
 // Cloudflare's maximum queue message retention (14 days):
 // https://developers.cloudflare.com/queues/configuration/configure-queues/#queue-configuration
@@ -16,12 +16,12 @@ export async function prepareQueues(
   { token = process.env.CLOUDFLARE_API_TOKEN, request = fetch } = {}
 ) {
   if (!supportedEnvironments.includes(environment))
-    throw new Error('Queue preparation requires staging or production.');
+    throw new Error('Queue preparation requires production.');
   const { rawConfig: config } = experimental_readRawConfig({
     config: new URL('../wrangler.jsonc', import.meta.url).pathname,
   });
-  const selected = environment === 'production' ? config : config.env?.staging;
-  const suffix = environment === 'staging' ? '-staging' : '';
+  const selected = config;
+  const suffix = '';
   const globalSource = `usage-ingest-processing${suffix}`;
   const globalDlq = `usage-ingest-processing-dlq${suffix}`;
   const euSource = `${globalSource}-eu`;

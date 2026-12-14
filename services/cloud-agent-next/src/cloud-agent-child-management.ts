@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
@@ -8,6 +9,7 @@ import {
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
 import { getWorkspaceStub } from './control-plane/workspace/workspace-stub.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
@@ -44,6 +46,20 @@ export function isCloudAgentManagementPath(path: string): path is CloudAgentMana
 
 function forbidden(message: string): TRPCError {
   return new TRPCError({ code: 'FORBIDDEN', message });
+}
+
+/**
+ * The workspace itself is not a management target, so this refusal is expected
+ * rather than a defect. Its own client error code lets the web classify it
+ * without matching the message, while a genuine cross-session refusal keeps its
+ * own answer.
+ */
+function selfTargetForbidden(): TRPCError {
+  return new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Cloud Agent target cannot be the parent session',
+    cause: { error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE, retryable: false },
+  });
 }
 
 function targetFromRawInput(path: CloudAgentManagementPath, rawInput: unknown) {
@@ -104,7 +120,7 @@ async function readChildMetadata(
   childSessionId: string
 ): Promise<SessionMetadata> {
   if (childSessionId === authority.parentSessionId) {
-    throw forbidden('Cloud Agent target cannot be the parent session');
+    throw selfTargetForbidden();
   }
   await requireCurrentSessionAccess({
     env,
@@ -198,6 +214,18 @@ export async function assertCloudAgentManagementRequest(input: {
     );
   } catch {
     throw forbidden('Cloud Agent management exceeds its authority');
+  }
+  // The credential and scope binding above already ran. Refuse a malformed
+  // artifact path here, before the parent-authority lookup and the child
+  // metadata read; every other procedure keeps its input parsing order.
+  if (input.path === 'getWorkspaceArtifactDownloadUrl') {
+    const reason = workspaceArtifactDownloadPathError(input.rawInput);
+    if (reason !== undefined) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Invalid workspace artifact path (${reason})`,
+      });
+    }
   }
   await assertParentAuthority(input.env, input.authority);
   if (input.path === 'getSession') {

@@ -1,4 +1,10 @@
-import type { FeedPublicKeys, FeedReadsHead, FeedReadsList } from '@kilocode/uts-contracts';
+import {
+  FEED_INLINE_LIST_MAX_BYTES,
+  type FeedHeadOptions,
+  type FeedPublicKeys,
+  type FeedReadsHead,
+  type FeedReadsList,
+} from '@kilocode/uts-contracts';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { withIdentityStore } from '../db/client';
@@ -10,8 +16,11 @@ import { generateFeedKey, importSigningKey } from '../keys/ed25519';
 import {
   advance,
   bootstrapState,
+  FORGOTTEN_KIDS_KEY,
+  ForgottenKidsSchema,
   publishedKeys,
   SignerStateSchema,
+  storedSignerState,
   type SignerState,
 } from '../keys/lifecycle';
 import { FeedEntriesSchema, type FeedEntry } from '../revocation/entries';
@@ -135,7 +144,15 @@ export class UtsFeedDO extends DurableObject<Env> {
     return { status: 'ok', feed: phase.feed, keys: publishedKeys(phase.state) };
   }
 
-  async head(): Promise<FeedReadsHead> {
+  /**
+   * The signed head, with the exact list it covers beside it only when the caller asks
+   * (`options.list === true`) and the list fits the inline UTF-8 byte cap
+   * (`FEED_INLINE_LIST_MAX_BYTES`): the list is read from the ledger synchronously after the
+   * head is signed, under the claim that head just made, so it is the list `listHash` names.
+   * Above the cap, or when the caller does not ask, it gets the head alone in the exact shape
+   * every release sends, so an oversized list never breaks the wire schema or the head.
+   */
+  async head(options?: FeedHeadOptions): Promise<FeedReadsHead> {
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
     const answer = await this.#ledger.head(
@@ -144,7 +161,17 @@ export class UtsFeedDO extends DurableObject<Env> {
     );
     if (answer.status === 'refused') return { status: 'unavailable' };
     const { head } = answer;
-    return { status: 'ok', head: head.compact, listHash: head.listHash, issuedAt: head.issuedAt };
+    const base = {
+      status: 'ok' as const,
+      head: head.compact,
+      listHash: head.listHash,
+      issuedAt: head.issuedAt,
+    };
+    if (options?.list !== true) return base;
+    const listed = this.#ledger.list(head.listHash, Date.now());
+    return listed !== null && listed.bytes <= FEED_INLINE_LIST_MAX_BYTES
+      ? { ...base, list: listed.text }
+      : base;
   }
 
   async list(listHash: unknown): Promise<FeedReadsList> {
@@ -210,9 +237,17 @@ export class UtsFeedDO extends DurableObject<Env> {
       this.#ledger.endBackfill(now, entries, Date.now())
     );
     this.ctx.waitUntil(run);
-    const deadline = scheduler.wait(FEED_BACKFILL_DEADLINE_MS).then(() => 'timed_out' as const);
-    if ((await Promise.race([run, deadline])) === 'timed_out') {
-      console.error(JSON.stringify({ event: 'uts.feed.backfill_timed_out', read: read.kind }));
+    // A clearable timer, not `scheduler.wait`: when the read lands first the timer is
+    // cancelled in `finally` instead of lingering uncancelled until it fires. The late
+    // result still merges through the `waitUntil(run)` above.
+    const { promise: deadline, resolve } = Promise.withResolvers<'timed_out'>();
+    const timer = setTimeout(() => resolve('timed_out'), FEED_BACKFILL_DEADLINE_MS);
+    try {
+      if ((await Promise.race([run, deadline])) === 'timed_out') {
+        console.error(JSON.stringify({ event: 'uts.feed.backfill_timed_out', read: read.kind }));
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -250,7 +285,11 @@ export class UtsFeedDO extends DurableObject<Env> {
     const stored: unknown = await this.ctx.storage.get(KEY_STATE);
     if (stored !== undefined) {
       // A stored object needs no name: an alarm or a raw id opens it without one.
-      const state = SignerStateSchema.parse(stored);
+      const persisted = SignerStateSchema.parse(stored);
+      const forgotten = ForgottenKidsSchema.parse(
+        (await this.ctx.storage.get(FORGOTTEN_KIDS_KEY)) ?? []
+      );
+      const state: SignerState = { ...persisted, forgotten };
       const owner = storedFeedCheck(this.env, this.#config, this.ctx.id, state.signer);
       if (owner.status === 'refused') {
         this.#refuse(owner);
@@ -305,7 +344,11 @@ export class UtsFeedDO extends DurableObject<Env> {
       previous.status === 'ready' && previous.state.current.kid === state.current.kid
         ? previous.signingKey
         : await importSigningKey(state.current.privateJwk);
-    await this.ctx.storage.put(KEY_STATE, state);
+    await this.ctx.storage.transaction(async txn => {
+      await txn.put(KEY_STATE, storedSignerState(state));
+      if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
+      else await txn.delete(FORGOTTEN_KIDS_KEY);
+    });
     this.#phase = { status: 'ready', feed, state, signingKey };
   }
 }

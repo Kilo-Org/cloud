@@ -1,5 +1,5 @@
 # The pages-dev Worker (services/pages/wrangler.jsonc), the Pages app built from nteract/nteract.
-# Production only: one deployment, and no staging STS serves it. NOTEBOOK_CLOUD_APP_SESSION_KEYS and
+# Production only: one deployment. NOTEBOOK_CLOUD_APP_SESSION_KEYS and
 # the two Slack keys resolve from /workloads/pages-dev.
 workload: pages-dev
 environments:

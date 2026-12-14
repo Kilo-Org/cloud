@@ -1,5 +1,6 @@
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { readRoute } from '../../src/control-plane/sandbox/routes.js';
+import { STARTUP_FAILURE_ATTEMPT_LIMIT } from '../../src/control-plane/sandbox/allocation.js';
 import { resolveControlPlaneTimers } from '../../src/shared/control-plane-timers.js';
 import {
   env,
@@ -40,6 +41,8 @@ import {
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { waitFor } from './wait-for.js';
+import { setEnv } from './helpers/sandbox-control.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const namespace = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;
@@ -187,9 +190,8 @@ function configureHarness(
     userId: 'user_123',
     kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
   }));
+  installFakeProvider(instance, provider.adapter);
   Object.assign(instance, {
-    provider: provider.adapter,
-    createProviderAdapter: () => provider.adapter,
     sessionPeerFor: (_owner: string, sessionId: string) => peer.forSession(sessionId),
   });
 }
@@ -263,6 +265,22 @@ async function release(h: Harness, index: number) {
     h.provider.releases[index]?.();
     await new Promise(resolve => setTimeout(resolve, 20));
   });
+}
+/** Model isolate loss: a fresh object reads the same durable state. */
+async function reconstruct(h: Harness) {
+  await abortAllDurableObjects();
+  h.stub = namespace.getByName(h.id);
+  await runInDurableObject(h.stub, async instance => {
+    await instance.getAllocationState();
+    configureHarness(instance, h.provider, h.peer);
+  });
+}
+/** Fail when a provider launch appears inside the bounded settle window. */
+async function settleLaunches(h: Harness, expected: number) {
+  const end = Date.now() + 500;
+  while (Date.now() < end && h.provider.launches.length === expected)
+    await new Promise(resolve => setTimeout(resolve, 25));
+  expect(h.provider.launches).toHaveLength(expected);
 }
 async function record(h: Harness) {
   return runInDurableObject(h.stub, (_instance, state) => readRepositoryLaunch(state.storage));
@@ -358,6 +376,48 @@ describe('downloaded startup in the allocation owner', () => {
       expect(h.peer.routeUpdatesFor(SESSION).some(x => x.state === 'failed')).toBe(false);
     }
   );
+  it('bounds retryable startup failures across allocations, stops and reconstruction', async () => {
+    const h = await setup('sbx__runtime_install_exhausted');
+    await prepare(h);
+    let windowUntil: number | undefined;
+    for (let attempt = 1; attempt < STARTUP_FAILURE_ATTEMPT_LIMIT; attempt += 1) {
+      expect(await report(h, attempt - 1, 'install_interrupted')).toBe(true);
+      // The confirmed stop reallocates the same preparing route.
+      await waitFor(() => expect(h.provider.launches.length).toBe(attempt + 1));
+      await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
+      // Every attempt pays a fresh object: the budget must be durable, and the
+      // window must not slide when it is read back.
+      await reconstruct(h);
+      const state = await h.stub.getAllocationState();
+      windowUntil ??= state.startupFailureRetry?.until;
+      expect(windowUntil).toBeTypeOf('number');
+      expect(state).toMatchObject({
+        kind: 'starting',
+        startupFailureRetry: { attempts: attempt, until: windowUntil },
+      });
+    }
+    // The last report spends the budget: the route fails and nothing relaunches.
+    expect(await report(h, STARTUP_FAILURE_ATTEMPT_LIMIT - 1, 'install_interrupted')).toBe(true);
+    await waitFor(() =>
+      expect(h.peer.routeUpdatesFor(SESSION)).toContainEqual(
+        expect.objectContaining({ state: 'failed', reason: 'runtime_startup_failed' })
+      )
+    );
+    await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('stopped'));
+    // The create effect runs inside waitUntil, so settle before counting: a
+    // buggy fourth launch must appear here, not be hidden by the snapshot.
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    await runInDurableObject(h.stub, instance => instance.alarm());
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    expect(await h.stub.getAllocationState()).toMatchObject({ kind: 'stopped' });
+    await reconstruct(h);
+    await runInDurableObject(h.stub, instance => instance.alarm());
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    expect(await h.stub.getAllocationState()).toMatchObject({
+      kind: 'stopped',
+      startupFailureRetry: { attempts: STARTUP_FAILURE_ATTEMPT_LIMIT, until: windowUntil },
+    });
+  });
   it('recovers stopped retry work after reconstruction while the old launch remains unresolved', async () => {
     const h = await setup('sbx__runtime_retry_reconstructed', { holdFirst: true });
     try {
@@ -492,7 +552,7 @@ describe('downloaded startup in the allocation owner', () => {
     async function recreate(h: Harness, envChange: Record<string, string>) {
       await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
       await runInDurableObject(h.stub, instance => {
-        Object.assign(instance.env, envChange);
+        setEnv(instance, envChange);
       });
       expect(await report(h, 0, 'base_incompatible')).toBe(true);
       await waitFor(() => expect(h.provider.launches.length).toBe(2));
@@ -638,8 +698,7 @@ describe('downloaded startup in the allocation owner', () => {
         await runInDurableObject(h.stub, async (instance, state) => {
           expect(await state.storage.get('runtime_harness')).toBeUndefined();
           expect(await state.storage.get('wrapper_credential_hash')).toBeUndefined();
-          instance.env.RUNTIME_KILO2_ORG_IDS = '';
-          instance.env.RUNTIME_RELEASE_DESCRIPTOR_KILO2 = '';
+          setEnv(instance, { RUNTIME_KILO2_ORG_IDS: '', RUNTIME_RELEASE_DESCRIPTOR_KILO2: '' });
         });
         await prepare(h, isolatedTarget);
         expect(harnessOf(h, 0)).toBe('kilo');
@@ -666,8 +725,10 @@ describe('downloaded startup in the allocation owner', () => {
       );
       expect(h.provider.calls.create).toBe(0);
       await runInDurableObject(h.stub, instance => {
-        instance.env.RUNTIME_RELEASE_DESCRIPTOR = descriptor;
-        instance.env.RUNTIME_KILO2_ORG_IDS = TARGET_ORG;
+        setEnv(instance, {
+          RUNTIME_RELEASE_DESCRIPTOR: descriptor,
+          RUNTIME_KILO2_ORG_IDS: TARGET_ORG,
+        });
       });
       await prepare(h, isolatedTarget);
       expect(harnessOf(h, 0)).toBe('kilo2');
@@ -708,7 +769,7 @@ describe('downloaded startup in the allocation owner', () => {
     async startupMode => {
       const h = await setup('sbx__runtime_existing');
       await runInDurableObject(h.stub, instance => {
-        instance.env.RUNTIME_STARTUP_MODE = undefined;
+        setEnv(instance, { RUNTIME_STARTUP_MODE: undefined });
       });
       await prepare(h);
       await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
@@ -720,9 +781,11 @@ describe('downloaded startup in the allocation owner', () => {
       const before = await h.stub.getAllocationState();
       expect((await record(h))?.startupMode).toBe(startupMode);
       await runInDurableObject(h.stub, instance => {
-        instance.env.RUNTIME_STARTUP_MODE = 'preinstalled';
-        instance.env.NATIVE_RUNTIME_IMAGE = 'all-in-one';
-        instance.env.RUNTIME_INTERACTIVE_ORG_IDS = TARGET_ORG;
+        setEnv(instance, {
+          RUNTIME_STARTUP_MODE: 'preinstalled',
+          NATIVE_RUNTIME_IMAGE: 'all-in-one',
+          RUNTIME_INTERACTIVE_ORG_IDS: TARGET_ORG,
+        });
       });
       const calls = { ...h.provider.calls };
       await evictAllDurableObjects();

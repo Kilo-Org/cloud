@@ -2,7 +2,11 @@ import { WorktreeGrantBindingSchema } from '@kilocode/worker-utils/worktree-runt
 import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
-import { sidebarGrant, worktreeGrant } from '../../src/exchange/workspace-grant-store';
+import {
+  revokeWorktreeGrant,
+  sidebarGrant,
+  worktreeGrant,
+} from '../../src/exchange/workspace-grant-store';
 import { insertAccount, insertBrowserSession, randomHash, TestDatabase } from './harness';
 
 const environment = 'development';
@@ -69,6 +73,9 @@ it('serializes workspace retirement against renewal and derivation on two connec
       null
     );
     expect(registered?.deadline).toBeGreaterThan(Math.floor(issuedAt.getTime() / 1000));
+    expect(
+      await sidebarGrant(storeA, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: true });
     const wrong = { ...binding, operationKey: crypto.randomUUID() };
     expect(
       await worktreeGrant(
@@ -109,14 +116,7 @@ it('serializes workspace retirement against renewal and derivation on two connec
       "SELECT pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || $1::uuid::text, 0))",
       [destination.grantId]
     );
-    const stop = worktreeGrant(
-      storeA,
-      environment,
-      { action: 'revoke', binding },
-      destination,
-      null,
-      null
-    );
+    const stop = revokeWorktreeGrant(storeA, binding);
     let renewal: Promise<unknown> | undefined;
     try {
       await blocked(pa);
@@ -132,7 +132,8 @@ it('serializes workspace retirement against renewal and derivation on two connec
     } finally {
       await owner.query('ROLLBACK');
     }
-    expect(await stop).toBeNull();
+    // The revoke answers the entry its tombstone wrote, for the route to publish before its 204.
+    expect(await stop).toMatchObject([{ kind: 'workflow_grant', id: destination.grantId }]);
     expect(await renewal).toBeNull();
 
     await owner.query('BEGIN');
@@ -174,10 +175,226 @@ it('serializes workspace retirement against renewal and derivation on two connec
       [account]
     );
     expect(retirement.rows).toEqual([{ retired: 1, feed: 1, ended: true }]);
+    expect(
+      await sidebarGrant(storeA, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: false });
     expect(audit.rows).toEqual([
       { grant_type: 'worktree_runtime', action: 'issue', actor: 'user' },
       { grant_type: 'workspace_sidebar', action: 'register', actor: 'user' },
     ]);
+  } finally {
+    await db.drop();
+  }
+}, 30_000);
+
+it('B4-39: a revoke before register tombstones the sidebar grant, and a mismatched revoke leaves the live row untouched', async () => {
+  const db = await TestDatabase.create();
+  try {
+    const owner = await db.connectAsOwner();
+    const store = new IdentityStore(await db.connect('uts_app_a'));
+    const account = await insertAccount(owner);
+    const id = await insertBrowserSession(owner, account);
+    const issuedAt = new Date();
+    const kid = 'workspace-fixture';
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash=$3, handle_issued_at=$2, handle_auth_time=$2, handle_amr='{oauth}' WHERE id=$1",
+      [id, issuedAt, randomHash()]
+    );
+    const source = { id, issuedAt, kid };
+    const parent = WorkspaceParentBindingSchema.parse({
+      grantId: crypto.randomUUID(),
+      authorizationId: crypto.randomUUID(),
+      workspaceSessionId: `workspace_${crypto.randomUUID()}`,
+      worktreeId: `worktree_${crypto.randomUUID()}`,
+      ownerId: account,
+      organizationId: null,
+      deadline: Math.floor(issuedAt.getTime() / 1000) + 600,
+    });
+    const counts = async (grantId: string) =>
+      (
+        await owner.query(
+          `SELECT
+            (SELECT count(*)::int FROM uts.workspace_sidebar_grant_revocations WHERE id = $1) AS tombstones,
+            (SELECT count(*)::int FROM uts.workspace_sidebar_grants WHERE id = $1) AS grants,
+            (SELECT ended_at IS NOT NULL FROM uts.workspace_sidebar_grants WHERE id = $1) AS ended`,
+          [grantId]
+        )
+      ).rows[0];
+    // A revoke that arrives before any register writes the tombstone.
+    expect(
+      await sidebarGrant(store, environment, { action: 'revoke', parent }, undefined, null)
+    ).toBeNull();
+    expect(await counts(parent.grantId)).toEqual({ tombstones: 1, grants: 0, ended: null });
+    // The retired id can never be registered afterwards.
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', admission: 'fixture', parent },
+        source,
+        null
+      )
+    ).toBeNull();
+    expect(await counts(parent.grantId)).toEqual({ tombstones: 1, grants: 0, ended: null });
+    // A mismatched revoke leaves a live row untouched and writes no tombstone.
+    const liveParent = WorkspaceParentBindingSchema.parse({
+      ...parent,
+      grantId: crypto.randomUUID(),
+      authorizationId: crypto.randomUUID(),
+    });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', admission: 'fixture', parent: liveParent },
+        source,
+        null
+      )
+    ).not.toBeNull();
+    const wrongParent = WorkspaceParentBindingSchema.parse({
+      ...liveParent,
+      authorizationId: crypto.randomUUID(),
+    });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'revoke', parent: wrongParent },
+        undefined,
+        null
+      )
+    ).toBeNull();
+    expect(await counts(liveParent.grantId)).toEqual({ tombstones: 0, grants: 1, ended: false });
+    // The matching revoke ends the live row as before.
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'revoke', parent: liveParent },
+        undefined,
+        null
+      )
+    ).toBeNull();
+    expect(await counts(liveParent.grantId)).toEqual({ tombstones: 0, grants: 1, ended: true });
+  } finally {
+    await db.drop();
+  }
+}, 30_000);
+
+it('X-c2c8271a1d: refuses a sidebar verify proof issued before the parent renewal', async () => {
+  const db = await TestDatabase.create();
+  try {
+    const owner = await db.connectAsOwner();
+    const store = new IdentityStore(await db.connect('uts_app_a'));
+    const account = await insertAccount(owner);
+    const id = await insertBrowserSession(owner, account);
+    const issuedAt = new Date(Date.now() - 60_000);
+    const kid = 'workspace-fixture';
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash=$3, handle_issued_at=$2, handle_auth_time=$2, handle_amr='{oauth}' WHERE id=$1",
+      [id, issuedAt, randomHash()]
+    );
+    const source = { id, issuedAt, kid };
+    const parent = WorkspaceParentBindingSchema.parse({
+      grantId: crypto.randomUUID(),
+      authorizationId: crypto.randomUUID(),
+      ownerId: account,
+      organizationId: null,
+      workspaceSessionId: `workspace_${crypto.randomUUID()}`,
+      worktreeId: `worktree_${crypto.randomUUID()}`,
+      deadline: Math.floor(Date.now() / 1000) + 3600,
+    });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', admission: 'fixture', parent },
+        source,
+        null
+      )
+    ).not.toBeNull();
+    const renewedAt = Math.floor(issuedAt.getTime() / 1000);
+    const verify = (proofIssuedAt: number) =>
+      sidebarGrant(
+        store,
+        environment,
+        { action: 'verify', parent, operation: { type: 'list' }, proof: 'fixture-proof' },
+        undefined,
+        null,
+        kid,
+        proofIssuedAt
+      );
+    // A proof from before the live parent renewal is refused even while unexpired…
+    expect(await verify(renewedAt - 60)).toBeNull();
+    // …and a proof at or after the renewal verifies.
+    expect(await verify(renewedAt)).not.toBeNull();
+    expect(await verify(renewedAt + 60)).not.toBeNull();
+  } finally {
+    await db.drop();
+  }
+}, 30_000);
+
+it('reports an expired but unrevoked sidebar grant as not allowed', async () => {
+  const db = await TestDatabase.create();
+  try {
+    const owner = await db.connectAsOwner();
+    const store = new IdentityStore(await db.connect('uts_app_a'));
+    const account = await insertAccount(owner);
+    const id = await insertBrowserSession(owner, account);
+    const issuedAt = new Date();
+    const kid = 'workspace-fixture';
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash=$3, handle_issued_at=$2, handle_auth_time=$2, handle_amr='{oauth}' WHERE id=$1",
+      [id, issuedAt, randomHash()]
+    );
+    const source = { id, issuedAt, kid };
+    const parent = WorkspaceParentBindingSchema.parse({
+      grantId: crypto.randomUUID(),
+      authorizationId: crypto.randomUUID(),
+      workspaceSessionId: `workspace_${crypto.randomUUID()}`,
+      worktreeId: `worktree_${crypto.randomUUID()}`,
+      ownerId: account,
+      organizationId: null,
+      deadline: Math.floor(issuedAt.getTime() / 1000) + 600,
+    });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', admission: 'fixture', parent },
+        source,
+        null
+      )
+    ).not.toBeNull();
+    expect(
+      await sidebarGrant(store, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: true });
+
+    // The grant's deadline passes; nothing revokes it.
+    await owner.query(
+      "UPDATE uts.workspace_sidebar_grants SET expires_at = now() - interval '1 second' WHERE id = $1",
+      [parent.grantId]
+    );
+    expect(
+      await sidebarGrant(store, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: false });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'derive', parent, operation: { type: 'list' } },
+        undefined,
+        null
+      )
+    ).toBeNull();
+    const [row] = (
+      await owner.query<{ ended: boolean; expired: boolean }>(
+        `SELECT ended_at IS NULL AS ended, expires_at <= now() AS expired
+         FROM uts.workspace_sidebar_grants WHERE id = $1`,
+        [parent.grantId]
+      )
+    ).rows;
+    expect(row).toEqual({ ended: true, expired: true });
   } finally {
     await db.drop();
   }

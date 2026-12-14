@@ -38,21 +38,33 @@ export const BOUNCER_WATCH_BOT = {
   organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
 } as const;
 
-export const KWF_INTERNAL_BOT_SLUGS = [
-  'kwf-security-janitors',
-  'kwf-other-janitors',
-  'kwf-endless-e2e',
-  'kwf-factory-control',
-  'kwf-factory-work-items',
-  'kwf-experiment-a',
-  'kwf-experiment-b',
-  'kwf-igor-review',
-] as const;
+export const KWF_INTERNAL_BOT_SLUGS = ['kwf-scanner', 'kwf-fixer', 'kwf-publisher'] as const;
 
 const fixedInternalBotSlugs = ['bouncer-watch', 'benchmark', ...KWF_INTERNAL_BOT_SLUGS] as const;
 export const FixedInternalBotInputSchema = z.strictObject({ bot: z.enum(fixedInternalBotSlugs) });
 
 const INTERNAL_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+
+export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
+  {
+    workload: 'kwf-scanner',
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    subjects: ['bot-internal-kwf-scanner'],
+    maxLifetimeSeconds: 900,
+  },
+  {
+    workload: 'kwf-fixer',
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    subjects: ['bot-internal-kwf-fixer'],
+    maxLifetimeSeconds: 900,
+  },
+  {
+    workload: 'kwf-publisher',
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    subjects: ['bot-internal-kwf-publisher'],
+    maxLifetimeSeconds: 900,
+  },
+];
 
 export function ensurableInternalBotAccount(bot: EnsurableInternalBot) {
   return {
@@ -71,17 +83,6 @@ export function isEnsurableInternalBotAccount(accountId: string): boolean {
     isGatewayCiBotAccountId(accountId) || fixedInternalBotAccountIds.some(id => id === accountId)
   );
 }
-
-export const KWF_INTERNAL_BOT_GRANT = {
-  workload: 'kwf-bot-token-refresh',
-  organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-  subjects: KWF_INTERNAL_BOT_SLUGS.map(bot => ensurableInternalBotAccount(bot).userId),
-  maxLifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
-} as const;
-
-export const KWF_FACTORY_CONTROL_ACCOUNT_ID =
-  ensurableInternalBotAccount('kwf-factory-control').userId;
-
 export type InternalBotGrant = {
   readonly workload: string;
   readonly organizationId: string;

@@ -30,6 +30,8 @@ export type ControlPlaneTimers = {
     createStorageRetryPausesMs: readonly number[];
     /** Bound on those retries, anchored at the first such failure. */
     createStorageRetryWindowMs: number;
+    /** Window in which retryable runtime startup failures share one attempt budget. */
+    startupFailureRetryWindowMs: number;
     billingAdmissionMs: number;
     billingAdmissionMinimumMs: number;
     wrapperFirstConnectMs: number;
@@ -101,6 +103,10 @@ const PROVIDER_CREATE_RETRY_MS = 10_000;
 // bounds the ladder even when an attempt is slow.
 const CREATE_STORAGE_RETRY_PAUSES_MS = [10_000, 20_000, 60_000, 120_000];
 const CREATE_STORAGE_RETRY_WINDOW_MS = 4 * MINUTE_MS;
+// A retryable runtime startup failure re-allocates, and a fault that every start
+// reproduces costs one container each time. Three starts inside this window are
+// the budget; the next failure fails the routes instead of starting again.
+const STARTUP_FAILURE_RETRY_WINDOW_MS = 10 * MINUTE_MS;
 const PROVIDER_STOP_ATTEMPT_MS = 30_000;
 // A container wedged in a snapshot start can take minutes to destroy. In
 // production, the stop after a timed-out restore was confirmed 38 s, 2 min 13 s
@@ -156,6 +162,7 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
     providerCreateRetryMs: PROVIDER_CREATE_RETRY_MS,
     createStorageRetryPausesMs: CREATE_STORAGE_RETRY_PAUSES_MS,
     createStorageRetryWindowMs: CREATE_STORAGE_RETRY_WINDOW_MS,
+    startupFailureRetryWindowMs: STARTUP_FAILURE_RETRY_WINDOW_MS,
     wrapperFirstConnectMs: WRAPPER_FIRST_CONNECT_MS,
     wrapperHelloMs: WRAPPER_HELLO_MS,
     billingAdmissionMs: MINUTE_MS,

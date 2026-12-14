@@ -110,7 +110,7 @@ afterEach(() => {
 
 describe('ConnectedAppsCard', () => {
   it('renders the title and a new-tab link to the apps page', () => {
-    const appsUrl = 'https://uts-staging.kiloapps.io/signin/apps';
+    const appsUrl = 'https://uts.kiloapps.io/signin/apps';
     mounted = mountCard(appsUrl);
 
     expect(mounted.container.textContent).toContain('Connected Apps');

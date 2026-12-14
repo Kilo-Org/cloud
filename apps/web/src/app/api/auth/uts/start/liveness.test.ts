@@ -1,5 +1,6 @@
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
+  getBrowserSessionStateWithAuthority: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<typeof AuthorityModule>(
@@ -7,26 +8,63 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   );
   return {
     ...actual,
-    createBrowserBinding: jest.fn(
-      async () => 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax'
-    ),
+    createBrowserBindingWithAuthority: jest.fn(async () => ({
+      authority: {
+        id: 'synthetic-initial-mode-authority',
+        user_id: null,
+        family: null,
+        state: 'initial',
+        generation: '00000000-0000-4000-8000-000000000001',
+        binding_hash: 'a'.repeat(64),
+        credential_hash: null,
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_expires_at: null,
+        reservation_rotated: false,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        binding_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        last_end_hash: null,
+      },
+      cookie: 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax',
+    })),
     readBrowserAuthority: jest.fn(),
     staleBrowserAuthorityCookies: jest.fn(() => []),
     storeBrowserContinuation: jest.fn(),
+    createBrowserBindingWithContinuation: jest.fn(async () => ({
+      authority: {
+        id: 'synthetic-initial-mode-authority',
+        user_id: null,
+        family: null,
+        state: 'initial',
+        generation: '00000000-0000-4000-8000-000000000001',
+        binding_hash: 'a'.repeat(64),
+        credential_hash: null,
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_expires_at: null,
+        reservation_rotated: false,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        binding_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        last_end_hash: null,
+      },
+      cookie: 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax',
+    })),
   };
 });
 
 import { NextRequest } from 'next/server';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import {
+  createBrowserBindingWithContinuation,
   readBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { GET, POST } from './route';
 
-const state = jest.mocked(getBrowserSessionState);
+const state = jest.mocked(getBrowserSessionStateWithAuthority);
 const store = jest.mocked(storeBrowserContinuation);
+const createBinding = jest.mocked(createBrowserBindingWithContinuation);
 const authority = jest.mocked(readBrowserAuthority);
 const APP = 'http://localhost:3000';
 
@@ -57,8 +95,9 @@ afterAll(() => {
 
 beforeEach(() => {
   state.mockReset();
-  state.mockResolvedValue({ status: 'signed_out' });
+  state.mockResolvedValue({ state: { status: 'signed_out' } });
   store.mockReset();
+  createBinding.mockClear();
   authority.mockReset();
   authority.mockResolvedValue({ kind: 'unbound' });
 });
@@ -76,10 +115,12 @@ function start(path = '/api/auth/uts/start?callbackPath=%2Fprofile', cookie?: st
 describe('start liveness', () => {
   test('a signed-in browser redirects to the app without writes', async () => {
     state.mockResolvedValue({
-      status: 'signed_in',
-      family: 'nextauth',
-      expires: new Date(Date.now() + 60_000).toISOString(),
-      isNewUser: false,
+      state: {
+        status: 'signed_in',
+        family: 'nextauth',
+        expires: new Date(Date.now() + 60_000).toISOString(),
+        isNewUser: false,
+      },
     });
     const response = await GET(
       start('/api/auth/uts/start?callbackPath=%2Fprofile', 'kilo-web-session=handle')
@@ -91,10 +132,12 @@ describe('start liveness', () => {
 
   test('the former internal opt-in never converts a signed-in browser', async () => {
     state.mockResolvedValue({
-      status: 'signed_in',
-      family: 'nextauth',
-      expires: new Date(Date.now() + 60_000).toISOString(),
-      isNewUser: false,
+      state: {
+        status: 'signed_in',
+        family: 'nextauth',
+        expires: new Date(Date.now() + 60_000).toISOString(),
+        isNewUser: false,
+      },
     });
     const response = await GET(
       start('/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal', 'kilo-web-session=handle')
@@ -106,7 +149,7 @@ describe('start liveness', () => {
   });
 
   test('an unavailable read answers the styled retry page with Retry-After and no writes', async () => {
-    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 9 });
+    state.mockResolvedValue({ state: { status: 'unavailable', retryAfterSeconds: 9 } });
     const response = await GET(start(undefined, 'kilo-web-session=handle'));
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('9');
@@ -124,7 +167,7 @@ describe('start liveness', () => {
   });
 
   test('a POST liveness failure retries by POST, not by GET link', async () => {
-    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 9 });
+    state.mockResolvedValue({ state: { status: 'unavailable', retryAfterSeconds: 9 } });
     const response = await POST(
       new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
         method: 'POST',
@@ -148,9 +191,56 @@ describe('start liveness', () => {
     expect(html).toContain('>Try again</button>');
   });
 
-  test('a signed-out browser starts a flow', async () => {
+  test('a signed-out browser starts a flow with its binding in the same request', async () => {
     const response = await GET(start(undefined, 'kilo-web-session=handle'));
     expect(response.status).toBe(303);
-    expect(response.headers.getSetCookie()).toHaveLength(1);
+    const cookies = response.headers.getSetCookie();
+    expect(cookies).toHaveLength(2);
+    expect(cookies[0]).toContain('kilo-web-tx-');
+    expect(cookies[1]).toContain('kilo-web-binding-test=binding');
+  });
+
+  function trustedStart(cookie?: string) {
+    return new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+      headers: {
+        host: 'localhost:3000',
+        'sec-fetch-site': 'same-site',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+        'sec-fetch-user': '?1',
+        referer: 'https://kilo.ai/pricing',
+        ...(cookie === undefined ? {} : { cookie }),
+      },
+    });
+  }
+
+  test('a recoverable authority on a trusted GET continues through the same-origin form', async () => {
+    authority.mockResolvedValue({
+      kind: 'recoverable',
+      authority: {} as never,
+      retirement: 'expired',
+    } as never);
+    const response = await GET(trustedStart('kilo-web-authority-old=handle'));
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('Finish signing in from this page.');
+    expect(html).toContain('method="post"');
+  });
+
+  test('a trusted GET mints the binding and starts the flow in one request', async () => {
+    authority.mockResolvedValue({ kind: 'unbound' });
+    const response = await GET(trustedStart());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe('/authorize');
+    const setCookies = response.headers.getSetCookie();
+    expect(setCookies).toHaveLength(2);
+    expect(setCookies[0]).toMatch(/^kilo-web-tx-/);
+    expect(setCookies[1]).toContain('kilo-web-binding-test=binding');
+    // A fresh binding and its continuation are created atomically, not stored afterwards.
+    expect(store).not.toHaveBeenCalled();
+    expect(createBinding).toHaveBeenCalledTimes(1);
+    expect(createBinding.mock.calls[0]?.[1]).toBe(location.searchParams.get('state'));
+    expect(createBinding.mock.calls[0]?.[2]).toBe(600);
   });
 });

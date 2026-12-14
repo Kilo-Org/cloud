@@ -212,7 +212,6 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
     visible: false,
   },
   { key: 'id', title: 'ID', render: row => row.id, visible: false },
-  { key: 'message_id', title: 'Message ID', render: row => row.message_id ?? '', visible: false },
   {
     key: 'session_id',
     title: 'Session',
@@ -224,7 +223,7 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
 export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   const [timeGrouping, setTimeGrouping] = useState<'day' | 'week' | 'month'>('day');
   const [timeWindow, setTimeWindow] = useState<TimeWindow>(DEFAULT_TIME_WINDOW);
-  const [includeUserAgent, setIncludeUserAgent] = useState(false);
+  const [includeFeature, setIncludeFeature] = useState(false);
   const [includeModel, setIncludeModel] = useState(false);
   const [showRawData, setShowRawData] = useState(false);
   const [page, setPage] = useState(1);
@@ -233,19 +232,22 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
 
   const buildGroupBy = () => {
     const dimensions: GroupByDimension[] = [timeGrouping];
-    if (includeUserAgent) dimensions.push('userAgent');
     if (includeModel) dimensions.push('model');
+    if (includeFeature) dimensions.push('feature');
     return dimensions.join(',');
   };
 
+  const groupBy = buildGroupBy();
   const { data, error, isLoading } = useQuery<ApiResponse>({
-    queryKey: ['admin-user-usage', id, buildGroupBy(), showRawData, page, timeWindow],
-    queryFn: async (): Promise<ApiResponse> => {
+    queryKey: showRawData
+      ? ['admin-user-usage', id, 'raw', timeWindow, page]
+      : ['admin-user-usage', id, 'grouped', timeWindow, groupBy],
+    queryFn: async ({ signal }): Promise<ApiResponse> => {
       const endpoint = showRawData
         ? `/admin/api/users/heuristic-analysis/raw?userId=${id}&page=${page}&limit=40&since=${timeWindow}`
-        : `/admin/api/users/heuristic-analysis/grouped?userId=${id}&groupBy=${buildGroupBy()}&since=${timeWindow}`;
+        : `/admin/api/users/heuristic-analysis/grouped?userId=${id}&groupBy=${groupBy}&since=${timeWindow}`;
 
-      const response = await adminFetch(endpoint);
+      const response = await adminFetch(endpoint, { signal });
       if (!response.ok) {
         throw new Error('Failed to fetch usage data');
       }
@@ -280,8 +282,8 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   };
 
   const timeGroupingControls = (
-    <div>
-      <span className="text-sm font-medium">Time Grouping:</span>
+    <fieldset>
+      <legend className="float-left text-sm font-medium">Time Grouping:</legend>
       {(['day', 'week', 'month'] as const).map(option => (
         <label
           key={option}
@@ -299,19 +301,10 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
           />
         </label>
       ))}
-    </div>
+    </fieldset>
   );
   const otherGroupingControls = (
     <div className="flex gap-6">
-      <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={includeUserAgent}
-          onChange={e => setIncludeUserAgent(e.target.checked)}
-          className="h-4 w-4"
-        />
-        <span className="text-sm">Group by User Agent</span>
-      </label>
       <label className="flex items-center gap-2">
         <input
           type="checkbox"
@@ -320,6 +313,15 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
           className="h-4 w-4"
         />
         <span className="text-sm">Group by Model</span>
+      </label>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={includeFeature}
+          onChange={e => setIncludeFeature(e.target.checked)}
+          className="h-4 w-4"
+        />
+        <span className="text-sm">Group by Feature</span>
       </label>
     </div>
   );
@@ -392,6 +394,14 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       </div>
       {!showRawData && timeGroupingControls}
       {!showRawData && otherGroupingControls}
+      {!showRawData && data && 'coverage' in data && (
+        <p className="text-muted-foreground text-sm">
+          {data.coverage
+            ? `Grouped usage covers ${data.coverage.startDate} until ${data.coverage.endDate}; usage outside that window appears only in the raw data.`
+            : 'Grouped usage has not been built yet; usage appears only in the raw data.'}{' '}
+          Usage in sales demo organizations is not included.
+        </p>
+      )}
 
       <div className="mt-2">
         {isLoading ? (
@@ -468,14 +478,19 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
         ) : (
           /* Grouped Data Table */
           <div>
+            {'truncated' in data && data.truncated && (
+              <p className="text-muted-foreground mb-2 text-sm">
+                Showing only the {data.data.length} most recent groups.
+              </p>
+            )}
             <table className="w-max text-sm">
               <thead>
                 <tr className="border-b">
                   <th className="px-1 text-left">
                     {timeGrouping.charAt(0).toUpperCase() + timeGrouping.slice(1)}
                   </th>
-                  {includeUserAgent && <th className="px-1 text-left">User Agent</th>}
                   {includeModel && <th className="px-1 text-left">Model</th>}
+                  {includeFeature && <th className="px-1 text-left">Feature</th>}
                   <th className="px-1 text-right">Total Records</th>
                   <th className="px-1 text-right">Total Cost</th>
                   <th className="px-1 text-right">Input Tokens</th>
@@ -488,12 +503,8 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   return (
                     <tr key={JSON.stringify(groups)} className="border-b">
                       <td className="px-1">{groups[timeGrouping] || 'N/A'}</td>
-                      {includeUserAgent && (
-                        <td className="max-w-xs truncate px-1" title={groups.userAgent || 'N/A'}>
-                          {groups.userAgent || 'N/A'}
-                        </td>
-                      )}
                       {includeModel && <td className="px-1">{groups.model || 'N/A'}</td>}
+                      {includeFeature && <td className="px-1">{groups.feature || 'N/A'}</td>}
                       <td className="px-1 text-right">{fmt.number(item.count)}</td>
                       <td className="px-1 text-right">{fmt.currency(item.costDollars)}</td>
                       <td className="px-1 text-right">{fmt.number(item.inputTokens)}</td>

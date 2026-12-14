@@ -50,6 +50,20 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
     },
   };
 });
+jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
+  const actual = jest.requireActual<{
+    findUserWithSsoAuthority: (...args: unknown[]) => Promise<unknown>;
+  }>('@kilocode/web-shared/lib/uts-bff/user-sso-authority');
+  return {
+    ...actual,
+    findUserWithSsoAuthority: (...args: unknown[]) => {
+      const failure = mockFindUserByIdFailure();
+      return failure === undefined
+        ? actual.findUserWithSsoAuthority(...args)
+        : Promise.reject(failure);
+    },
+  };
+});
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { DrizzleQueryError, eq } from 'drizzle-orm';
@@ -411,7 +425,7 @@ describe('UTS bearer admission', () => {
       can_view_sessions: false,
       can_manage_credits: false,
       can_export_api_request_logs: false,
-      can_export_org_usage: false,
+      can_use_internal_read_proxy: false,
     });
   });
 

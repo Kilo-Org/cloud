@@ -5,7 +5,7 @@ import type { VerifierDO } from './dos/VerifierDO';
 import type { SecretsEnv } from './secrets';
 
 /** `AUDIT_ENVIRONMENT` of the deployment; STS serves the bundle for the matching environment. */
-export const AUDIT_ENVIRONMENTS = ['production', 'staging', 'local'] as const;
+export const AUDIT_ENVIRONMENTS = ['production', 'development'] as const;
 export type AuditEnvironment = (typeof AUDIT_ENVIRONMENTS)[number];
 
 export type Env = SecretsEnv & {

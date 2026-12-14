@@ -333,22 +333,6 @@ describe('route guard diagnostics', () => {
     expect(logs.lines(EVENT.stsRead)).toEqual([]);
   });
 
-  it('labels closed-staging refusals as a missing binding, before any bundle read', async () => {
-    const { Service } = await freshWorker();
-    const { serviceEnv, getBundle } = fixture('staging');
-    const closedEnv = { ...serviceEnv, INTERNAL_API_SECRET: undefined, NEXTAUTH_SECRET: undefined };
-    const logs = captureLogs();
-    const token = await bearer('user-guard-staging', NEXTAUTH, 'staging');
-
-    expect(await send(Service, closedEnv, internalRequest(DISPATCH_PATH))).toEqual(UNAUTHORIZED);
-    expect(await send(Service, closedEnv, badgesRequest(token))).toEqual(UNAUTHORIZED);
-    expect(logs.lines(EVENT.secretUnavailable)).toEqual([
-      { ...internalLabels('dispatch', 'secrets-store'), reason: 'binding_missing' },
-      { ...nextAuthLabels('secrets-store'), reason: 'binding_missing' },
-    ]);
-    expect(getBundle).not.toHaveBeenCalled();
-  });
-
   it('refuses an unsupported environment with fixed labels and reads neither source', async () => {
     const { Service, dispatchCore } = await freshWorker();
     const { serviceEnv, getBundle, storeReads } = fixture('preview');

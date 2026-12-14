@@ -9,6 +9,8 @@ import {
   sameAutomationRun,
   UTS_AUTOMATION_RUNTIME_ADMISSION_PATH,
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
+  UTS_BOT_RUNTIME_ISSUE_PATH,
+  UTS_BOT_RUNTIME_ISSUE_SCOPE,
   type AutomationRepository,
   type AutomationRuntimeSource,
   DISCORD_RUN_STREAM_PATHS,
@@ -29,6 +31,12 @@ import { userBearerFamily, utsEnvironmentOf } from '@kilocode/worker-uts-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from './types.js';
 import { DEFAULT_BACKEND_URL } from './constants.js';
+import {
+  delegationCallerToken,
+  readBoundedJson,
+  renewRuntimeDelegation,
+  revokeRuntimeDelegation,
+} from './uts/runtime-delegation.js';
 
 const workerAudience = 'cloud-agent-next';
 const platformScopes = {
@@ -348,8 +356,6 @@ const runtimeClaimsSchema = z.object({
   exp: z.number().int(),
 });
 
-const delegationScope = 'uts:delegation-renew';
-
 function botDelegationId(sessionId: BotReservation['sessionId']): string {
   return sessionId.slice('workspace_'.length);
 }
@@ -378,7 +384,7 @@ export async function registerDiscordRunStream(env: Env, reservation: BotReserva
   );
   if (response.status === 403) throw botGrantDenied();
   if (!response.ok) throw botDependencyUnavailable();
-  const receipt = discordStreamReference.safeParse(await response.json().catch(() => null));
+  const receipt = discordStreamReference.safeParse(await readBoundedJson(response));
   if (!receipt.success) throw botDependencyUnavailable();
   return receipt.data.reference;
 }
@@ -405,7 +411,7 @@ export async function redeemDiscordRunStream(
   );
   if (response.status === 403 || response.status === 400) return null;
   if (!response.ok) throw botDependencyUnavailable();
-  const target = discordStreamTarget.safeParse(await response.json().catch(() => null));
+  const target = discordStreamTarget.safeParse(await readBoundedJson(response));
   if (!target.success || target.data.runId !== runId) throw botDependencyUnavailable();
   return target.data;
 }
@@ -417,15 +423,14 @@ export async function revokeBotRuntime(
 ): Promise<void> {
   const environment = utsEnvironmentOf(env.ENVIRONMENT);
   if (!environment) throw botDependencyUnavailable();
-  const response = await post(
-    env,
-    ctx,
-    new URL('/internal/delegations/revoke', UTS_ENDPOINTS[environment].issuer),
-    'uts',
-    delegationScope,
-    { delegation_id: botDelegationId(sessionId) }
+  const revoked = await revokeRuntimeDelegation(
+    {
+      environment,
+      callerToken: delegationCallerToken(env.STS, promise => ctx.waitUntil(promise)),
+    },
+    { delegationId: botDelegationId(sessionId), fetchTimeoutMs: 4_000 }
   );
-  if (response.status !== 204) throw botDependencyUnavailable();
+  if (revoked.status !== 'revoked') throw botDependencyUnavailable();
 }
 
 export async function requestBotRuntime(input: {
@@ -437,43 +442,54 @@ export async function requestBotRuntime(input: {
   const { env, ctx, reservation, request } = input;
   const environment = utsEnvironmentOf(env.ENVIRONMENT);
   if (!environment) throw botDependencyUnavailable();
-  const issue = 'launchToken' in request;
   const binding = reservation.binding;
-  const response = await post(
-    env,
-    ctx,
-    new URL(
-      issue ? '/internal/work-grants/runtime' : '/internal/delegations/renew',
-      UTS_ENDPOINTS[environment].issuer
-    ),
-    'uts',
-    issue ? 'uts:work-grant.runtime' : delegationScope,
-    issue
-      ? {
-          launch_token: request.launchToken,
-          session_id: reservation.sessionId,
-          session_deadline: reservation.deadline,
-          ...('requestId' in binding ? { request_id: binding.requestId } : {}),
-        }
-      : { delegation_id: request.delegationId }
-  );
-  if (response.status === 400) {
-    const error = z
-      .object({ error: z.literal('invalid_grant') })
-      .safeParse(await response.json().catch(() => null));
-    if (error.success) throw botGrantDenied();
-  }
-  if (response.status !== 200) throw botDependencyUnavailable();
-  const envelope = runtimeResponseSchema.safeParse(await response.json().catch(() => null));
-  if (!envelope.success) throw botDependencyUnavailable();
   const delegationId = botDelegationId(reservation.sessionId);
-  if (
-    issue ? envelope.data.delegation_id !== delegationId : envelope.data.delegation_id !== undefined
-  ) {
-    throw botDependencyUnavailable();
+  let accessToken: string;
+  if ('launchToken' in request) {
+    const response = await post(
+      env,
+      ctx,
+      new URL(UTS_BOT_RUNTIME_ISSUE_PATH, UTS_ENDPOINTS[environment].issuer),
+      'uts',
+      UTS_BOT_RUNTIME_ISSUE_SCOPE,
+      {
+        launch_token: request.launchToken,
+        session_id: reservation.sessionId,
+        session_deadline: reservation.deadline,
+        ...('requestId' in binding ? { request_id: binding.requestId } : {}),
+      }
+    );
+    if (response.status === 400) {
+      const error = z
+        .object({ error: z.literal('invalid_grant') })
+        .safeParse(await readBoundedJson(response));
+      if (error.success) throw botGrantDenied();
+    }
+    if (response.status !== 200) throw botDependencyUnavailable();
+    const envelope = runtimeResponseSchema.safeParse(await readBoundedJson(response));
+    if (!envelope.success || envelope.data.delegation_id !== delegationId) {
+      throw botDependencyUnavailable();
+    }
+    accessToken = envelope.data.access_token;
+  } else {
+    const renewed = await renewRuntimeDelegation(
+      {
+        environment,
+        callerToken: delegationCallerToken(
+          env.STS,
+          ctx === undefined ? undefined : promise => ctx.waitUntil(promise)
+        ),
+      },
+      { delegationId: request.delegationId, fetchTimeoutMs: 4_000 }
+    );
+    if (renewed.status === 'refused') {
+      if (renewed.reason === 'invalid_grant') throw botGrantDenied();
+      throw botDependencyUnavailable();
+    }
+    accessToken = renewed.accessToken;
   }
   const result = await verifierFor(env, KILO_GATEWAY_AUDIENCE).verify(
-    `Bearer ${envelope.data.access_token}`,
+    `Bearer ${accessToken}`,
     { issuer: 'uts', scope: KILO_GATEWAY_INFERENCE_SCOPE, requiresSession: true },
     { waitUntil: promise => ctx?.waitUntil(promise) }
   );
@@ -494,7 +510,7 @@ export async function requestBotRuntime(input: {
     throw botDependencyUnavailable();
   return {
     delegationId,
-    token: envelope.data.access_token,
+    token: accessToken,
     expiresAt: parsed.data.exp,
     state: 'active',
   };

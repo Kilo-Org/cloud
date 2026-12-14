@@ -26,7 +26,7 @@ beforeAll(async () => {
   vercel = await createProvider('https://oidc.vercel.com/kilocode', AUDIENCE);
 });
 
-function verifier(environment: 'production' | 'staging' = 'production') {
+function verifier(environment: 'production' | 'development' = 'production') {
   return new IdentityVerifier({
     policies: policyIndex.all(),
     environment,
@@ -52,7 +52,7 @@ describe('shipped landing policies', () => {
     ]);
     expect(policy.audiences).toEqual([]);
     expect(policy.scopes).toEqual([]);
-    expect(policyIndex.get('staging', VERCEL_WORKLOAD)).toBeNull();
+    expect(policyIndex.get('development', VERCEL_WORKLOAD)).toBeNull();
   });
 
   it('serves only literal landing-local webhook values but keeps the shared Impact fallback', () => {
@@ -93,13 +93,13 @@ describe('shipped landing policies', () => {
     });
   });
 
-  it('admits the exchanged production project token, not a staging STS read', async () => {
+  it('admits the exchanged production project token, not a development STS read', async () => {
     const token = await signToken(vercel, vercelClaims());
     expect(await verifier().verify(token)).toMatchObject({
       status: 'verified',
       workload: VERCEL_WORKLOAD,
     });
-    expect(await verifier('staging').verify(token)).toMatchObject({ status: 'denied' });
+    expect(await verifier('development').verify(token)).toMatchObject({ status: 'denied' });
   });
 
   it.each([

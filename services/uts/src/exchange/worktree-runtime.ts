@@ -15,14 +15,22 @@ import {
 } from '@kilocode/uts-contracts';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
-import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
+import {
+  resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
+  type AuthorityPorts,
+  type OrgAuthority,
+} from '../sso-authority/ports';
+import { browserSessionConnectionById, worktreeSessionConnection } from '../sso-authority/prefetch';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { readBoundedText } from '../request-body';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
+import type { FeedPublish } from '../revocation/publish';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
-import { verifySubject } from './endpoint';
-import { worktreeGrant } from './workspace-grant-store';
+import { slowDown, verifySubject } from './endpoint';
+import { exchangeRetryAfter, type ExchangeWindows } from './limits';
+import { revokeWorktreeGrant, worktreeGrant } from './workspace-grant-store';
 
 export type WorkspaceGrantDeps = {
   callers: ServiceTokenVerifier;
@@ -32,7 +40,22 @@ export type WorkspaceGrantDeps = {
   connectionString: string;
   ctx: WaitUntil;
   ports: AuthorityPorts;
+  /** A worktree revoke answers only once a feed object took its `workflow_grant` entry. */
+  publish: FeedPublish;
+  /** Per-isolate workload/operation attempt budgets, charged after caller verification. */
+  windows?: ExchangeWindows;
 };
+
+/** Charge one action of the verified workload its budget; a revoke keeps its own bucket. */
+export function chargeWorkspaceBudget(
+  deps: WorkspaceGrantDeps,
+  workload: string,
+  action: string
+): Response | null {
+  if (deps.windows === undefined) return null;
+  const wait = exchangeRetryAfter(deps.windows, 'caller', `${workload}:${action}`, Date.now());
+  return wait === null ? null : slowDown('caller', wait);
+}
 
 export async function readWorkspaceBrowserAdmission(
   deps: WorkspaceGrantDeps,
@@ -80,11 +103,21 @@ export async function handleWorktreeRuntimeGrant(
     if (caller.status !== 'verified' || caller.workload !== WORKTREE_GRANT_ACTOR) {
       return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
     }
-    const text = await readBoundedText(request.body, 12 * 1024);
-    const parsed = WorktreeGrantRequestSchema.safeParse(JSON.parse(text ?? 'null'));
+    const parsed = WorktreeGrantRequestSchema.safeParse(await readBoundedJson(request, 12 * 1024));
     if (!parsed.success) return oauthError('invalid_request', 400);
     const input = parsed.data;
+    const budget = chargeWorkspaceBudget(deps, caller.workload, input.action);
+    if (budget !== null) return budget;
     const { binding } = input;
+    if (input.action === 'revoke') {
+      const entries = await withIdentityStore(deps.connectionString, deps.ctx, store =>
+        revokeWorktreeGrant(store, binding)
+      );
+      if (entries.length !== 0 && (await deps.publish(entries)) !== 'published') {
+        return temporarilyUnavailable();
+      }
+      return new Response(null, { status: 204 });
+    }
     const destination = WorktreeGrantDestinationSchema.strip().parse(binding);
     const catalog = input.action === 'renew' && input.audience === KILO_API_AUDIENCE;
     if (catalog && destination.organizationId === null) return invalidGrant();
@@ -106,10 +139,27 @@ export async function handleWorktreeRuntimeGrant(
       destination.ownerId,
       destination.organizationId
     );
-    const row = await withIdentityStore(deps.connectionString, deps.ctx, store =>
-      worktreeGrant(store, deps.config.environment, input, destination, source, authority)
-    );
-    if (input.action === 'revoke') return new Response(null, { status: 204 });
+    const row = await withIdentityStore(deps.connectionString, deps.ctx, async store => {
+      const target =
+        source !== null
+          ? await store.drizzle(db => browserSessionConnectionById(db, source.id))
+          : await store.drizzle(db => worktreeSessionConnection(db, destination.grantId));
+      const sessionSso: OrgAuthority | null | undefined =
+        target === null
+          ? undefined
+          : target.connection === null
+            ? null
+            : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+      return worktreeGrant(
+        store,
+        deps.config.environment,
+        input,
+        destination,
+        source,
+        authority,
+        sessionSso
+      );
+    });
     const now = Math.floor(Date.now() / 1000);
     if (!row || row.deadline <= now) return invalidGrant();
     const checkedDestination = row.destination;
@@ -149,7 +199,6 @@ export async function handleWorktreeRuntimeGrant(
       { 'Cache-Control': 'no-store' }
     );
   } catch (error) {
-    if (error instanceof SyntaxError) return oauthError('invalid_request', 400);
     return failureResponse(error, 'worktree_runtime_grant');
   }
 }

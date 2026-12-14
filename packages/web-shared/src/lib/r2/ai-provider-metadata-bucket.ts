@@ -99,9 +99,9 @@ export async function getAiProviderMetadataBucket(
 /**
  * Uploads one JSON object after the response. The secret access key is read at upload time, and a
  * missing key skips the upload as missing configuration always did. `body` runs at upload time, so
- * it can include what the response observed after scheduling. Failures, a failed key read
- * included, are reported without the object, the raw error, or credentials, and never reach the
- * caller.
+ * it can include what the response observed after scheduling, and returns null to skip the upload.
+ * Failures, a failed key read included, are reported without the object, the raw error, or
+ * credentials, and never reach the caller.
  */
 export function scheduleAiProviderMetadataArchive({
   bucket,
@@ -114,7 +114,7 @@ export function scheduleAiProviderMetadataArchive({
   logSource: string;
   logContext: ArchiveLogContext;
   key: string;
-  body: () => string | Promise<string>;
+  body: () => string | null | Promise<string | null>;
 }): void {
   const reportFailure = (stage: 'registration' | 'upload', error: unknown) =>
     errorExceptInTest(`[${logSource}] failed to archive metadata`, {
@@ -138,6 +138,7 @@ export function scheduleAiProviderMetadataArchive({
         const credentials = await readBucketCredentials(logSource);
         if (!credentials) return;
         const serializedBody = await body();
+        if (serializedBody === null) return;
         await getClient({ bucket, ...credentials }).send(
           new PutObjectCommand({
             Bucket: bucket,

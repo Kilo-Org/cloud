@@ -1,4 +1,4 @@
-import { UTS_KEYS_STAFF_TOKEN_HEADER } from '@kilocode/uts-contracts';
+import { UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/uts-contracts';
 import { createUtsSigningKeyOperator } from './signing-key-operator';
 
 const KID = `uts-token-03-${'A'.repeat(43)}`;
@@ -31,7 +31,7 @@ test('sends both credentials and only the kid, and answers the confirmed removal
   expect(call?.init.method).toBe('POST');
   expect(call?.init.headers).toMatchObject({
     authorization: 'Bearer sts-web-token',
-    [UTS_KEYS_STAFF_TOKEN_HEADER]: 'Bearer staff-uts-token',
+    [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer staff-uts-token',
     'content-type': 'application/json',
   });
   const body: unknown = call?.init.body;

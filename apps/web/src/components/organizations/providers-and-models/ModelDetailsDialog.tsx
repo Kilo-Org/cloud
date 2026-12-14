@@ -19,7 +19,7 @@ import {
   ByokOnlyPriceCell,
   ByokOnlyTag,
   PolicyPill,
-  RETAINS_PROMPTS_DESCRIPTION,
+  PromptRetentionLegend,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { GatewayAvailabilityList } from '@/components/organizations/providers-and-models/GatewayAvailabilityList';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
@@ -120,6 +120,8 @@ export function ModelDetailsDialog({
             </div>
           ) : null}
 
+          <PromptRetentionLegend />
+
           <Table>
             <TableHeader>
               <TableRow>
@@ -128,7 +130,7 @@ export function ModelDetailsDialog({
                 <TableHead>In</TableHead>
                 <TableHead>Out</TableHead>
                 <TableHead>Trains</TableHead>
-                <TableHead title={RETAINS_PROMPTS_DESCRIPTION}>Retains</TableHead>
+                <TableHead>Retains</TableHead>
                 {showGatewayAvailability ? <TableHead>Regions</TableHead> : null}
               </TableRow>
             </TableHeader>
@@ -179,11 +181,15 @@ export function ModelDetailsDialog({
                       <PolicyPill value={offering.trains} variant="trains" />
                     </TableCell>
                     <TableCell>
-                      <PolicyPill value={offering.retainsPrompts} variant="retainsPrompts" />
+                      <PolicyPill
+                        value={offering.retainsPrompts}
+                        variant="retainsPrompts"
+                        safetyRetention={offering.safetyRetention}
+                      />
                     </TableCell>
                     {showGatewayAvailability ? (
                       <TableCell>
-                        <InferenceRegionFlags regions={offering.vercelInferenceRegions} />
+                        <InferenceRegionFlags regions={offering.inferenceRegions} />
                       </TableCell>
                     ) : null}
                   </TableRow>

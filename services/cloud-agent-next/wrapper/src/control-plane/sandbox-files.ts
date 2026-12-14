@@ -402,6 +402,8 @@ const UPLOAD_IDLE_MS = 60_000;
 const STAGING_MODE = 0o600;
 const MAX_LIST_LIMIT = 1000;
 const MAX_TREE_ENTRIES = 10_000;
+/** Linux and macOS refuse a longer path segment with ENAMETOOLONG. */
+const NAME_MAX = 255;
 
 /**
  * The workspace file service. Every operation resolves its parent directory by
@@ -491,13 +493,70 @@ export class SandboxFiles {
     return fd;
   }
 
-  /** Pins the parent directory of a resolved path. */
-  private pinParent(resolved: ResolvedWorkspacePath): Pinned {
+  /**
+   * Opens a directory beneath a pinned parent, creating it first when nothing has the name. An
+   * entry that appears between the check and `mkdirat` (EEXIST) is opened like any other, and the
+   * `O_NOFOLLOW` open still refuses a symlink or a file.
+   */
+  private openOrCreateDirAt(dirfd: number, name: string): number {
+    if (this.entryTypeAt(dirfd, name) !== null) return this.openDirAt(dirfd, name);
+    return this.createDirAt(dirfd, name) ?? this.openDirAt(dirfd, name);
+  }
+
+  /**
+   * Creates `name` beneath a pinned parent and gives it to the workload through the directory's
+   * own descriptor: a path-based change could follow an entry the workload swapped in. Returns the
+   * open directory, or null when something already has the name. A directory this call made but
+   * could not give away is removed again, so a retry creates and owns it afresh.
+   */
+  private createDirAt(dirfd: number, name: string): number | null {
+    if (this.libc().mkdirat(dirfd, cstring(name), 0o755) !== 0) {
+      if (this.entryTypeAt(dirfd, name) !== null) return null;
+      throw this.mkdirFailure(name);
+    }
+    const fd = this.openDirAt(dirfd, name);
+    const owner = this.options.owner;
+    if (
+      owner !== undefined &&
+      owner !== null &&
+      this.libc().fchown(fd, owner.uid, owner.gid) !== 0
+    ) {
+      fs.closeSync(fd);
+      this.libc().unlinkat(dirfd, cstring(name), this.flags.AT_REMOVEDIR);
+      throw new SandboxFileError('EACCES', 'The directory owner could not be set');
+    }
+    return fd;
+  }
+
+  /**
+   * Names the likely cause of a failed `mkdirat`. Bun's FFI returns no errno, so a name too long
+   * and a full disk are read from what can be observed; anything else is a refusal.
+   */
+  private mkdirFailure(name: string): SandboxFileError {
+    if (Buffer.byteLength(name) > NAME_MAX)
+      return new SandboxFileError('ENAMETOOLONG', 'The directory name is too long');
+    try {
+      const disk = fs.statfsSync(path.resolve(this.options.root));
+      if (disk.bavail === 0 || (disk.files > 0 && disk.ffree === 0))
+        return new SandboxFileError('ENOSPC', 'The workspace disk is full');
+    } catch {
+      // An unreadable filesystem says nothing about the cause.
+    }
+    return new SandboxFileError('EACCES', 'The directory was not created');
+  }
+
+  /**
+   * Pins the parent directory of a resolved path. A write passes `createParents` so a missing
+   * parent is created as `mkdir -p` would; every other operation answers ENOENT for it.
+   */
+  private pinParent(resolved: ResolvedWorkspacePath, createParents = false): Pinned {
     const rootFd = this.openRoot();
     let current = rootFd;
     try {
       for (const segment of resolved.segments.slice(0, -1)) {
-        const next = this.openDirAt(current, segment);
+        const next = createParents
+          ? this.openOrCreateDirAt(current, segment)
+          : this.openDirAt(current, segment);
         if (current !== rootFd) fs.closeSync(current);
         current = next;
       }
@@ -787,21 +846,9 @@ export class SandboxFiles {
     try {
       await this.waitHook(resolved);
       const leaf = resolved.segments.at(-1) as string;
-      const existed = this.entryTypeAt(pin.parentFd, leaf) !== null;
-      if (this.libc().mkdirat(pin.parentFd, cstring(leaf), 0o755) !== 0)
-        throw new SandboxFileError(existed ? 'EEXIST' : 'EACCES', 'The directory was not created');
-      const owner = this.options.owner;
-      if (owner !== undefined && owner !== null) {
-        // Set ownership through the created directory's own descriptor. A
-        // path-based follow here could change an entry the workload swapped in.
-        const createdFd = this.openDirAt(pin.parentFd, leaf);
-        try {
-          if (this.libc().fchown(createdFd, owner.uid, owner.gid) !== 0)
-            throw new SandboxFileError('EACCES', 'The directory owner could not be set');
-        } finally {
-          fs.closeSync(createdFd);
-        }
-      }
+      const createdFd = this.createDirAt(pin.parentFd, leaf);
+      if (createdFd === null) throw new SandboxFileError('EEXIST', 'The directory already exists');
+      fs.closeSync(createdFd);
       return ok(requestId, null);
     } catch (error) {
       return refuse(requestId, sandboxFileError(error));
@@ -949,7 +996,7 @@ export class SandboxFiles {
     let pin: Pinned | null = null;
     let tempName: string | null = null;
     try {
-      pin = this.pinParent(resolved);
+      pin = this.pinParent(resolved, true);
       const leaf = resolved.segments.at(-1) as string;
       if (frame.fileMode === undefined && this.entryTypeAt(pin.parentFd, leaf) === 'directory') {
         this.releasePin(pin);

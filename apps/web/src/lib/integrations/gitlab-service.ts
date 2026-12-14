@@ -63,7 +63,10 @@ import {
   GitLabInstanceUrlError,
   normalizeGitLabInstanceUrl,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
-import { GITLAB_RECONNECT_REQUIRED_MESSAGE } from '@/lib/integrations/platforms/gitlab/credential-errors';
+import {
+  GITLAB_RECONNECT_REQUIRED_MESSAGE,
+  GitLabCredentialResolutionError,
+} from '@/lib/integrations/platforms/gitlab/credential-errors';
 import {
   mutateGitLabMetadata,
   mutateGitLabMetadataInTransaction,
@@ -270,16 +273,22 @@ function requireAvailableGitLabCredential(
 
   switch (result.status) {
     case 'invalid_request':
-      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid GitLab credential request' });
+      throw new GitLabCredentialResolutionError('invalid_request', {
+        code: 'BAD_REQUEST',
+        message: 'Invalid GitLab credential request',
+      });
     case 'not_connected':
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'GitLab integration not found' });
+      throw new GitLabCredentialResolutionError('not_connected', {
+        code: 'NOT_FOUND',
+        message: 'GitLab integration not found',
+      });
     case 'reconnect_required':
-      throw new TRPCError({
+      throw new GitLabCredentialResolutionError('reconnect_required', {
         code: 'UNAUTHORIZED',
         message: GITLAB_RECONNECT_REQUIRED_MESSAGE,
       });
     case 'temporarily_unavailable':
-      throw new TRPCError({
+      throw new GitLabCredentialResolutionError('temporarily_unavailable', {
         code: 'SERVICE_UNAVAILABLE',
         message: 'GitLab credentials are temporarily unavailable',
       });
@@ -1522,12 +1531,28 @@ async function provisionGitLabProjectAccessToken(
   const userToken = await getValidGitLabToken(integration, actor, signal);
   // Minting needs the connection's own credential to hold Maintainer on the project, so a caller
   // can never widen the connection to a project it does not administer.
-  const accessLevel = await fetchGitLabProjectAccessLevel(
-    userToken,
-    projectIdStr,
-    instanceUrl,
-    signal
-  );
+  let accessLevel: number | null;
+  try {
+    accessLevel = await fetchGitLabProjectAccessLevel(userToken, projectIdStr, instanceUrl, signal);
+  } catch (error) {
+    // A provider 401 while enrolling means the connection's own credential must be replaced
+    // before enabling can succeed. Only enrolment answers it here, and only for 401: a 403 is a
+    // role verdict that keeps its existing classification, and the runtime webhook path keeps
+    // its own answers unchanged.
+    if (enrollment && error instanceof GitLabAuthenticationError && error.statusCode === 401) {
+      logExceptInTest('[getOrCreateProjectAccessToken] GitLab rejected the connection credential', {
+        projectId,
+        status: error.statusCode,
+      });
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message:
+          'GitLab rejected the connected credential. Reconnect the GitLab integration and try again.',
+        cause: error,
+      });
+    }
+    throw error;
+  }
   signal?.throwIfAborted();
   if (accessLevel === null || accessLevel < GITLAB_ACCESS_LEVELS.MAINTAINER) {
     throw new TRPCError({
@@ -1631,7 +1656,10 @@ async function provisionGitLabProjectAccessToken(
     if (error instanceof GitLabProjectAccessTokenPermissionError) {
       throw new TRPCError({
         code: 'FORBIDDEN',
-        message: `Cannot create bot token for project ${projectId}. You need Maintainer role or higher.`,
+        message:
+          error.statusCode === 400
+            ? `Cannot create bot token for project ${projectId}. Check that the group plan and settings allow project access tokens.`
+            : `Cannot create bot token for project ${projectId}. You need Maintainer role or higher.`,
         cause: error,
       });
     }

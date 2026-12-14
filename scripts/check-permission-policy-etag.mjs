@@ -1,4 +1,3 @@
-const STAGING_ORIGIN = 'https://staging-app.kilo.ai';
 // Match the web deployment identity pinned in services/sts/policy/web.yaml.
 const VERCEL_TEAM_ID = 'team_ItxRShuUkJaEd9GmXMEEgunb';
 const VERCEL_PROJECT_ID = 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR';
@@ -46,26 +45,24 @@ if (
   process.exit(1);
 }
 
-if (url.origin !== STAGING_ORIGIN) {
-  const apiToken = process.env.KILO_POLICY_PROBE_VERCEL_API_TOKEN?.trim();
-  if (
-    !/^[a-z0-9-]+\.vercel\.app$/.test(url.hostname) ||
-    !apiToken ||
-    apiToken === token ||
-    apiToken === bypass
-  ) {
-    console.error(
-      'Use https://staging-app.kilo.ai or a canonical Kilo web Preview with a separate KILO_POLICY_PROBE_VERCEL_API_TOKEN.'
-    );
-    process.exit(1);
-  }
+const apiToken = process.env.KILO_POLICY_PROBE_VERCEL_API_TOKEN?.trim();
+if (
+  !/^[a-z0-9-]+\.vercel\.app$/.test(url.hostname) ||
+  !apiToken ||
+  apiToken === token ||
+  apiToken === bypass
+) {
+  console.error(
+    'Use a canonical Kilo web Preview with a separate KILO_POLICY_PROBE_VERCEL_API_TOKEN.'
+  );
+  process.exit(1);
+}
 
-  if (!(await verifyPreviewOrigin(url.hostname, apiToken).catch(() => false))) {
-    console.error(
-      'The Vercel API did not verify a ready, canonical Preview of the Kilo web project.'
-    );
-    process.exit(1);
-  }
+if (!(await verifyPreviewOrigin(url.hostname, apiToken).catch(() => false))) {
+  console.error(
+    'The Vercel API did not verify a ready, canonical Preview of the Kilo web project.'
+  );
+  process.exit(1);
 }
 
 async function get(encoding, tag) {

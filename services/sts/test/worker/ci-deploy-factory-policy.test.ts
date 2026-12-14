@@ -42,7 +42,7 @@ function claims(overrides: { environment?: string; event?: string; ref?: string 
   };
 }
 
-async function fixture(environment: 'production' | 'staging'): Promise<{
+async function fixture(environment: 'production' | 'development'): Promise<{
   verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
   const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
@@ -99,7 +99,7 @@ describe('shipped ci-deploy-factory policy', () => {
     ]);
     expect(policyFileProblems(policy)).toEqual([]);
     expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${DEPLOY_WORKLOAD}` });
-    expect(policyIndex.get('staging', DEPLOY_WORKLOAD)).toBeNull();
+    expect(policyIndex.get('development', DEPLOY_WORKLOAD)).toBeNull();
   });
 
   it.each(Object.entries(SCRIPT_TAGS))('builds a token policy only for %s', (script, tag) => {
@@ -160,8 +160,8 @@ describe('shipped ci-deploy-factory policy', () => {
     ).toMatchObject({ status: 'denied', reason: 'identity_rejected' });
   });
 
-  it('is not served from staging STS', async () => {
-    const { verify } = await fixture('staging');
+  it('is not served from development STS', async () => {
+    const { verify } = await fixture('development');
     expect(await verify(claims())).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',
@@ -173,7 +173,7 @@ describe('shipped ci-deploy-factory policy', () => {
     vi.stubGlobal('fetch', providerFetch([github]).fetch);
     const token = await signToken(github, claims());
     const ctx = createExecutionContext();
-    const bindings = { ...env, STS_ENVIRONMENT: ENVIRONMENT, STS_ISSUER };
+    const bindings: typeof env = { ...env, STS_ENVIRONMENT: ENVIRONMENT, STS_ISSUER };
     for (const [body, status, result] of [
       [{ permissionSet: 'factory-workers-deploy' }, 400, { status: 'invalid_request' }],
       [{}, 403, { status: 'denied', reason: 'script_not_allowed' }],
@@ -221,7 +221,7 @@ describe('shipped factory worker-binding policies', () => {
       if (policy === null) throw new Error(`${workload} is not served in production`);
       expect(policyFileProblems(policy)).toEqual([]);
       expect(bundleFolder(policy)).toEqual({ root: '/workloads', path: `/workloads/${workload}` });
-      expect(policyIndex.get('staging', workload)).toBeNull();
+      expect(policyIndex.get('development', workload)).toBeNull();
     }
   );
 });

@@ -16,6 +16,6 @@ export default defineConfig({
     // (`kilocode_app`, `kilocode_web`, `kilo_lease_issuer`), so two files must never run at
     // once.
     fileParallelism: false,
-    include: ['test/repo/**/*.test.ts', 'test/runtime/**/*.test.ts', 'test/proof/**/*.test.ts'],
+    include: ['test/repo/**/*.test.ts', 'test/runtime/**/*.test.ts'],
   },
 });

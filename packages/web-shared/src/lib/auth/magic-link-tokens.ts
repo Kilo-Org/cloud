@@ -1,6 +1,6 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { sql, eq, and, isNull, type SQL } from 'drizzle-orm';
-import { magic_link_tokens } from '@kilocode/db/schema';
+import { kilocode_users, magic_link_tokens } from '@kilocode/db/schema';
 import * as z from 'zod';
 import 'server-only';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -86,10 +86,12 @@ function signInCodeRowWhere({
   challengeId?: string;
   clauses?: SQL[];
 }) {
+  // The delivered address is always part of the identity, challenge or not:
+  // a caller holding only a challenge ID must not spend that challenge's
+  // budget against a different mailbox than the one it was delivered to.
   return and(
-    challengeId
-      ? eq(magic_link_tokens.challenge_id, challengeId)
-      : eq(magic_link_tokens.email, codeEmail),
+    eq(magic_link_tokens.email, codeEmail),
+    ...(challengeId ? [eq(magic_link_tokens.challenge_id, challengeId)] : []),
     eq(magic_link_tokens.purpose, 'sign_in_code'),
     isNull(magic_link_tokens.consumed_at),
     ...clauses
@@ -145,33 +147,87 @@ export async function createMagicLinkToken(
 }
 
 /**
+ * A consumed magic-link token with the account's web-session pepper as it
+ * stood inside the consume transaction (`null` when no account row existed
+ * for the token's mailbox, as on a first sign-up). The session issuer
+ * compares it against the pepper it would stamp, so a proof consumed a
+ * moment before an account recovery rotated the pepper cannot mint a
+ * session carrying the post-recovery pepper.
+ */
+export type ConsumedMagicLinkToken = MagicLinkToken & {
+  webSessionPepperAtConsume: string | null;
+};
+
+/**
  * Verify and consume a magic link token atomically.
  *
  * If successful, the token is marked as consumed and cannot be used again.
+ * The consume runs in one transaction with the account row locked
+ * (`SELECT … FOR UPDATE`), the same row an account recovery updates to
+ * rotate the pepper, so the captured pepper is exactly the one in force
+ * when the proof was spent: a recovery that commits first deletes the
+ * unspent token, and one that commits after cannot change the capture.
  */
 export async function verifyAndConsumeMagicLinkToken(
   plaintextToken: string
-): Promise<MagicLinkToken | null> {
+): Promise<ConsumedMagicLinkToken | null> {
   const token_hash = hashMagicLinkToken(plaintextToken);
 
-  const result = await db
-    .update(magic_link_tokens)
-    .set({ consumed_at: sql`NOW()` })
-    .where(
-      and(
-        eq(magic_link_tokens.token_hash, token_hash),
-        eq(magic_link_tokens.purpose, 'magic_link'),
-        isNull(magic_link_tokens.consumed_at),
-        sql`${magic_link_tokens.expires_at} > NOW()`
+  return db.transaction(async tx => {
+    // Lock order must match `resetAccountToMagicLink` (`account -> token`) so
+    // a concurrent magic-link sign-in and account recovery serialize instead of
+    // deadlocking (40P01). Peek the token's email without locking first, lock
+    // the account row `FOR UPDATE`, then execute the conditional consume.
+    const [candidate] = await tx
+      .select({ email: magic_link_tokens.email })
+      .from(magic_link_tokens)
+      .where(
+        and(
+          eq(magic_link_tokens.token_hash, token_hash),
+          eq(magic_link_tokens.purpose, 'magic_link'),
+          isNull(magic_link_tokens.consumed_at),
+          sql`${magic_link_tokens.expires_at} > NOW()`
+        )
       )
-    )
-    .returning();
+      .limit(1);
 
-  if (!result[0]) {
-    return null;
-  }
+    if (!candidate) {
+      return null;
+    }
 
-  return MagicLinkToken.parse(result[0]);
+    // The token names a delivered mailbox; the account row carries that
+    // address in some case spelling, so lock it by its lowercased form —
+    // one indexed row, never a whole mail domain. An alias spelling
+    // (`+tag`, Gmail dots) of an existing account captures `null` like a
+    // first sign-up: the issuer must then apply no pepper comparison, so
+    // the pre-existing behaviour for those spellings is unchanged.
+    const [account] = await tx
+      .select({ web_session_pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .for('update')
+      .where(eq(sql`lower(${kilocode_users.google_user_email})`, candidate.email.toLowerCase()))
+      .limit(1);
+
+    const result = await tx
+      .update(magic_link_tokens)
+      .set({ consumed_at: sql`NOW()` })
+      .where(
+        and(
+          eq(magic_link_tokens.token_hash, token_hash),
+          eq(magic_link_tokens.purpose, 'magic_link'),
+          isNull(magic_link_tokens.consumed_at),
+          sql`${magic_link_tokens.expires_at} > NOW()`
+        )
+      )
+      .returning();
+
+    if (!result[0]) {
+      return null;
+    }
+    const token = MagicLinkToken.parse(result[0]);
+
+    return { ...token, webSessionPepperAtConsume: account?.web_session_pepper ?? null };
+  });
 }
 
 /**
@@ -192,11 +248,19 @@ export async function verifyAndConsumeMagicLinkToken(
  * never the account that address belongs to.
  */
 export async function createSignInCode(
-  email: string
+  email: string,
+  options?: { decoy?: boolean }
 ): Promise<{ code: string; challengeId: string }> {
   const codeEmail = getDeliveredEmailAddress(email);
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-  const token_hash = await hashSignInCode(codeEmail, code);
+  // A decoy row carries the normal attempt budget for its challenge but
+  // stores a random digest no presented six-digit code can ever hash to:
+  // the `decoy:` prefix keeps it structurally distinct from every keyed
+  // HMAC of a real code, so the undispatched code stays unredeemable while
+  // wrong guesses still spend the shared budget exactly like a real row.
+  const token_hash = options?.decoy
+    ? `decoy:${createHash('sha256').update(randomBytes(32)).digest('hex')}`
+    : await hashSignInCode(codeEmail, code);
   const challengeId = randomUUID();
   const expires_at = new Date(Date.now() + SIGN_IN_CODE_EXPIRY_MINUTES * 60 * 1000).toISOString();
 
@@ -222,8 +286,9 @@ export type ReserveSignInCodeResult = 'ok' | 'invalid' | 'too_many_attempts' | '
  * A failed settlement must call releaseSignInCode so the code stays usable.
  *
  * Challenge verification counts in attempts; compatibility verification counts
- * in legacy_attempts. Wrong guesses draw on one allowance shared by both modes,
- * so alternating them cannot buy a second allowance.
+ * in legacy_attempts. The two allowances are independent: a caller who knows
+ * only the victim's email must not lock out the challenge holder's code, so
+ * legacy guesses never spend the challenge allowance (and vice versa).
  *
  * Returns 'ok' when the code is reserved, 'invalid' for a wrong/expired/consumed
  * code, 'too_many_attempts' when the attempt budget is exhausted, and
@@ -259,18 +324,19 @@ export async function reserveSignInCode(
       return 'invalid';
     }
 
+    // Challenge-bound redemption enforces only `attempts`, so legacy guesses
+    // without a challengeId can never lock out the real challenge holder.
+    // Legacy redemption enforces both `legacy_attempts` and `attempts` so a
+    // code already exhausted by the challenge holder cannot be redeemed via
+    // legacy mode either.
+    if (
+      row.attempts >= SIGN_IN_CODE_MAX_ATTEMPTS ||
+      (!challengeId && row.legacy_attempts >= SIGN_IN_CODE_MAX_ATTEMPTS)
+    ) {
+      return 'too_many_attempts';
+    }
+
     const isCandidateCode = row.token_hash === token_hash;
-
-    // A wrong guess is refused once the allowance is spent, whichever mode
-    // spent it. The correct code is still accepted below unless the budget of
-    // the mode it arrives in is spent, so neither mode can deny the holder.
-    if (!isCandidateCode && row.attempts + row.legacy_attempts >= SIGN_IN_CODE_MAX_ATTEMPTS) {
-      return 'too_many_attempts';
-    }
-
-    if (row[attemptsKey] >= SIGN_IN_CODE_MAX_ATTEMPTS) {
-      return 'too_many_attempts';
-    }
 
     if (isCandidateCode) {
       const reserved = await tx
@@ -285,7 +351,10 @@ export async function reserveSignInCode(
             challengeId,
             clauses: [
               sql`${magic_link_tokens.expires_at} > NOW()`,
-              sql`${attemptsColumn} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`,
+              sql`${magic_link_tokens.attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`,
+              ...(!challengeId
+                ? [sql`${magic_link_tokens.legacy_attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`]
+                : []),
               sql`(${magic_link_tokens.reserved_until} IS NULL OR ${magic_link_tokens.reserved_until} < NOW())`,
             ],
           })
@@ -302,7 +371,7 @@ export async function reserveSignInCode(
       return 'invalid';
     }
 
-    const attemptGuard = sql`${magic_link_tokens.attempts} + ${magic_link_tokens.legacy_attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`;
+    const attemptGuard = sql`${attemptsColumn} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`;
 
     await tx
       .update(magic_link_tokens)
@@ -349,7 +418,13 @@ async function settleSignInCode({
         codeEmail,
         tokenHash,
         challengeId,
-        clauses: requireLiveReservation ? [sql`${magic_link_tokens.reserved_until} > NOW()`] : [],
+        // Settlement never lands after the code's own expiry, whatever the
+        // reservation state: the lease check alone let a commit settle an
+        // expired row after another request owned the lease.
+        clauses: [
+          sql`${magic_link_tokens.expires_at} > NOW()`,
+          ...(requireLiveReservation ? [sql`${magic_link_tokens.reserved_until} > NOW()`] : []),
+        ],
       })
     )
     .returning();

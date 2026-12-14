@@ -165,7 +165,7 @@ describe('deriveMigratedGitForgeGrantId', () => {
   it('derives a different grant id for every identity field', async () => {
     const derived = new Set([
       await deriveMigratedGitForgeGrantId(input),
-      await deriveMigratedGitForgeGrantId({ ...input, environment: 'staging' }),
+      await deriveMigratedGitForgeGrantId({ ...input, environment: 'development' }),
       await deriveMigratedGitForgeGrantId({ ...input, accountId: 'app-user-43' }),
       await deriveMigratedGitForgeGrantId({ ...input, org: null }),
       await deriveMigratedGitForgeGrantId({ ...input, scopes: [GITHUB] }),

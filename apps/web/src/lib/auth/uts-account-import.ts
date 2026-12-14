@@ -2,6 +2,7 @@ import 'server-only';
 import type { Account } from 'next-auth';
 import { randomUUID } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -34,9 +35,12 @@ import {
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import {
   advanceUserAuthorityVersion,
+  revokeInternalReadProxyForSubjects,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
@@ -107,7 +111,7 @@ function readProofEnabled(): boolean {
 type Receipt = {
   observedAt: string;
   receiptOrder?: string;
-  sourceEnvironment?: 'production' | 'staging' | 'development';
+  sourceEnvironment?: UtsEnvironment;
 };
 const oauthReceipts = new WeakMap<Account, { id: string; result: Promise<Receipt | undefined> }>();
 
@@ -294,7 +298,7 @@ async function lockProofOwner(tx: DrizzleTransaction, userId: string): Promise<b
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, userId))
-    .for('share');
+    .for('no key update');
   return !!owner && !hasPendingDeletionRequest(owner) && !isBlockedAccount(owner);
 }
 
@@ -381,18 +385,18 @@ async function persistAcceptedProof(
               receiptOrder: observed.receiptOrder,
               sourceEnvironment: observed.sourceEnvironment,
             };
-        const legacyGoogleMailbox =
-          !row.proof &&
-          method.provider === 'google' &&
-          googleEmailIsAuthoritative(
-            mailbox,
-            Boolean(
-              row.hostedDomain &&
-              row.hostedDomain !== hosted_domain_specials.non_workspace_google_account
-            )
-          );
-        const previousMailbox = legacyGoogleMailbox
-          ? mailbox
+        // A proofless legacy row carries the same verified-mailbox credit the
+        // export grants it (`verifiedProviderEmail`): Google-authoritative
+        // addresses and the providers whose writers always verified the
+        // stored address (Anaconda, email). Reconstructing only Google here
+        // missed Anaconda withdrawals, which then skipped the correction,
+        // invalidating-version advance, and read-proxy revocation below.
+        const previousMailbox = !row.proof
+          ? verifiedProviderEmail({
+              provider: method.provider,
+              email: row.email,
+              hosted_domain: row.hostedDomain,
+            })
           : effectiveMethodMailbox(previous, mailbox);
         const currentMailbox = effectiveMethodMailbox(current, mailbox);
         if (
@@ -409,23 +413,34 @@ async function persistAcceptedProof(
             });
           }
           await tx.update(user_auth_provider).set({ uts_import_proof: current }).where(key);
-          if (webAccountCopyEnabled()) {
-            const prior = utsAuthMethodProofSchema.safeParse(previous).data;
-            if (
-              !previous ||
-              previousMailbox !== currentMailbox ||
-              prior?.issuer !== asserted?.issuer ||
-              prior?.clientId !== asserted?.clientId ||
-              prior?.subject !== asserted?.subject ||
-              prior?.sourceEnvironment !== asserted?.sourceEnvironment ||
-              prior?.googleHostedDomain !== asserted?.googleHostedDomain ||
-              prior?.appleTeamId !== asserted?.appleTeamId ||
-              prior?.workosConnectionId !== asserted?.workosConnectionId ||
-              prior?.workosOrganizationId !== asserted?.workosOrganizationId
-            ) {
-              await advanceUserAuthorityVersion(tx, userId, {
-                invalidates: previousMailbox !== null && currentMailbox === null,
-              });
+          const prior = utsAuthMethodProofSchema.safeParse(previous).data;
+          const proofChanged =
+            !previous ||
+            previousMailbox !== currentMailbox ||
+            prior?.issuer !== asserted?.issuer ||
+            prior?.clientId !== asserted?.clientId ||
+            prior?.subject !== asserted?.subject ||
+            prior?.sourceEnvironment !== asserted?.sourceEnvironment ||
+            prior?.googleHostedDomain !== asserted?.googleHostedDomain ||
+            prior?.appleTeamId !== asserted?.appleTeamId ||
+            prior?.workosConnectionId !== asserted?.workosConnectionId ||
+            prior?.workosOrganizationId !== asserted?.workosOrganizationId;
+          if (webAccountCopyEnabled() && proofChanged) {
+            await advanceUserAuthorityVersion(tx, userId, {
+              invalidates: previousMailbox !== null && currentMailbox === null,
+            });
+          }
+          // Mirror UTS's `methodNarrowed` recovery condition across both account-copy and legacy
+          // authority modes (including receipt-only prior proofs where `prior` is undefined).
+          if (webAuthorityEnabled() && proofChanged) {
+            const methodNarrowed =
+              (previousMailbox !== null && previousMailbox !== currentMailbox) ||
+              (asserted?.workosConnectionId !== undefined &&
+                prior?.workosConnectionId !== asserted.workosConnectionId) ||
+              (prior?.workosConnectionId !== undefined &&
+                prior.workosConnectionId !== asserted?.workosConnectionId);
+            if (methodNarrowed) {
+              await revokeInternalReadProxyForSubjects(tx, [userId], 'permission_revoked');
             }
           }
         }

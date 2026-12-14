@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const STS_ENVIRONMENTS = ['staging', 'production'] as const;
+export const STS_ENVIRONMENTS = ['development', 'production'] as const;
 export const StsEnvironmentSchema = z.enum(STS_ENVIRONMENTS);
 export type StsEnvironment = z.infer<typeof StsEnvironmentSchema>;
 
@@ -30,8 +30,13 @@ export const STS_BUNDLE_HTTP_PATH = '/v1/bundle';
 export const STS_STALE_HEADER = 'x-sts-stale';
 export const STS_FETCHED_AT_HEADER = 'x-sts-fetched-at';
 
+/** Upper bounds a bundle answer may carry, so a peer cannot force unbounded client memory. */
+export const BUNDLE_MAX_SECRETS = 1024;
+export const BUNDLE_MAX_SECRET_VALUE_BYTES = 256 * 1024;
+export const BUNDLE_MAX_MISSING = 1024;
+
 export const BundleSecretSchema = z.strictObject({
-  value: z.string(),
+  value: z.string().max(BUNDLE_MAX_SECRET_VALUE_BYTES),
   version: z.number().int().nonnegative(),
 });
 export type BundleSecret = z.infer<typeof BundleSecretSchema>;
@@ -49,9 +54,11 @@ const OkBundleSchema = z.strictObject({
   /** True when the manager was unreachable at the last refresh and STS serves its last-known copy. */
   stale: z.boolean(),
   fetchedAt: z.iso.datetime(),
-  secrets: z.record(SecretNameSchema, BundleSecretSchema),
+  secrets: z
+    .record(SecretNameSchema, BundleSecretSchema)
+    .refine(secrets => Object.keys(secrets).length <= BUNDLE_MAX_SECRETS),
   /** Names the policy grants that the manager does not hold. */
-  missing: z.array(SecretNameSchema),
+  missing: z.array(SecretNameSchema).max(BUNDLE_MAX_MISSING),
 });
 
 const NotModifiedBundleSchema = z.strictObject({

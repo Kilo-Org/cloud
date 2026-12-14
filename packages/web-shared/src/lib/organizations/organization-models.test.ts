@@ -732,6 +732,44 @@ describe('organization model producer publication', () => {
     expect(untagged?.isFree).toBeUndefined();
   });
 
+  it('scopes provider metadata to eligible routes and separately admitted catalog keys', async () => {
+    const publicKey = { ...CHAT_COMPLETIONS_KEYS[0], providerSlug: 'synthetic' };
+    mockDirectByokCatalogServing.mockResolvedValueOnce(
+      new Map([
+        ['provider/allowed', [publicKey]],
+        ['provider/ceiling-catalog', [publicKey]],
+        ['provider/ungranted-catalog', CHAT_COMPLETIONS_KEYS],
+      ])
+    );
+    mockCatalog.data = [
+      'provider/allowed',
+      'provider/ceiling-catalog',
+      'provider/ungranted-catalog',
+      'provider/ceiling-inference',
+      'provider/training',
+    ].map(id => catalogModel(id, { inference_provider_ids: ['groq', 'other'] }));
+
+    const result = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      {
+        countryCode: null,
+        scopeProvidersToMember: true,
+      }
+    );
+
+    expect(
+      Object.fromEntries(result.data.map(model => [model.id, model.inference_provider_ids]))
+    ).toMatchObject({
+      'provider/allowed': ['groq', 'synthetic'],
+      'provider/ceiling-catalog': ['synthetic'],
+      'provider/ungranted-catalog': [],
+      'provider/ceiling-inference': [],
+      'provider/training': ['groq', 'other'],
+    });
+  });
+
   it('lists denied models only when an inference provider key the policy admits serves them', async () => {
     const serving = catalogServing([
       'provider/allowed',

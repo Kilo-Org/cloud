@@ -4,7 +4,7 @@ import {
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
-import type { CLIENT_KINDS } from '../db/enums';
+import type { clientKind } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import {
@@ -18,6 +18,7 @@ import {
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
@@ -101,6 +102,11 @@ export type FirstPartyRefreshInput = TokenSelection & {
   grantId: string;
   clientId: string;
   proof: DpopProof;
+  /**
+   * Optional organization ID for a `kilo-cli` silent org-scoped token mint from a primary
+   * (account-scoped) refresh grant. Null or omitted mints under the grant's own binding.
+   */
+  requestedOrgId?: string | null;
 };
 
 export type ThirdPartyRefreshInput = TokenSelection & {
@@ -159,7 +165,15 @@ export type ExchangeResult =
     };
 export type FirstPartyRefreshResult =
   | ({ outcome: 'issued' } & Minted)
-  | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' }
+  | {
+      outcome:
+        | SelectionFailure
+        | 'dpop_mismatch'
+        | 'dpop_replay'
+        | 'org_denied'
+        | 'interaction_required'
+        | 'invalid_request';
+    }
   /**
    * A prepared authority hold masks the account temporarily: the same grant works once it clears,
    * so the endpoint answers a retryable 503 and the client keeps its credentials.
@@ -168,7 +182,9 @@ export type FirstPartyRefreshResult =
 /** A failed third-party refresh carries the feed entries of a family that reuse revoked. */
 export type ThirdPartyRefreshResult =
   | ({ outcome: 'issued'; familyId: string; refreshExpiresAt: Date } & Minted)
-  | { outcome: SelectionFailure | 'reuse_detected'; feedEntries: FeedEntry[] };
+  | { outcome: SelectionFailure | 'reuse_detected'; feedEntries: FeedEntry[] }
+  /** The token rotated under 30 seconds ago: the client retries later with the same token. */
+  | { outcome: 'slow_down'; retryAfterSeconds: number };
 
 export type RevokeInput = { environment: UtsEnvironment; tokenHash: Uint8Array; clientId: string };
 /** The outcome and the feed entries the statement wrote, which the caller publishes. */
@@ -184,7 +200,7 @@ export type IntrospectInput = {
   proof: DpopProof | null;
 };
 export type ActiveRefreshToken = {
-  kind: (typeof CLIENT_KINDS)[number];
+  kind: (typeof clientKind.enumValues)[number];
   grantId: string;
   subjectId: string;
   scopes: string[];
@@ -204,7 +220,7 @@ export type IntrospectResult =
  */
 export type DelegatedExchangeInput = {
   environment: UtsEnvironment;
-  clientKind: (typeof CLIENT_KINDS)[number];
+  clientKind: (typeof clientKind.enumValues)[number];
   accountId: string;
   clientId: string;
   grantId: string;
@@ -304,10 +320,19 @@ export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts)
       return store.transaction(tx => exchangeCode(tx, input, authority));
     },
     async refreshFirstParty(input) {
-      const authority = await authorityOf(
-        await store.drizzle(db => grantBindingByToken(db, input.tokenHash))
+      const requestedOrgId = input.requestedOrgId?.toLowerCase() ?? null;
+      const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
+      // For a silent org mint from a primary (personal) grant, read the requested organization's
+      // live membership and SSO policy before opening the transaction.
+      const authority =
+        binding !== null && binding.orgId === null && requestedOrgId !== null
+          ? await resolveOrgAuthorityOrNull(ports, binding.accountId, requestedOrgId, {
+              requireSsoAuthority: false,
+            })
+          : await authorityOf(binding);
+      return store.transaction(tx =>
+        refreshFirstParty(tx, { ...input, requestedOrgId }, authority)
       );
-      return store.transaction(tx => refreshFirstParty(tx, input, authority));
     },
     async refreshThirdParty(input) {
       const authority = await authorityOf(
@@ -331,14 +356,18 @@ export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts)
     async exchangeDelegated(input) {
       // `grantId` names a consent family for a third-party client and a refresh grant for a
       // first-party one, so the live authority is read from the table that holds it.
-      const authority = await authorityOf(
-        await store.drizzle(db =>
-          input.clientKind === 'third_party'
-            ? thirdPartyFamilyBinding(db, input.grantId)
-            : grantBinding(db, input.grantId)
-        )
+      const binding = await store.drizzle(db =>
+        input.clientKind === 'third_party'
+          ? thirdPartyFamilyBinding(db, input.grantId)
+          : grantBinding(db, input.grantId)
       );
-      return store.transaction(tx => exchangeDelegated(tx, input, authority));
+      const [authority, sessionSso] = await Promise.all([
+        authorityOf(binding),
+        binding?.ssoConnectionId == null
+          ? Promise.resolve(null)
+          : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+      ]);
+      return store.transaction(tx => exchangeDelegated(tx, input, authority, sessionSso));
     },
 
     async exchangeHomeWidget(input) {

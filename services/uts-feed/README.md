@@ -97,8 +97,8 @@ Transports (`@kilocode/uts-contracts`, the shapes of `@kilocode/verify`'s ports)
   value. The production feed admits only `cloud-agent-next`, `event-service`, `git-token-service`,
   `kilo-ai-attribution` (key set, head, list and bootstrap only), `kilo-chat`, `kilo-mcp`,
   `notifications`, `session-ingest`, `session-sync`, `sts` (key set, head, list and bootstrap only),
-  and `user-data-export`. Staging and local development accept any well-formed caller name except
-  that `sts`, `sts-staging`, `sts-local`, and `kilo-ai-attribution` stay limited to the four
+  and `user-data-export`. Local development accepts any well-formed caller name except
+  that `sts`, `sts-local`, and `kilo-ai-attribution` stay limited to the four
   verifier methods. `feedReaderSources(binding)` adapts the answers to the verifier's ports.
 - HTTPS (`httpsFeedSources(origin, fetcher)`): `GET /revocation/head` (`application/jwt`),
   `GET /revocation/list/<hash>`, `GET /revocation/bootstrap` (`{jwks, key_ages, head, list}`, the
@@ -111,12 +111,11 @@ The feed names accounts and grants, so the HTTPS paths answer only a Vercel or F
 proves itself with an STS service token (design 5.6, `src/https-auth.ts`). The key set stays
 public.
 
-- **STS issuer.** `STS_URL` must be the STS issuer of this Worker's STS environment (`STS_ISSUERS`;
-  staging for the local development block, and a bare loopback origin is accepted too, for the
-  local end-to-end runs). Otherwise the three paths answer `503 temporarily_unavailable` with
-  `Retry-After: 60` before any token check or feed read, never 500. The production, staging and
-  local configs point it at their respective STS issuers. The repository config tests check those
-  settings.
+- **STS issuer.** `STS_URL` must be the STS issuer of this Worker's environment (`STS_ISSUERS`;
+  a bare loopback origin is accepted too outside production, for the local end-to-end runs).
+  Otherwise the three paths answer `503 temporarily_unavailable` with `Retry-After: 60` before any
+  token check or feed read, never 500. The production and local configs point it at their
+  respective STS issuers. The repository config tests check those settings.
 - **Caller check.** `@kilocode/verify` checks `Authorization: Bearer <STS token>` against the STS
   key set (`httpJwksSource(STS_URL)`, one verifier per isolate): audience `uts-feed`, scope
   `uts-feed:revocation.read`, environment, expiry, signature. Then the token's workload must be in
@@ -135,10 +134,10 @@ public.
 - **Upstream reads.** Concurrent HTTPS misses for the head or the same list hash share one fill
   per isolate. The Worker briefly reuses fresh heads and verified lists while the shared cache
   updates, but a new request does not reuse an earlier failure or missing-list answer. An additional
-  approximate production limit targets 40 fills per 10 seconds per location, shared across the head
-  and all hashes. An exhausted or unavailable fill limiter returns 503 with `Retry-After: 10`;
-  it does not affect cache hits, public JWKS, or RPC. The HTTPS verifier uses a valid numeric
-  `Retry-After` on 429 or 503, bounded to 1–60 seconds.
+  approximate production limit targets 40 fills per 10 seconds per location, keyed per verified
+  workload and route (`${workload}:${route}`). An exhausted or unavailable fill limiter returns 503
+  with `Retry-After: 10`; it does not affect cache hits, public JWKS, or RPC. The HTTPS verifier
+  uses a valid numeric `Retry-After` on 429 or 503, bounded to 1–60 seconds.
 - **Caching.** Every answer is `private`, so no shared cache keeps one:
   - head: `no-cache`, a weak `ETag` `W/"<iat>-<list hash>"` and `Kilo-Feed-Head-Age` (seconds
     since the head's `iat`); an `If-None-Match` that matches answers 304 with no body.
@@ -160,7 +159,7 @@ public.
 
 `pnpm dev` runs `wrangler dev --env local` on port 8801; run the mint Worker (`services/uts`,
 `pnpm dev`, which runs `wrangler.dev.jsonc`) on port 8800 beside it. The local block's HTTPS feed
-accepts the staging STS issuer (`https://sts-staging.kiloapps.io`), the environment `sts-local`
+accepts the development STS issuer (`http://localhost:8825`), the environment `sts-local`
 runs; the end-to-end runs replace it with their own stand-in
 (`--var STS_URL:http://127.0.0.1:<port>`, `services/uts/scripts/fake-sts.ts`).
 `test/fixtures/e2e` holds a verifier Worker for the local end-to-end run of the feed

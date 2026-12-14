@@ -16,12 +16,11 @@ import {
   session_step_up_proofs,
   type SessionStepUpProof,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type {
   PrivilegedActionClass,
   StepUpOperationBinding,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import type { User } from '@kilocode/db/schema';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { stepUpOperationFromBinding } from '@kilocode/web-shared/lib/admin/step-up-binding';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -33,7 +32,9 @@ import {
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { captureException } from '@sentry/nextjs';
+import { redactUtsCanaryActor } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { runAfterResponse } from '@/lib/after-response';
 import { advancePasskeyCounter, getWebRelyingParty } from '@/lib/auth/passkey';
 
 export type StepUpErrorCode =
@@ -223,12 +224,27 @@ function readPresentedChallenge(response: {
 }
 
 async function loadCurrentAdmin(
+  tx: DrizzleTransaction,
   userId: string,
   webSessionPepper: string | null | undefined
-): Promise<User> {
-  const currentUser = await db.query.kilocode_users.findFirst({
-    where: eq(kilocode_users.id, userId),
-  });
+) {
+  // Lock the account row in shared mode first (matching account → credential lock order) so a
+  // concurrent demotion, block, or pepper rotation cannot commit ahead of proof issuance.
+  const [currentUser] = await tx
+    .select({
+      id: kilocode_users.id,
+      is_admin: kilocode_users.is_admin,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      web_session_pepper: kilocode_users.web_session_pepper,
+      google_user_email: kilocode_users.google_user_email,
+      google_user_name: kilocode_users.google_user_name,
+      is_super_admin: kilocode_users.is_super_admin,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .for('share')
+    .limit(1);
 
   if (
     !currentUser ||
@@ -270,29 +286,35 @@ export async function verifyStepUp(params: {
   const sessionIdHash = hashWebSessionId(params.webSessionId);
   const { rpId, expectedOrigin } = getWebRelyingParty();
 
-  const challenge = await consumeChallenge({
-    challengeId: params.challengeId,
-    userId: params.userId,
-    sessionIdHash,
-    purpose: policy.purpose,
-    actionBindingHash,
-  });
+  const [consumed, credentials] = await Promise.allSettled([
+    consumeChallenge({
+      challengeId: params.challengeId,
+      userId: params.userId,
+      sessionIdHash,
+      purpose: policy.purpose,
+      actionBindingHash,
+    }),
+    db
+      .select()
+      .from(passkey_credentials)
+      .where(
+        and(
+          eq(passkey_credentials.credential_id, credentialId),
+          eq(passkey_credentials.kilo_user_id, params.userId)
+        )
+      )
+      .limit(1),
+  ]);
+  if (consumed.status === 'rejected') throw consumed.reason;
+  const { challenge } = consumed.value;
 
   const presentedChallenge = readPresentedChallenge(params.response);
-  if (presentedChallenge !== null && presentedChallenge !== challenge.challenge) {
+  if (presentedChallenge !== null && presentedChallenge !== challenge) {
     throw new StepUpVerificationError('WRONG_CHALLENGE');
   }
 
-  const [credential] = await db
-    .select()
-    .from(passkey_credentials)
-    .where(
-      and(
-        eq(passkey_credentials.credential_id, credentialId),
-        eq(passkey_credentials.kilo_user_id, params.userId)
-      )
-    )
-    .limit(1);
+  if (credentials.status === 'rejected') throw credentials.reason;
+  const [credential] = credentials.value;
 
   if (!credential) {
     throw new StepUpVerificationError('UNKNOWN_CREDENTIAL');
@@ -302,7 +324,7 @@ export async function verifyStepUp(params: {
   try {
     const verification = await verifyAuthenticationResponse({
       response: params.response,
-      expectedChallenge: challenge.challenge,
+      expectedChallenge: challenge,
       expectedOrigin,
       expectedRPID: rpId,
       credential: {
@@ -328,20 +350,18 @@ export async function verifyStepUp(params: {
     throw new StepUpVerificationError('VERIFICATION_FAILED');
   }
 
-  const admin = await loadCurrentAdmin(params.userId, params.webSessionPepper);
-
-  const verifiedAt = new Date();
-  const expiresAt = new Date(verifiedAt.getTime() + policy.maxAgeMs);
-
-  const proof = await db.transaction(async tx => {
+  const { admin, proof, expiresAt } = await db.transaction(async tx => {
+    const admin = await loadCurrentAdmin(tx, params.userId, params.webSessionPepper);
+    const verifiedAt = new Date();
+    const expiresAt = new Date(verifiedAt.getTime() + policy.maxAgeMs).toISOString();
     if (!(await advancePasskeyCounter(credential, newCounter, tx))) {
       throw new StepUpVerificationError('VERIFICATION_FAILED');
     }
 
-    if (policy.purpose === 'session') {
-      // A newer verification supersedes the older session proof rather than
-      // leaving two live proofs for the same browser session.
-      await tx
+    // Take the proof snapshot after advancing the counter: the counter can wait for another
+    // verification, whose proof this one then has to supersede.
+    const superseded = tx.$with('superseded').as(
+      tx
         .update(session_step_up_proofs)
         .set({ revoked_at: verifiedAt.toISOString(), revoked_reason: 'superseded' })
         .where(
@@ -351,10 +371,11 @@ export async function verifyStepUp(params: {
             eq(session_step_up_proofs.purpose, 'session'),
             isNull(session_step_up_proofs.revoked_at)
           )
-        );
-    }
-
-    const [inserted] = await tx
+        )
+        .returning({ id: session_step_up_proofs.id })
+    );
+    const issuer = policy.purpose === 'session' ? tx.with(superseded) : tx;
+    const [inserted] = await issuer
       .insert(session_step_up_proofs)
       .values({
         kilo_user_id: params.userId,
@@ -364,14 +385,14 @@ export async function verifyStepUp(params: {
         purpose: policy.purpose,
         action_binding_hash: actionBindingHash,
         verified_at: verifiedAt.toISOString(),
-        expires_at: expiresAt.toISOString(),
+        expires_at: expiresAt,
       })
       .returning();
 
     if (!inserted) {
       throw new StepUpVerificationError('VERIFICATION_FAILED');
     }
-    return inserted;
+    return { admin, proof: inserted, expiresAt };
   });
 
   logExceptInTest(
@@ -381,50 +402,52 @@ export async function verifyStepUp(params: {
       kiloUserId: params.userId,
       method: 'webauthn_uv',
       purpose: policy.purpose,
-      expiresAt: expiresAt.toISOString(),
+      expiresAt,
     })
   );
 
   // The proof is already durable. An audit write failure is reported, but
   // must not turn a successful verification into an error the client retries
   // against an already-consumed challenge.
-  try {
-    await recordAdminAction(
-      {
-        user: {
-          id: admin.id,
-          google_user_email: admin.google_user_email,
-          google_user_name: admin.google_user_name,
-          is_super_admin: admin.is_super_admin,
+  await runAfterResponse(
+    async () => {
+      await recordAdminAction(
+        {
+          user: {
+            id: admin.id,
+            google_user_email: admin.google_user_email,
+            google_user_name: admin.google_user_name,
+            is_super_admin: admin.is_super_admin,
+          },
+          authViaToken: false,
+          credential: 'session',
+          trpcPath: '/api/auth/step-up',
+          redactActor: redactUtsCanaryActor(params.binding?.route),
         },
-        authViaToken: false,
-        credential: 'session',
-        trpcPath: '/api/auth/step-up',
-      },
-      {
-        action: 'admin.step_up.verified',
-        target: { type: 'user', id: params.userId },
-        message:
-          policy.purpose === 'operation'
-            ? 'Verified a passkey for one privileged operation'
-            : 'Verified MFA for a privileged session',
-        metadata: {
-          purpose: policy.purpose,
-          ...(params.binding
-            ? {
-                actionClass: params.binding.actionClass,
-                operation: params.binding.route,
-                method: params.binding.method,
-                targetKind: params.binding.targetKind,
-                targetId: params.binding.targetId,
-              }
-            : {}),
-        },
-      }
-    );
-  } catch (error) {
-    captureException(error, { tags: { source: 'admin_step_up_audit' } });
-  }
+        {
+          action: 'admin.step_up.verified',
+          target: { type: 'user', id: params.userId },
+          message:
+            policy.purpose === 'operation'
+              ? 'Verified a passkey for one privileged operation'
+              : 'Verified MFA for a privileged session',
+          metadata: {
+            purpose: policy.purpose,
+            ...(params.binding
+              ? {
+                  actionClass: params.binding.actionClass,
+                  operation: params.binding.route,
+                  method: params.binding.method,
+                  targetKind: params.binding.targetKind,
+                  targetId: params.binding.targetId,
+                }
+              : {}),
+          },
+        }
+      );
+    },
+    error => captureException(error, { tags: { source: 'admin_step_up_audit' } })
+  );
 
   return proof;
 }

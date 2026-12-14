@@ -19,6 +19,7 @@ on:
           - container-usage-meter
           - event-service
           - git-token-service
+          - internal-read-proxy
           - kilo-ai-attribution
           - kilo-chat
           - kilo-code-review-worker

@@ -23,13 +23,6 @@ export const UTS_RECOVERY_CLEAR_PATH = '/internal/recovery/clear';
 export const UTS_RECOVERY_CLEAR_SCOPE = 'uts:recovery.clear';
 
 /**
- * The header carrying the approving operator's own UTS access token for the route's scope. It is
- * the same header the emergency signing-key removal reads: one operator credential serves both
- * staff routes.
- */
-export const UTS_RECOVERY_STAFF_TOKEN_HEADER = 'X-Uts-Staff-Authorization';
-
-/**
  * The clear request: the account whose quarantine the operator lifts, and the app's authority
  * version for it. The version is the identity store's floor, never a fabricated value: the write
  * raises the account's `status_version` to it and names it in the operation receipt, so a mirror
@@ -46,8 +39,6 @@ export const ClearCredentialRecoveryRequestSchema = z.strictObject({
    */
   operation_id: z.uuid(),
 });
-export type ClearCredentialRecoveryRequest = z.infer<typeof ClearCredentialRecoveryRequestSchema>;
-
 /**
  * The refusals the route answers with 409, by name: an account that needs no clear, one the store
  * does not hold, one with a prepared authority hold, an unresolved mailbox move, or an authority
@@ -79,8 +70,6 @@ export const ClearCredentialRecoveryRefusalSchema = z.strictObject({
   error: z.enum([...UTS_RECOVERY_CLEAR_REFUSAL_ERRORS, UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT]),
   retry_after_seconds: z.number().int().min(1).max(3_600).optional(),
 });
-export type ClearCredentialRecoveryRefusal = z.infer<typeof ClearCredentialRecoveryRefusalSchema>;
-
 /**
  * What the route answers: the account it cleared. An account that is not quarantined, or missing,
  * is a refusal (`not_quarantined`, `unknown_subject`); a prepared authority hold or an unresolved

@@ -1,0 +1,92 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { logger } from '../../logger.js';
+import type { ProviderAdapter } from '../../sandbox-control/provider.js';
+import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import type { AllocationState } from './allocation.js';
+import { launchWithSnapshotRetry, type SnapshotLaunchDeps } from './snapshot-start.js';
+
+const ALLOCATION_ID = 'allocation-test';
+const { providerStopAttemptMs, snapshotRetryStopMs } = CONTROL_PLANE_TIMERS.sandbox;
+
+// Six unconfirmed 30-s stops with the ladder's pauses (5 s, then 10 s each):
+// a seventh stop would end after the 4-min retry stop bound.
+const UNCONFIRMED_STOP_ATTEMPTS = 6;
+const UNCONFIRMED_STOP_WAIT_MS = 225_000;
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+it('ends the stop wait within the retry stop bound when no stop is confirmed', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10_000);
+  const fields = vi.spyOn(logger, 'withFields');
+  const launch = vi.fn(async () => {
+    throw new TypeError('provider rejected start');
+  });
+  // Each stop uses its whole attempt bound and is not confirmed.
+  const stopRef = vi.fn(async () => {
+    vi.setSystemTime(Date.now() + providerStopAttemptMs);
+    return { confirmed: false, errorName: 'none', cause: 'stop_not_confirmed' };
+  });
+  const startSnapshotRetry = vi.fn(async () => true);
+  const deps: SnapshotLaunchDeps = {
+    sandboxId: 'sandbox-test',
+    provider: () => ({ launch }) as unknown as ProviderAdapter,
+    providerName: () => 'vercel',
+    timers: () => CONTROL_PLANE_TIMERS.sandbox,
+    enqueue: task => task(),
+    readAllocation: async () =>
+      ({ kind: 'creating', allocationId: ALLOCATION_ID }) as AllocationState,
+    workspaceAcceptsLaunch: () => true,
+    stopRef,
+    startSnapshotRetry,
+    notifySnapshotStartStep: async () => {},
+    failPendingWorkspaceRestore: async () => false,
+  };
+  const failed = launchWithSnapshotRetry(deps, {
+    allocationId: ALLOCATION_ID,
+    createdRef: 'ref-test',
+    launchDeadline: 11_000,
+    selection: {
+      source: 'environment',
+      candidate: {
+        reference: {
+          environmentId: '11111111-1111-4111-8111-111111111111',
+          owner: { type: 'user', id: 'user-test' },
+          configurationRevision: 1,
+          repository: { platform: 'github', repoFullName: 'acme/widgets' },
+        },
+        actorUserId: 'user-test',
+        buildCommands: 1,
+      },
+      buildId: null,
+    },
+    launchEnv: {},
+    startupCommand: { argv: ['test'] },
+    startupCommandFor: async () => ({ argv: ['retry'] }),
+    launchOptions: {
+      snapshot: {
+        kind: 'environment',
+        provider: 'vercel',
+        buildId: 'test-build',
+        snapshotId: 'snapshot-test',
+        baseImage: 'image-test',
+      },
+    },
+  }).catch(error => error);
+  await vi.advanceTimersByTimeAsync(snapshotRetryStopMs);
+
+  expect(await failed).toMatchObject({ reason: 'transient' });
+  const [stopFailure] = fields.mock.calls
+    .map(([record]) => record)
+    .filter(record => record.diagnosticEvent === 'snapshot_launch_failed');
+  expect(stopFailure).toMatchObject({ failureStage: 'retry_stop', reason: 'stop_failed' });
+  // The provider rejected at once, so the elapsed time is the stop wait.
+  expect(stopFailure?.elapsedMs).toBe(UNCONFIRMED_STOP_WAIT_MS);
+  expect(UNCONFIRMED_STOP_WAIT_MS).toBeLessThanOrEqual(snapshotRetryStopMs);
+  expect(stopRef).toHaveBeenCalledTimes(UNCONFIRMED_STOP_ATTEMPTS);
+  expect(startSnapshotRetry).not.toHaveBeenCalled();
+  expect(launch).toHaveBeenCalledTimes(1);
+});

@@ -90,13 +90,15 @@ await get_message_result({ cloudAgentSessionId: child.cloudAgentSessionId, messa
 
 ## Reporting feedback and bugs
 
-Report bugs, confusing behavior, and feature requests about the Kilo platform
-through `feedback.submit` — the HTTP `POST /feedback` endpoint does the same
-thing. Batch everything you want to report into one submission instead of
-sending several: the endpoint accepts one submission per authenticated user per
-minute, and a second call within a minute is refused with a message asking you
-to batch. MCP error responses also point agents here, so treat this as the place
-to send platform feedback and bug reports rather than a support channel.
+Report bugs, missing endpoints, schema issues, confusing errors, and feature
+requests about Kilo MCP or the Kilo platform through the top-level
+`send_feedback` tool (which wraps `feedback.submit`, the same store as HTTP
+`POST /feedback`). Batch everything you want to report into one submission
+instead of sending several: the endpoint accepts one submission per
+authenticated user per minute, and a second call within a minute is refused with
+a message asking you to batch. MCP error responses also point agents to
+`send_feedback` when the connection exposes it, so treat this as the place to
+send platform feedback and bug reports rather than a support channel.
 
 ## Areas
 
@@ -109,6 +111,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `agentBriefing`
 - `agentProfiles`
 - `appReportedMessages`
+- `autoRoutingAnalytics`
 - `awsCompute`
 - `byok`
 - `claudeBilling`

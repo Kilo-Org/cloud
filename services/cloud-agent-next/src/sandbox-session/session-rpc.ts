@@ -7,6 +7,7 @@ import type { WorkspaceAuthoritySeed } from '../cloud-agent-authority.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { RuntimeProxyGrantResolution } from '../runtime-credential-proxy-rpc.js';
 import type { ControlPlaneControlResult } from '../shared/control-plane-protocol.js';
+import type { ChatEventPollResult } from '../control-plane/session/chat-event-feed.js';
 import type { SessionStub } from './session-stub.js';
 
 /**
@@ -28,6 +29,13 @@ export async function readPendingInteractions(
   stub: SessionStub
 ): Promise<{ questions: unknown[]; permissions: unknown[] }> {
   return await Promise.resolve(stub.getPendingInteractions());
+}
+
+export async function readChatEvents(
+  stub: SessionStub,
+  ...args: Parameters<SessionStub['pollChatEvents']>
+): Promise<ChatEventPollResult> {
+  return await Promise.resolve(stub.pollChatEvents(...args));
 }
 
 export async function readKiloRequest(

@@ -4,7 +4,6 @@ import {
   claudeBillingUnavailableResponse,
   byokKiloCreditsFallbackRefusedResponse,
   byokSettingsUrl,
-  chatGptReconnectResponse,
   credentialUnreadableResponse,
   kiloCreditsFallbackHint,
 } from './byok-error-responses';
@@ -65,27 +64,6 @@ describe('the Kilo-credits fallback setting hint', () => {
       `Falling back to Kilo credits is off for this organization; an owner or admin can turn it on at ${APP_URL}/organizations/org-1/byok.`
     );
   });
-
-  it.each([undefined, 'org-1'])(
-    'is appended to the ChatGPT reconnect response for %s',
-    async org => {
-      const response = chatGptReconnectResponse('Your ChatGPT connection has expired.', org);
-
-      expect(response.status).toBe(400);
-      const body = (await response.json()) as {
-        error: string;
-        error_type: string;
-        message: string;
-      };
-      expect(body.error_type).toBe(ProxyErrorType.byok_error);
-      expect(body.message).toContain('Your ChatGPT connection has expired.');
-      expect(body.message).toContain(
-        `Reconnect your ChatGPT connection at ${byokSettingsUrl(org)}`
-      );
-      expect(body.message.endsWith(kiloCreditsFallbackHint(org))).toBe(true);
-      expect(body.error).toBe(body.message);
-    }
-  );
 
   it.each(['byok', 'chatgpt'] as const)(
     'is appended to the unreadable %s credential response',
@@ -150,6 +128,11 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
       'The BYOK key for anthropic could not authenticate with its provider.',
     ],
     [
+      'a ChatGPT connection on Chat Completions',
+      { route: 'chatgpt', reason: 'unsupported-api-kind' },
+      'ChatGPT is enabled but does not support this API. Check the connection and use the Responses API (/v1/responses).',
+    ],
+    [
       'a ChatGPT connection that is not connected',
       { route: 'chatgpt', reason: 'not-connected' },
       'The ChatGPT connection is not connected. Reconnect it.',
@@ -197,6 +180,7 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
     ],
     ['an undecryptable ChatGPT connection', { route: 'chatgpt', reason: 'unreadable-credential' }],
     ['a ChatGPT token refresh failure', { route: 'chatgpt', reason: 'refresh-failed' }],
+    ['an unavailable ChatGPT model list', { route: 'chatgpt', reason: 'model-list-unavailable' }],
   ])('answers %s with a retryable 503', async (_label, reason) => {
     const response = byokKiloCreditsFallbackRefusedResponse([reason], undefined);
 

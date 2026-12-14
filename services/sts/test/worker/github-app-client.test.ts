@@ -74,6 +74,26 @@ describe('GitHub 403/429 failure classification', () => {
 });
 
 describe('installation lookup and mint 403 classification', () => {
+  it('answers invalid_response for an oversized installation body', async () => {
+    const { tokens } = client(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 7,
+            app_slug: 'kilo-maintainer',
+            account: { login: 'Kilo-Org' },
+            pad: 'x'.repeat(1100 * 1024),
+          }),
+          { headers: { 'content-type': 'application/json' } }
+        )
+    );
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 200,
+      cause: 'invalid_response',
+    });
+  });
   it('classifies a 403 IP allow list on installation lookup as not_configured with cause ip_allow_list', async () => {
     const { tokens } = client(() =>
       Response.json(
@@ -147,6 +167,51 @@ describe('installation lookup and mint 403 classification', () => {
       retryAfterMs: 75_000,
       httpStatus: 403,
       cause: 'secondary_rate_limit',
+    });
+  });
+});
+
+describe('a 403 whose body disconnects mid-read', () => {
+  it('stays retryable unavailable transport on installation lookup and access_tokens', async () => {
+    const disconnecting = () => {
+      let pulled = false;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!pulled) {
+              pulled = true;
+              controller.enqueue(
+                new TextEncoder().encode('{"message":"You have exceeded a secondary rate limit.')
+              );
+              return;
+            }
+            controller.error(new Error('connection reset'));
+          },
+        }),
+        { status: 403, headers: { 'retry-after': '30' } }
+      );
+    };
+    const lookup = client(disconnecting);
+    expect(await lookup.tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 30_000,
+      httpStatus: 403,
+      cause: 'transport',
+    });
+    const mint = client(disconnecting);
+    expect(
+      await mint.tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { contents: 'read' },
+        Date.now()
+      )
+    ).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 30_000,
+      httpStatus: 403,
+      cause: 'transport',
     });
   });
 });

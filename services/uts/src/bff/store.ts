@@ -1,5 +1,6 @@
 import type {
   BrowserInheritedMembership,
+  DeviceGrant,
   UtsEnvironment,
   UtsTicketPurpose,
 } from '@kilocode/uts-contracts';
@@ -8,15 +9,22 @@ import type { Minted } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import { mintBrowserToken } from '../token/browser-store';
 import type { JtiUse } from './client-auth';
+import { listWebDevices } from './devices';
 import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
 import { currentHandleSession, exchangeWebCode } from './session-exchange';
-import { codeBinding, handleAccountId } from '../sso-authority/prefetch';
-import { acceptClientAssertion, readWebSession } from './session-queries';
+import {
+  codeBinding,
+  codeSessionTarget,
+  liveHandleAuthorityTarget,
+} from '../sso-authority/prefetch';
+import { readWebSessionWithAssertion } from './session-queries';
 import { issueWebSessionTicket } from './session-tickets';
 
 /** Browser-session operations record the proof JTI and related writes atomically. */
@@ -47,12 +55,10 @@ export type WebCodeInput = {
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
   recovery?: { subject: string; freshAfter: Date };
-  inspect?: true;
 };
 
 export type WebCodeResult =
   | ({ outcome: 'issued' } & SessionTokens)
-  | { outcome: 'inspected'; subject: string }
   /**
    * A valid code whose account a prepared authority hold masks: retryable, and the code stays
    * unconsumed so the same callback completes once the hold aborts.
@@ -122,7 +128,12 @@ export type EndAllResult =
   | { outcome: 'assertion_replay' | 'invalid_session' | 'temporarily_unavailable' };
 export type DeviceRevokeResult =
   | { outcome: 'ended'; feedEntries: FeedEntry[] }
-  | { outcome: 'invalid_session' | 'assertion_replay' };
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
+
+/** The caller's live device sign-ins, or the reason the handle names none. */
+export type DeviceListResult =
+  | { outcome: 'listed'; devices: DeviceGrant[] }
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
 
 export type WebSessionStore = {
   exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
@@ -132,6 +143,7 @@ export type WebSessionStore = {
   end(input: HandleInput): Promise<EndResult>;
   endAll(input: HandleInput): Promise<EndAllResult>;
   revokeDevice(input: HandleInput & { sid: string }): Promise<DeviceRevokeResult>;
+  listDevices(input: HandleInput): Promise<DeviceListResult>;
 };
 
 /** Runs `work` with the statements of one request's identity-store connection. */
@@ -162,6 +174,22 @@ async function authorityOf(
   return accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, orgId);
 }
 
+/**
+ * The live authority of the WorkOS connection a stored proof was minted under, resolved before
+ * the transaction from the pre-read target: `undefined` when no live target named one (the
+ * transaction then answers invalid itself), so every handle read, mint, ticket, and code
+ * exchange refuses a session whose original connection has since been disabled or rotated.
+ */
+async function sessionSsoOf(
+  ports: AuthorityPorts,
+  target: { connection: string | null } | null
+): Promise<OrgAuthority | null | undefined> {
+  if (target === null) return undefined;
+  return target.connection === null
+    ? null
+    : await ssoAuthorityForConnection(ports.sso, target.connection);
+}
+
 /** Every browser-session statement over one identity-store connection. */
 export function identityStoreWebSessions(
   store: IdentityStore,
@@ -175,43 +203,66 @@ export function identityStoreWebSessions(
         binding?.accountId ?? null,
         binding?.orgId ?? null
       );
-      return store.transaction(tx => exchangeWebCode(tx, input, authority));
+      const sessionSso = await sessionSsoOf(
+        ports,
+        await store.drizzle(db => codeSessionTarget(db, input.codeHash))
+      );
+      return store.transaction(tx => exchangeWebCode(tx, input, authority, sessionSso));
     },
 
     async read(input) {
-      return store.transaction(async tx => {
-        // One snapshot decides all three: an ended, expired or revoked session is
-        // `invalid_session` whatever the account says; a live session whose active account a
-        // prepared hold masks is a retryable 503. Answer that before spending the assertion, so
-        // the retrying client's proof still works.
-        const read = await readWebSession(tx, input.handleHash);
-        if (read.outcome === 'temporarily_unavailable') {
-          return { outcome: 'temporarily_unavailable' };
-        }
-        const { jkt, jti, expiresAt } = input.assertion;
-        if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
-          return { outcome: 'assertion_replay' };
-        }
-        if (read.outcome === 'invalid_session') return { outcome: 'invalid_session' };
-        return { outcome: 'active', session: currentHandleSession(read.session) };
-      });
+      // One statement inside a bounded transaction decides all outcomes from one snapshot while
+      // keeping `BEGIN_BOUNDED`'s 1 s `lock_timeout` on the `uts.dpop_proofs` insert: an ended,
+      // expired or revoked session is `invalid_session` whatever the account says; a live
+      // session whose active account a prepared hold masks is a retryable 503, answered before
+      // the assertion spend so the retrying client's proof still works.
+      const sessionSso = await sessionSsoOf(
+        ports,
+        await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash))
+      );
+      const { state, proofAccepted, connectionLive } = await store.transaction(tx =>
+        readWebSessionWithAssertion(tx, input.handleHash, input.assertion, sessionSso)
+      );
+      if (state?.sessionLive && !state.accountActive && state.accountHeld) {
+        return { outcome: 'temporarily_unavailable' };
+      }
+      if (!proofAccepted) return { outcome: 'assertion_replay' };
+      if (state === undefined || !state.sessionLive || !state.accountActive || !connectionLive) {
+        return { outcome: 'invalid_session' };
+      }
+      return { outcome: 'active', session: currentHandleSession(state.session) };
     },
 
     async issueTicket(input) {
-      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
-      const authority = await authorityOf(ports, accountId, input.orgId);
-      return store.transaction(tx => issueWebSessionTicket(tx, input, authority));
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      const sessionSso = await sessionSsoOf(ports, target);
+      const authority =
+        input.orgId === null
+          ? null
+          : await authorityOf(ports, target?.accountId ?? null, input.orgId);
+      return store.transaction(tx => issueWebSessionTicket(tx, input, authority, sessionSso));
     },
 
     async mint(input) {
-      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
-      const authority = await authorityOf(ports, accountId, input.orgId);
-      return store.transaction(tx => mintBrowserToken(tx, input, authority));
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      const sessionSso = await sessionSsoOf(ports, target);
+      const authority =
+        input.orgId === null
+          ? null
+          : await authorityOf(ports, target?.accountId ?? null, input.orgId);
+      return store.transaction(tx => mintBrowserToken(tx, input, authority, sessionSso));
     },
 
     end: input => store.transaction(tx => endWebSession(tx, input)),
     endAll: input => store.transaction(tx => endAllWebSessions(tx, input)),
 
     revokeDevice: input => store.transaction(tx => revokeWebDevice(tx, input)),
+    listDevices: async input => {
+      const sessionSso = await sessionSsoOf(
+        ports,
+        await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash))
+      );
+      return store.transaction(tx => listWebDevices(tx, input, sessionSso));
+    },
   };
 }

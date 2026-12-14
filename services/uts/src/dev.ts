@@ -41,7 +41,7 @@ import type { SignerAccess } from './token/mint';
  * Wrangler command but `dev`, so no deploy or version upload can bundle it, and `test/repo` fails
  * any other config that runs it. Each part also
  * stays off unless `UTS_ENVIRONMENT` is `development`, and a token minted here names the
- * development issuer, which no staging or production verifier accepts.
+ * development issuer, which no production verifier accepts.
  *
  * * `POST /__dev/sign` signs a caller-supplied claim set through the signer the grant picks.
  * * `POST /__dev/feed/stop` makes one feed object fail every call for a number of seconds
@@ -403,7 +403,7 @@ export async function handleDevRequest(
   }
   const body = DevSignRequestSchema.safeParse(await request.json().catch(() => undefined));
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
-  const signer = await signerForGrant(body.data.grantId);
+  const signer = signerForGrant(body.data.grantId);
   const result = await getSignerStub(env, config, signer).sign(body.data.claims);
   if (result.status === 'refused') return jsonResponse({ error: result.reason }, 400);
   if (result.status === 'unavailable')

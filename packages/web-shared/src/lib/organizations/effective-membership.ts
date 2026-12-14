@@ -26,6 +26,8 @@ const callerRoleWithOrganizationFields = {
   organization: organizations,
 } as const;
 
+const callerRoleWithNameFields = { ...callerRoleFields, name: organizations.name } as const;
+
 export type CallerRoleRow = {
   role: OrganizationRole;
   organizationId: Organization['id'];
@@ -34,6 +36,8 @@ export type CallerRoleRowWithOrganization = CallerRoleRow & {
   organization: Organization;
   membershipOrganizationId: Organization['id'];
 };
+
+type CallerRoleRowWithName = CallerRoleRow & { name: Organization['name'] };
 
 /**
  * The caller's membership roles in the organizations matched by
@@ -51,8 +55,8 @@ export type CallerRoleRowWithOrganization = CallerRoleRow & {
  *
  * The selection is a compile-time argument: Drizzle cannot build its query
  * types from a generic selection, so the overloads declare the projection and
- * the implementation takes the selection loosely. The organization overload
- * comes first because a wider object is assignable to the narrower one.
+ * the implementation takes the selection loosely. Wider overloads come first
+ * because their fields are assignable to the role-only projection.
  */
 export async function selectCallerRoleRows(
   kiloUserId: string,
@@ -60,6 +64,12 @@ export async function selectCallerRoleRows(
   fields: typeof callerRoleWithOrganizationFields,
   fromDb?: MembershipReader
 ): Promise<CallerRoleRowWithOrganization[]>;
+export async function selectCallerRoleRows(
+  kiloUserId: string,
+  organizationFilter: OrganizationIdFilter,
+  fields: typeof callerRoleWithNameFields,
+  fromDb?: MembershipReader
+): Promise<CallerRoleRowWithName[]>;
 export async function selectCallerRoleRows(
   kiloUserId: string,
   organizationFilter: OrganizationIdFilter,
@@ -72,8 +82,13 @@ export async function selectCallerRoleRows(
   fields: SelectedFields,
   fromDb: MembershipReader = db
 ): Promise<unknown[]> {
+  /*
+   * One `UNION ALL` answers both reads in one round trip. The selected sort key keeps a direct row
+   * ahead of the inherited one for the same organization; it is dropped before returning, so the
+   * caller reads exactly the projection it selected.
+   */
   const direct = fromDb
-    .select(fields)
+    .select({ ...fields, sourceOrder: sql<number>`0`.as('sourceOrder') })
     .from(organization_memberships)
     .innerJoin(
       organizations,
@@ -86,7 +101,7 @@ export async function selectCallerRoleRows(
       )
     );
   const inherited = fromDb
-    .select(fields)
+    .select({ ...fields, sourceOrder: sql<number>`1`.as('sourceOrder') })
     .from(organizations)
     .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
     .innerJoin(
@@ -94,10 +109,8 @@ export async function selectCallerRoleRows(
       inheritedParentMembershipJoinCondition(organization_memberships, organizations, kiloUserId)
     )
     .where(and(organizationFilter(organizations.id), isNull(organizations.deleted_at)));
-  const [directRows, inheritedRows] =
-    'rollback' in fromDb ? [await direct, await inherited] : await Promise.all([direct, inherited]);
-
-  return [...directRows, ...inheritedRows];
+  const rows = await direct.unionAll(inherited).orderBy(sql`"sourceOrder"`);
+  return rows.map(({ sourceOrder: _sourceOrder, ...rest }) => rest);
 }
 
 export async function loadEffectiveMembershipRows(
@@ -123,6 +136,17 @@ export async function loadEffectiveMembershipRowsWithOrganization(
     column => eq(column, organizationId),
     callerRoleWithOrganizationFields,
     fromDb
+  );
+}
+
+export async function loadEffectiveMembershipNames(
+  userId: string,
+  organizationId?: string
+): Promise<CallerRoleRowWithName[]> {
+  return selectCallerRoleRows(
+    userId,
+    column => (organizationId === undefined ? sql`true` : eq(column, organizationId)),
+    callerRoleWithNameFields
   );
 }
 

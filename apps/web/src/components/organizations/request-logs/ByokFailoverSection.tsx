@@ -48,7 +48,7 @@ function partnerAttemptName(
 
 function keyName(attempt: RequestLogByokFailoverAttempt): string {
   if (isKiloCreditsFallbackAttempt(attempt)) return 'Kilo credits fallback';
-  if (attempt.provider_type === 'openai-chatgpt') return 'ChatGPT subscription';
+  if (attempt.provider_type === 'openai-chatgpt') return 'ChatGPT connection';
   if (attempt.provider_type === 'claude-billing') return 'Claude organization';
   return attempt.byok_provider_ids.length > 0
     ? attempt.byok_provider_ids.map(getByokProviderDisplayName).join(', ')

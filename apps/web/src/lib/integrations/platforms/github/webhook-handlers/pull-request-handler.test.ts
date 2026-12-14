@@ -18,9 +18,18 @@ const mockFindLatestCheckRunId = jest.fn();
 const mockGetPRHeadCommit = jest.fn();
 const mockIsCouncilEntitledForOwner = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
+const mockReadAutomatedReviewAdmission = jest.fn();
+const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
+const mockRetryFailedCodeReview = jest.fn();
 
 jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
   logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
+}));
+
+jest.mock('@/lib/code-reviews/retry-review', () => ({
+  retryFailedCodeReview: (...args: unknown[]) => mockRetryFailedCodeReview(...args),
+  isPullRequestClosedCancellation: (review: { status?: string; terminal_reason?: string | null }) =>
+    review.status === 'cancelled' && review.terminal_reason === 'pull_request_closed',
 }));
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
@@ -35,6 +44,12 @@ jest.mock('@/lib/agent-config/db/agent-configs', () => ({
 
 jest.mock('@/lib/code-reviews/core/council-entitlement', () => ({
   isCouncilEntitledForOwner: (...args: unknown[]) => mockIsCouncilEntitledForOwner(...args),
+}));
+
+jest.mock('@/lib/code-reviews/core/organization-admission', () => ({
+  readAutomatedReviewAdmission: (...args: unknown[]) => mockReadAutomatedReviewAdmission(...args),
+  logAutomatedReviewAdmissionSkipped: (...args: unknown[]) =>
+    mockLogAutomatedReviewAdmissionSkipped(...args),
 }));
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => {
@@ -144,6 +159,7 @@ beforeEach(() => {
   mockFindLatestCheckRunId.mockResolvedValue(undefined);
   mockGetPRHeadCommit.mockResolvedValue('abc123');
   mockIsCouncilEntitledForOwner.mockResolvedValue(false);
+  mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
 });
 
 describe('resolvePullRequestCheckoutRef', () => {
@@ -229,6 +245,206 @@ describe('handlePullRequest', () => {
     expect(mockGetAgentConfigForOwner).not.toHaveBeenCalled();
   });
 
+  it('skips an access-blocked organization before creating a review', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {},
+    });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    const integration = platformIntegration();
+
+    const response = await handlePullRequest(pullRequestPayload(), integration);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Organization trial has expired. Code review skipped.',
+    });
+    expect(mockReadAutomatedReviewAdmission).toHaveBeenCalledWith(
+      {
+        type: 'org',
+        id: integration.owned_by_organization_id,
+        userId: 'bot-user-1',
+      },
+      'github'
+    );
+    expect(mockLogAutomatedReviewAdmissionSkipped).toHaveBeenCalledWith('github');
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+    expect(mockCreateCheckRun).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
+  it('still migrates an in-flight review to a covered merge head for a blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockFindActiveReviewsForPR.mockResolvedValue(['review-1']);
+    mockResolveMergeHeadContent.mockResolvedValue({
+      kind: 'review_content',
+      shas: ['merge-sha', 'content-sha'],
+    });
+    mockFindReviewCoveringHeads.mockResolvedValue({
+      checkRunId: 12345,
+      headSha: 'content-sha',
+      id: 'review-1',
+      status: 'running',
+    });
+
+    const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Skipped merge commit' });
+    expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledWith('review-1', 'abc123', 98765);
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+  });
+
+  it('still carries a finished verdict to a covered merge head for a blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockResolveMergeHeadContent.mockResolvedValue({
+      kind: 'review_content',
+      shas: ['merge-sha', 'content-sha'],
+    });
+    mockFindReviewCoveringHeads.mockResolvedValue({
+      checkRunId: 12345,
+      headSha: 'content-sha',
+      id: 'review-1',
+      status: 'completed',
+    });
+    mockGetCheckRunConclusion.mockResolvedValue('success');
+
+    const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Skipped merge commit' });
+    expect(mockCreateCheckRun).toHaveBeenCalledWith(
+      '98765',
+      'acme',
+      'widgets',
+      'abc123',
+      expect.objectContaining({ conclusion: 'success' }),
+      'standard'
+    );
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+  });
+
+  it('still cancels a superseded review for a blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockFindActiveReviewsForPR.mockResolvedValue(['running-review']);
+    mockCancelSupersededReviewsForPR.mockResolvedValue([
+      {
+        id: 'running-review',
+        prevStatus: 'running',
+        sessionId: 'session-running',
+        latestActiveAttemptId: 'running-attempt',
+        checkRunId: null,
+        headSha: 'old-running-sha',
+        platform: 'github',
+        platformProjectId: null,
+        platformIntegrationId: 'integration-1',
+      },
+    ]);
+
+    const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Organization trial has expired. Code review skipped.',
+    });
+    expect(mockCancelSupersededReviewsForPR).toHaveBeenCalled();
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      'running-review',
+      'Superseded by new push',
+      'running-attempt'
+    );
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+    expect(mockCreateCheckRun).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
+  it('admits the review after the organization regains access', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {},
+    });
+    mockReadAutomatedReviewAdmission
+      .mockResolvedValueOnce('access_blocked')
+      .mockResolvedValueOnce('admitted');
+
+    const skipped = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(skipped.status).toBe(200);
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+
+    const admitted = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(admitted.status).toBe(202);
+    expect(mockCreateCodeReviewIfAbsent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count a bot-authored pull request as an entitlement skip', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    const base = pullRequestPayload();
+
+    const response = await handlePullRequest(
+      pullRequestPayload({
+        pull_request: {
+          ...base.pull_request,
+          user: {
+            id: 222,
+            login: 'dependabot[bot]',
+            avatar_url: 'https://example.com/bot.png',
+            type: 'Bot',
+          },
+        },
+      }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Skipped bot-authored PR' });
+    expect(mockReadAutomatedReviewAdmission).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
+  });
+
+  it('does not count an already-reviewed head as an entitlement skip', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockFindExistingReview.mockResolvedValue({ id: 'review-1', session_id: 'session-1' });
+
+    const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Review already exists for this commit',
+      reviewId: 'review-1',
+      sessionId: 'session-1',
+    });
+    expect(mockReadAutomatedReviewAdmission).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
+  });
+
+  it('returns a generic failure when the entitlement lookup fails', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('check_failed');
+
+    const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ message: 'Could not check code review admission' });
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+    expect(mockCreateCheckRun).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
+  });
+
   it('passes the integration GitHub app type when cancelling an orphaned check run', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({
@@ -251,6 +467,170 @@ describe('handlePullRequest', () => {
       { status: 'completed', conclusion: 'cancelled' },
       'standard'
     );
+  });
+
+  it('restarts a review cancelled when its pull request closed unmerged', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      review_type: 'standard',
+      session_id: null,
+    });
+    mockRetryFailedCodeReview.mockResolvedValue({ outcome: 'retried' });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'reopened' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Review restarted for this commit',
+      reviewId: 'review-1',
+    });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledWith({
+      review: expect.objectContaining({ id: 'review-1' }),
+      owner: expect.anything(),
+      retryReason: 'pull_request_reopened',
+    });
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+  });
+
+  it('does not restart a closed review for a non-reopen delivery', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      review_type: 'standard',
+      session_id: null,
+    });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'synchronize' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Review already exists for this commit',
+      reviewId: 'review-1',
+      sessionId: null,
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('does not restart a closed review for an access-blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      review_type: 'standard',
+      session_id: null,
+    });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'reopened' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: expect.stringContaining('Code review skipped.'),
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).toHaveBeenCalledWith('github');
+  });
+
+  it('does not restart a council review the organization no longer selects', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        council: {
+          enabled: true,
+          aggregation_strategy: 'unanimous',
+          specialists: [
+            {
+              id: 'security',
+              role: 'security',
+              name: 'Security',
+              enabled: true,
+              required: false,
+              lens: 'x',
+            },
+            {
+              id: 'performance',
+              role: 'performance',
+              name: 'Performance',
+              enabled: true,
+              required: false,
+              lens: 'y',
+            },
+          ],
+        },
+        council_enabled_repository_ids: [123],
+      },
+    });
+    mockIsCouncilEntitledForOwner.mockResolvedValue(false);
+    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      review_type: 'council',
+      session_id: null,
+    });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'reopened' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Review already exists for this commit',
+      reviewId: 'review-1',
+      sessionId: null,
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('restarts a council review when the council config is inactive', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: { council: { enabled: false } },
+    });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      review_type: 'council',
+      session_id: null,
+    });
+    mockRetryFailedCodeReview.mockResolvedValue({ outcome: 'retried' });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'reopened' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Review restarted for this commit',
+      reviewId: 'review-1',
+    });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalled();
   });
 
   it('answers a duplicate delivery with 200 and the existing review, without a check run', async () => {

@@ -89,6 +89,39 @@ async function gatePassSsoOrganization(
 }
 
 /**
+ * Whether the browser session behind the approving gate pass is still live, as
+ * `grants/codes.ts` asks of an authorization code's issuing session: a code approved just
+ * before that session ended (sign-out, Apple consent revocation) must not redeem into a new
+ * long-lived grant. A pass with no browser session (a device-session approval) has no session
+ * to lose. The share lock is taken after the subject lock and the code row, exactly where
+ * `grants/codes.ts` takes its issuing-session share lock, before any grant row is written.
+ */
+async function gatePassBrowserSessionIsLive(
+  tx: UtsDb,
+  gatePassId: string | null
+): Promise<boolean> {
+  if (gatePassId === null) return true;
+  const [pass] = await tx
+    .select({ browserSessionId: gatePasses.browserSessionId })
+    .from(gatePasses)
+    .where(eq(gatePasses.id, gatePassId));
+  if (pass === undefined || pass.browserSessionId === null) return true;
+  const [liveSession] = await tx
+    .select({ id: browserSessions.id })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.id, pass.browserSessionId),
+        eq(browserSessions.status, 'active'),
+        gt(browserSessions.expiresAt, sql`now()`),
+        gt(browserSessions.idleExpiresAt, sql`now()`)
+      )
+    )
+    .for('share');
+  return liveSession !== undefined;
+}
+
+/**
  * The device-exchange statement found an organization the pre-read could not answer for: the
  * approval committed after it. The caller rolls back, resolves the authority outside the
  * transaction and retries once, so a missing pre-read is never read as a personal grant.
@@ -159,27 +192,32 @@ export async function exchangeDeviceCode(
     if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
-      // A live poll of a first-party code is a DPoP-bound request like the exchange itself: its
-      // proof is consumed here, after the code matched and before any poll state changes, so a
-      // replayed proof cannot advance the interval or the last-poll time. A third-party poll
-      // carries no DPoP proof, and an unknown or refused code spends nothing.
+      if (stored.early) {
+        // An early poll answers `slow_down` before its proof is consumed: a client that polls
+        // ahead of its interval must not burn the proof its next in-interval poll needs. A
+        // first-party early poll is completely read-only — spent or never-spent, it writes
+        // nothing, so a duplicate of the first early poll cannot move `lastPolledAt` or grow
+        // the interval (and the same proof still serves the due poll). A third-party poll
+        // carries no DPoP proof and keeps the interval growth.
+        if (firstParty === undefined) {
+          await tx
+            .update(code)
+            .set({
+              lastPolledAt: now,
+              pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)`,
+            })
+            .where(eq(code.id, stored.id));
+        }
+        return { outcome: 'slow_down', feedEntries: [] };
+      }
+      // A consumed proof guards every in-interval poll, so a replayed proof cannot pass as a
+      // live poll. A third-party poll carries no DPoP proof.
       if (firstParty !== undefined) {
         if (!(await consumeProof(tx, firstParty.proof)))
           return { outcome: 'dpop_replay', feedEntries: [] };
       }
-      await tx
-        .update(code)
-        .set({
-          lastPolledAt: now,
-          ...(stored.early
-            ? { pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)` }
-            : {}),
-        })
-        .where(eq(code.id, stored.id));
-      return {
-        outcome: stored.early ? 'slow_down' : 'authorization_pending',
-        feedEntries: [],
-      };
+      await tx.update(code).set({ lastPolledAt: now }).where(eq(code.id, stored.id));
+      return { outcome: 'authorization_pending', feedEntries: [] };
     }
   }
   if (firstParty === undefined) {
@@ -194,7 +232,12 @@ export async function exchangeDeviceCode(
   }
   const { clientClass, device, grantId, proof } = firstParty;
   const jkt = bytes(proof.jkt);
-  if (retry && (!stored.live || stored.grantId !== grantId || !stored.jkt?.equals(jkt))) {
+  // A replay under another DPoP key proves nothing about the legitimate exchange: whoever
+  // learned the device code string alone must not revoke the victim's grant with it. Only a
+  // replay by the key the grant was bound to, yet no legitimate retry (the code expired or
+  // the derived grant differs), ends the grant.
+  if (retry && !stored.jkt?.equals(jkt)) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (retry && (!stored.live || stored.grantId !== grantId)) {
     const revoked =
       stored.grantId === null
         ? null
@@ -223,6 +266,11 @@ export async function exchangeDeviceCode(
     };
   }
 
+  // The first exchange mints a long-lived grant, so the approving browser session must still
+  // be live; a retry of an exchange that already created its grant does not ask again.
+  if (!retry && !(await gatePassBrowserSessionIsLive(tx, stored.gatePassId))) {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   if (!(await consumeProof(tx, proof))) return { outcome: 'dpop_replay', feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   // The approval must still stand as of its own sign-in: a reset that committed after it refuses
@@ -428,6 +476,7 @@ async function exchangeThirdPartyDeviceCode(
       browserSessionId: familyTable.selectedSsoBrowserSessionId,
       connection: familyTable.selectedSsoConnection,
       organization: familyTable.selectedSsoOrganization,
+      ssoOrganizationId: familyTable.ssoOrganizationId,
       activation: thirdPartyConsents.selectedSsoActivation,
     })
     .from(familyTable)
@@ -450,6 +499,10 @@ async function exchangeThirdPartyDeviceCode(
     .for('update', { of: familyTable });
   if (!family) return { outcome: 'invalid_grant', feedEntries: [] };
   const { orgId, authTime, amr } = family;
+  // A family approved from a session older than the subject's revocation never mints, exactly as
+  // the first-party device exchange and the authorization-code exchange refuse it.
+  if (!(await subjectIsUnrevoked(tx, accountId, sql`${authTime}::timestamptz`)))
+    return { outcome: 'invalid_grant', feedEntries: [] };
   // An approval that committed after the pre-read leaves no authority for its organization. The
   // caller must roll back and resolve it: treating that as a personal grant would skip the
   // organization's live authority entirely.
@@ -550,8 +603,9 @@ async function exchangeThirdPartyDeviceCode(
     subjectId: accountId,
     orgId,
     orgRole: role,
-    // The organization the approving browser session proved, which the family carries.
-    ssoOrganizationId: family.organization,
+    // The organization the approving browser session proved, as the family stored it at approval;
+    // every rotation reads the same column back.
+    ssoOrganizationId: family.ssoOrganizationId,
     authTime: new Date(authTime),
     amr,
     tokenIds,

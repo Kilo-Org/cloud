@@ -9,6 +9,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   clearCustomRouterCache,
+  findConfiguredUnavailableModelIds,
   findCustomRouter,
   findServingCustomRouter,
   hasGatewayAlias,
@@ -18,6 +19,7 @@ const state = vi.hoisted(() => ({
   rows: [] as unknown[],
   observedAtMs: 1_766_000_000_000 as number | null,
   aliasTargets: null as unknown,
+  unavailableModels: null as unknown,
   selections: [] as unknown[],
   reads: 0,
   /** Held until resolved so a test can decide which read finishes first. */
@@ -34,6 +36,7 @@ vi.mock('@kilocode/db', async importOriginal => {
       state.reads++;
       // Captured at the read's start: a later change of `rows` is what a newer read would see.
       const rows = state.rows;
+      const unavailableModels = state.unavailableModels;
       const hold = state.holdRead;
       const fail = state.failRead;
       state.holdRead = null;
@@ -41,12 +44,20 @@ vi.mock('@kilocode/db', async importOriginal => {
       return {
         select: (fields?: unknown) => {
           state.selections.push(fields);
-          const freshness = fields !== undefined;
+          const isUnavailableRead =
+            fields !== undefined &&
+            typeof fields === 'object' &&
+            fields !== null &&
+            'unavailableModels' in fields;
+          const freshness = fields !== undefined && !isUnavailableRead;
           const joined = () => ({
             where: () => ({
               limit: async () => {
                 if (hold) await hold;
                 if (fail) throw fail;
+                if (isUnavailableRead) {
+                  return unavailableModels === null ? [] : [{ unavailableModels }];
+                }
                 return rows.map(item =>
                   freshness
                     ? {
@@ -131,6 +142,7 @@ beforeEach(() => {
   clearCustomRouterCache();
   state.rows = [];
   state.aliasTargets = null;
+  state.unavailableModels = null;
   state.observedAtMs = 1_766_000_000_000;
   state.selections = [];
   state.reads = 0;
@@ -281,5 +293,57 @@ describe('serving definition read', () => {
     state.rows = [storedRow([aliasEntry])];
     state.observedAtMs = null;
     await expect(findServingCustomRouter(env, OWNER, 'mine')).rejects.toThrow('no database clock');
+  });
+});
+
+describe('findConfiguredUnavailableModelIds', () => {
+  it('reads and caches within TTL, and prevents an older read from overwriting a newer one', async () => {
+    const clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const held = Promise.withResolvers<void>();
+    state.holdRead = held.promise;
+    state.unavailableModels = { models: ['stale/model'] };
+    const slow = findConfiguredUnavailableModelIds(env);
+
+    state.unavailableModels = { models: ['fresh/model'] };
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['fresh/model']);
+    held.resolve();
+    await slow;
+
+    // Newer cached answer stands even though the earlier read finished later.
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['fresh/model']);
+    expect(state.reads).toBe(2);
+  });
+
+  it('preserves last-known-good on invalid config or DB errors and retries after backoff', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    state.unavailableModels = { models: ['inception/mercury-3'] };
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
+
+    // Advance past 60s TTL; invalid config must keep last-known-good without caching [].
+    clock += 61_000;
+    state.unavailableModels = { invalid: true };
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
+    expect(warn).toHaveBeenCalled();
+
+    // Within 5s backoff window, no extra DB read runs.
+    const readsAfterInvalid = state.reads;
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
+    expect(state.reads).toBe(readsAfterInvalid);
+
+    // After backoff expires, DB error still preserves last-known-good rather than failing open to [].
+    clock += 6_000;
+    state.unavailableModels = { models: ['should-not-be-read'] };
+    state.failRead = new Error('db unavailable');
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['inception/mercury-3']);
+    expect(state.reads).toBe(readsAfterInvalid + 1);
+
+    // After backoff expires again, recovery loads the updated list.
+    clock += 6_000;
+    state.unavailableModels = { models: ['recovered/model'] };
+    expect(await findConfiguredUnavailableModelIds(env)).toEqual(['recovered/model']);
   });
 });

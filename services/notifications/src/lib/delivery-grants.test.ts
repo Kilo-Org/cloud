@@ -113,7 +113,7 @@ describe('delivery grant liveness', () => {
   it.each<
     [string, { workerEnv?: string; issued?: boolean; answer: (pairs: GrantPair[]) => Response }]
   >([
-    ['staging, which asks nowhere', { workerEnv: 'staging', answer: liveOnly }],
+    ['an unsupported environment, which asks nowhere', { workerEnv: 'preview', answer: liveOnly }],
     ['STS refused', { issued: false, answer: liveOnly }],
     ['a 503', { answer: () => new Response(null, { status: 503 }) }],
     ['a malformed answer', { answer: () => Response.json({ live: 'x' }) }],
@@ -137,8 +137,9 @@ describe('delivery grant liveness', () => {
     );
     const kept = await deliverableRows(rows(), liveness);
     expect(kept.rows.map(row => row.token)).toEqual(['legacy']);
-    // Staging can never answer; every other failure may pass, so a later attempt may send.
-    expect(kept.unknown).toBe(setup.workerEnv !== 'staging');
+    // An unsupported environment can never answer; every other failure may pass, so a later
+    // attempt may send.
+    expect(kept.unknown).toBe(setup.workerEnv !== 'preview');
     expect(kept.held).toBe(false);
   });
 

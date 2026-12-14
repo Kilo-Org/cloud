@@ -8,7 +8,6 @@ import {
   type TokenExchangeResponse,
   type TokenExchangeSlowDown,
   type UtsAccessTokenClaims,
-  UTS_ACCESS_TOKEN_TYPE,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
@@ -16,22 +15,22 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
-  UtsTokenKidSchema,
   UtsWorkGrantTargetSchema,
   audienceOfScope,
   isGuardedMcpTarget,
   resourceOriginOf,
   utsExchangeRules,
 } from '@kilocode/uts-contracts';
-import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
+
 import { z } from 'zod';
-import type { AccessTokenKeys } from '../account/bearer';
+import { BEARER, type AccessTokenKeys, verifyUtsAccessToken } from '../account/bearer';
 import type { UtsConfig } from '../env';
 import type { DelegatedExchangeInput, GrantsAccess } from '../grants/store';
 import { identifyClient } from '../oauth/clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import { jsonResponse } from '../responses';
+import type { FeedPublish } from '../revocation/publish';
 import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
 import type { SignerAccess } from '../token/mint';
 import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
@@ -69,10 +68,6 @@ import type { PepperProof, RuntimeDelegations } from './delegations';
  * `Retry-After`, and on 429 per its `limit`.
  */
 
-/** RFC 6750 section 2.1: `Bearer` and a b64token. */
-const BEARER = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/;
-const SKEW_SECONDS = 60;
-
 /** The caller's STS token as the verification port reads it. */
 export type StsCaller = { workload: string; scope: string };
 
@@ -98,6 +93,8 @@ export type ExchangeService = {
   runtime?: {
     store: RuntimeDelegations;
     pepper: (id: string) => Promise<PepperProof | null>;
+    /** Writes a revoked lease's `runtime_lease` entry to the feed objects. */
+    publish: FeedPublish;
   };
 };
 
@@ -131,7 +128,7 @@ function invalidClient(description: string): Response {
   return oauthError('invalid_client', 401, description, { 'WWW-Authenticate': 'Bearer' });
 }
 
-function slowDown(limit: ExchangeLimit, retryAfter: number): Response {
+export function slowDown(limit: ExchangeLimit, retryAfter: number): Response {
   const body: TokenExchangeSlowDown = { error: 'slow_down', limit };
   return jsonResponse(body, 429, { 'Retry-After': String(retryAfter), Pragma: 'no-cache' });
 }
@@ -154,47 +151,18 @@ export async function verifySubject(
   nowSeconds: number,
   kind: 'direct' | 'work_launch' = 'direct'
 ): Promise<SubjectCheck> {
-  let header;
-  try {
-    header = decodeProtectedHeader(token);
-  } catch {
-    return { status: 'invalid' };
-  }
-  const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (header.alg !== 'EdDSA' || header.typ !== UTS_ACCESS_TOKEN_TYPE || !kid.success) {
-    return { status: 'invalid' };
-  }
-  const found = await keys(kid.data);
-  if (found.status === 'unavailable') return { status: 'unavailable' };
-  if (found.status === 'unknown') return { status: 'invalid' };
-  let payload;
-  try {
-    const verified = await jwtVerify(token, await importJWK(found.key, 'EdDSA'), {
-      algorithms: ['EdDSA'],
-      typ: UTS_ACCESS_TOKEN_TYPE,
-      issuer: config.endpoints.issuer,
-      audience,
-      clockTolerance: SKEW_SECONDS,
-      currentDate: new Date(nowSeconds * 1000),
-    });
-    payload = verified.payload;
-  } catch {
-    return { status: 'invalid' };
-  }
-  const parsed = UtsAccessTokenClaimsSchema.safeParse(payload);
+  const checked = await verifyUtsAccessToken(token, config, keys, audience, nowSeconds);
+  if (checked.status !== 'ok') return checked;
+  const { claims, kid } = checked;
   if (
-    !parsed.success ||
-    parsed.data.env !== config.environment ||
-    parsed.data.iat > nowSeconds + SKEW_SECONDS ||
-    (kind === 'direct' && parsed.data.act !== undefined) ||
-    parsed.data.aud !== audience ||
-    audienceOfScope(parsed.data.scope) !== audience
+    (kind === 'direct' && claims.act !== undefined) ||
+    audienceOfScope(claims.scope) !== audience
   ) {
     return { status: 'invalid' };
   }
-  const { sid } = parsed.data;
+  const { sid } = claims;
   if (sid === undefined) return { status: 'invalid' };
-  return { status: 'ok', subject: { claims: { ...parsed.data, sid }, kid: kid.data } };
+  return { status: 'ok', subject: { claims: { ...claims, sid }, kid } };
 }
 
 export async function handleTokenExchange(
@@ -304,7 +272,15 @@ export async function handleTokenExchange(
     if (service === undefined)
       return oauthError('invalid_grant', 400, 'work source exchange is disabled');
     const grantId = parsedId.data.toLowerCase();
-    const subjectWait = exchangeRetryAfter(exchange.windows, 'subject', grantId, exchange.now());
+    // The caller bucket above is already charged; key the grant attempt by the
+    // authenticated caller + grant so one workload cannot burn another's subject slot
+    // with a guessed grant id before ownership is verified downstream.
+    const subjectWait = exchangeRetryAfter(
+      exchange.windows,
+      'subject',
+      `${actor}:${grantId}`,
+      exchange.now()
+    );
     if (subjectWait !== null) return slowDown('subject', subjectWait);
     return await exchangeWorkSource({
       config,
@@ -444,6 +420,7 @@ export async function handleTokenExchange(
     ...(policy.renewable ? {} : { req: actor }),
     ...(target === null ? {} : { target }),
     sid: claims.sid,
+    ...(delegationId === undefined ? {} : { dlg: delegationId }),
     ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
     ...(claims.amr === undefined ? {} : { amr: claims.amr }),
     env: config.environment,

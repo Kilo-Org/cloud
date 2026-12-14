@@ -115,7 +115,13 @@ const ACTIONS = {
     url: `${WORKER_URL}/reviews/${REVIEW_ID}/retry-fresh`,
     response: { success: true, reviewId: REVIEW_ID },
     call: (client: typeof WorkerClientModule) =>
-      client.codeReviewWorkerClient.retryReviewFresh(REVIEW_ID, { reason: 'sandbox_error' }),
+      client.codeReviewWorkerClient.retryReviewFresh(REVIEW_ID, {
+        sessionId: 'agent-retry-1',
+        reason: 'sandbox_error',
+        failedAttemptId: '00000000-0000-0000-0000-000000000121',
+        retryAttemptId: '00000000-0000-0000-0000-000000000122',
+        authToken: 'retry-workflow-token',
+      }),
   },
 } as const;
 
@@ -156,7 +162,7 @@ describe('code review worker client, credential', () => {
     expect(init?.redirect).toBe('error');
   });
 
-  test('sends nothing outside production: the Worker has no staging deployment', async () => {
+  test('sends nothing from a retired staging target', async () => {
     const url = 'https://code-review.example.test';
     const { client } = await loadClient({ runtime: STAGING, url });
     await expect(
@@ -188,6 +194,29 @@ describe('code review worker client, credential', () => {
 
 describe('code review worker client, responses', () => {
   const marker = 'synthetic-worker-provider-detail';
+
+  test('retry-fresh sends the workflow token and the attempt identity in the request body', async () => {
+    answer('retryFresh');
+    const { client } = await loadClient({});
+
+    await expect(ACTIONS.retryFresh.call(client)).resolves.toEqual({
+      success: true,
+      reviewId: REVIEW_ID,
+    });
+
+    const [url, init] = mockFetch.mock.calls[0] ?? [];
+    expect(url).toBe(ACTIONS.retryFresh.url);
+    expect(init?.method).toBe('POST');
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      sessionId: 'agent-retry-1',
+      reason: 'sandbox_error',
+      failedAttemptId: '00000000-0000-0000-0000-000000000121',
+      retryAttemptId: '00000000-0000-0000-0000-000000000122',
+    });
+    expect(typeof body.authToken).toBe('string');
+    expect(body.authToken).toBe('retry-workflow-token');
+  });
 
   test('preserves only the allowlisted transport code needed for manual review recovery', async () => {
     const { client } = await loadClient({});
@@ -308,7 +337,7 @@ describe('code review worker client, sts', () => {
       ...process.env,
       NODE_ENV: 'development',
       VERCEL: undefined,
-      STS_URL: STS_ISSUERS.staging,
+      STS_URL: 'https://sts.example.test',
     });
     const { client } = await loadClient({ url: LOCAL_URL, runtime: LOCAL });
     await expect(

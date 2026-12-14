@@ -179,3 +179,18 @@ export const TicketRedemptionSchema = z.strictObject({
   sourceExpiresAt: z.number().int().positive().optional(),
 });
 export type TicketRedemption = z.infer<typeof TicketRedemptionSchema>;
+
+/**
+ * What the `TicketRedeemer` entrypoint answers: the redemption UTS consumed, or one of its four
+ * bare refusals (`refused`: the caller is no listed redeemer for the audience; `invalid_ticket`:
+ * unknown, used, expired, revoked, or minted for another target; `unavailable`/`failed`: a store
+ * failure). Strict, so a redeemer that adds a field is a contract breach at the caller's boundary.
+ */
+export const TicketRedeemResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('redeemed'), redemption: TicketRedemptionSchema }),
+  z.strictObject({ status: z.literal('refused') }),
+  z.strictObject({ status: z.literal('invalid_ticket') }),
+  z.strictObject({ status: z.literal('unavailable') }),
+  z.strictObject({ status: z.literal('failed') }),
+]);
+export type TicketRedeemResult = z.infer<typeof TicketRedeemResultSchema>;

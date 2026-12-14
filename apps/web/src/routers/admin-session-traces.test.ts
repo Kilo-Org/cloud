@@ -703,6 +703,27 @@ describe('admin.sessionTraces authorization', () => {
     ).resolves.toEqual({ messages: [], incompleteMessageCount: 3, format: 'v2' });
   });
 
+  test('getMessages keeps the fallback omission count when an earlier mirror failed', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Session Ingest is unavailable'));
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: sessionId,
+      history: { messages: [], nextCursor: null, omittedItemCount: 2 },
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({ messages: [], incompleteMessageCount: 2, format: 'v2' });
+  });
+
   test('getMessages returns fallback messages when the mirror read fails', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });

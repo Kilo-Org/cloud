@@ -8,7 +8,6 @@ import {
   workspaceAnchorSessionId,
 } from '@kilocode/session-ingest-contracts';
 import { AttachmentsSchema } from './cloud-agent-attachments';
-import { workspaceArtifactRelativePathSchema } from './cloud-agent-workspace-artifacts';
 import { CLOUD_AGENT_NEXT_AUDIENCE, KILO_API_AUDIENCE } from './internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from './kilo-token-version';
 import {
@@ -279,7 +278,9 @@ const scopedChildOperations = {
   listWorkspaceArtifacts: { kind: 'query', schema: childTarget },
   getWorkspaceArtifactDownloadUrl: {
     kind: 'query',
-    schema: childTarget.extend({ relativePath: workspaceArtifactRelativePathSchema }),
+    // The path rules belong to the procedure input. A scoped authority must not
+    // turn an invalid path into a FORBIDDEN answer before that parsing runs.
+    schema: childTarget.extend({ relativePath: z.string() }),
   },
   cancelQueuedMessage: {
     kind: 'mutation',
@@ -355,6 +356,10 @@ const scopedChildOperations = {
 const WORKSPACE_FOLDER_PROCEDURE_PREFIX = 'workspaceFolders.';
 const scopedFolderOperations = {
   'workspaceFolders.list': { kind: 'query', schema: z.object({}).strict() },
+  // The scoped MCP gate asks whether the workspace still holds a live sidebar
+  // grant. It shares the folder procedures' organization pinning and is the only
+  // folder path that answers a visibility question instead of touching folders.
+  'workspaceFolders.grantStatus': { kind: 'query', schema: z.object({}).strict() },
   'workspaceFolders.moveWorktree': {
     kind: 'mutation',
     schema: z

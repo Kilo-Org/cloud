@@ -174,6 +174,11 @@ const SURFACES = [
     evidence: [['services/user-data-export/src/index.ts', 'helper-call']],
   },
   {
+    entry: 'services/internal-read-proxy',
+    dir: 'services/internal-read-proxy',
+    evidence: [['services/internal-read-proxy/src/auth.ts', 'verify-library']],
+  },
+  {
     entry: 'services/usage-ingest',
     dir: 'services/usage-ingest',
     evidence: [['services/usage-ingest/src/publish-auth.ts', 'primitive']],
@@ -556,12 +561,6 @@ const EXCEPTIONS = {
       'kilo_dev_fixture.active_account_matches',
     ],
   },
-  'services/sts/proof/vercel-exchange/lib/exchange.ts': {
-    reason:
-      'STS proof harness for the Vercel OIDC exchange (design section 4.4): gated by a temporary proof-project key, not a product credential',
-    signals: { primitive: 1 },
-    pins: ['const expected = process.env.PROOF_SHARED_SECRET;', 'https://oidc.vercel.com/~token'],
-  },
   'services/uts/src/oauth/dpop.ts': {
     reason:
       'UTS, the issuer (design section 5): checks a client DPoP proof (RFC 9449) against the key the proof embeds; it mints the tokens phase 4 verifiers accept',
@@ -570,9 +569,14 @@ const EXCEPTIONS = {
   },
   'services/uts/src/account/bearer.ts': {
     reason:
-      'UTS, the issuer (design section 5): its account API checks the access tokens UTS itself signs, under its own signer keys, for the uts audience; not a phase 4 verifier',
+      'UTS, the issuer (design section 5): its account API and the broker exchange check the access tokens UTS itself signs, under its own signer keys; not a phase 4 verifier',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['audience: UTS_ACCOUNT_AUDIENCE', 'issuer: config.endpoints.issuer'],
+    pins: [
+      'typ: UTS_ACCESS_TOKEN_TYPE',
+      'issuer: config.endpoints.issuer',
+      'claims.data.aud !== audience',
+      'UTS_ACCOUNT_AUDIENCE',
+    ],
   },
   'services/uts/src/pat/format.ts': {
     reason:
@@ -601,12 +605,6 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['issuer: KILO_WEB_CLIENT_ID', 'KILO_WEB_CLIENT_JWKS'],
   },
-  'services/uts/src/exchange/endpoint.ts': {
-    reason:
-      'UTS, the issuer (design section 5.9): the RFC 8693 broker exchange checks its subject token, an access token UTS itself signs, under its own signer keys; not a phase 4 verifier',
-    signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['issuer: config.endpoints.issuer', 'typ: UTS_ACCESS_TOKEN_TYPE'],
-  },
   'services/uts/src/dev-clients.ts': {
     reason:
       'UTS development entry only (src/dev.ts): stand-in check of STS caller tokens from the local fake STS signer for the local end-to-end run',
@@ -628,11 +626,17 @@ const EXCEPTIONS = {
       "{ name: 'ECDSA', hash: 'SHA-256' }, key, raw, nonce",
     ],
   },
+  'services/uts/src/signin/device/continuation.ts': {
+    reason:
+      'UTS, the issuer: verifies the HMAC-SHA-256 tag on its own HttpOnly typed device continuation cookie so a typed code stays bound to one account and pending row across SSO; not a Kilo API credential accepted by a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: ['timingSafeEqual(actual, Buffer.from(expected))'],
+  },
   'services/uts/src/signin/device/verification.ts': {
     reason:
       'UTS, the issuer: the device approval page compares a session-bound page binding MAC it minted itself to hold the user code to one device code; not a Kilo API credential accepted by a phase 4 verifier',
     signals: { primitive: 1 },
-    pins: ['timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))'],
+    pins: ['timingSafeEqual(actualBytes, expectedBytes)'],
   },
   'services/uts-feed/src/https-auth.ts': {
     reason:

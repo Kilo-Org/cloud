@@ -345,59 +345,6 @@ describe('StreamDO legacy drain', () => {
     expect((await storageView(getStreamDOStub(env, stream))).alarm).not.toBeNull();
   });
 
-  it('acceptBatch serves a previous-build caller: direct delivery, accepted shape, nothing stored', async () => {
-    const http = recordingFetch(request => axiomOk(request));
-    vi.stubGlobal('fetch', http.impl);
-    const stream = uniqueStream('legacy-accept');
-    const stub = getStreamDOStub(env, stream);
-    const batch = auditBatch(9, 10, stream);
-
-    const outcome = await stub.acceptBatch(batch, true);
-    expect(outcome).toEqual({
-      kind: 'accepted',
-      stream,
-      fromSeq: 9,
-      toSeq: 10,
-      hash: await sha256Hex(canonicalJson(batch)),
-      archive: 'written',
-      hotCopy: 'delivered',
-    });
-    expect(await listObjectKeys(directBatchPrefix(stream))).toHaveLength(1);
-    expect((await storageView(stub)).keys).toEqual([]);
-  });
-
-  it('acceptBatch answers retry when direct delivery fails', async () => {
-    vi.stubGlobal('fetch', recordingFetch(() => new Response('down', { status: 503 })).impl);
-    const stream = uniqueStream('legacy-accept-retry');
-    const stub = getStreamDOStub(env, stream);
-
-    expect(await stub.acceptBatch(auditBatch(9, 9, stream))).toEqual({
-      kind: 'retry',
-      stream,
-      fromSeq: 9,
-      reason: 'archive',
-      delaySeconds: LEGACY_DRAIN_RETRY_MS / 1000,
-      headAdvancedAt: null,
-    });
-    expect((await storageView(stub)).keys).toEqual([]);
-  });
-
-  it('acceptBatch writes nothing for a stream this object does not own', async () => {
-    const http = recordingFetch(request => axiomOk(request));
-    vi.stubGlobal('fetch', http.impl);
-    const other = uniqueStream('legacy-accept-other');
-    const stub = getStreamDOStub(env, uniqueStream('legacy-accept-owner'));
-
-    expect(await stub.acceptBatch(auditBatch(9, 9, other))).toMatchObject({
-      kind: 'retry',
-      stream: other,
-      fromSeq: 9,
-    });
-    expect(await listObjectKeys(directBatchPrefix(other))).toEqual([]);
-    expect(axiomRequests(http.requests)).toEqual([]);
-    expect((await storageView(stub)).keys).toEqual([]);
-  });
-
   it('a full slice of rejected pending rows never starves the healthy row behind them', async () => {
     const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);

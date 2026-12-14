@@ -10,16 +10,19 @@ import {
   organizations,
   transactional_email_log,
   user_auth_provider,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import type { DirectorySyncDeleteResult } from '@kilocode/scim-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
 import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
 import {
   addUserToOrganization,
@@ -58,6 +61,31 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   createStripeCustomer: jest.fn().mockResolvedValue({ id: 'cus_test_scim_user' }),
   deleteStripeCustomer: jest.fn().mockResolvedValue(undefined),
 }));
+
+// The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
+// stand-in that prepares every request.
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+  const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+  );
+  return {
+    ...actual,
+    runHeldWebAuthorityMutation: jest.fn(
+      (mutation: Parameters<typeof actual.runHeldWebAuthorityMutation>[0]) =>
+        actual.runHeldWebAuthorityMutation(mutation, {
+          ready: async () => true,
+          command: async (action, request) => ({
+            outcome: action === 'prepare' ? 'prepared' : 'committed',
+            intent_id: request.intent_id,
+            batch_digest: 'b'.repeat(64),
+            applied_count: 0,
+          }),
+          cancel: async () => null,
+          effect: async () => true,
+        })
+    ),
+  };
+});
 
 // WorkOS is not reachable in tests either (`.env.test` carries an invalid key),
 // and the domain gate now asks it which domains the organization verified.
@@ -2246,6 +2274,142 @@ describe('revokeAllDirectoryMemberships', () => {
     const [user] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, userId));
     expect(user.external_id).toBe(externalId);
     expect(user.google_user_email).toBe(email);
+  });
+
+  describe('membership-removed authority events', () => {
+    const authorityEnv = {
+      UTS_WEB_AUTHORITY_SCRUB: 'on',
+      UTS_WEB_AUTHORITY_OUTBOX: 'on',
+      UTS_WEB_ACCOUNT_COPY: 'off',
+    };
+
+    async function offboardTwoSiblings() {
+      const parentId = await seedOrganization();
+      const childId = await seedSubOrganization();
+      const userId = await seedUser();
+      const siblingGroupId = `directory_group_sibling_${suffix}`;
+      const sibling = await upsertDirectorySubOrganization(siblingGroupId, {
+        directoryId,
+        directoryIdpId: `idp_group_sibling_${suffix}`,
+        name: `on-call-${suffix}`,
+      });
+      trackOrganization(sibling.id);
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await addDirectoryMembership({ directoryGroupId: siblingGroupId, externalId });
+      return { userId, organizationIds: [parentId, childId, sibling.id].toSorted() };
+    }
+
+    async function clearAuthority(subject: string) {
+      await db
+        .delete(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, subject));
+      await db
+        .delete(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject));
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, subject));
+    }
+
+    test('membership-removed: two sibling groups and the parent each record one removed event', async () => {
+      const { userId, organizationIds } = await offboardTwoSiblings();
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv };
+      try {
+        const first = await revokeAllDirectoryMemberships(externalId, { directoryId });
+        const replay = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+        expect(first.revokedOrganizationIds.toSorted()).toEqual(organizationIds);
+        expect(replay.revokedOrganizationIds).toEqual([]);
+        const rows = await db
+          .select({
+            kind: uts_web_authority_outbox.kind,
+            body: uts_web_authority_outbox.body,
+            version: uts_web_authority_outbox.source_version,
+          })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, userId))
+          .orderBy(asc(uts_web_authority_outbox.source_version));
+        // One event per deleted membership, in deletion order, from the identity provider.
+        expect(rows.map(({ kind, body }) => ({ kind, body }))).toEqual(
+          first.revokedOrganizationIds.map(organizationId => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: organizationId,
+              change: 'removed',
+              notify: [],
+            },
+          }))
+        );
+        const versions = rows.map(row => row.version);
+        expect(new Set(versions).size).toBe(3);
+        expect(versions).toEqual(versions.toSorted((a, b) => a - b));
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
+
+    test('membership-removed: an enrolled user loses every membership under one prepared hold', async () => {
+      const { userId, organizationIds } = await offboardTwoSiblings();
+      await db
+        .insert(uts_web_authority_versions)
+        .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv, UTS_WEB_AUTHORITY_HOLD: 'on' };
+      try {
+        const first = await revokeAllDirectoryMemberships(externalId, { directoryId });
+        const replay = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+        expect(first.revokedOrganizationIds.toSorted()).toEqual(organizationIds);
+        expect(replay.revokedOrganizationIds).toEqual([]);
+        await expect(
+          db
+            .select({ id: organization_memberships.organization_id })
+            .from(organization_memberships)
+            .where(eq(organization_memberships.kilo_user_id, userId))
+        ).resolves.toEqual([]);
+        // The hold, not the outbox, carries an enrolled subject's effects.
+        await expect(
+          db
+            .select({ id: uts_web_authority_outbox.operation_id })
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, userId))
+        ).resolves.toEqual([]);
+        const [version] = await db
+          .select({ source_version: uts_web_authority_versions.source_version })
+          .from(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, userId));
+        expect(version?.source_version).toBe(43);
+        const [intent] = await db
+          .select({
+            phase: uts_web_authority_intents.phase,
+            request: uts_web_authority_intents.request,
+          })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, userId));
+        expect(intent?.phase).toBe('committed');
+        expect(intent?.request).toMatchObject({
+          subject: userId,
+          predecessor_version: 40,
+          effects: first.revokedOrganizationIds.map((organizationId, index) => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: organizationId,
+              change: 'removed',
+              notify: [],
+              subject: userId,
+              source_version: 41 + index,
+            },
+          })),
+        });
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
   });
 
   test.each([true, false])(

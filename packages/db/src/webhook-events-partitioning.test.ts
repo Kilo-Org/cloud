@@ -213,7 +213,7 @@ afterAll(async () => {
   await pool.end();
 });
 
-describe('webhook_events partitioned layout DDL', () => {
+describe('webhook_events_v2 partitioned layout DDL', () => {
   it('rejects fillfactor on the partitioned parent but accepts it on each partition', async () => {
     const error = await expectPgError(() =>
       pool.query(
@@ -262,7 +262,7 @@ describe('webhook_events partitioned layout DDL', () => {
   });
 });
 
-describe('deduplication on a partitioned webhook_events', () => {
+describe('deduplication on a partitioned webhook_events_v2', () => {
   it('does not deduplicate redeliveries with a (event_signature, created_at) unique key', async () => {
     const table = 'unique_signature_and_created_at';
     await pool.query(

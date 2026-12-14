@@ -1,4 +1,4 @@
-import type { MintDeniedReason } from '@kilocode/sts-contracts';
+import type { MintDeniedReason, StsFailureCode } from '@kilocode/sts-contracts';
 
 /**
  * Why STS refused a token: a per-token mint reason, or a whole-call refusal of the caller's
@@ -6,34 +6,21 @@ import type { MintDeniedReason } from '@kilocode/sts-contracts';
  */
 export type ServiceTokenDeniedReason = MintDeniedReason | 'identity_rejected' | 'invalid_request';
 
-/**
- * Why a token read failed. `timeout` and `upstream_unavailable` may clear on a retry: a deadline,
- * a 5xx or `Retry-After`, an expired attestation, or a transport failure. `malformed_response`
- * breaks the mint contract, `denied` is a policy refusal, and `configuration` is a local setup or
- * request fact a retry cannot change.
- */
-export type ServiceTokenFailureCode =
-  | 'timeout'
-  | 'upstream_unavailable'
-  | 'malformed_response'
-  | 'denied'
-  | 'configuration';
-
 export type ServiceTokenErrorDetail =
   | {
       reason: 'denied';
       deniedReason: ServiceTokenDeniedReason;
       /** Defaults to `configuration` for `invalid_request` and `denied` otherwise. */
-      code?: ServiceTokenFailureCode;
+      code?: StsFailureCode;
     }
   | {
       reason: 'unavailable';
       retryAfterSeconds: number;
       /** Defaults to `upstream_unavailable`. */
-      code?: ServiceTokenFailureCode;
+      code?: StsFailureCode;
     };
 
-function defaultCode(detail: ServiceTokenErrorDetail): ServiceTokenFailureCode {
+function defaultCode(detail: ServiceTokenErrorDetail): StsFailureCode {
   if (detail.reason === 'unavailable') return 'upstream_unavailable';
   return detail.deniedReason === 'invalid_request' ? 'configuration' : 'denied';
 }
@@ -44,16 +31,19 @@ function describe(detail: ServiceTokenErrorDetail, audience: string, scope: stri
     : `STS gave no usable ${scope} token for ${audience}; retry in ${detail.retryAfterSeconds} s`;
 }
 
+const SERVICE_TOKEN_BRAND = Symbol.for('kilocode.sts.ServiceTokenError');
+
 /**
  * Raised when `tokens.get` cannot return a token. The reason is closed: `denied` with the mint
  * reason, or `unavailable` with the seconds after which a new attempt may succeed. `code`
  * classifies the failure without reading the message. The message and fields never carry a token.
  */
 export class ServiceTokenError extends Error {
+  readonly [SERVICE_TOKEN_BRAND] = true;
   readonly reason: ServiceTokenErrorDetail['reason'];
   readonly deniedReason: ServiceTokenDeniedReason | undefined;
   readonly retryAfterSeconds: number | undefined;
-  readonly code: ServiceTokenFailureCode;
+  readonly code: StsFailureCode;
   readonly audience: string;
   readonly scope: string;
 
@@ -74,27 +64,8 @@ export class ServiceTokenError extends Error {
     this.audience = target.audience;
     this.scope = target.scope;
   }
-}
 
-/**
- * A failure below a token read, classified. It is the `cause` of the `ServiceTokenError` the
- * client raises, so a caller can read the HTTP status and retry delay without parsing an error
- * message. Neither the message nor the fields carry a token.
- */
-export class ServiceTokenTransportError extends Error {
-  readonly code: ServiceTokenFailureCode;
-  readonly status: number | undefined;
-  readonly retryAfterSeconds: number | undefined;
-
-  constructor(
-    code: ServiceTokenFailureCode,
-    message: string,
-    detail: { status?: number; retryAfterSeconds?: number; cause?: unknown } = {}
-  ) {
-    super(message, detail.cause === undefined ? undefined : { cause: detail.cause });
-    this.name = 'ServiceTokenTransportError';
-    this.code = code;
-    this.status = detail.status;
-    this.retryAfterSeconds = detail.retryAfterSeconds;
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return typeof value === 'object' && value !== null && SERVICE_TOKEN_BRAND in value;
   }
 }

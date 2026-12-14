@@ -1,11 +1,11 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
-import { policyIndex } from '../../src/policy';
+import { servedPolicies } from '../fixtures/served-policies';
 import type { WorkloadBundle } from '../../src/types';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, workerBindingDigest } from './test-env';
 
 beforeEach(async () => {
   stubOfflineNetwork();
@@ -31,7 +31,7 @@ async function bundle(): Promise<WorkloadBundle> {
     secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1, id: 'id-ae' } },
     missing: [],
     fetchedAt: new Date().toISOString(),
-    policyHash: await policyIndex.workloadHash('staging', 'o11y'),
+    policyHash: await servedPolicies.workloadHash('development', 'o11y'),
     stale: false,
   };
 }
@@ -101,10 +101,16 @@ describe('generated keys live in KV storage', () => {
     expect(bound).not.toContain(keys.sealKey);
     expect(bound).not.toContain(keys.etagKey);
 
-    const first = await stub().getBundle('o11y', 'staging', {});
+    const first = await stub().getBundle('o11y', 'development', {}, null, workerBindingDigest);
     if (first.status !== 'ok') throw new Error(`expected ok, got ${first.status}`);
     await restart(stub());
-    const again = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
+    const again = await getBundleStub(env, config, 'o11y').getBundle(
+      'o11y',
+      'development',
+      {},
+      null,
+      workerBindingDigest
+    );
     if (again.status !== 'ok') throw new Error(`expected ok, got ${again.status}`);
     expect(again.etag).toBe(first.etag);
     expect(again.secrets.O11Y_CF_AE_API_TOKEN?.value).toBe('ae-token');
@@ -131,7 +137,13 @@ describe('generated keys live in KV storage', () => {
     expect(await refresher().webhookSecret()).toBe(before);
     installManager({ secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')] });
     await refresher().refreshAll();
-    const o11y = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
+    const o11y = await getBundleStub(env, config, 'o11y').getBundle(
+      'o11y',
+      'development',
+      {},
+      null,
+      workerBindingDigest
+    );
     expect(o11y.status).toBe('ok');
   });
 });

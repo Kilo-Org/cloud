@@ -20,9 +20,24 @@ const mockGetValidGitLabToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
 const mockResolveGitLabCommitStatusRef = jest.fn();
+const mockReadAutomatedReviewAdmission = jest.fn();
+const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
+const mockRetryFailedCodeReview = jest.fn();
+
+jest.mock('@/lib/code-reviews/retry-review', () => ({
+  retryFailedCodeReview: (...args: unknown[]) => mockRetryFailedCodeReview(...args),
+  isPullRequestClosedCancellation: (review: { status?: string; terminal_reason?: string | null }) =>
+    review.status === 'cancelled' && review.terminal_reason === 'pull_request_closed',
+}));
 
 jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
   logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
+}));
+
+jest.mock('@/lib/code-reviews/core/organization-admission', () => ({
+  readAutomatedReviewAdmission: (...args: unknown[]) => mockReadAutomatedReviewAdmission(...args),
+  logAutomatedReviewAdmissionSkipped: (...args: unknown[]) =>
+    mockLogAutomatedReviewAdmissionSkipped(...args),
 }));
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
@@ -182,6 +197,7 @@ beforeEach(() => {
   mockGetOrCreateProjectAccessToken.mockResolvedValue('prat-token');
   mockGetValidGitLabProjectAccessToken.mockResolvedValue('prat-token');
   mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+  mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
 });
 
 describe('project-bound GitLab webhook reviews', () => {
@@ -254,6 +270,59 @@ describe('project-bound GitLab webhook reviews', () => {
       })
     );
   });
+
+  it.each(['retried', 'already_in_flight'] as const)(
+    'withholds the review id on a reopen restart when the stored instance differs (%s)',
+    async outcome => {
+      mockFindExistingReview.mockResolvedValue({
+        id: 'review-1',
+        status: 'cancelled',
+        terminal_reason: 'pull_request_closed',
+        session_id: null,
+        gitlab_instance_url: 'https://other.example.com',
+      });
+      mockRetryFailedCodeReview.mockResolvedValue({ outcome });
+      mockFetchGitLabMergeRequest.mockResolvedValue(provider);
+      const reopenPayload: MergeRequestPayload = {
+        ...payload,
+        object_attributes: { ...payload.object_attributes, action: 'reopen' },
+      };
+
+      const response = await handleMergeRequestCodeReview(reopenPayload, row, binding);
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review restarted for this commit',
+      });
+    }
+  );
+
+  it.each(['retried', 'already_in_flight'] as const)(
+    'returns the review id on a reopen restart when the binding instance matches (%s)',
+    async outcome => {
+      mockFindExistingReview.mockResolvedValue({
+        id: 'review-1',
+        status: 'cancelled',
+        terminal_reason: 'pull_request_closed',
+        session_id: null,
+        gitlab_instance_url: instanceUrl,
+      });
+      mockRetryFailedCodeReview.mockResolvedValue({ outcome });
+      mockFetchGitLabMergeRequest.mockResolvedValue(provider);
+      const reopenPayload: MergeRequestPayload = {
+        ...payload,
+        object_attributes: { ...payload.object_attributes, action: 'reopen' },
+      };
+
+      const response = await handleMergeRequestCodeReview(reopenPayload, row, binding);
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review restarted for this commit',
+        reviewId: 'review-1',
+      });
+    }
+  );
 
   async function insertLegacyReview(legacyInstance: string, projectId: number, headSha: string) {
     const user = await insertTestUser();
@@ -595,6 +664,256 @@ describe('handleMergeRequestCodeReview', () => {
       expect(mockCreateCodeReview).not.toHaveBeenCalled();
     }
   );
+
+  it('skips an access-blocked organization before creating a review', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    const integration = platformIntegration();
+
+    const response = await handleMergeRequestCodeReview(mergeRequestPayload(), integration);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Organization trial has expired. Code review skipped.',
+    });
+    expect(mockReadAutomatedReviewAdmission).toHaveBeenCalledWith(
+      {
+        type: 'org',
+        id: integration.owned_by_organization_id,
+        userId: 'bot-user-1',
+      },
+      'gitlab'
+    );
+    expect(mockLogAutomatedReviewAdmissionSkipped).toHaveBeenCalledWith('gitlab');
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
+    expect(mockSetCommitStatus).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
+  it('admits the review after the organization regains access', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockReadAutomatedReviewAdmission
+      .mockResolvedValueOnce('access_blocked')
+      .mockResolvedValueOnce('admitted');
+
+    const skipped = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(skipped.status).toBe(200);
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+
+    const admitted = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(admitted.status).toBe(202);
+    expect(mockCreateCodeReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count an already-reviewed head as an entitlement skip', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      session_id: 'session-1',
+      gitlab_instance_url: null,
+    });
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Review already exists for this commit',
+    });
+    expect(mockReadAutomatedReviewAdmission).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
+  });
+
+  it('returns a generic failure when the entitlement lookup fails', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('check_failed');
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Could not check code review admission',
+    });
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
+  });
+
+  it.each(['retried', 'already_in_flight'] as const)(
+    'restarts a review cancelled when its merge request closed unmerged, without identifiers for a legacy webhook (%s)',
+    async outcome => {
+      mockGetBotUserId.mockResolvedValue('bot-user-1');
+      mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+      mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+      mockFindExistingReview.mockResolvedValue({
+        id: 'review-1',
+        status: 'cancelled',
+        terminal_reason: 'pull_request_closed',
+        session_id: null,
+        gitlab_instance_url: 'https://gitlab.com',
+      });
+      mockRetryFailedCodeReview.mockResolvedValue({ outcome });
+      const payload = mergeRequestPayload();
+      payload.object_attributes = { ...payload.object_attributes, action: 'reopen' };
+
+      const response = await handleMergeRequestCodeReview(payload, platformIntegration());
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review restarted for this commit',
+      });
+      expect(mockRetryFailedCodeReview).toHaveBeenCalledWith({
+        review: expect.objectContaining({ id: 'review-1' }),
+        owner: expect.anything(),
+        retryReason: 'pull_request_reopened',
+      });
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not restart a closed review for a non-reopen update', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      session_id: null,
+      gitlab_instance_url: 'https://gitlab.com',
+    });
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Review already exists for this commit',
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('does not restart a closed review for an access-blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      session_id: null,
+      gitlab_instance_url: 'https://gitlab.com',
+    });
+    const payload = mergeRequestPayload();
+    payload.object_attributes = { ...payload.object_attributes, action: 'reopen' };
+
+    const response = await handleMergeRequestCodeReview(payload, platformIntegration());
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      message: expect.stringContaining('Code review skipped.'),
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).toHaveBeenCalledWith('gitlab');
+  });
+
+  it('still migrates an in-flight review to a covered merge head for a blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockFindActiveReviewsForPR.mockResolvedValue(['review-1']);
+    mockIsMergeCommit.mockResolvedValue(true);
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ message: 'Skipped merge commit' });
+    expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledTimes(1);
+    expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledWith(
+      'review-1',
+      'abc123',
+      null,
+      expect.objectContaining({ instanceUrl: 'https://gitlab.example.com' })
+    );
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('still cancels a superseded review for a blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockCancelSupersededReviewsForPR.mockResolvedValue([
+      {
+        id: 'running-review',
+        prevStatus: 'running',
+        sessionId: 'session-running',
+        latestActiveAttemptId: 'running-attempt',
+        checkRunId: null,
+        headSha: 'old-running-sha',
+        headRef: 'feature/widgets',
+        prNumber: 42,
+        platform: 'gitlab',
+        platformProjectId: 123,
+        platformIntegrationId: 'integration-1',
+      },
+    ]);
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Organization trial has expired. Code review skipped.',
+    });
+    expect(mockCancelSupersededReviewsForPR).toHaveBeenCalled();
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      'running-review',
+      'Superseded by new push',
+      'running-attempt'
+    );
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'old-running-sha',
+      'canceled',
+      expect.objectContaining({ description: 'Superseded by new push' }),
+      'https://gitlab.example.com'
+    );
+    expect(mockSetCommitStatus).not.toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'abc123',
+      'pending',
+      expect.anything(),
+      expect.anything()
+    );
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
 
   it('cancels each superseded commit on the pipeline its own commit ran on', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');

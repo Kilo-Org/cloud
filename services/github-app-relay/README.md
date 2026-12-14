@@ -26,8 +26,9 @@ slashes, and no redirects. Every upstream call goes to the fixed origin `https:/
 - `Kilo-Relay-Authorization: Bearer <STS token>`: a short-lived production STS service token signed
   by STS's own `TokenSignerDO` (`workload: sts`, `audience: github-app-relay`,
   `scope: github-app-relay:sts.github-app-mint`). No external STS policy grants this scope. The
-  relay pins `/sts-github-app/*` exclusively to the **production** STS verifier; staging tokens
-  are refused with `401`, and if no production verifier is configured every route fails closed with
+  relay accepts only `RELAY_STS_ENVIRONMENTS=production` (any other value fails startup) and pins
+  `/sts-github-app/*` exclusively to the **production** STS verifier; non-production tokens are
+  refused with `401`, and if no production verifier is configured every route fails closed with
   `403 not_allowed`.
 - `Authorization`:
   - On `GET` and `POST`: a short-lived `RS256` GitHub App JWT (`iss: Iv23liaoCOSZgYYc58tR`,

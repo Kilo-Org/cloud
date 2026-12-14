@@ -3,14 +3,15 @@ import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { tickets } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
 } from '../subjects/selected-sso';
 import { writeSessionAudit } from './session-audit';
-import { acceptClientAssertion, byteaParameter, readWebSession } from './session-queries';
+import { byteaParameter, readWebSessionWithAssertion } from './session-queries';
 import type { IssueTicketInput, IssueTicketResult } from './store';
 
 const IssuedTicketSchema = z.object({ expires_at: z.string() });
@@ -18,21 +19,38 @@ const IssuedTicketSchema = z.object({ expires_at: z.string() });
 export async function issueWebSessionTicket(
   tx: UtsDb,
   input: IssueTicketInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<IssueTicketResult> {
-  // One snapshot classifies the session before the assertion is spent: an ended, expired or
-  // revoked session is terminal, and a live session whose active account a prepared hold masks is
-  // a retryable 503, so the retry's proof still works and tickets resume after the abort.
-  const read = await readWebSession(tx, input.handleHash);
+  // One snapshot classifies the session and spends the assertion in the same statement: an
+  // ended, expired or revoked session is terminal, and a live session whose active account a
+  // prepared hold masks is a retryable 503 whose proof is not spent, so the retry's proof
+  // still works and tickets resume after the abort. Order is preserved exactly: the held
+  // mask answers before the replay check, and a replay answers before an invalid session.
+  const { state, proofAccepted, connectionLive } = await readWebSessionWithAssertion(
+    tx,
+    input.handleHash,
+    input.assertion,
+    sessionSso
+  );
+  const read =
+    state === undefined || !state.sessionLive
+      ? { outcome: 'invalid_session' as const }
+      : state.accountActive
+        ? { outcome: 'active' as const, session: state.session }
+        : state.accountHeld
+          ? { outcome: 'temporarily_unavailable' as const }
+          : { outcome: 'invalid_session' as const };
   if (read.outcome === 'temporarily_unavailable') {
     return { outcome: 'temporarily_unavailable' };
   }
-  const { jkt, jti, expiresAt } = input.assertion;
-  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
-    return { outcome: 'assertion_replay' };
-  if (read.outcome === 'invalid_session') return { outcome: 'invalid_session' };
+  if (!proofAccepted) return { outcome: 'assertion_replay' };
+  if (read.outcome === 'invalid_session' || !connectionLive) return { outcome: 'invalid_session' };
   const live = read.session;
-  if (input.orgId !== null) await lockSelectedOrgAuthority(tx, live.accountId, input.orgId);
+  if (input.orgId !== null) {
+    authorityForBoundRow(input.orgId, authority);
+    await lockSelectedOrgAuthority(tx, live.accountId);
+  }
   if (
     !browserSessionSatisfiesOrgSso(authority, live) ||
     !roleAllowsScopes([input.scope], orgAuthorityRole(authority))

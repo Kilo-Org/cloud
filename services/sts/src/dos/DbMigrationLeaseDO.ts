@@ -44,24 +44,27 @@ import {
   type DbMigrationIssuerConnection,
   type DbMigrationPostgresClient,
   type DbMigrationTargetConfig,
-} from '../db-migration-leases/postgres';
-import {
-  newMigrationPassword,
   newMigrationRoleName,
-  scramVerifier,
-} from '../db-migration-leases/scram';
+} from '../db-migration-leases/postgres';
+import { randomPostgresPassword, scramVerifier } from '@kilocode/worker-utils';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   DbMigrationLeaseGrantSchema,
   dbMigrationLeaseGrant,
   type DbMigrationLeaseGrant,
 } from '../policy/schema';
-import { GithubHttpCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
+import {
+  GithubHttpCallerSchema,
+  ensureSchemaVersion,
+  errorName,
+  retryAfterSeconds,
+  runKey,
+} from './common';
 
 type DbMigrationLeaseDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DbMigrationLeaseRow = typeof schema.dbMigrationLease.$inferSelect;
@@ -100,6 +103,7 @@ const HyperdriveBindingSchema = z.object({ connectionString: z.string().min(1) }
 /** What STS asks the DB migration lease object for, after its policy check allowed the grant. */
 export type DbMigrationLeaseIssueRequest = {
   environment: string;
+  policyIdentityDigest?: string;
   caller: DbMigrationLeaseAuditCaller;
   grant: DbMigrationLeaseGrant;
   ttlSeconds: number;
@@ -111,6 +115,7 @@ export type DbMigrationLeaseIssueRequest = {
 const DbMigrationLeaseIssueRequestSchema = z
   .strictObject({
     environment: StsEnvironmentSchema,
+    policyIdentityDigest: z.string().length(43).optional(),
     caller: GithubHttpCallerSchema,
     grant: DbMigrationLeaseGrantSchema,
     ttlSeconds: z
@@ -245,7 +250,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       signManagerAssertion(env, config, 'minting')
     );
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.#db, migrations);
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
+        migrate(this.#db, migrations)
+      );
     });
   }
 
@@ -280,6 +287,13 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       return { status: 'refused', reason: 'grant_not_allowed' };
     }
 
+    if (
+      bundledPolicy === null ||
+      (input.policyIdentityDigest !== undefined &&
+        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+    ) {
+      return UNAVAILABLE;
+    }
     const callStartedAt = Date.now();
     const deadline =
       Math.min(input.requestedAt, callStartedAt) + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS;
@@ -365,8 +379,16 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     // The alarm may finish this drop: the row keeps whoever asked for it, so the audit names the
     // run attempt that revoked rather than the one that issued the lease. A caller whose drop
     // joins one already in flight started nothing, so the initiating attempt's caller stays.
-    if (!this.#dropping.has(row.leaseId) && this.#pendingDropFor(row.slot) === null) {
-      this.ctx.storage.kv.put(this.#revokerKey(row.slot), JSON.stringify(input.caller));
+    if (!this.#dropping.has(row.leaseId)) {
+      const pending = this.#pendingDropFor(row.slot);
+      if (pending === null) {
+        this.ctx.storage.kv.put(this.#revokerKey(row.slot), JSON.stringify(input.caller));
+      }
+      const retryAt = pending?.retryAt ?? row.dropRetryAt;
+      const now = Date.now();
+      if (retryAt !== null && retryAt > now) {
+        return { status: 'unavailable', retryAfterSeconds: retryAfterSeconds(retryAt - now) };
+      }
     }
 
     try {
@@ -451,21 +473,46 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       // Its confirmed drop retries above: giving up would report a role that is gone, and a drop
       // now would only repeat the write that already succeeded.
       if (this.#pendingDropFor(row.slot) !== null) continue;
+      // Past the 24h cleanup window, stop retrying so the row can be pruned and the alarm does not
+      // wake hourly forever. A caller's drop of an already-`unconfirmed` lease gets at least one
+      // attempt (`dropAttempts === 0`), then clears its schedule without repeating the `unconfirmed`
+      // audit event.
       if (now >= row.expiresAt + DB_MIGRATION_LEASE_DROP_CLEANUP_MS) {
-        // The snapshot is stale after earlier drops in this alarm: only a row that still owes a
-        // drop, and that no drop in flight owns, may be given up on.
-        if (this.#dropping.has(row.leaseId)) continue;
-        const current = this.#rowForSlot(row.slot);
-        if (current === undefined || current.dropCause === null) continue;
-        const caller = this.#dropCaller(current);
-        if (!(await this.#markUnconfirmed(current, caller, now))) continue;
-        console.error('sts: db migration lease drop unconfirmed past 24h window; check pg_roles', {
-          workload: current.workload,
-          target: current.target,
-          leaseId: current.leaseId,
-          roleName: current.roleName,
-        });
-        continue;
+        if (row.state === 'unconfirmed') {
+          if (row.dropAttempts > 0) {
+            if (this.#dropping.has(row.leaseId)) continue;
+            this.#db
+              .update(schema.dbMigrationLease)
+              .set({ dropCause: null, dropRetryAt: null })
+              .where(
+                and(
+                  eq(schema.dbMigrationLease.slot, row.slot),
+                  isNotNull(schema.dbMigrationLease.dropCause)
+                )
+              )
+              .run();
+            this.#clearRevoker(row.slot);
+            continue;
+          }
+        } else {
+          // The snapshot is stale after earlier drops in this alarm: only a row that still owes a
+          // drop, and that no drop in flight owns, may be given up on.
+          if (this.#dropping.has(row.leaseId)) continue;
+          const current = this.#rowForSlot(row.slot);
+          if (current === undefined || current.dropCause === null) continue;
+          const caller = this.#dropCaller(current);
+          if (!(await this.#markUnconfirmed(current, caller, now))) continue;
+          console.error(
+            'sts: db migration lease drop unconfirmed past 24h window; check pg_roles',
+            {
+              workload: current.workload,
+              target: current.target,
+              leaseId: current.leaseId,
+              roleName: current.roleName,
+            }
+          );
+          continue;
+        }
       }
       await this.#dropOnce(row.slot, row.leaseId);
     }
@@ -520,7 +567,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         : UNAVAILABLE;
     }
 
-    const password = newMigrationPassword();
+    const password = randomPostgresPassword();
     const verifier = await scramVerifier(password);
     const issuedAt = Date.now();
     const expiresAt = issuedAt + ttlSeconds * 1000;
@@ -707,7 +754,6 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    * a failure is recorded as an owed retry, but never on a row whose drop another attempt ended.
    */
   async #dropNow(slot: number): Promise<'done' | 'retry'> {
-    const now = Date.now();
     const row = this.#rowForSlot(slot);
     if (row === undefined || row.state === 'dropped') {
       this.#clearRevoker(slot);
@@ -733,7 +779,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const caller = this.#dropCaller(row);
     const resolved = await this.#resolveConnection(row.target);
     if (resolved.status !== 'ok') {
-      return await this.#recordDropFailure(slot, caller, cause, now, resolved.detail);
+      return await this.#recordDropFailure(slot, caller, cause, resolved.detail);
     }
     // The instant this attempt asks Postgres, not the instant it answers: a `gone` proves nothing
     // for a create still in flight, and this attempt's own wait says nothing about that create.
@@ -768,7 +814,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (dropped.status === 'auth_failed' && resolved.targetConfig.mode === 'direct') {
       this.#passwords.get(resolved.targetConfig.passwordSecret)?.invalidate();
     }
-    return await this.#recordDropFailure(slot, caller, cause, now, dropped.detail);
+    return await this.#recordDropFailure(slot, caller, cause, dropped.detail);
   }
 
   /**
@@ -901,14 +947,21 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     slot: number,
     caller: DbMigrationLeaseAuditCaller,
     cause: DbMigrationLeaseDropCause,
-    now: number,
     detail: string
   ): Promise<'retry'> {
     // Re-read: a drop this attempt joined may have ended the row while the call ran.
     const row = this.#rowForSlot(slot);
-    if (row === undefined || row.state === 'dropped' || row.dropCause === null) return 'retry';
+    if (
+      row === undefined ||
+      row.state === 'dropped' ||
+      (row.dropCause === null && row.state !== 'unconfirmed')
+    ) {
+      return 'retry';
+    }
     const attempts = row.dropAttempts + 1;
-    const retryAt = now + dropBackoffMs(attempts);
+    // From when the failure is known, not when the attempt began: a slow call must not leave the
+    // retry already due.
+    const retryAt = Date.now() + dropBackoffMs(attempts);
     console.warn('sts: db migration lease drop failed; scheduled for retry', {
       workload: row.workload,
       target: row.target,
@@ -940,7 +993,13 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
           ...(audited ? { dropFailureAudited: true } : {}),
         })
         .where(
-          and(eq(schema.dbMigrationLease.slot, slot), isNotNull(schema.dbMigrationLease.dropCause))
+          and(
+            eq(schema.dbMigrationLease.slot, slot),
+            or(
+              isNotNull(schema.dbMigrationLease.dropCause),
+              eq(schema.dbMigrationLease.state, 'unconfirmed')
+            )
+          )
         )
         .run();
     });

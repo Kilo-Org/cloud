@@ -1,9 +1,11 @@
 import {
+  KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_TOKEN_PATH,
+  endpointScopesOfResource,
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -13,6 +15,7 @@ import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint'
 import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../grants/store';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
+import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
 import {
   type MintClient,
@@ -32,10 +35,17 @@ import {
 import { type SignerAccess, accessTokenClaims, tokenResponseBody } from '../token/mint';
 import { type ClientIdentity, type FirstPartyClient, requestClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
-import { type Params, audiencesOfResources, parseScopes, readForm, targetMismatch } from './params';
+import {
+  type Params,
+  audiencesOfResources,
+  parseScopes,
+  readForm,
+  resourceTargetMismatch,
+  targetMismatch,
+} from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
-import { type TokenRefusals, auditTokenRefusal } from './refusals';
+import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } from './refusals';
 
 /**
  * POST /token (design 5.3 and 5.4). Grants: `authorization_code` (DPoP-bound for a first-party
@@ -145,12 +155,15 @@ const GRANT_ERRORS = {
     'the scopes are not all granted, a scope needs another role in the organization, or there are more than 8',
   invalid_target: 'each resource must name a Kilo service that a requested scope belongs to',
   access_denied: 'too many grants; disconnect an existing sign-in and retry',
+  interaction_required: 'organization_sso_required',
+  invalid_request: 'org may only be requested by kilo-cli with an account-scoped refresh grant',
 } as const;
 
 /** The outcomes a grant statement refuses. */
 type GrantErrorOutcome =
   | Exclude<keyof typeof GRANT_ERRORS, 'access_denied'>
   | 'grant_limit'
+  | 'org_denied'
   | 'dpop_mismatch'
   | 'reuse_detected'
   | 'dpop_replay';
@@ -160,7 +173,7 @@ type GrantErrorCode = keyof typeof GRANT_ERRORS;
 
 /** The OAuth error the client sees for an outcome other than a refused proof. */
 function grantErrorCode(outcome: Exclude<GrantErrorOutcome, 'dpop_replay'>): GrantErrorCode {
-  if (outcome === 'grant_limit') return 'access_denied';
+  if (outcome === 'grant_limit' || outcome === 'org_denied') return 'access_denied';
   return outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
 }
 
@@ -176,6 +189,13 @@ function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpo
  */
 export function grantError(outcome: GrantErrorOutcome): Response {
   if (outcome === 'dpop_replay') return replayedDpopProof();
+  if (outcome === 'org_denied') {
+    return oauthError(
+      'access_denied',
+      400,
+      'the account is not a member of the selected organization'
+    );
+  }
   const error = grantErrorCode(outcome);
   return oauthError(error, 400, GRANT_ERRORS[error]);
 }
@@ -272,8 +292,37 @@ export function tokenSelection(
   let resources: string[] | null = null;
   if (resourceValues.length > 0) {
     resources = audiencesOfResources(resourceValues, deps.config.environment);
-    if (resources === null || (scopes !== null && targetMismatch(scopes, resources))) {
+    if (
+      resources === null ||
+      (scopes !== null &&
+        (targetMismatch(scopes, resources) ||
+          resourceTargetMismatch(scopes, resourceValues, deps.config.environment)))
+    ) {
       return grantError('invalid_target');
+    }
+    // When `scope` is omitted and any resource is a path-specific gateway endpoint, every resource
+    // must be a path-specific endpoint so mixed audience-wide + endpoint resources cannot broaden
+    // selection to unrelated gateway scopes; otherwise constrain selection to the endpoints' scopes.
+    if (scopes === null) {
+      const endpointLists = resourceValues.map(resource =>
+        endpointScopesOfResource(resource, deps.config.environment)
+      );
+      const hasEndpointResource = endpointLists.some(list => list !== null);
+      if (hasEndpointResource) {
+        if (!endpointLists.every((list): list is readonly string[] => list !== null)) {
+          return grantError('invalid_target');
+        }
+        const derived = [...new Set(endpointLists.flat())];
+        if (derived.length > UTS_MAX_TOKENS_PER_CALL) return grantError('invalid_scope');
+        if (clientScopeRefusal(derived, client, deps.scopes) !== null) {
+          return oauthError(
+            'invalid_scope',
+            400,
+            'a requested scope is not registered for this client'
+          );
+        }
+        scopes = derived;
+      }
     }
   }
   return { scopes, resources };
@@ -532,6 +581,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
             redirectUri,
             codeChallenge,
             dpopJkt: proof.jkt,
+            clientIp: requestNetwork(request).clientIp,
           },
           attestation.gate
         );
@@ -598,6 +648,26 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   const selection = tokenSelection(params, deps, client);
   if (selection instanceof Response) return selection;
 
+  const orgParam = params.one('org');
+  if (orgParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'org repeats');
+  }
+  let requestedOrgId: string | null = null;
+  if (orgParam.status === 'present') {
+    if (identity.kind !== 'first_party' || identity.client.clientId !== KILO_CLI_CLIENT_ID) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'org may only be requested by kilo-cli on refresh_token'
+      );
+    }
+    const parsedOrg = z.uuid().safeParse(orgParam.value);
+    if (!parsedOrg.success) {
+      return oauthError('invalid_request', 400, 'org must be a UUID');
+    }
+    requestedOrgId = parsedOrg.data.toLowerCase();
+  }
+
   if (identity.kind === 'first_party') {
     const grantId = grantIdOfFirstPartyRefreshToken(token);
     if (grantId === null) return refuseGrant('refresh_token', client, 'invalid_grant');
@@ -610,6 +680,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
         grantId,
         clientId: identity.client.clientId,
         proof,
+        ...(requestedOrgId !== null ? { requestedOrgId } : {}),
         ...selection,
       })
     );
@@ -634,6 +705,11 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       ...selection,
     })
   );
+  if (result.outcome === 'slow_down') {
+    return oauthError('temporarily_unavailable', 429, 'the refresh token rotated moments ago', {
+      'Retry-After': String(result.retryAfterSeconds),
+    });
+  }
   if (result.outcome !== 'issued') {
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
@@ -661,39 +737,81 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   if (grantType.status !== 'present') {
     return oauthError('invalid_request', 400, 'grant_type is required once');
   }
+  // One refusal slot is reserved per writer at entry, before any grant statement, DPoP check
+  // or device-poll write runs, so concurrent bad requests cannot all pass a pre-check before
+  // the first refusal charges. A null address takes the shared `unknown` bucket. The slot is
+  // released below on any outcome that is not a refusal; a refusal keeps it.
+  const clientIp = requestNetwork(request).clientIp;
+  const reservation = reserveTokenExchangeRefusal(clientIp);
+  if (!reservation.allowed) {
+    return oauthError('temporarily_unavailable', 429, undefined, {
+      'Retry-After': String(reservation.retryAfterSeconds),
+    });
+  }
+  let response: Response;
   try {
     // A client assertion is `kilo-web`'s, whatever the grant: it never falls back to a public
     // client's handling.
     const web = await deps.webClient(request, grantType.value, form.params);
-    if (web !== null) return web;
-    switch (grantType.value) {
-      case UTS_GRANT_TYPES.authorizationCode:
-        return await exchangeCode(request, form.params, deps);
-      case UTS_GRANT_TYPES.refreshToken:
-        return await refresh(request, form.params, deps);
-      case UTS_GRANT_TYPES.deviceCode: {
-        const device = await deps.deviceCodeGrant();
-        if (device.status === 'served') return await device.grant(request, form.params);
-        if (device.status === 'unavailable') return temporarilyUnavailable();
-        return oauthError('unsupported_grant_type', 400);
-      }
-      case UTS_GRANT_TYPES.tokenExchange: {
-        // The mobile app's refresh token is the home-widget exchange's subject, and a UTS access
-        // token the broker's.
-        const subjectType = form.params.one('subject_token_type');
-        if (subjectType.status === 'present' && subjectType.value === UTS_REFRESH_TOKEN_TYPE_URN) {
-          return await deps.homeWidgetGrant(request, form.params);
+    if (web !== null) {
+      response = web;
+    } else {
+      switch (grantType.value) {
+        case UTS_GRANT_TYPES.authorizationCode:
+          response = await exchangeCode(request, form.params, deps);
+          break;
+        case UTS_GRANT_TYPES.refreshToken:
+          response = await refresh(request, form.params, deps);
+          break;
+        case UTS_GRANT_TYPES.deviceCode: {
+          const device = await deps.deviceCodeGrant();
+          if (device.status === 'served') response = await device.grant(request, form.params);
+          else if (device.status === 'unavailable') response = temporarilyUnavailable();
+          else response = oauthError('unsupported_grant_type', 400);
+          break;
         }
-        if (deps.exchange === null) return oauthError('unsupported_grant_type', 400);
-        return await handleTokenExchange(request, form.params, {
-          ...deps,
-          exchange: deps.exchange,
-        });
+        case UTS_GRANT_TYPES.tokenExchange: {
+          // The mobile app's refresh token is the home-widget exchange's subject, and a UTS access
+          // token the broker's.
+          const subjectType = form.params.one('subject_token_type');
+          if (
+            subjectType.status === 'present' &&
+            subjectType.value === UTS_REFRESH_TOKEN_TYPE_URN
+          ) {
+            response = await deps.homeWidgetGrant(request, form.params);
+          } else if (deps.exchange === null) {
+            response = oauthError('unsupported_grant_type', 400);
+          } else {
+            response = await handleTokenExchange(request, form.params, {
+              ...deps,
+              exchange: deps.exchange,
+            });
+          }
+          break;
+        }
+        default:
+          response = oauthError('unsupported_grant_type', 400);
       }
-      default:
-        return oauthError('unsupported_grant_type', 400);
     }
   } catch (error) {
+    releaseTokenExchangeRefusal(reservation.reservation);
     return failureResponse(error, 'token');
   }
+  // Only a grant refusal keeps the reserved slot: a success, and a device poll still
+  // pending, release it and never spend the writer's refusal window. Every other 4xx keeps
+  // it, including refusals a grant statement already ran for (`access_denied` from an
+  // organization refusal, `invalid_scope`, a replayed proof's `invalid_dpop_proof`).
+  let refusal = false;
+  if (response.status >= 400 && response.status < 500) {
+    const error = await response
+      .clone()
+      .json()
+      .then(body =>
+        body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined
+      )
+      .catch(() => undefined);
+    refusal = tokenErrorKeepsRefusalSlot(response.status, error);
+  }
+  if (!refusal) releaseTokenExchangeRefusal(reservation.reservation);
+  return response;
 }

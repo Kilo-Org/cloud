@@ -7,7 +7,10 @@ import { getCustomerInfo } from '@kilocode/web-shared/lib/customerInfo';
 import { DevNukeAccountButton } from '@/components/dev/DevNukeAccountButton';
 import { DevConsumeCreditsButton } from '@/components/dev/DevConsumeCreditsButton';
 import { DevAddCreditsButton } from '@/components/dev/DevAddCreditsButton';
-import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromSessionForCredentialIssuance,
+  userOrRedirect,
+} from '@kilocode/web-shared/lib/user/server';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
@@ -33,17 +36,24 @@ import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCa
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
+import { SignedInDevicesCard } from '@/components/auth/SignedInDevicesCard';
 import {
   getCredentialCardReference,
-  sandboxV1Enabled,
+  getSandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
-  const user = await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in');
-  const sessionRef = await getCredentialCardReference(user.id);
+  // One read answers the account, its redirect (bearer, retired cookie, blocked, absent or
+  // unchecked session) and the credential card's session facts.
+  const auth = await getUserFromSessionForCredentialIssuance({
+    DANGEROUS_allowBlockedUsers: true,
+  });
+  const user = await userOrRedirect(auth, '/users/sign_in');
+  const sessionRef = await getCredentialCardReference(user.id, auth);
+  const sandboxAccess = await getSandboxCredentialAccess(user.id);
   // D54: released clients still read the legacy profile key, and a user needs self-service reset
   // to invalidate one that leaked. It stays available beside the UTS credential card.
   const legacyKiloToken = await generateApiToken(user, undefined, {
@@ -156,9 +166,17 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         key={sessionRef ?? 'sign-in'}
         sessionRef={sessionRef}
         canSignIn={servesUtsBrowserSignIn()}
-        utsSetupAllowed
-        sandboxScopesAllowed={sandboxV1Enabled(user.id)}
-        freshSetupPath="/api/auth/uts/start"
+        sandboxAccess={sandboxAccess}
+      />
+
+      <SignedInDevicesCard
+        key={`devices-${sessionRef ?? 'sign-in'}`}
+        sessionRef={sessionRef}
+        canSignIn={servesUtsBrowserSignIn()}
+        organizations={orgs.map(org => ({
+          id: org.organizationId,
+          name: org.organizationName,
+        }))}
       />
 
       {!user.personal_account_disabled && (

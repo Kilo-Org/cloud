@@ -15,7 +15,7 @@ import {
 /**
  * Attestation configuration from the Worker's vars and one runtime secret (names only here; README
  * "Mobile attestation" gives where each value comes from). `kilo-mobile` is served only where every
- * value is set and valid. Anything less refuses the client: in staging and production whatever is
+ * value is set and valid. Anything less refuses the client: in production whatever is
  * set, and in development as soon as one var is set. The vars are the switch: development with
  * none of them set serves the client without attestation, for the local tests (decision Q67),
  * whatever the secret holds. With a var set and no usable STS bundle the config is `unavailable`:

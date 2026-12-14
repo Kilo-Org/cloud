@@ -137,7 +137,7 @@ describe('deletion identity fence', () => {
     );
   });
 
-  it('lets auth continue when the fence lookup throws unexpectedly', async () => {
+  it('blocks auth when the fence lookup throws unexpectedly', async () => {
     await expect(
       authPassesDeletionFence({
         email: 'anyone@example.com',
@@ -147,6 +147,6 @@ describe('deletion identity fence', () => {
           },
         } as never,
       })
-    ).resolves.toBe(true);
+    ).resolves.toBe(false);
   });
 });

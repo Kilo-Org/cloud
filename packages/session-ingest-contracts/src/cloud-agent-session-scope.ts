@@ -49,6 +49,7 @@ export const cloudAgentSessionIdSchema = z.templateLiteral([
   CONTROL_PLANE_SESSION_PREFIX,
   z.uuid(),
 ]);
+export type CloudAgentSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
 
 export const cloudAgentSessionScopeAssertionSchema = z.object({
   /**

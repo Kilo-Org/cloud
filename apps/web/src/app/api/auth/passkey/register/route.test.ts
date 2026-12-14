@@ -129,11 +129,11 @@ const attestation = {
   clientExtensionResults: {},
 };
 
-function createRequest(body: unknown): NextRequest {
+function createRequest(body: unknown, origin = 'http://localhost:3000'): NextRequest {
   return new NextRequest('http://localhost:3000/api/auth/passkey/register', {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Origin: origin, Host: 'localhost:3000' },
   });
 }
 
@@ -173,6 +173,15 @@ describe('POST /api/auth/passkey/register', () => {
     } as never);
   });
 
+  it('rejects a foreign origin before checking the browser session or sending a code', async () => {
+    const response = await POST(createRequest({ action: 'send_code' }, 'https://other.example'));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'INVALID_ORIGIN' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mockSendCodeEmail).not.toHaveBeenCalled();
+  });
+
   it('refuses without a session', async () => {
     mockGetUserFromAuth.mockResolvedValue({
       user: null,
@@ -197,7 +206,7 @@ describe('POST /api/auth/passkey/register', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ challengeId, options });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('passkey-registration-options', {
-      request: expect.any(NextRequest),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: 'passkey-register-options:user-1',
     });
     expect(mockCreateRegistrationOptions).toHaveBeenCalledWith('user-1', 'user@example.com');
@@ -403,8 +412,9 @@ describe('POST /api/auth/passkey/register', () => {
   });
 
   it('allows an admin enrollment from a fresh sign-in', async () => {
+    const admin = await insertUser({ is_admin: true });
     mockGetUserFromAuth.mockResolvedValue({
-      user: { ...fakeUser, is_admin: true },
+      user: admin,
       authFailedResponse: null,
       webSessionId: 'session-1',
       authenticatedAt: Math.floor(Date.now() / 1000) - 60,
@@ -782,7 +792,7 @@ describe('POST /api/auth/passkey/register (native app)', () => {
     expect(noticePushes()).toEqual([[user.id, 'passkey_added']]);
   });
 
-  it('audits an admin enrollment from the native path as a bearer enrollment', async () => {
+  it('audits a native admin enrollment even when the bearer omits admin privileges', async () => {
     const admin = await insertUser({ is_admin: true });
     const [session] = await db
       .insert(device_sessions)
@@ -790,7 +800,7 @@ describe('POST /api/auth/passkey/register (native app)', () => {
       .returning({ id: device_sessions.id });
     const adminSessionId = session!.id;
     mockGetBearerUser.mockResolvedValue({
-      user: admin,
+      user: { ...admin, is_admin: false },
       authFailedResponse: null,
       credential: 'human_bearer',
       authViaToken: true,
@@ -917,7 +927,7 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
       expiresInMinutes: 10,
     });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('passkey-registration-options', {
-      request: expect.any(NextRequest),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: `passkey-register-options:${user.id}`,
     });
   });

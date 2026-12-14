@@ -294,6 +294,22 @@ describe('UTS stream and terminal entry tickets', () => {
     expect(doFetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { status: 'failed', retryAfter: null },
+    { status: 'refused', retryAfter: null },
+    { status: 'unavailable', retryAfter: '2' },
+  ])('answers 503 for $status with Retry-After $retryAfter', async ({ status, retryAfter }) => {
+    const { env, redeemer, doFetch } = createEnv();
+    redeemer.redeem.mockResolvedValueOnce({ status });
+
+    const response = await fetchWorker(streamRequest(redeemer.mint(streamTarget)), env);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe(retryAfter);
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+    expect(doFetch).not.toHaveBeenCalled();
+  });
+
   it('answers 503 when the redeemer fails or is not bound', async () => {
     const { env, redeemer } = createEnv();
     redeemer.redeem.mockRejectedValueOnce(new Error('down'));

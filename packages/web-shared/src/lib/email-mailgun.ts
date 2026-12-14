@@ -1,7 +1,6 @@
 import Mailgun from 'mailgun.js';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import FormData from 'form-data';
-import * as z from 'zod';
 import { MAILGUN_DOMAIN } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { writeEmailToLocalOutbox } from '@kilocode/web-shared/lib/email-local-outbox';
@@ -9,9 +8,28 @@ import { captureMessage } from '@sentry/nextjs';
 
 const mailgun = new Mailgun(FormData);
 
-const stagingSinkSchema = z
-  .email()
-  .refine(email => email.slice(email.lastIndexOf('@') + 1).toLowerCase() === 'kilocode.ai');
+type MailgunClient = ReturnType<typeof mailgun.client>;
+
+/**
+ * Clients by `(key, timeout)`: construction is per-send bookkeeping with no
+ * per-message state, so one client serves every send that shares a key and
+ * timeout on this instance.
+ */
+const mailgunClients = new Map<string, MailgunClient>();
+
+function getMailgunClient(key: string, timeout: number | undefined): MailgunClient {
+  const cacheKey = `${timeout ?? ''}\0${key}`;
+  let client = mailgunClients.get(cacheKey);
+  if (client === undefined) {
+    client = mailgun.client({
+      username: 'api',
+      key,
+      ...(timeout !== undefined ? { timeout } : {}),
+    });
+    mailgunClients.set(cacheKey, client);
+  }
+  return client;
+}
 
 type OutboundEmailParams = {
   to: string;
@@ -24,16 +42,6 @@ type OutboundEmailParams = {
 
 function isAutomatedTest(): boolean {
   return process.env.NODE_ENV === 'test' || !!process.env.IS_IN_AUTOMATED_TEST;
-}
-
-function getStagingSink(): string {
-  const result = stagingSinkSchema.safeParse(process.env.STAGING_EMAIL_REDIRECT_TO?.trim());
-  if (!result.success) {
-    throw new Error(
-      'STAGING_EMAIL_REDIRECT_TO must contain exactly one valid @kilocode.ai email address'
-    );
-  }
-  return result.data;
 }
 
 export async function sendViaMailgun(params: OutboundEmailParams): Promise<boolean> {
@@ -76,7 +84,7 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
     return true;
   }
 
-  if (targetEnvironment !== 'production' && targetEnvironment !== 'staging') {
+  if (targetEnvironment !== 'production') {
     console.info('[email_service] Suppressed outbound email', {
       targetEnvironment,
       category,
@@ -84,17 +92,9 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
     return true;
   }
 
-  let to = params.to;
-  let subject = params.subject;
-  let replyTo = params.replyTo;
-
-  if (targetEnvironment === 'staging') {
-    const sink = getStagingSink();
-    to = sink;
-    subject = `[STAGING to: ${params.to.replace(/[\r\n]+/g, ' ')}] ${params.subject}`;
-    replyTo = sink;
-  }
-
+  const to = params.to;
+  const subject = params.subject;
+  const replyTo = params.replyTo;
   const key = MAILGUN_DOMAIN
     ? await readServerSecret('MAILGUN_API_KEY').catch(() => {
         throw new Error('Mailgun API key is unavailable');
@@ -107,11 +107,7 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
     return false;
   }
 
-  const client = mailgun.client({
-    username: 'api',
-    key,
-    ...(params.marketingTag ? { timeout: 30_000 } : {}),
-  });
+  const client = getMailgunClient(key, params.marketingTag ? 30_000 : undefined);
   await client.messages.create(MAILGUN_DOMAIN, {
     from: 'Kilo Code <hi@app.kilocode.ai>',
     'h:Reply-To': replyTo ?? SUPPORT_EMAIL,
@@ -121,8 +117,5 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
     ...(params.marketingTag ? { 'o:tag': params.marketingTag } : {}),
   });
 
-  if (targetEnvironment === 'staging') {
-    console.info('[email_service] Redirected outbound email to staging sink', { category });
-  }
   return true;
 }

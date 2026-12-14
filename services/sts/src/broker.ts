@@ -11,13 +11,17 @@ import {
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
-import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from './constants';
+import {
+  BUNDLE_OBJECT_DEADLINE_MS,
+  BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+  SECRET_CRUD_CHALLENGE_DEADLINE_MS,
+} from './constants';
 import { errorName } from './dos/common';
 import { getBundleStub, getSecretCrudStub } from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
-import type { PolicyIndex } from './policy/load';
+import { policyIdentityDigest, type PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 
@@ -103,7 +107,8 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    * The canonical change behind one secret-CRUD approval challenge, for the UTS-origin
    * confirmation page. Only the `uts` caller may ask; the answer comes straight from the
    * approval ledger, so the page renders exactly what STS recorded — never BFF-supplied
-   * fields. Any mismatch (unknown, consumed or expired challenge) answers null.
+   * fields. Any mismatch (unknown, consumed or expired challenge) answers null, and so does a
+   * failed or late ledger call: the answer is a plain copy, so the caller holds no disposer.
    */
   async secretCrudChallenge(request: unknown): Promise<SecretCrudChallengeLookupResult> {
     const config = readConfig(this.env);
@@ -111,15 +116,16 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     if (!props.success || props.data.caller !== 'uts') return null;
     const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);
     if (!parsed.success) return null;
-    try {
-      return await getSecretCrudStub(this.env, config).challengeView({
-        requestId: parsed.data.requestId,
-        nonceHash: parsed.data.nonceHash,
-        now: Date.now(),
-      });
-    } catch {
-      return null;
-    }
+    const outcome = await callWithDeadline(
+      () =>
+        getSecretCrudStub(this.env, config).challengeView({
+          requestId: parsed.data.requestId,
+          nonceHash: parsed.data.nonceHash,
+          now: Date.now(),
+        }),
+      SECRET_CRUD_CHALLENGE_DEADLINE_MS
+    );
+    return outcome.status === 'answered' ? outcome.value : null;
   }
 }
 
@@ -137,14 +143,13 @@ export async function serveWorkerMint(
 ): Promise<MintResult> {
   const policy = authority.policies.get(config.environment, caller);
   if (policy !== null && policy.identity.kind !== 'worker-binding') {
-    const hop = recordDenial(env, config, {
+    recordDenial(env, config, waitUntil, {
       kind: 'token',
       channel: 'worker-binding',
       reason: 'identity_rejected',
       actor: caller,
       claims: {},
     });
-    if (hop !== null) waitUntil(hop);
     return { status: 'identity_rejected' };
   }
   return await serveMint(env, config, {
@@ -191,14 +196,13 @@ export async function serveWorkerCall(
 ): Promise<BundleResult> {
   const reason = workerRefusal(policies, config, caller);
   if (reason !== null) {
-    const hop = recordDenial(env, config, {
+    recordDenial(env, config, waitUntil, {
       kind: 'bundle',
       channel: 'worker-binding',
       reason,
       actor: caller,
       claims: {},
     });
-    if (hop !== null) waitUntil(hop);
     return { status: 'denied', reason };
   }
   // A Worker binding's request crosses RPC unchecked: after the policy, so a refusal is a denial,
@@ -212,7 +216,7 @@ export async function serveWorkerCall(
       retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
     };
   }
-  return await serveBundle(env, config, caller, parsed.data, { channel });
+  return await serveBundle(env, config, caller, parsed.data, { channel, policies });
 }
 
 /**
@@ -235,10 +239,14 @@ export async function serveBundle(
     channel: BundleChannel;
     deadlineMs?: number;
     run?: GithubRun | null;
-    vercelTarget?: string;
+    policies?: PolicyIndex;
   }
 ): Promise<BundleResult> {
   const started = performance.now();
+  // Rollout step 2: bind the digest of the exact policy that admitted this caller. A caller
+  // with no policy here sends none; the object denies it on its own policy lookup as before.
+  const policy = (options.policies ?? policyIndex).get(config.environment, workload);
+  const identityDigest = policy === null ? undefined : await policyIdentityDigest(policy);
   const outcome = await callWithDeadline(
     async () =>
       await getBundleStub(env, config, workload).getBundle(
@@ -246,7 +254,7 @@ export async function serveBundle(
         config.environment,
         request,
         options.run ?? null,
-        options.vercelTarget
+        identityDigest
       ),
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );

@@ -247,16 +247,13 @@ describe('usagePublisherAuth', () => {
 });
 
 describe('stsPublishTarget', () => {
-  test('binds production and the staging custom environment to their own origin', () => {
+  test('binds production to its own origin and refuses retired staging', () => {
     const { stsPublishTarget } = load().credential;
     expect(stsPublishTarget(PRODUCTION, PRODUCTION_URL)).toEqual({
       origin: PRODUCTION_ORIGIN,
       environment: 'production',
     });
-    expect(stsPublishTarget(STAGING, STAGING_URL)).toEqual({
-      origin: STAGING_ORIGIN,
-      environment: 'staging',
-    });
+    expect(stsPublishTarget(STAGING, STAGING_URL)).toBeNull();
   });
 
   test.each([
@@ -450,23 +447,6 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     expect(readEnv).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     expectNoSecretOrTokenLogged('synthetic-sts-token-1');
-  });
-
-  test('staging: staging origin and issuer, with no publish secret configured', async () => {
-    setEnv(STAGING);
-    mockConfig.USAGE_INGEST_URL = `${STAGING_ORIGIN}/usage`;
-    delete process.env.USAGE_INGEST_PUBLISH_SECRET;
-    mockMint.mockImplementation(async () => issued('synthetic-sts-token-staging'));
-    mockFetch.mockImplementation(accepted);
-    const { publisher } = load();
-
-    await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
-    expect(await publisher.enqueueExaUsage(exa)).toEqual({ kind: 'accepted' });
-    expect(sentUrls()).toEqual([`${STAGING_ORIGIN}/exa-usage`]);
-    expect(sentAuthorizations()).toEqual(['Bearer synthetic-sts-token-staging']);
-    expect(mockHttpOptions).toEqual([
-      { stsUrl: STS_ISSUERS.staging, getIdentityToken: expect.any(Function) },
-    ]);
   });
 
   test.each([

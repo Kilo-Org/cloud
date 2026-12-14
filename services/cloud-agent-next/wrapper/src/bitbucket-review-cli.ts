@@ -5,6 +5,7 @@ import {
   bitbucketReviewTargetSchema,
   type BitbucketReviewTarget,
 } from '../../src/shared/bitbucket-review-target.js';
+import { isBitbucketCodeReviewSummaryBody } from '../../src/shared/bitbucket-review-summary.js';
 
 type FetchFunction = (url: string, init: RequestInit) => Promise<Response>;
 type DebugLogger = (event: string, fields?: Record<string, unknown>) => void;
@@ -1173,13 +1174,6 @@ function isTopLevelComment(value: Record<string, unknown>): boolean {
   return value.parent === undefined || value.parent === null;
 }
 
-function isCodeReviewSummaryBody(value: string): boolean {
-  const body = value.trimStart();
-  return (
-    body.startsWith('## Code Review Summary') || body.includes('<!-- kilo-review:bitbucket:pr:')
-  );
-}
-
 /**
  * The durable Code Review Summary is always a top-level, non-inline comment
  * authored by the reviewing account: findings carry an `inline` anchor, only
@@ -1210,7 +1204,7 @@ function isExistingCodeReviewSummaryComment(value: unknown): boolean {
   }
   const content = value.content;
   if (!isRecord(content) || typeof content.raw !== 'string') return false;
-  return isCodeReviewSummaryBody(content.raw);
+  return isBitbucketCodeReviewSummaryBody(content.raw);
 }
 
 async function assertNoExistingSummaryComment(

@@ -1,4 +1,4 @@
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_HTTPS_WORKLOADS,
@@ -30,8 +30,8 @@ export type Env = {
   CF_VERSION_METADATA: WorkerVersionMetadata;
   /**
    * The STS issuer whose service tokens the HTTPS feed accepts: the `iss` it requires and the base
-   * of the key-set URL. It must be `STS_ISSUERS` of this Worker's STS environment (staging for a
-   * local development Worker), or a bare loopback origin, which the local end-to-end runs use.
+   * of the key-set URL. It must be `STS_ISSUERS` of this Worker's environment, or a bare loopback
+   * origin, which the local end-to-end runs use.
    * Absent or another value: 503.
    */
   STS_URL?: string;
@@ -64,21 +64,13 @@ const EnvVarsSchema = z.object({
 const LoopbackUrlSchema = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
 
 /**
- * The STS environment a UTS environment verifies: a local development Worker reads staging's STS,
- * so it shares staging's issuer and `env` claims.
- */
-export function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
-  return environment === 'development' ? 'staging' : environment;
-}
-
-/**
- * The STS issuer `stsUrl` names for `environment`, or null: exactly its STS environment's
+ * The STS issuer `stsUrl` names for `environment`, or null: exactly its
  * `STS_ISSUERS` entry, or, outside production, a bare loopback `http:` origin (no path or trailing
  * slash) for the local end-to-end runs, whose `sts-local` signs with its own keys.
  */
 function stsIssuerOf(environment: UtsEnvironment, stsUrl: string | undefined): string | null {
   if (stsUrl === undefined) return null;
-  if (stsUrl === STS_ISSUERS[stsEnvironmentOf(environment)]) return stsUrl;
+  if (stsUrl === STS_ISSUERS[environment]) return stsUrl;
   if (environment === 'production') return null;
   const loopback = LoopbackUrlSchema.safeParse(stsUrl);
   return loopback.success && new URL(loopback.data).origin === stsUrl ? stsUrl : null;
@@ -90,13 +82,20 @@ function httpsOf(environment: UtsEnvironment, vars: z.infer<typeof EnvVarsSchema
   return { status: 'on', stsIssuer, workloads: UTS_FEED_HTTPS_WORKLOADS[environment] };
 }
 
-/** Validates every plain configuration var. Called at the start of each entry. */
+/** One parsed config per env object; a Worker deployment's env is fixed for the isolate. */
+const configByEnv = new WeakMap<object, FeedConfig>();
+
+/** Validates every plain configuration var once per env object. Called at the start of each entry. */
 export function readConfig(env: Env): FeedConfig {
+  const held = configByEnv.get(env);
+  if (held !== undefined) return held;
   const vars = EnvVarsSchema.parse(env);
-  return {
+  const config: FeedConfig = {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     cacheSegment: vars.CF_VERSION_METADATA.id,
     https: httpsOf(vars.UTS_ENVIRONMENT, vars),
   };
+  configByEnv.set(env, config);
+  return config;
 }

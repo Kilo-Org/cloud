@@ -116,11 +116,6 @@ function generateRandomRecord(
   const metadata: UsageMetaData = {
     ...RoutingUsageMetadataSchema.parse({}),
     id,
-    message_id: randomString(
-      metaStats.message_id_avg_len,
-      metaStats.message_id_min_len,
-      metaStats.message_id_max_len
-    ),
     created_at,
     http_user_agent: maybeNull(
       pickRandom(uniquePools.userAgents, Math.random()),

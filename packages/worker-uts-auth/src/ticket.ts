@@ -1,6 +1,11 @@
-import { TicketRedemptionSchema, type UtsTicketPurpose } from '@kilocode/uts-contracts';
+import {
+  TicketRedeemResultSchema,
+  raceRpcCall,
+  type UtsTicketPurpose,
+} from '@kilocode/uts-contracts';
 
-export { cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
+export { TicketRedeemResultSchema, cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
+export type { TicketRedeemResult } from '@kilocode/uts-contracts';
 
 /**
  * The UTS `TicketRedeemer` entrypoint as a service binding. Its `props.caller` is the binding
@@ -19,8 +24,8 @@ export type UtsTicketRedeemerBinding = {
 /**
  * `redeemed`: UTS consumed the ticket in the same statement that checked it, for exactly this
  * audience, purpose and resource, while its source grant or browser session was live. `invalid`:
- * any ticket it cannot redeem (unknown, used, expired, revoked, or minted for another target).
- * `unavailable`: a failure a retry may fix, or a misconfigured binding.
+ * a rejected ticket. `unavailable`: a redemption failure or unknown outcome, with `retryable`
+ * false for an explicit binding refusal or permanent store failure.
  */
 export type UtsTicketRedemption =
   | {
@@ -32,52 +37,56 @@ export type UtsTicketRedemption =
       sourceExpiresAt?: number;
     }
   | { kind: 'invalid' }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable'; retryable: boolean };
 
 /** A UTS ticket is 32 random bytes as base64url; a legacy entry ticket is a JWT. */
 export function isUtsTicket(ticket: string): boolean {
   return /^[A-Za-z0-9_-]{43}$/.test(ticket);
 }
 
+/** How long a ticket redemption waits for UTS before answering `unavailable`. */
+export const UTS_TICKET_REDEEM_TIMEOUT_MS = 5_000;
+
+/**
+ * Redeems `ticket` for exactly `expected`, with the source expiry when UTS provides it.
+ * The RPC deadline bounds a hung binding, and even late answers are disposed.
+ */
 export async function redeemUtsTicket(
   binding: UtsTicketRedeemerBinding,
   ticket: string,
-  expected: { audience: string; purpose: UtsTicketPurpose; resource: string }
+  expected: {
+    audience: string;
+    purpose: UtsTicketPurpose;
+    resource: string;
+  }
 ): Promise<UtsTicketRedemption> {
-  let answer: unknown;
-  try {
-    // Old callers do not opt in, so old strict readers never see the new field.
-    answer = await binding.redeem(
-      ticket,
-      expected.audience,
-      expected.purpose,
-      expected.resource,
-      true
-    );
-  } catch {
-    return { kind: 'unavailable' };
-  }
-  if (typeof answer !== 'object' || answer === null || !('status' in answer)) {
-    return { kind: 'unavailable' };
-  }
+  const timed = await raceRpcCall(
+    () => binding.redeem(ticket, expected.audience, expected.purpose, expected.resource, true),
+    TicketRedeemResultSchema,
+    UTS_TICKET_REDEEM_TIMEOUT_MS
+  );
+  if (timed.status !== 'ok') return { kind: 'unavailable', retryable: true };
+  const answer = timed.data;
   if (answer.status === 'invalid_ticket') return { kind: 'invalid' };
-  if (answer.status !== 'redeemed' || !('redemption' in answer)) return { kind: 'unavailable' };
-  const redemption = TicketRedemptionSchema.safeParse(answer.redemption);
+  if (answer.status === 'unavailable') return { kind: 'unavailable', retryable: true };
+  if (answer.status === 'refused' || answer.status === 'failed') {
+    return { kind: 'unavailable', retryable: false };
+  }
+  const redemption = answer.redemption;
   if (
-    !redemption.success ||
-    redemption.data.audience !== expected.audience ||
-    redemption.data.purpose !== expected.purpose ||
-    redemption.data.resource !== expected.resource
+    redemption.audience !== expected.audience ||
+    redemption.purpose !== expected.purpose ||
+    redemption.resource !== expected.resource
   ) {
-    return { kind: 'unavailable' };
+    return { kind: 'invalid' };
   }
   return {
     kind: 'redeemed',
-    accountId: redemption.data.sub,
-    organizationId: redemption.data.org ?? null,
-    sid: redemption.data.sid,
-    ...(redemption.data.sourceExpiresAt === undefined
+    accountId: redemption.sub,
+    organizationId: redemption.org ?? null,
+    sid: redemption.sid,
+    ...(redemption.sourceExpiresAt === undefined
       ? {}
-      : { sourceExpiresAt: redemption.data.sourceExpiresAt }),
+      : { sourceExpiresAt: redemption.sourceExpiresAt }),
   };
 }

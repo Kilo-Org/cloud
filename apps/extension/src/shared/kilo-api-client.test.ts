@@ -152,7 +152,7 @@ describe('kilo API client', () => {
     ]);
   });
 
-  it('uses explicit variants, deriving them from reasoning options otherwise', () => {
+  it('derives v2 variants from reasoning options and keeps explicit variants without them', () => {
     expect(
       parseKiloGatewayModelsResponse({
         data: [
@@ -185,9 +185,9 @@ describe('kilo API client', () => {
         ],
       }).map(({ id, variants }) => ({ id, variants }))
     ).toStrictEqual([
-      { id: 'always-on', variants: ['thinking'] },
+      { id: 'always-on', variants: [] },
       { id: 'bad-options', variants: ['medium'] },
-      { id: 'explicit-wins', variants: ['high', 'low'] },
+      { id: 'explicit-wins', variants: ['none', 'thinking'] },
       { id: 'options-only', variants: ['low', 'high'] },
     ]);
   });

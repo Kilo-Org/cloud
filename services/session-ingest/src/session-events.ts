@@ -83,7 +83,9 @@ export function notifyUserSessionEvent(
             ? { sessionId: notification.data.session.sessionId }
             : 'sessionId' in notification.data
               ? { sessionId: notification.data.sessionId }
-              : { worktreeId: notification.data.worktreeId }),
+              : 'cloudAgentSessionId' in notification.data
+                ? { sessionId: notification.data.cloudAgentSessionId }
+                : { worktreeId: notification.data.worktreeId }),
           error: error instanceof Error ? error.message : String(error),
         });
       }

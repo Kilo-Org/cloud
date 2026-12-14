@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_PROOF_PAGE_BYTES,
+  diagnosticField,
+  offersSummary,
   offStartProblems,
   pageProblems,
   parseExpectedProviders,
   providersOnPage,
+  readBoundedText,
   startProblems,
   startSummary,
   type StartAnswer,
@@ -13,7 +17,7 @@ import { cookieHeaderBinder, flowBinder } from '../../src/signin/flows';
 
 /** The checks of the provider sign-in proof (scripts/provider-signin-proof.ts), on synthetic answers. */
 
-const ISSUER = 'https://uts-staging.kiloapps.io';
+const ISSUER = 'https://uts.kiloapps.io';
 const CHALLENGE = 'A'.repeat(43);
 /** The binder cookie's name for `state`: 16 hexadecimal digits of its SHA-256 (src/signin/flows.ts). */
 const binderName = (state: string) =>
@@ -116,7 +120,7 @@ describe('a provider start', () => {
   it('fails another host, client id, redirect URI or PKCE method without naming a secret value', async () => {
     const location = githubLocation({
       client_id: 'other-client',
-      redirect_uri: 'https://uts.kiloapps.io/signin/oauth/github/callback',
+      redirect_uri: 'https://other.kiloapps.io/signin/oauth/github/callback',
       code_challenge_method: 'plain',
       code_challenge: 'short',
     }).replace('https://github.com/', 'https://github.example/');
@@ -124,7 +128,7 @@ describe('a provider start', () => {
     expect(problems).toEqual([
       'redirects to https://github.example/login/oauth/authorize; expected https://github.com/login/oauth/authorize',
       'client_id is other-client; expected github-client',
-      `redirect_uri is https://uts.kiloapps.io/signin/oauth/github/callback; expected ${ISSUER}/signin/oauth/github/callback`,
+      `redirect_uri is https://other.kiloapps.io/signin/oauth/github/callback; expected ${ISSUER}/signin/oauth/github/callback`,
       'code_challenge is absent, repeated or malformed',
       'code_challenge_method is plain; expected S256',
     ]);
@@ -276,6 +280,54 @@ describe('a provider start', () => {
     expect(
       await startProblems(ISSUER, 'github', 'github-client', answer('', { location: null }))
     ).toEqual(['answers 303 without a valid Location']);
+  });
+});
+
+describe('bounded CI diagnostics', () => {
+  it('names each offered provider in the summary, never an index-truncated field', () => {
+    expect(offersSummary(['github', 'google'])).toBe('github, google');
+    expect(offersSummary([])).toBe('no provider');
+  });
+
+  it('escapes control characters and bounds long fields', () => {
+    expect(diagnosticField('a\nb\rc\\d')).toBe('a\\x0ab\\x0dc\\\\d');
+    const long = diagnosticField('x'.repeat(500));
+    expect(long.length).toBeLessThanOrEqual(120 + '[truncated]'.length);
+    expect(long.endsWith('[truncated]')).toBe(true);
+  });
+
+  it('never lets a listed provider name inject a log line or run unbounded', () => {
+    const listed = providersOnPage(
+      `<a href="/signin/oauth/${'p'.repeat(300)}/start?x">x</a>` +
+        `<a href="/signin/oauth/evil%0aFAKE-PASS/start?x">y</a>`
+    );
+    const problems = pageProblems(listed, parseExpectedProviders(''));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).not.toContain('\n');
+    expect(problems[0]?.length).toBeLessThanOrEqual(400);
+  });
+
+  it('bounds and escapes hostile redirect parameter values', async () => {
+    const hostile = `bad\nFAKE ${'y'.repeat(300)}`;
+    const location = githubLocation({ client_id: hostile });
+    const problems = await startProblems(ISSUER, 'github', 'github-client', answer(location));
+    const text = problems.join('\n');
+    expect(text).toContain('client_id is bad\\x0aFAKE');
+    expect(text).not.toContain('FAKE\n');
+    expect(problems[0]?.length).toBeLessThanOrEqual(400);
+  });
+
+  it('repeats a parameter as a fixed code without echoing its many values', async () => {
+    const location = `${githubLocation()}&client_id=one&client_id=two`;
+    const problems = await startProblems(ISSUER, 'github', 'github-client', answer(location));
+    expect(problems).toContain('client_id is repeated; expected github-client');
+  });
+
+  it('reads a small page and refuses an oversized one at the byte cap', async () => {
+    await expect(readBoundedText(new Response('<main>ok</main>'))).resolves.toBe('<main>ok</main>');
+    await expect(
+      readBoundedText(new Response('x'.repeat(MAX_PROOF_PAGE_BYTES + 1)))
+    ).resolves.toBeNull();
   });
 });
 

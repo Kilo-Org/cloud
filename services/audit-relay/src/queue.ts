@@ -1,9 +1,18 @@
-import { AuditBatchSchema, decodeAuditBatchJson, type AuditBatch } from '@kilocode/sts-contracts';
+import {
+  AUDIT_BATCH_MAX_EVENTS,
+  AuditBatchSchema,
+  decodeAuditBatchJson,
+  type AuditBatch,
+} from '@kilocode/sts-contracts';
 import type { Env } from './env';
 import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
 import { AxiomDeliveryError, deliverBatch } from './relay/direct-archive';
 import { errorName } from './relay/error-name';
-import { isCredentialIssuanceDelivery, streamRefusal } from './relay/stream-producer';
+import {
+  isCredentialIssuanceDelivery,
+  isInternalReadProxyDelivery,
+  streamRefusal,
+} from './relay/stream-producer';
 
 const DLQ_SUFFIX = '-dlq';
 /**
@@ -60,18 +69,57 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
   if (failure !== null) throw failure;
 }
 
+/**
+ * O(1) structural preflight before the full Zod batch parse: a plain object whose stream the
+ * queue admits and whose event count is in range. Zod validates (and collects issues for)
+ * every element of an oversize array before rejecting it, so a poison batch must fail here.
+ */
+function batchPreflight(
+  decoded: unknown,
+  queue: string,
+  environment: Env['AUDIT_ENVIRONMENT']
+): { ok: true } | { ok: false; reason: string } {
+  if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) {
+    return { ok: false, reason: 'undecodable' };
+  }
+  const candidate = decoded as { stream?: unknown; events?: unknown };
+  if (typeof candidate.stream !== 'string') return { ok: false, reason: 'undecodable' };
+  if (
+    !Array.isArray(candidate.events) ||
+    candidate.events.length < 1 ||
+    candidate.events.length > AUDIT_BATCH_MAX_EVENTS
+  ) {
+    return { ok: false, reason: 'undecodable' };
+  }
+  // An empty event list keeps `streamRefusal` O(1) (its per-event source checks stay with the
+  // full parse below) while still refusing a stream this queue or deployment does not admit.
+  const preflightRefusal = streamRefusal(
+    { stream: candidate.stream, events: [] } as unknown as AuditBatch,
+    queue,
+    environment
+  );
+  if (preflightRefusal !== null) {
+    return { ok: false, reason: `refused_${preflightRefusal}` };
+  }
+  return { ok: true };
+}
+
 async function handleMessage(message: Message<unknown>, queue: string, env: Env): Promise<void> {
   const bytes = toBytes(message.body);
   const decoded = bytes === null ? message.body : await decodeMessage(bytes);
-  const parsed = bytes === null ? null : AuditBatchSchema.safeParse(decoded);
-  if (bytes === null || !parsed?.success) {
+  const preflight =
+    bytes === null
+      ? ({ ok: false, reason: 'undecodable' } as const)
+      : batchPreflight(decoded, queue, env.AUDIT_ENVIRONMENT);
+  const parsed = !preflight.ok ? null : AuditBatchSchema.safeParse(decoded);
+  if (bytes === null || !preflight.ok || !parsed?.success) {
     await quarantine(
       message,
       queue,
       null,
-      'undecodable',
+      preflight.ok ? 'undecodable' : preflight.reason,
       env,
-      isCredentialIssuanceDelivery(queue, decoded)
+      isCredentialIssuanceDelivery(queue, decoded) || isInternalReadProxyDelivery(queue, decoded)
     );
     return;
   }
@@ -85,13 +133,14 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
       auditBatch,
       `refused_${refusal}`,
       env,
-      isCredentialIssuanceDelivery(queue, auditBatch)
+      isCredentialIssuanceDelivery(queue, auditBatch) ||
+        isInternalReadProxyDelivery(queue, auditBatch)
     );
     return;
   }
 
   try {
-    const { archive, r2Ms, axiomMs } = await deliverBatch(env, auditBatch, bytes);
+    const { archive, r2Ms, axiomMs } = await deliverBatch(env, auditBatch);
     console.log(
       JSON.stringify({
         event: archive === 'written' ? 'audit_relay.batch_archived' : 'audit_relay.batch_duplicate',

@@ -3,7 +3,7 @@ import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { MicrodollarUsage, Organization } from '@kilocode/db';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
-import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
+import type { AnswerRoutingUsage, RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { GatewayApiKind } from '@kilocode/usage-contracts';
 import type { SystemPromptKind } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 import type { OpenAI } from 'openai';
@@ -207,7 +207,7 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
 };
 
 /** Routing usage fields for one answer: every routing field except the client parent session. */
-export type AnswerRoutingUsage = Omit<RoutingUsageMetadata, 'parent_session_id'>;
+export type { AnswerRoutingUsage } from '@kilocode/usage-contracts';
 
 /**
  * Bouncer telemetry for the usage event. The decide verdict can reject a request before upstream;
@@ -243,8 +243,8 @@ export type BouncerUsageContext = {
   spendWatch?: boolean;
 };
 
-/** A `microdollar_usage` row as usage accounting records it. */
-export type CoreUsage = MicrodollarUsage;
+/** A `microdollar_usage` row as usage accounting records it, without the obsolete `cache_discount`. */
+export type CoreUsage = Omit<MicrodollarUsage, 'cache_discount'>;
 
 export type CoreUsageWithMetaData = {
   core: CoreUsage;
@@ -291,7 +291,6 @@ export type UsageAccountingResult = {
 export type UsageMetaData = SharedUsageRecordFields &
   RoutingUsageMetadata & {
     id: string;
-    message_id: string;
     created_at: string;
     http_x_forwarded_for: string | null;
     http_x_vercel_ip_city: string | null;

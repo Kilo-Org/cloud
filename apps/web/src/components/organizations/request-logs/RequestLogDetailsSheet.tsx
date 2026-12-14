@@ -73,7 +73,8 @@ export function RequestSummary({
           { label: 'Error', value: row.has_error ? 'Yes' : 'No' },
           { label: 'API', value: request?.api_kind ? apiKindLabel(request.api_kind) : ABSENT },
           { label: 'Streamed', value: yesNo(request?.streamed ?? null) },
-          { label: 'Requested region', value: request?.inference_region ?? 'Global' },
+          { label: 'Inference region', value: request?.inference_region ?? 'Global' },
+          { label: 'Gateway region', value: details?.gateway_region ?? ABSENT },
           { label: 'Feature', value: row.feature ?? ABSENT },
           { label: 'Project', value: row.project_id ?? ABSENT },
           { label: 'Editor', value: request?.editor_name ?? ABSENT },
@@ -81,6 +82,9 @@ export function RequestSummary({
           { label: 'Mode', value: request?.mode ?? ABSENT },
           copyableItem('Session', request?.session_id),
           copyableItem('Request ID', row.id),
+          // The id the upstream gave the response, shown only for requests the user paid for with
+          // their own key or subscription.
+          ...(details?.upstream_id ? [copyableItem('Upstream ID', details.upstream_id)] : []),
         ]}
       />
     </DetailSection>

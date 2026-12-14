@@ -1,21 +1,37 @@
 jest.mock('./upstream-attempt', () => ({
   sendUpstreamAttempt: jest.fn(),
 }));
+jest.mock('./upstream-request', () => ({
+  ...jest.requireActual('./upstream-request'),
+  upstreamRequest: jest.fn(),
+}));
+jest.mock('./apply-provider-specific-logic', () => ({ applyProviderSpecificLogic: jest.fn() }));
+jest.mock('./vercel', () => ({
+  ...jest.requireActual('./vercel'),
+  isValidVercelModelId: jest.fn(async () => true),
+}));
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { NextResponse } from 'next/server';
+import { claude_billing_connections } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { getClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { ProviderRoute } from './get-provider';
 import type { UserByokProviderId } from './openrouter/inference-provider-id';
+import type { GatewayRequest } from './openrouter/types';
+import { GatewayRoutingConfigUnavailableError } from './routing-config';
 import type { ByokFailoverAttempt } from './routing-decision';
 import type { Provider, ProviderType } from './types';
 import { sendUpstreamAttemptWithByokFailover } from './byok-failover';
+import type * as upstreamAttemptModule from './upstream-attempt';
 import {
   sendUpstreamAttempt,
   type SendUpstreamAttemptInput,
   type SendUpstreamAttemptResult,
 } from './upstream-attempt';
-import { UPSTREAM_DURATION_BUDGET_MS } from './upstream-request';
+import { UPSTREAM_DURATION_BUDGET_MS, upstreamRequest } from './upstream-request';
 
 const mockedSendUpstreamAttempt = jest.mocked(sendUpstreamAttempt);
 
@@ -308,6 +324,525 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         kiloCreditsFallback: true,
       };
     }
+
+    describe('stream admission failures', () => {
+      const realAttempt =
+        jest.requireActual<typeof upstreamAttemptModule>('./upstream-attempt').sendUpstreamAttempt;
+      const chatGpt = { ...route('chatgpt', 'openai', 'openai-chatgpt'), userByok: null };
+      const requestInput = {
+        ...input(chatGpt),
+        request: {
+          kind: 'responses',
+          body: { model: 'openai/gpt-4o', input: 'Hello', stream: true },
+        },
+      } satisfies Omit<SendUpstreamAttemptInput, 'upstreamDurationBudgetMs'>;
+      const snapshot = {
+        id: 'resp_test',
+        object: 'response',
+        background: false,
+        status: 'in_progress',
+        output: [],
+        usage: null,
+        max_output_tokens: 4096,
+        tools: [{ type: 'function', name: 'example' }],
+        error: null,
+        incomplete_details: null,
+        tool_usage: {
+          image_gen: { input_tokens: 0, output_tokens: 0 },
+          web_search: { num_requests: 0 },
+        },
+      };
+      const error = { type: 'tokens', code: 'rate_limit_exceeded', message: 'Token limit reached' };
+      function frame(type: string, sequence_number: number, fields: object) {
+        return `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number, ...fields })}\n\n`;
+      }
+      const created = frame('response.created', 0, { response: snapshot });
+      const progress = frame('response.in_progress', 1, { response: snapshot });
+      const refusal = frame('error', 2, { error });
+      const rejected = created + progress + refusal;
+      function failed(fields: object) {
+        return frame('response.failed', 3, {
+          response: { ...snapshot, status: 'failed', error, ...fields },
+        });
+      }
+      function streamAttempt(body: BodyInit) {
+        const response = new Response(body, {
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+        jest.mocked(upstreamRequest).mockResolvedValueOnce({ type: 'success', response });
+        mockedSendUpstreamAttempt.mockImplementationOnce(realAttempt);
+        return response;
+      }
+
+      const chat = {
+        kind: 'chat_completions',
+        body: { model: 'openai/gpt-4o', messages: [], stream: true },
+      } satisfies GatewayRequest;
+      const messages = {
+        kind: 'messages',
+        body: { model: 'anthropic/claude', messages: [], max_tokens: 32, stream: true },
+      } satisfies GatewayRequest;
+      const chatRefusal = `data: ${JSON.stringify({ error })}\n\n`;
+      const messagesRefusal =
+        'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"Rate limited"}}\n\n';
+      const chatError = (fields: object) =>
+        `data: ${JSON.stringify({ error: { message: 'Rejected', ...fields } })}\n\n`;
+      const messagesError = (type: string) => messagesRefusal.replace('rate_limit_error', type);
+      const quota = { code: 'insufficient_quota', message: 'Rejected' };
+      const quotaRefusal = created + progress + frame('error', 2, { error: quota });
+      const dataOnly = quotaRefusal.replace(/^event: .*\n/gm, '');
+      const zeroUsage = {
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        input_tokens_details: { cached_tokens: 0 },
+        output_tokens_details: { reasoning_tokens: 0 },
+      };
+      const withUsage = (usage: object) =>
+        dataOnly.replaceAll('"usage":null', `"usage":${JSON.stringify(usage)}`);
+      const done = 'data: [DONE]\n\n';
+      const quotaFailure = frame('response.failed', 2, {
+        response: { ...snapshot, status: 'failed', error: quota },
+      });
+
+      it('keeps the Claude billing refusal after Kilo serves the request', async () => {
+        const user = await insertTestUser();
+        const connectedAt = '2026-01-01T00:00:00Z';
+        const profile = `uprof_${user.id}`;
+        await db.insert(claude_billing_connections).values({
+          kilo_user_id: user.id,
+          user_profile_id: profile,
+          created_by: user.id,
+          status: 'connected',
+          connected_at: connectedAt,
+        });
+        const primary = route('claude', 'anthropic', 'claude-billing');
+        primary.provider.claudeBillingUserProfileId = profile;
+        primary.provider.claudeBillingConnectedAt = connectedAt;
+        streamAttempt(
+          'event: error\ndata: {"type":"error","error":{"type":"billing_error","details":{"error_code":"linked_organization_spend_limit_reached"},"message":"Rejected"}}\n\n'
+        );
+        answerAfter(10, servedAttempt());
+        const kilo = kiloRoute();
+        const result = await sendUpstreamAttemptWithByokFailover(
+          { ...input(primary), userId: user.id, request: messages },
+          failoverTo(kilo)
+        );
+        expect(result.providerContext).toBe(kilo);
+        expect(
+          await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
+        ).toMatchObject({
+          status: 'connected',
+          last_refusal_code: 'linked_organization_spend_limit_reached',
+        });
+      });
+
+      it.each([
+        ['Responses', requestInput.request, rejected, 'rate_limit_exceeded'],
+        ['Responses data only', requestInput.request, dataOnly, 'insufficient_quota'],
+        [
+          'Responses zero usage',
+          requestInput.request,
+          withUsage(zeroUsage) + done,
+          'insufficient_quota',
+        ],
+        ['Chat terminal sentinel', chat, chatError(quota) + done, 'insufficient_quota'],
+        [
+          'Responses quota',
+          requestInput.request,
+          quotaRefusal + failed({ error: quota }),
+          'insufficient_quota',
+        ],
+        [
+          'Responses failed snapshot',
+          requestInput.request,
+          created + progress + quotaFailure,
+          'insufficient_quota',
+        ],
+        [
+          'Responses native error',
+          requestInput.request,
+          frame('error', 0, { code: 'invalid_api_key', message: 'Rejected', param: null }),
+          'invalid_api_key',
+        ],
+        [
+          'Responses plan limit',
+          requestInput.request,
+          created +
+            progress +
+            frame('error', 2, {
+              error: { type: 'usage_limit_reached', resets_in_seconds: 60, message: 'Rejected' },
+            }),
+          'usage_limit_reached',
+        ],
+        ['Chat Completions', chat, chatRefusal, 'rate_limit_exceeded'],
+        [
+          'Chat Completions with keep-alives',
+          chat,
+          ': OPENROUTER PROCESSING\n\n: ping\r\n\r\n' + chatRefusal,
+          'rate_limit_exceeded',
+        ],
+        ['Messages', messages, messagesRefusal, 'rate_limit_error'],
+        ['Messages with keep-alives', messages, ': ping\n\n' + messagesRefusal, 'rate_limit_error'],
+        [
+          'Messages authentication',
+          messages,
+          messagesError('authentication_error'),
+          'authentication_error',
+        ],
+        ['Messages billing', messages, messagesError('billing_error'), 'billing_error'],
+        [
+          'Messages ramp limit',
+          messages,
+          'event: error\ndata: {"type":"error","request_id":null,"error":{"type":"rate_limit_error","details":{"error_code":"ramp_limit_exceeded"},"message":"Rejected"}}\n\n',
+          'ramp_limit_exceeded',
+        ],
+        ['Messages capacity', messages, messagesError('overloaded_error'), 'overloaded_error'],
+        [
+          'OpenRouter credits',
+          chat,
+          ': OPENROUTER PROCESSING\n\ndata: {"error":{"code":402,"message":"Rejected","metadata":{"provider_name":null}},"user_id":"test"}\n\n',
+          '402',
+        ],
+        [
+          'Chat rejected key',
+          chat,
+          chatError({ type: 'invalid_request_error', code: 'invalid_api_key' }),
+          'invalid_api_key',
+        ],
+        [
+          'Chat unavailable model',
+          chat,
+          chatError({ type: 'invalid_request_error', code: 'model_not_found', param: 'model' }),
+          'model_not_found',
+        ],
+        [
+          'Chat quota',
+          chat,
+          chatError({ type: 'insufficient_quota', code: 'insufficient_quota' }),
+          'insufficient_quota',
+        ],
+        [
+          'Chat spending limit',
+          chat,
+          chatError({ code: 'billing_hard_limit_reached' }),
+          'billing_hard_limit_reached',
+        ],
+      ] as const)(
+        'uses the next configured key on a %s admission refusal outside ChatGPT',
+        async (_, request, body, code) => {
+          const primary = route(
+            'primary-key',
+            request.kind === 'messages' ? 'anthropic' : 'openai'
+          );
+          const key = route('next-key', 'openrouter', 'openrouter');
+          streamAttempt(body);
+          answerAfter(10, servedAttempt());
+          const result = await sendUpstreamAttemptWithByokFailover(
+            { ...input(primary), request },
+            failoverTo(key)
+          );
+          expect(result.providerContext).toBe(key);
+          expect(await failoverAttemptsOf(result)).toMatchObject([
+            { status: 200, outcome: 'failed-over', error_code: code },
+            { outcome: 'served' },
+          ]);
+        }
+      );
+
+      it.each([
+        [chat, 'data: {"choices":[{"delta":{"content":"x"}}]}\n\n' + chatRefusal],
+        [chat, ': ping\ndata: {"usage":{"prompt_tokens":1}}\n\n' + chatRefusal],
+        [chat, chatRefusal + 'data: {"usage":{"prompt_tokens":1}}\n\n'],
+        [chat, chatRefusal.replace('{"error":', '{"usage":{"prompt_tokens":1},"error":')],
+        [
+          messages,
+          'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n' +
+            messagesRefusal,
+        ],
+        [
+          messages,
+          messagesRefusal.replace('"type":"error"', '"type":"error","usage":{"input_tokens":1}'),
+        ],
+        [messages, messagesError('api_error')],
+        [messages, messagesError('timeout_error')],
+        [messages, messagesError('permission_error')],
+        [
+          messages,
+          'event: message_start\ndata: {"type":"message_start"}\n\n' +
+            messagesError('overloaded_error'),
+        ],
+        [chat, chatError({ code: 403 })],
+        [chat, chatError({ code: 500 })],
+        [chat, chatError({ type: 'invalid_request_error', code: null })],
+        [chat, chatError({ type: 'tokens', code: null })],
+        [chat, chatError({ code: 'invalid_api_key', param: 'model' })],
+        [chat, chatError({ code: 402, metadata: { usage: { prompt_tokens: 2 } } })],
+        [chat, chatError({ type: 'invalid_request_error', code: 'context_length_exceeded' })],
+        [chat, chatError({ type: 'insufficient_quota', code: 'content_policy_violation' })],
+        [chat, chatError({ type: 'server_error', code: 'invalid_api_key' })],
+        [chat, chatError({ type: 'billing_error', usage: { input_tokens: 1 } })],
+        [chat, chatError({ code: 'server_error', message: 'insufficient_quota' })],
+        [chat, chatError(quota) + chatError(quota)],
+        [chat, done + chatError(quota)],
+        [chat, chatError(quota) + done + done],
+        [chat, chatError(quota) + done + 'data: {"usage":{"prompt_tokens":1}}\n\n'],
+        [messages, chatRefusal],
+        [chat, messagesRefusal],
+      ] as const)(
+        'rejects usage, extra frames and mismatched wire formats (case %#)',
+        async (request, body) => {
+          const response = streamAttempt(body);
+          const routes = failoverTo(kiloRoute());
+          await sendUpstreamAttemptWithByokFailover(
+            { ...input(route('primary')), request },
+            routes
+          );
+          expect(routes[0]).not.toHaveBeenCalled();
+          expect(await response.text()).toBe(body);
+        }
+      );
+
+      it('records a streamed refusal on an intermediate key even if no later route can serve', async () => {
+        answerAfter(10, failedAttempt(503));
+        const response = streamAttempt(rejected);
+        const key = route('second');
+        const result = await sendUpstreamAttemptWithByokFailover(
+          requestInput,
+          failoverTo(key, null)
+        );
+        expect(result.providerContext).toBe(key);
+        expect(await failoverAttemptsOf(result)).toMatchObject([
+          { status: 503, outcome: 'failed-over' },
+          {
+            status: 200,
+            outcome: 'failed',
+            error_code: 'rate_limit_exceeded',
+            stop_reason: 'no-keys-left',
+          },
+        ]);
+        expect(await response.text()).toBe(rejected);
+      });
+
+      it('keeps the original attempt if the body is already locked', async () => {
+        const response = streamAttempt(rejected);
+        const reader = response.body?.getReader();
+        const routes = failoverTo(kiloRoute());
+        const result = await sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        expect(result.providerContext).toBe(chatGpt);
+        expect(routes[0]).not.toHaveBeenCalled();
+        reader?.releaseLock();
+        expect(await response.text()).toBe(rejected);
+      });
+
+      it('does not probe the final route or carry forward the previous rate limit', async () => {
+        streamAttempt(rejected);
+        const response = streamAttempt('data: ok\n\n');
+        const clone = jest.spyOn(response, 'clone');
+        const result = await sendUpstreamAttemptWithByokFailover(
+          requestInput,
+          failoverTo(kiloRoute())
+        );
+        expect(clone).not.toHaveBeenCalled();
+        const attempts = await failoverAttemptsOf(result);
+        expect(attempts[1].outcome).toBe('served');
+        expect(attempts[1]).not.toHaveProperty('error_code');
+      });
+
+      it.each([rejected, (rejected + failed({})).replaceAll('\n', '\r\n')])(
+        'fails over on a complete token refusal, preserving HTTP status and error code (case %#)',
+        async body => {
+          const bytes = new TextEncoder().encode(body);
+          streamAttempt(
+            new ReadableStream({
+              start(controller) {
+                for (let i = 0; i < bytes.length; i += 17)
+                  controller.enqueue(bytes.slice(i, i + 17));
+                controller.close();
+              },
+            })
+          );
+          const kilo = kiloRoute();
+          const served = servedAttempt();
+          answerAfter(10, served);
+          const result = await sendUpstreamAttemptWithByokFailover(requestInput, failoverTo(kilo));
+          expect(result.attempt).toBe(served);
+          expect(result.providerContext).toBe(kilo);
+          expect(await failoverAttemptsOf(result)).toMatchObject([
+            { status: 200, outcome: 'failed-over', error_code: 'rate_limit_exceeded' },
+            { outcome: 'served', kilo_credits_fallback: true },
+          ]);
+        }
+      );
+
+      it.each([
+        ['progress without an error', created + progress],
+        [
+          'disagreeing event name',
+          quotaRefusal.replace('event: error', 'event: response.completed'),
+        ],
+        ['missing totals', withUsage({ input_tokens: 0, output_tokens: 0 })],
+        [
+          'cached input despite zero totals',
+          withUsage({ ...zeroUsage, input_tokens_details: { cached_tokens: 1 } }),
+        ],
+        [
+          'hidden reasoning despite zero totals',
+          withUsage({ ...zeroUsage, output_tokens_details: { reasoning_tokens: 1 } }),
+        ],
+        [
+          'data after sentinel',
+          dataOnly + done + failed({ error: quota, usage: { input_tokens: 1 } }),
+        ],
+        [
+          'nonfinite reset delay',
+          quotaRefusal.replace(
+            '"code":"insufficient_quota"',
+            '"code":"insufficient_quota","resets_in_seconds":1e999'
+          ),
+        ],
+        [
+          'quota with trailing usage',
+          quotaRefusal + failed({ error: quota, usage: { input_tokens: 1 } }),
+        ],
+        [
+          'quota with trailing output',
+          quotaRefusal + failed({ error: quota, output: [{ type: 'reasoning' }] }),
+        ],
+        [
+          'mismatched refusal code',
+          quotaRefusal + failed({ error: { code: 'invalid_api_key', message: 'Rejected' } }),
+        ],
+        ['second failed snapshot', created + progress + quotaFailure + failed({ error: quota })],
+        ['error followed by progress', frame('error', 0, quota) + progress + refusal],
+        [
+          'standalone error with usage',
+          frame('error', 0, { ...quota, usage: { input_tokens: 1 } }),
+        ],
+        ['nonzero standalone sequence', frame('error', 1, quota)],
+        [
+          'generic server failure',
+          frame('error', 0, { code: 'server_error', message: 'Rejected' }),
+        ],
+        ['input usage', rejected + failed({ usage: { input_tokens: 1, output_tokens: 0 } })],
+        [
+          'cache usage',
+          rejected + failed({ usage: { input_tokens_details: { cached_tokens: 1 } } }),
+        ],
+        [
+          'reasoning usage',
+          rejected + failed({ usage: { output_tokens_details: { reasoning_tokens: 1 } } }),
+        ],
+        ['output usage', rejected + failed({ usage: { output_tokens: 1 } })],
+        ['tool usage', rejected + failed({ tool_usage: { image_gen: { input_tokens: 1 } } })],
+        ['output item', rejected + failed({ output: [{ type: 'function_call' }] })],
+        ['unexpected output field', rejected + failed({ output_text: 'hello' })],
+        ['unexpected token counter', rejected + failed({ input_tokens: 1 })],
+        ['early usage', rejected.replace('"usage":null', '"usage":{"input_tokens":1}')],
+        ['missing usage', rejected.replace('"usage":null,', '')],
+        [
+          'text',
+          created + progress + frame('response.output_text.delta', 2, { delta: 'a' }) + refusal,
+        ],
+        [
+          'tool call',
+          created +
+            progress +
+            frame('response.function_call_arguments.delta', 2, { delta: '{' }) +
+            refusal,
+        ],
+        [
+          'reasoning',
+          created +
+            progress +
+            frame('response.output_item.added', 2, { item: { type: 'reasoning' } }) +
+            refusal,
+        ],
+        ['unrecognized event', created + frame('other', 1, {}) + progress + refusal],
+        ['other error', rejected.replace('rate_limit_exceeded', 'server_error')],
+        ['sequence gap', rejected.replace('"sequence_number":2', '"sequence_number":3')],
+        ['mismatched response', rejected + failed({ id: 'different' })],
+        ['partial trailing frame', rejected + failed({}).slice(0, -1)],
+        ['malformed data', rejected + 'event: response.failed\ndata: {\n\n'],
+        ['oversized snapshot', rejected.replaceAll('resp_test', 'a'.repeat(66 * 1024))],
+      ])('passes through %s byte-for-byte without another attempt', async (_, body) => {
+        const response = streamAttempt(body);
+        const routes = failoverTo(kiloRoute());
+        const result = await sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        expect(result.providerContext).toBe(chatGpt);
+        expect(routes[0]).not.toHaveBeenCalled();
+        expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
+        expect(await response.text()).toBe(body);
+      });
+
+      it('does not inspect or retry a quota refusal when fallback is disabled', async () => {
+        const response = streamAttempt(quotaRefusal);
+        const clone = jest.spyOn(response, 'clone');
+        const result = await sendUpstreamAttemptWithByokFailover(requestInput, []);
+        expect(result.providerContext).toBe(chatGpt);
+        expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
+        expect(clone).not.toHaveBeenCalled();
+        expect(await response.text()).toBe(quotaRefusal);
+      });
+
+      it('preserves the original rejection if the next route is unavailable', async () => {
+        const response = streamAttempt(rejected);
+        const result = await sendUpstreamAttemptWithByokFailover(requestInput, failoverTo(null));
+        expect(result.providerContext).toBe(chatGpt);
+        expect(await response.text()).toBe(rejected);
+      });
+
+      it('does not retry when the client disconnects while resolving the next route', async () => {
+        const controller = new AbortController();
+        streamAttempt(rejected);
+        const next = jest.fn(async () => {
+          controller.abort();
+          return kiloRoute();
+        });
+        const result = await sendUpstreamAttemptWithByokFailover(
+          { ...requestInput, signal: controller.signal },
+          [next]
+        );
+        expect(next).toHaveBeenCalledTimes(1);
+        expect(result.providerContext).toBe(chatGpt);
+        expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
+      });
+
+      it('hands off a live stream immediately on output, without waiting for EOF', async () => {
+        jest.useFakeTimers({ doNotFake: ['performance'] });
+        const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+        const writer = writable.getWriter();
+        const response = streamAttempt(readable);
+        const routes = failoverTo(kiloRoute());
+        const pending = sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        const prefix = created + progress + frame('response.output_text.delta', 2, { delta: 'a' });
+        await writer.write(new TextEncoder().encode(prefix));
+        expect((await pending).providerContext).toBe(chatGpt);
+        const body = response.text();
+        await writer.write(new TextEncoder().encode(refusal));
+        await writer.close();
+        expect(await body).toBe(prefix + refusal);
+        expect(routes[0]).not.toHaveBeenCalled();
+      });
+
+      it.each([created + progress, rejected])(
+        'releases a slow stream within 250 ms (case %#)',
+        async prefix => {
+          jest.useFakeTimers({ doNotFake: ['performance'] });
+          const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+          const writer = writable.getWriter();
+          const response = streamAttempt(readable);
+          const routes = failoverTo(kiloRoute());
+          const pending = sendUpstreamAttemptWithByokFailover(requestInput, routes);
+          await writer.write(new TextEncoder().encode(prefix));
+          await jest.advanceTimersByTimeAsync(250);
+          expect((await pending).providerContext).toBe(chatGpt);
+          expect(routes[0]).not.toHaveBeenCalled();
+          await writer.close();
+          expect(await response.text()).toBe(prefix);
+        }
+      );
+    });
 
     it('flags the Kilo attempt that follows failed BYOK attempts, leaving the key attempts unflagged', async () => {
       const kilo = kiloRoute();
@@ -964,6 +1499,48 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
 
     expect((await failoverAttemptsOf(result)).map(attempt => attempt.duration_ms)).toEqual([
       250, 751,
+    ]);
+  });
+
+  it('returns retryable 503 without duplicating failover telemetry when lazy Kilo failover fails closed on cold routing config', async () => {
+    answerAfter(100, upstreamJsonFailure(500, { error: { code: 'server_error' } }));
+    const failover = jest.fn(async () => {
+      throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+    });
+
+    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
+      failover,
+    ]);
+
+    expect(result.attempt.type).toBe('error');
+    if (result.attempt.type === 'error') {
+      expect(result.attempt.response.status).toBe(503);
+      expect(result.attempt.notInvoked).toBeUndefined();
+    }
+    expect(result.failoverAttempts).toBeNull();
+    expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the last invoked route status in failover telemetry when a later lazy Kilo failover throws cold-config 503', async () => {
+    answerAfter(100, upstreamJsonFailure(429, { error: { code: 'rate_limit' } }));
+    answerAfter(150, upstreamJsonFailure(500, { error: { code: 'server_error' } }));
+    const failover = jest.fn(async () => {
+      throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+    });
+
+    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
+      async () => route('second-key', 'anthropic'),
+      failover,
+    ]);
+
+    expect(result.attempt.type).toBe('error');
+    if (result.attempt.type === 'error') {
+      expect(result.attempt.response.status).toBe(503);
+    }
+    const attempts = await failoverAttemptsOf(result);
+    expect(attempts.map(a => ({ status: a.status, code: a.error_code }))).toEqual([
+      { status: 429, code: 'rate_limit' },
+      { status: 500, code: 'server_error' },
     ]);
   });
 });

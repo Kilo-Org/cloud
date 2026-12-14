@@ -7,7 +7,6 @@ import {
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_daily,
   microdollar_usage_metadata,
   organization_memberships,
   organization_user_limits,
@@ -76,9 +75,6 @@ describe('organization sales demo reset router', () => {
         .delete(credit_transactions)
         .where(inArray(credit_transactions.organization_id, orgIds));
       await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, orgIds));
-      await db
-        .delete(microdollar_usage_daily)
-        .where(inArray(microdollar_usage_daily.organization_id, orgIds));
       await db
         .delete(organization_user_usage)
         .where(inArray(organization_user_usage.organization_id, orgIds));

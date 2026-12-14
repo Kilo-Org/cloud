@@ -1,10 +1,7 @@
-import {
-  AUTO_ROUTING_UTS_AUDIENCE,
-  AUTO_ROUTING_UTS_SCOPES,
-  ProtectedResourceMetadataSchema,
-} from '@kilocode/uts-contracts';
+import { AUTO_ROUTING_UTS_AUDIENCE, AUTO_ROUTING_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
+  mergeProtectedResourceMetadata,
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserRoute,
@@ -63,8 +60,6 @@ export function userBearerEnv(env: AutoRoutingUtsEnv): UserBearerEnv {
   return { environment: env.WORKER_ENV, feed: env.UTS_FEED as UtsFeedBinding | undefined };
 }
 
-const MetadataSchema = ProtectedResourceMetadataSchema.omit({ resource_name: true });
-
 /**
  * `GET /.well-known/oauth-protected-resource` for both credential families. The internal guard
  * serves the STS document at this one path, and every UTS challenge names it too, so a deployment
@@ -76,27 +71,8 @@ export async function autoRoutingProtectedResourceMetadata(
   env: Env & AutoRoutingUtsEnv,
   sts: Response | null
 ): Promise<Response | null> {
-  const uts = autoRoutingUserGate.metadata(userBearerEnv(env));
-  if (!uts.ok) return sts;
-  if (sts === null) return uts;
-
-  const internal = MetadataSchema.safeParse(await sts.clone().json());
-  const user = MetadataSchema.safeParse(await uts.json());
-  // Two resources cannot share one document. `resource` is fixed per family and both derive it
-  // from this Worker's origin, so a difference is a configuration error: keep the STS answer.
-  if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
-    return sts;
-  }
-  return Response.json(
-    {
-      ...internal.data,
-      authorization_servers: [
-        ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
-      ],
-      scopes_supported: [
-        ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
-      ],
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
+  return await mergeProtectedResourceMetadata(
+    sts,
+    autoRoutingUserGate.metadata(userBearerEnv(env))
   );
 }

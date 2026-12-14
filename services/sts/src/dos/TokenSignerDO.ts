@@ -9,11 +9,16 @@ import {
   ACCESS_TOKEN_TYPE,
   MintRequestSchema,
   SERVICE_TOKEN_LIFETIME_SECONDS,
+  STS_GITHUB_APP_RELAY_STS_MINT,
+  STS_INTERNAL_WORKLOAD,
+  STS_SCOPE_REGISTRY,
   StsEnvironmentSchema,
   WorkloadNameSchema,
+  isRegisteredStsScope,
   serviceSubject,
   type IssuedToken,
   type MintRequest,
+  type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -22,10 +27,11 @@ import { calculateJwkThumbprint, SignJWT } from 'jose';
 import { z } from 'zod';
 import migrations from '../../drizzle.token-signer/migrations';
 import { tokenIssuedEvent, tokenKeyRevokedEvent, tokenKeyRotatedEvent } from '../audit/events';
-import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { AlarmTracker, AuditLog } from '../audit/log';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
   RELAY_DELAY_MS,
+  STS_INTERNAL_IDENTITY,
   TOKEN_AUDIT_PRUNE_INTERVAL_MS,
   TOKEN_AUDIT_RETENTION_MS,
   TOKEN_KEY_SET_NOTIFY_DEADLINE_MS,
@@ -33,28 +39,35 @@ import {
 } from '../constants';
 import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
+import { policyIndex } from '../policy';
+import { policyIdentityDigest, policyMembershipSets, type PolicyIndex } from '../policy/load';
 import {
   advanceKeyRing,
   keyRingDueAt,
   keepLatestSignedExp,
   publishedKeys,
   readStoredKeyRing,
+  readStoredTombstones,
   recordSignedExp,
   type GeneratedKey,
   type KeyRing,
+  type KeyTombstone,
   type TokenJwk,
   type TokenKey,
 } from '../tokens/key-ring';
-import { errorName } from './common';
+import { ensureSchemaVersion, errorName } from './common';
 import { getTokenKeySetStub, getTokenSignerId } from './stubs';
 
 /** KV storage key of the key ring (see `crypto/key-store.ts`). */
 const KEY_RING_NAME = 'token-key-ring';
+/** Pruned-key tombstones live apart from the ring value, whose shape a rollback must still parse. */
+const KEY_TOMBSTONES_NAME = 'token-key-tombstones';
 
 /** What STS asks the signer for, after its policy check allowed every listed token. */
 export type TokenSignRequest = {
   environment: string;
   workload: string;
+  policyIdentityDigest?: string;
   /** How the caller proved its identity: `worker-binding` or the OIDC provider. */
   identity: string;
   /** The source attestation's `exp` in seconds, or null for a worker binding (no attestation). */
@@ -65,6 +78,7 @@ export type TokenSignRequest = {
 const TokenSignRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
   workload: WorkloadNameSchema,
+  policyIdentityDigest: z.string().length(43).optional(),
   identity: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
   attestationExp: z.number().int().positive().nullable(),
   request: MintRequestSchema,
@@ -117,10 +131,12 @@ async function generateTokenKey(): Promise<GeneratedKey> {
  */
 export class TokenSignerDO extends DurableObject<Env> {
   readonly #config: StsConfig;
+  readonly #alarm: AlarmTracker;
   readonly #audit: AuditLog;
   readonly #stream: string;
   readonly #shard: number;
   #ring: KeyRing = { keys: [] };
+  #tombstones: KeyTombstone[] = [];
   /** Non-extractable signing keys by kid, imported once per instance. */
   readonly #signingKeys = new Map<string, CryptoKey>();
   #advancing: Promise<void> | null = null;
@@ -128,9 +144,20 @@ export class TokenSignerDO extends DurableObject<Env> {
   #servicingAlarm = false;
   /** The note of the latest change, while it is in flight; `getJwks` answers only after it. */
   #notifying: Promise<void> | null = null;
+  /** The policies and scope registry each mint is re-checked against (a subclass may swap them). */
+  readonly #policies: PolicyIndex;
+  readonly #scopes: StsScopeRegistry;
+
+  /** The deployed policies; the local dev stack's subclass serves its local policies instead. */
+  static readonly policies: PolicyIndex = policyIndex;
+  /** The deployed scope registry; the local dev stack's subclass adds its local scopes. */
+  static readonly scopes: StsScopeRegistry = STS_SCOPE_REGISTRY;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.#alarm = new AlarmTracker(ctx.storage);
+    this.#policies = new.target.policies;
+    this.#scopes = new.target.scopes;
     const config = readConfig(env);
     this.#config = config;
     let shard = 0;
@@ -152,10 +179,22 @@ export class TokenSignerDO extends DurableObject<Env> {
       if (cleaned) ctx.storage.kv.put(KEY_RING_NAME, ring);
       this.#ring = ring;
     }
+    this.#tombstones = readStoredTombstones(ctx.storage.kv.get(KEY_TOMBSTONES_NAME));
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(drizzle(ctx.storage, { schema }), migrations);
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
+        migrate(drizzle(ctx.storage, { schema }), migrations)
+      );
     });
   }
+  /** Test-only policy index override; replaces `policies` when set. */
+  static policyIndexOverride: PolicyIndex | null = null;
+  /** Test-only scope registry override; replaces `scopes` when set. */
+  static scopeRegistryOverride: StsScopeRegistry | null = null;
+  /**
+   * Backpressure cap on unrelayed audit rows per signer shard before refusing mints: about 20
+   * minutes of a shard's peak 211 rows/s, far below what a Durable Object holds.
+   */
+  static maxUnrelayedRows = 250_000;
 
   async mint(raw: TokenSignRequest): Promise<TokenSignResult> {
     const input = TokenSignRequestSchema.parse(raw);
@@ -163,8 +202,45 @@ export class TokenSignerDO extends DurableObject<Env> {
       // Meant for another environment: refuse rather than sign for it.
       return { status: 'unavailable' };
     }
+    // Re-evaluate each requested `{audience, scope}` against this DO's own compiled policy index
+    // so a draining HTTP isolate after a grant-removal deploy cannot keep minting withdrawn scopes.
+    // STS's own relay token has no policy file: only STS objects call the signer with the
+    // `sts-internal` identity, and that identity may mint the relay scope alone.
+    if (input.workload === STS_INTERNAL_WORKLOAD && input.identity === STS_INTERNAL_IDENTITY) {
+      const relayOnly = input.request.tokens.every(
+        entry =>
+          entry.audience === STS_GITHUB_APP_RELAY_STS_MINT.audience &&
+          entry.scope === STS_GITHUB_APP_RELAY_STS_MINT.scope
+      );
+      if (!relayOnly) return { status: 'unavailable' };
+    } else {
+      const activePolicies = TokenSignerDO.policyIndexOverride ?? this.#policies;
+      const activeScopes = TokenSignerDO.scopeRegistryOverride ?? this.#scopes;
+      // `get` answers the policy as this environment applies it (its environment grants merged).
+      const policy = activePolicies.get(this.#config.environment, input.workload);
+      if (
+        policy === null ||
+        (input.policyIdentityDigest !== undefined &&
+          input.policyIdentityDigest !== (await policyIdentityDigest(policy)))
+      ) {
+        return { status: 'unavailable' };
+      }
+      // Membership sets precomputed on the cached effective policy view (`policyMembershipSets`):
+      // O(1) per requested token with no per-mint allocation, and still validated here against
+      // this signer's own policy index on every mint.
+      const membership = policyMembershipSets(policy);
+      const granted = input.request.tokens.every(
+        entry =>
+          isRegisteredStsScope(entry.audience, entry.scope, activeScopes) &&
+          membership.audiences.has(entry.audience) &&
+          membership.scopes.has(entry.scope)
+      );
+      if (!granted) return { status: 'unavailable' };
+    }
+    if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
+      return { status: 'unavailable' };
+    }
     await this.#advanceIfDue();
-
     const issuedAt = Math.floor(Date.now() / 1000);
     const lifetimeCap = issuedAt + SERVICE_TOKEN_LIFETIME_SECONDS;
     const expiresAt =
@@ -227,7 +303,9 @@ export class TokenSignerDO extends DurableObject<Env> {
     if (recordSignedExp(this.#ring, key.kid, expiresAt)) {
       this.ctx.storage.kv.put(KEY_RING_NAME, this.#ring);
     }
-    await this.#scheduleRelay();
+    // Off the mint return path, after the audit commit: `#scheduleRelay` catches its own
+    // errors, so the `waitUntil` promise never rejects unhandled.
+    this.ctx.waitUntil(this.#scheduleRelay());
     return { status: 'signed', tokens };
   }
 
@@ -244,6 +322,7 @@ export class TokenSignerDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.#alarm.clear();
     let relayFailed = false;
     this.#servicingAlarm = true;
     try {
@@ -261,7 +340,7 @@ export class TokenSignerDO extends DurableObject<Env> {
     } finally {
       this.#servicingAlarm = false;
     }
-    await this.#scheduleAlarm(Date.now(), relayFailed);
+    await this.#scheduleAlarm(Date.now(), relayFailed, true);
   }
 
   #currentKey(): TokenKey {
@@ -290,7 +369,8 @@ export class TokenSignerDO extends DurableObject<Env> {
     for (;;) {
       if (this.#advancing === null) {
         const now = Date.now();
-        if (keyRingDueAt(this.#ring, this.#config.revokedTokenKids, now) > now) return;
+        if (keyRingDueAt(this.#ring, this.#config.revokedTokenKids, now, this.#tombstones) > now)
+          return;
         this.#advancing = this.#advance(now).finally(() => {
           this.#advancing = null;
         });
@@ -340,6 +420,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       now,
       revokedKids: this.#config.revokedTokenKids,
       generate: generateTokenKey,
+      tombstones: this.#tombstones,
     });
     if (result.changes.length === 0 && result.revocations.length === 0) return;
     const { environment } = this.#config;
@@ -362,8 +443,10 @@ export class TokenSignerDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       append();
       this.ctx.storage.kv.put(KEY_RING_NAME, result.ring);
+      this.ctx.storage.kv.put(KEY_TOMBSTONES_NAME, result.tombstones);
     });
     this.#ring = result.ring;
+    this.#tombstones = result.tombstones;
     this.#needsAlarm = true;
     for (const kid of this.#signingKeys.keys()) {
       if (!result.ring.keys.some(key => key.kid === kid && key.pkcs8 !== null)) {
@@ -381,22 +464,26 @@ export class TokenSignerDO extends DurableObject<Env> {
     // The running alarm will check the audit rows and choose the next wake with its relay result.
     if (this.#servicingAlarm) return;
     try {
-      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
+      await this.#alarm.scheduleAt(Date.now() + RELAY_DELAY_MS);
     } catch (error) {
       // The row is committed; the next mint or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
     }
   }
 
-  /** The earliest of: the next ring change, a relay of unsent rows, the next prune. */
-  async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
+  /**
+   * The earliest of: the next ring change, a relay of unsent rows, the next prune. From the
+   * alarm itself (`fromAlarm`) the next wake replaces the firing one; from `mint()`/`getJwks()`
+   * it only ever brings a persisted alarm forward, so a cold start never pushes an earlier
+   * relay alarm later.
+   */
+  async #scheduleAlarm(now: number, relayFailed: boolean, fromAlarm = false): Promise<void> {
     const ring = this.#ring;
     const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
-    const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now);
-    await scheduleAlarmAt(
-      this.ctx.storage,
-      Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000)
-    );
+    const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now, this.#tombstones);
+    const at = Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000);
+    if (fromAlarm) await this.#alarm.replaceAt(at);
+    else await this.#alarm.scheduleAt(at);
     if (this.#ring === ring) this.#needsAlarm = false;
   }
 }

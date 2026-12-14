@@ -20,8 +20,17 @@ export class NativeIdTokenError extends Error {}
 /** Thrown when the single-use record cannot be written — maps to 503, retryable. */
 export class NonceStoreUnavailableError extends Error {}
 
-// Upper bound for the single-use record: the longest Apple ID-token lifetime.
-const NONCE_TTL_CAP_SECONDS = 10 * 60;
+/**
+ * Seconds past `exp` a verifier's clock skew can still accept a token. The
+ * single-use record must outlive that whole acceptance window, or a token
+ * replayed inside the skew finds no record.
+ */
+const TOKEN_CLOCK_SKEW_SECONDS = 300;
+
+// Upper bound for the single-use record: the longest Apple ID-token lifetime,
+// plus the acceptance skew after it.
+const NONCE_TTL_CAP_SECONDS = 10 * 60 + TOKEN_CLOCK_SKEW_SECONDS;
+const APPLE_TOKEN_LIFETIME_SECONDS = 10 * 60;
 
 /**
  * End instant for the transition window: the nonce requirement applies from
@@ -82,32 +91,81 @@ export type VerifiedAppleIdToken = { sub: string; email: string };
  */
 function recordTtlSeconds(exp: number | undefined, capSeconds: number): number {
   if (typeof exp !== 'number') return capSeconds;
-  const remaining = Math.floor(exp - Date.now() / 1000);
+  // Round up and add the acceptance skew: the marker must outlive the last
+  // instant a verifier can accept the token, never expire before it. The cap
+  // still bounds the record for tokens whose stated lifetime exceeds policy.
+  const remaining = Math.ceil(exp - Date.now() / 1000) + TOKEN_CLOCK_SKEW_SECONDS;
   return Math.max(1, Math.min(remaining, capSeconds));
 }
 
 /**
- * Consume one single-use record so its token is accepted exactly once. A store
- * write that cannot complete refuses the request with the retryable error, so
- * the acceptance rule never depends on the store being reachable.
+ * Refuses a token whose own lifetime outruns the single-use record that can
+ * bind it (or that is already expired): such a token could be replayed after
+ * its record lapses, so it is not accepted at all.
  */
-async function recordSingleUseToken(params: {
-  recordKey: string;
+function assertTokenLifetimeBounded(
+  payload: { exp?: number; iat?: number },
+  lifetimeSeconds: number,
+  provider: string
+): void {
+  if (typeof payload.exp === 'number' && payload.exp <= Math.floor(Date.now() / 1000)) {
+    throw new NativeIdTokenError(`${provider} ID token expired`);
+  }
+  if (
+    typeof payload.exp === 'number' &&
+    typeof payload.iat === 'number' &&
+    payload.exp - payload.iat > lifetimeSeconds + TOKEN_CLOCK_SKEW_SECONDS
+  ) {
+    throw new NativeIdTokenError(`${provider} ID token lifetime exceeds the accepted bound`);
+  }
+}
+
+/**
+ * The signing input of a compact JWT: everything before the signature
+ * segment. A record keyed on the whole token string can be evaded by
+ * re-encoding the signature segment's unused trailing bits — the decoded
+ * signature (and so the verification) is identical while the string differs.
+ * The signing input cannot be re-encoded without invalidating the signature.
+ */
+function signingInputOf(idToken: string): string {
+  const lastDot = idToken.lastIndexOf('.');
+  return lastDot > 0 ? idToken.slice(0, lastDot) : idToken;
+}
+
+function tokenRecordDigest(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/**
+ * Consume the single-use records of one token so it is accepted exactly
+ * once: every key is written in one transaction, and any key already present
+ * refuses. A store write that cannot complete refuses the request with the
+ * retryable error, so the acceptance rule never depends on the store being
+ * reachable.
+ */
+async function recordSingleUseKeys(params: {
+  recordKeys: readonly string[];
   ttlSeconds: number;
   storeUnavailableMessage: string;
   alreadyUsedMessage: string;
 }): Promise<void> {
-  let recorded: string | null = null;
+  let results: Array<string | null> = [];
   try {
     const redis = await getRedisClient();
-    recorded = await redis.set(params.recordKey, '1', {
-      nx: true,
-      ex: params.ttlSeconds,
-    });
+    if (params.recordKeys.length === 1) {
+      const only = params.recordKeys[0];
+      if (only !== undefined) {
+        results = [await redis.set(only, '1', { nx: true, ex: params.ttlSeconds })];
+      }
+    } else {
+      const multi = redis.multi();
+      for (const key of params.recordKeys) multi.set(key, '1', { nx: true, ex: params.ttlSeconds });
+      results = (await multi.exec<Array<string | null>>()) ?? [];
+    }
   } catch {
     throw new NonceStoreUnavailableError(params.storeUnavailableMessage);
   }
-  if (recorded !== 'OK') {
+  if (results.length !== params.recordKeys.length || results.some(result => result !== 'OK')) {
     throw new NativeIdTokenError(params.alreadyUsedMessage);
   }
 }
@@ -128,12 +186,21 @@ function appleIdentityFromPayload(payload: jwt.JwtPayload): VerifiedAppleIdToken
 
 /** Key of the single-use record for one identity token. */
 function appleTokenRecordKey(idToken: string): string {
-  return `auth:apple-signin-token:${createHash('sha256').update(idToken).digest('hex')}`;
+  return `auth:apple-signin-token:${tokenRecordDigest(signingInputOf(idToken))}`;
+}
+
+/** The pre-transition record key, over the whole token string. */
+function legacyAppleTokenRecordKey(idToken: string): string {
+  return `auth:apple-signin-token:${tokenRecordDigest(idToken)}`;
 }
 
 async function recordSingleUseAppleToken(idToken: string, exp: number | undefined): Promise<void> {
-  await recordSingleUseToken({
-    recordKey: appleTokenRecordKey(idToken),
+  // During the transition both keys are written: a token accepted just
+  // before the key changed is still refused on replay, and a re-encoded
+  // signature finds the signing-input record either way. A token string
+  // without segments keys identically under both, so it writes once.
+  await recordSingleUseKeys({
+    recordKeys: [...new Set([legacyAppleTokenRecordKey(idToken), appleTokenRecordKey(idToken)])],
     ttlSeconds: recordTtlSeconds(exp, NONCE_TTL_CAP_SECONDS),
     storeUnavailableMessage: 'Apple token record unavailable',
     alreadyUsedMessage: 'Apple ID token already used',
@@ -152,21 +219,26 @@ async function recordSingleUseAppleNonceAcceptance(
   exp: number | undefined
 ): Promise<void> {
   const ex = recordTtlSeconds(exp, NONCE_TTL_CAP_SECONDS);
-  let results: [string | null, string | null] = [null, null];
+  // The legacy whole-token key rides along during the transition so a replay
+  // of a just-accepted token is refused under either keying.
+  const tokenKeys = [
+    ...new Set([legacyAppleTokenRecordKey(idToken), appleTokenRecordKey(idToken)]),
+  ];
+  let results: Array<string | null> = [];
   try {
     const redis = await getRedisClient();
-    results = (await redis
+    const multi = redis
       .multi()
-      .set(`auth:apple-signin-nonce:${nonceDigest}`, '1', { nx: true, ex })
-      .set(appleTokenRecordKey(idToken), '1', { nx: true, ex })
-      .exec<[string | null, string | null]>()) ?? [null, null];
+      .set(`auth:apple-signin-nonce:${nonceDigest}`, '1', { nx: true, ex });
+    for (const key of tokenKeys) multi.set(key, '1', { nx: true, ex });
+    results = (await multi.exec<Array<string | null>>()) ?? [];
   } catch {
     throw new NonceStoreUnavailableError('Apple sign-in records unavailable');
   }
   if (results[0] !== 'OK') {
     throw new NativeIdTokenError('Apple nonce already used');
   }
-  if (results[1] !== 'OK') {
+  if (results.length !== tokenKeys.length + 1 || results.slice(1).some(result => result !== 'OK')) {
     throw new NativeIdTokenError('Apple ID token already used');
   }
 }
@@ -189,6 +261,7 @@ export async function verifyNativeAppleIdToken(
   // from the current release.
   const audience = APPLE_APP_BUNDLE_ID || 'com.kilocode.kiloapp';
   const payload = await verifyAppleJwtWithJwks(idToken, audience);
+  assertTokenLifetimeBounded(payload, APPLE_TOKEN_LIFETIME_SECONDS, 'Apple');
 
   // The mobile client pre-computes the SHA-256 digest of the raw nonce and passes the
   // digest to AppleAuthentication.signInAsync.  Apple embeds the digest in the identity
@@ -198,6 +271,12 @@ export async function verifyNativeAppleIdToken(
   // Each digest is accepted once: the record below exists only for a digest that
   // is not yet present, and it expires with the token.
   if (nonce === undefined || nonce === '') {
+    // Compatibility never discards a nonce the signed token actually
+    // carries: only a genuinely nonce-less assertion may use the relaxed
+    // path, and every nonce-bearing assertion requires proof of it.
+    if (typeof payload.nonce === 'string' && payload.nonce !== '') {
+      throw new NativeIdTokenError('Apple nonce missing');
+    }
     if (!(await relaxedNoncePathAllowed())) {
       throw new NativeIdTokenError('Apple nonce missing');
     }
@@ -231,15 +310,24 @@ function getGoogleClient(): OAuth2Client {
 /** Issuers Google uses for ID tokens, shared by every native Google path. */
 const GOOGLE_ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
 
-// Upper bound for the single-use record: the longest Google ID-token lifetime.
-const GOOGLE_TOKEN_TTL_CAP_SECONDS = 60 * 60;
+// Upper bound for the single-use record: the longest Google ID-token lifetime,
+// plus the acceptance skew after it.
+const GOOGLE_TOKEN_TTL_CAP_SECONDS = 60 * 60 + TOKEN_CLOCK_SKEW_SECONDS;
+const GOOGLE_TOKEN_LIFETIME_SECONDS = 60 * 60;
 
 async function recordSingleUseGoogleToken(
   idToken: string,
   expiresAt: number | undefined
 ): Promise<void> {
-  await recordSingleUseToken({
-    recordKey: `auth:google-signin-token:${createHash('sha256').update(idToken).digest('hex')}`,
+  // Both the legacy whole-token key and the signing-input key, atomically:
+  // see recordSingleUseAppleToken.
+  await recordSingleUseKeys({
+    recordKeys: [
+      ...new Set([
+        `auth:google-signin-token:${tokenRecordDigest(idToken)}`,
+        `auth:google-signin-token:${tokenRecordDigest(signingInputOf(idToken))}`,
+      ]),
+    ],
     ttlSeconds: recordTtlSeconds(expiresAt, GOOGLE_TOKEN_TTL_CAP_SECONDS),
     storeUnavailableMessage: 'Google token record unavailable',
     alreadyUsedMessage: 'Google ID token already used',
@@ -296,6 +384,7 @@ async function verifyGoogleIdTokenWith(
   if (!payload.email || !payload.sub) {
     throw new NativeIdTokenError('Google ID token missing email or sub');
   }
+  assertTokenLifetimeBounded(payload, GOOGLE_TOKEN_LIFETIME_SECONDS, 'Google');
 
   // Both Google paths — the legacy `idToken` field and the ID token returned
   // by the server-auth-code exchange — run through here, so an assertion is
@@ -328,23 +417,36 @@ export async function verifyNativeGoogleIdToken(idToken: string): Promise<Verifi
 export async function exchangeNativeGoogleAuthCode(
   serverAuthCode: string
 ): Promise<VerifiedGoogleIdToken> {
-  const clientSecret = await readServerSecret('GOOGLE_CLIENT_SECRET');
+  // Fetch the signing certificates BEFORE the code is redeemed, in parallel
+  // with the client-secret read. The code is single-use: if a certificate
+  // fetch happened after `getToken`, a transient signer/network fault would
+  // arrive with the code already spent, and the client's retry would
+  // re-submit a spent code and get a 401 instead of the retryable 5xx.
+  // Fetched here, the same fault throws while the code is still unspent, and
+  // the set fetched here is the set verification uses, so no fetch can follow
+  // the redemption. The shared client keeps the set only for as long as the
+  // certificate response allows, so treat this as one fetch per request, not
+  // a cache the next request can rely on. Outcomes are evaluated in the
+  // original order (secret fault, missing configuration, certificate fault),
+  // so the error precedence is deterministic even though the reads overlap.
+  const [secretResult, certsResult] = await Promise.allSettled([
+    readServerSecret('GOOGLE_CLIENT_SECRET'),
+    getGoogleClient().getFederatedSignonCertsAsync(),
+  ] as const);
+
+  if (secretResult.status === 'rejected') {
+    throw secretResult.reason;
+  }
+  const clientSecret = secretResult.value;
   if (!GOOGLE_CLIENT_ID || !clientSecret) {
     throw new Error('GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is not configured');
   }
+  if (certsResult.status === 'rejected') {
+    throw certsResult.reason;
+  }
+  const certs = certsResult.value.certs;
 
   const client = new OAuth2Client(GOOGLE_CLIENT_ID, clientSecret);
-
-  // Fetch the signing certificates BEFORE the code is redeemed. The code is
-  // single-use: if a certificate fetch happened after `getToken`, a transient
-  // signer/network fault would arrive with the code already spent, and the
-  // client's retry would re-submit a spent code and get a 401 instead of the
-  // retryable 5xx. Fetched here, the same fault throws while the code is still
-  // unspent, and the set fetched here is the set verification uses, so no
-  // fetch can follow the redemption. The shared client keeps the set only for
-  // as long as the certificate response allows, so treat this as one fetch
-  // per request, not a cache the next request can rely on.
-  const certs = (await getGoogleClient().getFederatedSignonCertsAsync()).certs;
 
   let tokenResponse;
   try {

@@ -99,12 +99,12 @@ const SIGN_IN_PATH = `/app-shell/sign-in?${new URLSearchParams({ callbackPath: S
 
 async function signIn(uts: FakeUts, subject: string): Promise<string> {
   const startPath = '/api/auth/uts/start';
-  const binding = await startSignIn(browserRequest(startPath));
-  const bindingCookie = binding.headers.getSetCookie()[0]?.split(';')[0];
+  const started = await startSignIn(browserRequest(startPath));
+  const startCookies = started.headers.getSetCookie().map(header => header.split(';')[0]);
+  const bindingCookie = startCookies.find(pair => pair.includes('kilo-web-binding-'));
+  const transaction = startCookies.find(pair => pair.includes('kilo-web-tx'));
   if (!bindingCookie) throw new Error('Expected browser binding cookie');
-  const started = await startSignIn(browserRequest(startPath, bindingCookie));
   const authorization = new URL(location(started));
-  const transaction = started.headers.getSetCookie()[0]?.split(';')[0];
   const state = authorization.searchParams.get('state');
   const challenge = authorization.searchParams.get('code_challenge');
   const callbackUri = authorization.searchParams.get('redirect_uri');

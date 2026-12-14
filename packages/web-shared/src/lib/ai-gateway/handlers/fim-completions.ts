@@ -2,6 +2,7 @@ import {
   isOrganizationBot,
   organizationBotUsageUserId,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { NextRequest } from 'next/server';
@@ -25,7 +26,8 @@ import {
   credentialUnreadableResponse,
   kiloCreditsFallbackHint,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
-import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import { rewriteModelResponse_Fim } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.fim';
 import { countAndStoreFimUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { extractFimPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
@@ -221,8 +223,11 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
       : byokKiloCreditsFallbackRefusedResponse(byokUnservable, organizationId);
   };
 
+  // The one usage row of this request, which the response reports as its id.
+  const usageId = createUsageId();
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,
+    usageId,
     api_kind: 'fim_completions',
     provider: fimProvider,
     requested_model: requestBody.model,
@@ -320,6 +325,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     ...(requestBody.stream ? { stream_options: { include_usage: true } } : {}),
   };
 
+  const vercelRequestId = extractHeaderAndLimitLength(request, 'x-vercel-id');
   // Make upstream request to the resolved provider
   const upstream = await fetchUpstream({
     provider: { type: fimProvider, apiUrl: upstreamUrl, apiKey, apiKeyHeader: null },
@@ -327,7 +333,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     method: 'POST',
     body: bodyForUpstream,
     signal: request.signal,
-    vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    vercelRequestId,
     requestErrorMessage: 'FIM provider request failed',
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
@@ -383,5 +389,15 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const accounting = countAndStoreFimUsage(clonedResponse, usageContext, fimRequestSpan);
   emitApiMetricsForResponse(metricsParams, accounting.statsPromise, requestStartedAt);
 
-  return upstreamErrorResponse ?? wrapInSafeNextResponse(proxyRes);
+  return (
+    upstreamErrorResponse ??
+    (await rewriteModelResponse_Fim({
+      response: proxyRes,
+      responseIds: archivedResponseIds(
+        usageId,
+        vercelRequestId,
+        accounting.statsPromise.then(stats => stats.messageId)
+      ),
+    }))
+  );
 }

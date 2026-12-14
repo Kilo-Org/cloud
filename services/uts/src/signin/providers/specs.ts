@@ -8,9 +8,10 @@ import { z } from 'zod';
  * stand-in (`SIGNIN_DEV_ENDPOINTS`, src/signin/providers/config.ts).
  *
  * How a provider proves control of an address (design 5.2, account linking):
- * * `google`: Google is authoritative for an address that ends in `@gmail.com`, or that is
- *   verified and has a hosted domain (`hd`), a Google Workspace account. Any other verified
- *   address was verified once and may since have changed hands, so it proves nothing
+ * * `google`: Google is authoritative for an address that ends in `@gmail.com` or
+ *   `@googlemail.com`, or that is verified and has a hosted domain (`hd`), a Google Workspace
+ *   account. Any other verified address was verified once and may since have changed hands, so it
+ *   proves nothing
  *   (https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
  * * `email_verified`: the ID token says `email_verified: true` (Apple sends the string `"true"`).
  * * `github_verified`: GitHub has no OpenID Connect; `/user/emails` marks the address verified.

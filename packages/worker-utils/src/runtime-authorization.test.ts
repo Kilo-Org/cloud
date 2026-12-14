@@ -530,7 +530,7 @@ describe('runtime authorization', () => {
   });
 
   it('rejects admission tokens minted for another environment or without an environment', async () => {
-    const foreign = await admission({ env: 'staging' });
+    const foreign = await admission({ env: 'development' });
     await expect(
       createRuntimeAuthorization({ ...commonInput, token: foreign.token })
     ).rejects.toThrow('Invalid runtime admission');
@@ -557,7 +557,7 @@ describe('runtime authorization', () => {
     await expect(
       createRuntimeAuthorization({
         ...commonInput,
-        token: (await admission({ env: 'staging' })).token,
+        token: (await admission({ env: 'development' })).token,
         onAdmissionRejected,
       })
     ).rejects.toThrow('Invalid runtime admission');
@@ -568,7 +568,7 @@ describe('runtime authorization', () => {
     await expect(
       createRuntimeAuthorization({
         ...commonInput,
-        token: (await admission({ env: 'staging' })).token,
+        token: (await admission({ env: 'development' })).token,
         onAdmissionRejected: () => {
           throw new Error('private-logger-error');
         },

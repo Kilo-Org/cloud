@@ -31,17 +31,20 @@ returns the classification with a null model. The classifier uses the existing u
 and retry queue under a preview-only key. Preview leaves the conversation cache and sticky pick
 untouched and sends no answer inference.
 
-The private `comparisonContext` carries the routing table version and the eligible model and
-variant pairs for benchmark lookup. The list keeps the engine's report cap. If the chosen pair
-falls outside the prefix, it replaces the last entry. An empty list means the router found no
-eligible candidates. A missing context means benchmark comparison is unavailable. The gateway
-uses context internally and returns only the public preview fields.
+The private `comparisonContext` carries the routing table version and `minAccuracy`, and the
+eligible model and variant pairs with the `accuracy` and `avgCostUsd` the router decided from on
+the draft route. The list keeps the engine's report cap. If the chosen pair falls outside the
+prefix, it replaces the last entry. An empty list means the router found no eligible candidates.
+A pair the route measures more than once carries null numbers. When the gateway sends a
+`currentModel` it has already checked against the caller's policy, `currentModel` in the context
+carries that pair's numbers if the route measures it once, and is null otherwise. A missing context
+means benchmark comparison is unavailable. The gateway uses the context internally and returns
+only the public preview fields.
 
-T26 consumes this context with the selected profile and the classifier's taxonomy IDs. If the
-benchmark publication is missing or its version differs from the preview's table version, the
-comparison is unavailable and the preview still carries its model and classification. A current
-model must pass the gateway's eligibility check before T26 can include it. Display labels for
-task fit and unavailable comparisons are pending client agreement.
+The gateway turns the context into the public `comparisons` field described by
+`AutoRoutingPreviewComparisonsSchema` in `@kilocode/auto-routing-contracts`. Deploy this worker
+before the gateway: a gateway that receives a context without numbers reports the comparison
+unavailable, and an older worker refuses a request that carries `currentModel`.
 
 ### Gateway draft preview
 
@@ -69,6 +72,7 @@ The successful gateway response fixture is:
 ```json
 {
   "model": "google/gemini-2.5-flash-lite",
+  "predictedVariant": null,
   "taskType": "implementation",
   "subtaskType": "feature_development",
   "classifierAttributes": {
@@ -77,19 +81,40 @@ The successful gateway response fixture is:
     "riskLevel": "low",
     "executionMode": "code_change",
     "requiresTools": true
+  },
+  "comparisons": {
+    "status": "available",
+    "tableVersion": "bench-run-1",
+    "candidates": [
+      {
+        "model": "google/gemini-2.5-flash-lite",
+        "variant": null,
+        "avgCostUsdPerBenchmarkCase": 0.002,
+        "taskFit": "meets_threshold",
+        "predicted": true,
+        "current": false
+      }
+    ]
   }
 }
 ```
 
+The request may add `"currentModel": { "model": "<Kilo model ID>", "variant": null }`; the variant
+is required and `null` names the unvarianted model. An unavailable comparison is
+`{ "status": "unavailable", "reason": "no_comparison_context" }`, with the reasons listed in the
+schema.
+
 The client can use taxonomy and catalog labels for display, map `model` to `selection.modelID`,
-wrap `riskLevel` as `attributes.risk.level`, and map `requiresTools` to
-`attributes.toolsRequired`. A null model needs an unavailable state in the client, whose draft
-RPC currently requires a selection. Candidate comparisons are covered by T26.
+keep `predictedVariant` as the selected variant (`null` names the unvarianted model), wrap
+`riskLevel` as `attributes.risk.level`, and map `requiresTools` to `attributes.toolsRequired`.
+A null model needs an unavailable state in the client, whose draft RPC currently requires a
+selection.
 [VS Code preview draft](https://github.com/Kilo-Org/kilocode/pull/16553)
 
 If the private route is missing on an older worker, the gateway returns 503. A missing
 comparison leaves the prediction available. A successful classification without an eligible
-pick returns `model: null`, which the client displays as unavailable.
+pick returns `model: null` and `predictedVariant: null`, which the client displays as
+unavailable.
 
 ## Internal route authentication
 

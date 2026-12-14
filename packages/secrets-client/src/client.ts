@@ -2,13 +2,15 @@ import {
   BUNDLE_CACHE_SECONDS,
   BUNDLE_MAX_STALE_SECONDS,
   BUNDLE_REVALIDATE_AFTER_SECONDS,
+  PendingIdentityDenialError,
+  StsTransportError,
   type BundleRequest,
   type BundleResult,
   type OkBundle,
+  type StsFailureCode,
 } from '@kilocode/sts-contracts';
-import { SecretTransportError, SecretUnavailableError } from './errors';
-import type { SecretUnavailableCode } from './errors';
-import type { Secrets, SecretsExecutionContext, SecretsSnapshot, SecretsValues } from './types';
+import { SecretUnavailableError } from './errors';
+import type { Secrets, SecretsExecutionContext, SecretsValues } from './types';
 
 /**
  * A transport answer: the result, and the HTTP status the transport observed. A binding answer
@@ -16,25 +18,23 @@ import type { Secrets, SecretsExecutionContext, SecretsSnapshot, SecretsValues }
  */
 export type BundleAnswer = { result: BundleResult; httpStatus?: number };
 
-/** Sends one bundle request and returns the transport's validated answer; a transport error rejects. */
-export type BundleTransport = (request: BundleRequest) => Promise<BundleResult | BundleAnswer>;
-
 /**
- * Raised by a transport when STS refused the identity but the source that issues identities did
- * not confirm the refused token is dropped in time. The refusal is not permanent: the client
- * keeps the bundle unservable for one backoff, answers a retryable failure, and then asks again
- * with whatever identity the source answers.
+ * Sends one bundle request and returns the transport's validated answer; a transport error rejects.
+ * A `PendingIdentityDenialError` keeps the bundle unservable for one backoff, then the client asks
+ * again with whatever identity the source answers.
  */
-export class PendingIdentityDenialError extends Error {
-  /** STS's retry delay from the retry's `unavailable` answer, when it named one. */
-  readonly retryAfterSeconds: number | undefined;
+export type BundleHooks = {
+  /**
+   * Called when the first verified `identity_rejected` for this attempt lands, before any retry:
+   * the client suspends the held bundle at once instead of serving it during invalidation/retry.
+   */
+  onIdentityRejected?: () => void;
+};
 
-  constructor(retryAfterSeconds?: number) {
-    super('STS refused the identity before its source confirmed the token was dropped');
-    this.name = 'PendingIdentityDenialError';
-    this.retryAfterSeconds = retryAfterSeconds;
-  }
-}
+export type BundleTransport = (
+  request: BundleRequest,
+  hooks?: BundleHooks
+) => Promise<BundleResult | BundleAnswer>;
 
 const CACHE_TTL_MS = BUNDLE_CACHE_SECONDS * 1000;
 const REVALIDATE_AFTER_MS = BUNDLE_REVALIDATE_AFTER_SECONDS * 1000;
@@ -72,12 +72,12 @@ function backoffMs(failures: number): number {
 }
 
 /** A classified transport failure keeps its code; any other rejection is an upstream failure. */
-function codeOf(cause: unknown): SecretUnavailableCode {
-  return cause instanceof SecretTransportError ? cause.code : 'upstream_unavailable';
+function codeOf(cause: unknown): StsFailureCode {
+  return cause instanceof StsTransportError ? cause.code : 'upstream_unavailable';
 }
 
 function retryAfterOf(cause: unknown): number | undefined {
-  return cause instanceof SecretTransportError ? cause.retryAfterSeconds : undefined;
+  return cause instanceof StsTransportError ? cause.retryAfterSeconds : undefined;
 }
 
 type NotModifiedResult = Extract<BundleResult, { status: 'not_modified' }>;
@@ -86,7 +86,7 @@ type UnavailableResult = Extract<BundleResult, { status: 'unavailable' }>;
 type Outcome =
   | { kind: 'ok'; result: OkBundle }
   | { kind: 'not_modified'; result: NotModifiedResult }
-  | { kind: 'denied' }
+  | { kind: 'denied'; reason: Extract<BundleResult, { status: 'denied' }>['reason'] }
   | { kind: 'pending_denial'; error: SecretUnavailableError; retryAfterMs: number }
   | { kind: 'unavailable'; result: UnavailableResult; httpStatus?: number }
   | { kind: 'transport_error'; cause: unknown };
@@ -99,6 +99,8 @@ type CachedBundle = {
   fetchedAt: string;
   values: Record<string, string>;
   missing: ReadonlySet<string>;
+  /** True when the bundle's freshness came from `not_modified` rather than a fresh `ok`. */
+  confirmedByNotModified?: boolean;
 };
 
 /**
@@ -143,21 +145,41 @@ type Cache =
   | { phase: 'cold'; windowEndsAt: number; fetch: Running | BackingOff }
   | { phase: 'ready'; bundle: CachedBundle; fetch: Fetch }
   /** `retryAt`: a pending denial, unservable until then; absent: STS's final refusal. */
-  | { phase: 'denied'; error: SecretUnavailableError; retryAt?: number };
+  | { phase: 'denied'; error: SecretUnavailableError; retryAt?: number; pendingAttempt?: Attempt };
 
 /**
  * How often a read that waits for another request's attempt checks the shared cache. It cannot
- * await that request's promise (see `Attempt`), so it looks again on its own timer.
+ * await that request's promise (see `Attempt`), so it looks again on its own timer: first after
+ * 25 ms, then doubling up to 250 ms, so a 25 s first-load wait wakes about 100 times, not 1,000.
  */
-const POLL_MS = 25;
+export const POLL_START_MS = 25;
+const POLL_MAX_MS = 250;
 
-export function createSecrets(transport: BundleTransport): Secrets {
+export type SecretsOptions = {
+  /**
+   * Wakes every waiting read as soon as any attempt's answer lands, instead of leaving a read that
+   * waits on another read's attempt to its next poll. Only for runtimes whose promises outlive the
+   * request that created them (Node, Vercel): workerd drops a continuation registered by another
+   * request, so a Worker client must leave it off and poll. The poll timers stay as the fallback.
+   */
+  notifyWaiters?: boolean;
+};
+
+export function createSecrets(transport: BundleTransport, options: SecretsOptions = {}): Secrets {
+  const notifyWaiters = options.notifyWaiters === true;
+  /** Wake callbacks of the reads now sleeping in `waitFor`; used only with `notifyWaiters`. */
+  const waiters = new Set<() => void>();
   let nextAttemptId = 1;
   /**
    * Id of the attempt whose answer the cache holds, a denial included. An older answer never
    * replaces it; a newer answer, even a success after an older attempt's denial, does.
    */
   let authoritativeAttemptId = 0;
+  /**
+   * An attempt whose verified identity refusal suspended the cache. Older attempts may not
+   * restore a bundle over it; this attempt itself may, when its retry succeeds.
+   */
+  let suspendedAttemptId = 0;
   let cache: Cache = { phase: 'empty' };
   /**
    * Attempts still awaiting an answer, including timed-out ones whose success can still land.
@@ -167,9 +189,43 @@ export function createSecrets(transport: BundleTransport): Secrets {
   let inFlight = 0;
 
   function succeed(attempt: Attempt, bundle: CachedBundle): void {
-    if (attempt.id <= authoritativeAttemptId) return;
+    if (attempt.id < suspendedAttemptId) return;
+    if (attempt.id <= authoritativeAttemptId) {
+      // An older overlapping attempt landed after a newer one confirmed a different ETag
+      // (for example `not_modified` for the pre-rotation bundle). The newer answer is stale:
+      // dispute the held copy so the next read revalidates instead of serving it fresh.
+      if (
+        cache.phase === 'ready' &&
+        cache.bundle.confirmedByNotModified === true &&
+        cache.bundle.etag !== bundle.etag
+      ) {
+        cache = {
+          phase: 'ready',
+          bundle: { ...cache.bundle, receivedAt: Date.now() - CACHE_TTL_MS },
+          fetch: { state: 'idle' },
+        };
+      }
+      return;
+    }
     authoritativeAttemptId = attempt.id;
     cache = { phase: 'ready', bundle, fetch: { state: 'idle' } };
+  }
+
+  /** Suspends the held bundle the moment a verified identity refusal lands for `attempt`. */
+  function suspendForIdentityRejection(attempt: Attempt): void {
+    if (attempt.id < authoritativeAttemptId || attempt.id < suspendedAttemptId) return;
+    suspendedAttemptId = attempt.id;
+    if (cache.phase !== 'ready') return;
+    cache = {
+      phase: 'denied',
+      error: new SecretUnavailableError('unavailable', {
+        code: 'upstream_unavailable',
+        cause: new PendingIdentityDenialError(),
+      }),
+      retryAt: Date.now() + PENDING_DENIAL_RETRY_MS,
+      pendingAttempt: attempt,
+    };
+    for (const wake of waiters) wake();
   }
 
   function fail(
@@ -210,7 +266,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
       current.attempt,
       new SecretUnavailableError('unavailable', {
         code: 'timeout',
-        cause: new SecretTransportError(
+        cause: new StsTransportError(
           'timeout',
           `STS did not answer within ${ATTEMPT_TIMEOUT_MS} ms`
         ),
@@ -233,7 +289,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
             attempt,
             new SecretUnavailableError('unavailable', {
               code: 'malformed_response',
-              cause: new SecretTransportError(
+              cause: new StsTransportError(
                 'malformed_response',
                 'STS answered not_modified for an ETag this client did not send'
               ),
@@ -249,6 +305,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
           receivedAt: at,
           stale: outcome.result.stale,
           fetchedAt: outcome.result.fetchedAt,
+          confirmedByNotModified: true,
         });
         return;
       }
@@ -258,7 +315,18 @@ export function createSecrets(transport: BundleTransport): Secrets {
         // newer than this denial still replaces it.
         if (attempt.id <= authoritativeAttemptId) return;
         authoritativeAttemptId = attempt.id;
-        cache = { phase: 'denied', error: new SecretUnavailableError('denied') };
+        cache =
+          outcome.reason === 'identity_rejected'
+            ? {
+                phase: 'denied',
+                error: new SecretUnavailableError('denied', {
+                  cause: new PendingIdentityDenialError(),
+                }),
+                // Bounded recovery: the refusal may lift when its source drops the token, so a
+                // warm isolate must retry instead of latching offline until restart.
+                retryAt: at + PENDING_DENIAL_RETRY_MS,
+              }
+            : { phase: 'denied', error: new SecretUnavailableError('denied') };
         return;
       case 'pending_denial':
         // The identity source never confirmed the refused token was dropped, so the refusal may
@@ -278,7 +346,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
           new SecretUnavailableError('unavailable', {
             code: 'upstream_unavailable',
             retryAfterSeconds,
-            cause: new SecretTransportError('upstream_unavailable', 'STS answered unavailable', {
+            cause: new StsTransportError('upstream_unavailable', 'STS answered unavailable', {
               status: outcome.httpStatus,
               retryAfterSeconds,
             }),
@@ -290,15 +358,17 @@ export function createSecrets(transport: BundleTransport): Secrets {
       }
       case 'transport_error': {
         const cause = outcome.cause;
+        const retryAfterSeconds = retryAfterOf(cause);
+        // A transport's validated `Retry-After` delays the next attempt like STS's own answer.
         fail(
           attempt,
           new SecretUnavailableError('unavailable', {
             code: codeOf(cause),
-            retryAfterSeconds: retryAfterOf(cause),
+            retryAfterSeconds,
             cause,
           }),
           at,
-          0
+          (retryAfterSeconds ?? 0) * 1000
         );
         return;
       }
@@ -315,11 +385,16 @@ export function createSecrets(transport: BundleTransport): Secrets {
     inFlight++;
     const own: Owned = {
       attempt,
-      settled: requestBundle(transport, attempt.base?.etag).then(outcome => {
+      settled: requestBundle(transport, attempt.base?.etag, () =>
+        suspendForIdentityRejection(attempt)
+      ).then(outcome => {
         inFlight--;
         own.pending = false;
         apply(attempt, outcome);
         own.wake?.();
+        // Every waiting read looks at the cache again: the answer may serve it, or `inFlight`
+        // reaching 0 may end its wait for a first load.
+        for (const wake of waiters) wake();
       }),
       pending: true,
       wake: null,
@@ -329,18 +404,24 @@ export function createSecrets(transport: BundleTransport): Secrets {
   }
 
   /**
-   * Sleeps one poll interval, or less when `deadline` comes first, so the caller looks at the
-   * shared cache again; an answer to one of this read's own attempts wakes it sooner. It never
-   * waits on another request's promise, and its timer is cleared or has fired before it returns,
-   * so none outlives the read.
+   * Sleeps `pollMs`, or less when `deadline` comes first, so the caller looks at the shared cache
+   * again; an answer to one of this read's own attempts wakes it sooner, and with `notifyWaiters`
+   * so does an answer to any attempt. Without it, it never waits on another request's promise.
+   * Its timer is cleared or has fired before it returns, so none outlives the read.
    */
-  async function waitFor(owned: Owned[], deadline: number): Promise<void> {
+  async function waitFor(owned: Owned[], deadline: number, pollMs: number): Promise<void> {
     const timer = Promise.withResolvers<void>();
-    const handle = setTimeout(timer.resolve, Math.max(0, Math.min(POLL_MS, deadline - Date.now())));
-    for (const own of owned) own.wake = timer.resolve;
-    await timer.promise;
-    clearTimeout(handle);
-    for (const own of owned) own.wake = null;
+    const wake = timer.resolve;
+    const handle = setTimeout(wake, Math.max(0, Math.min(pollMs, deadline - Date.now())));
+    for (const own of owned) own.wake = wake;
+    if (notifyWaiters) waiters.add(wake);
+    try {
+      await timer.promise;
+    } finally {
+      clearTimeout(handle);
+      for (const own of owned) own.wake = null;
+      waiters.delete(wake);
+    }
   }
 
   /**
@@ -357,7 +438,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
     if (pastStaleLimit(bundle, at)) {
       throw new SecretUnavailableError('unavailable', {
         code: 'upstream_unavailable',
-        cause: new SecretTransportError(
+        cause: new StsTransportError(
           'upstream_unavailable',
           'the held bundle is past the 24 hour stale limit'
         ),
@@ -392,10 +473,23 @@ export function createSecrets(transport: BundleTransport): Secrets {
 
   async function readBundle(owned: Owned[]): Promise<CachedBundle> {
     const arrivedAt = Date.now();
+    let pollMs = POLL_START_MS;
     for (;;) {
       const at = Date.now();
       switch (cache.phase) {
-        case 'denied':
+        case 'denied': {
+          const pending = cache.pendingAttempt;
+          if (pending !== undefined) {
+            const own = owned.find(entry => entry.attempt === pending && entry.pending);
+            if (own !== undefined) {
+              const timesOutAt = pending.startedAt + ATTEMPT_TIMEOUT_MS;
+              if (at < timesOutAt) {
+                await waitFor(owned, timesOutAt, pollMs);
+                pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
+                continue;
+              }
+            }
+          }
           if (cache.retryAt !== undefined && at >= cache.retryAt) {
             // The backoff ended: the source may have dropped the refused token meanwhile. The
             // bundle was dropped with the denial, so this is a first load with a fresh identity.
@@ -407,6 +501,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
             continue;
           }
           throw cache.error;
+        }
         case 'empty':
           cache = {
             phase: 'cold',
@@ -428,24 +523,27 @@ export function createSecrets(transport: BundleTransport): Secrets {
             if (at >= giveUpAt) {
               throw new SecretUnavailableError('unavailable', {
                 code: 'timeout',
-                cause: new SecretTransportError(
+                cause: new StsTransportError(
                   'timeout',
                   'STS sent no bundle before this read gave up'
                 ),
               });
             }
-            await waitFor(owned, Math.min(timesOutAt, giveUpAt));
+            await waitFor(owned, Math.min(timesOutAt, giveUpAt), pollMs);
+            pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
             continue;
           }
           const { failure } = fetch;
           if (at < failure.retryAt) {
             if (at >= cache.windowEndsAt) throw failure.error;
             if (failure.retryAt < cache.windowEndsAt) {
-              await waitFor(owned, failure.retryAt);
+              await waitFor(owned, failure.retryAt, pollMs);
+              pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
               continue;
             }
             if (inFlight === 0) throw failure.error;
-            await waitFor(owned, cache.windowEndsAt);
+            await waitFor(owned, cache.windowEndsAt, pollMs);
+            pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
             continue;
           }
           if (at >= giveUpAt) throw failure.error;
@@ -466,19 +564,25 @@ export function createSecrets(transport: BundleTransport): Secrets {
           if (!crossed && age < REVALIDATE_AFTER_MS) return bundle;
           const fetch = cache.fetch;
           switch (fetch.state) {
-            case 'idle':
-              cache = {
-                ...cache,
-                fetch: { state: 'running', attempt: start(at, owned), failure: null },
-              };
+            case 'idle': {
+              const attempt = start(at, owned);
+              if (cache.phase === 'ready') {
+                cache = { ...cache, fetch: { state: 'running', attempt, failure: null } };
+              } else if (!pastLimit && age < CACHE_TTL_MS) {
+                return bundle;
+              }
               continue;
-            case 'backing_off':
+            }
+            case 'backing_off': {
               if (at < fetch.failure.retryAt) return bundle;
-              cache = {
-                ...cache,
-                fetch: { state: 'running', attempt: start(at, owned), failure: fetch.failure },
-              };
+              const attempt = start(at, owned);
+              if (cache.phase === 'ready') {
+                cache = { ...cache, fetch: { state: 'running', attempt, failure: fetch.failure } };
+              } else if (!pastLimit && age < CACHE_TTL_MS) {
+                return bundle;
+              }
               continue;
+            }
             case 'running': {
               const timesOutAt = fetch.attempt.startedAt + ATTEMPT_TIMEOUT_MS;
               if (at >= timesOutAt) {
@@ -486,7 +590,8 @@ export function createSecrets(transport: BundleTransport): Secrets {
                 continue;
               }
               if (pastLimit || (fetch.failure === null && age >= CACHE_TTL_MS)) {
-                await waitFor(owned, timesOutAt);
+                await waitFor(owned, timesOutAt, pollMs);
+                pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
                 continue;
               }
               return bundle;
@@ -511,24 +616,18 @@ export function createSecrets(transport: BundleTransport): Secrets {
     },
     async getMany(names, ctx): Promise<SecretsValues> {
       const bundle = await currentBundle(ctx);
-      const wanted = new Set(names);
-      const values = Object.fromEntries(
-        Object.entries(bundle.values).filter(([name]) => wanted.has(name))
-      );
+      const values: Record<string, string> = {};
+      const missing = new Set<string>();
+      for (const name of new Set(names)) {
+        if (Object.hasOwn(bundle.values, name)) values[name] = bundle.values[name];
+        else if (bundle.missing.has(name)) missing.add(name);
+      }
       return {
         etag: bundle.etag,
         fetchedAt: bundle.fetchedAt,
         stale: bundle.stale || Date.now() - bundle.receivedAt >= CACHE_TTL_MS,
         values,
-        missing: new Set([...wanted].filter(name => bundle.missing.has(name))),
-      };
-    },
-    async snapshot(ctx): Promise<SecretsSnapshot> {
-      const bundle = await currentBundle(ctx);
-      return {
-        stale: bundle.stale || Date.now() - bundle.receivedAt >= CACHE_TTL_MS,
-        fetchedAt: bundle.fetchedAt,
-        etag: bundle.etag,
+        missing,
       };
     },
   };
@@ -549,12 +648,13 @@ function toCachedBundle(result: OkBundle, receivedAt: number): CachedBundle {
 
 async function requestBundle(
   transport: BundleTransport,
-  ifNoneMatch: string | undefined
+  ifNoneMatch: string | undefined,
+  onIdentityRejected?: () => void
 ): Promise<Outcome> {
   const request: BundleRequest = ifNoneMatch === undefined ? {} : { ifNoneMatch };
   let raw: BundleResult | BundleAnswer;
   try {
-    raw = await transport(request);
+    raw = await transport(request, { onIdentityRejected });
   } catch (cause) {
     if (cause instanceof PendingIdentityDenialError) {
       return {
@@ -581,7 +681,7 @@ async function requestBundle(
     case 'not_modified':
       return { kind: 'not_modified', result };
     case 'denied':
-      return { kind: 'denied' };
+      return { kind: 'denied', reason: result.reason };
     case 'unavailable':
       return { kind: 'unavailable', result, httpStatus: answer.httpStatus };
   }

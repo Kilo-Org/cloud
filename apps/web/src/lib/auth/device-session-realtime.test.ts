@@ -68,7 +68,10 @@ it.each(['staging', 'preview'])('skips %s without minting or sending', async tar
   process.env.VERCEL_ENV = 'preview';
   process.env.VERCEL_TARGET_ENV = target;
   const log = jest.spyOn(console, 'warn').mockImplementation(() => {});
-  await closeDeviceSessionRealtimeConnections({ kiloUserId: 'user-1' });
+  await expect(closeDeviceSessionRealtimeConnections({ kiloUserId: 'user-1' })).resolves.toEqual({
+    'session-ingest': 1,
+    'event-service': 1,
+  });
   expect(mint).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
   for (const target of ['session-ingest', 'event-service']) {
@@ -82,7 +85,7 @@ it.each(['staging', 'preview'])('skips %s without minting or sending', async tar
   }
 });
 
-it('logs a denied mint and a non-ok response without throwing', async () => {
+it('reports a denied mint and a non-ok response as unconfirmed', async () => {
   mint.mockRejectedValueOnce(new Error('denied'));
   tokenFailure.mockReturnValueOnce({
     errorName: 'ServiceTokenError',
@@ -91,9 +94,10 @@ it('logs a denied mint and a non-ok response without throwing', async () => {
   });
   jest.mocked(fetch).mockImplementation(async () => new Response(null, { status: 503 }));
   const log = jest.spyOn(console, 'error').mockImplementation(() => {});
-  await expect(
-    closeDeviceSessionRealtimeConnections({ kiloUserId: 'user-1' })
-  ).resolves.toBeUndefined();
+  await expect(closeDeviceSessionRealtimeConnections({ kiloUserId: 'user-1' })).resolves.toEqual({
+    'session-ingest': 1,
+    'event-service': 1,
+  });
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(log).toHaveBeenCalledWith(
     JSON.stringify({

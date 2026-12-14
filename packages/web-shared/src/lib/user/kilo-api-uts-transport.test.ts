@@ -34,11 +34,7 @@ const readTokenFrom = jest.mocked(stsServiceTokenFrom);
 const FEED_TOKEN = 'synthetic-feed-token';
 
 function environmentTransport(environment: UtsEnvironment) {
-  // Local development reads staging STS, as the transport does.
-  const config = utsEnvironmentTransportFor(
-    environment,
-    STS_ISSUERS[environment === 'production' ? 'production' : 'staging']
-  );
+  const config = utsEnvironmentTransportFor(environment, STS_ISSUERS[environment]);
   if (config.status !== 'configured') throw new Error(config.reason);
   return config.transport;
 }
@@ -52,7 +48,7 @@ afterEach(() => {
 describe('UTS deployment selection', () => {
   test.each([
     [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, 'production'],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, 'staging'],
+    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, null],
     [{ NODE_ENV: 'development' }, 'development'],
     [
       { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development', NODE_ENV: 'development' },
@@ -67,7 +63,7 @@ describe('UTS deployment selection', () => {
     expect(utsDeploymentEnvironment(env)).toBe(expected);
   });
 
-  test.each([STS_ISSUERS.production, 'http://sts.localhost.test'])(
+  test.each([STS_ISSUERS.production, 'https://sts.example.test', 'http://sts.localhost.test'])(
     'refuses a development feed transport with noncanonical STS issuer %s',
     stsUrl => {
       expect(utsEnvironmentTransportFor('development', stsUrl).status).toBe('unconfigured');
@@ -106,7 +102,7 @@ describe('UTS deployment selection', () => {
   });
 
   test('binds discovery to the environment resource and treats invalid origins as unavailable', () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', LOCAL_STS_ISSUER);
     expect(kiloApiUtsTransport(config, 'http://localhost:3000')).toMatchObject({
       status: 'configured',
       transport: { resource: 'http://localhost:3000', issuer: UTS_ENDPOINTS.development.issuer },
@@ -198,21 +194,22 @@ describe('UTS deployment selection', () => {
 });
 
 describe('authenticated feed transport', () => {
-  test.each([
-    ['development', 'staging'],
-    ['staging', 'staging'],
-    ['production', 'production'],
-  ] as const)('%s uses the owner workload token minted from %s', async (env, stsEnvironment) => {
+  test.each(['development', 'production'] as const)('%s authenticates its feed read', async env => {
     readToken.mockResolvedValue(FEED_TOKEN);
+    readTokenFrom.mockResolvedValue(FEED_TOKEN);
     const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('signed-head'));
     const transport = environmentTransport(env);
     const signal = new AbortController().signal;
 
     await expect(transport.revocation.head(signal)).resolves.toBe('signed-head');
-    expect(readToken).toHaveBeenCalledWith(stsEnvironment, {
-      audience: UTS_FEED_AUDIENCE,
-      scope: UTS_FEED_READ_SCOPE,
-    });
+    const request = { audience: UTS_FEED_AUDIENCE, scope: UTS_FEED_READ_SCOPE };
+    if (env === 'development') {
+      expect(readTokenFrom).toHaveBeenCalledWith(LOCAL_STS_ISSUER, request);
+      expect(readToken).not.toHaveBeenCalled();
+    } else {
+      expect(readToken).toHaveBeenCalledWith('production', request);
+      expect(readTokenFrom).not.toHaveBeenCalled();
+    }
     expect(fetcher).toHaveBeenCalledWith(`${UTS_ENDPOINTS[env].feedOrigin}${UTS_FEED_HEAD_PATH}`, {
       signal,
       headers: { accept: 'application/jwt', authorization: `Bearer ${FEED_TOKEN}` },
@@ -222,7 +219,7 @@ describe('authenticated feed transport', () => {
   });
 
   test('a refused workload token does not retry without authorization', async () => {
-    readToken.mockRejectedValue(new Error('scope not granted'));
+    readTokenFrom.mockRejectedValue(new Error('scope not granted'));
     const fetcher = jest.spyOn(globalThis, 'fetch');
     const transport = environmentTransport('development');
 
@@ -243,6 +240,7 @@ describe('authenticated feed transport', () => {
       expect.objectContaining({ signal, redirect: 'manual' })
     );
     expect(readToken).not.toHaveBeenCalled();
+    expect(readTokenFrom).not.toHaveBeenCalled();
   });
 
   test('aborting a pending token read sends nothing even if the token arrives later', async () => {
@@ -262,7 +260,7 @@ describe('authenticated feed transport', () => {
 
   test('prewarm registers one background read at a time and retries a later request after refusal', async () => {
     const token = Promise.withResolvers<string>();
-    readToken.mockReturnValueOnce(token.promise).mockResolvedValue(FEED_TOKEN);
+    readTokenFrom.mockReturnValueOnce(token.promise).mockResolvedValue(FEED_TOKEN);
     const transport = environmentTransport('development');
     const background: Promise<unknown>[] = [];
     const waitUntil = (job: Promise<unknown>) => {
@@ -271,11 +269,11 @@ describe('authenticated feed transport', () => {
 
     transport.prewarmFeedToken(waitUntil);
     transport.prewarmFeedToken(waitUntil);
-    expect(readToken).toHaveBeenCalledTimes(1);
+    expect(readTokenFrom).toHaveBeenCalledTimes(1);
     token.reject(new Error('scope not granted'));
     await Promise.all(background);
     transport.prewarmFeedToken(waitUntil);
-    expect(readToken).toHaveBeenCalledTimes(2);
+    expect(readTokenFrom).toHaveBeenCalledTimes(2);
     await Promise.all(background);
   });
 });

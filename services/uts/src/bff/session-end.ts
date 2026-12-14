@@ -1,7 +1,9 @@
-import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
+import { UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
+import { and, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
+  authorizationCodes,
   browserSessions,
   deviceCodes,
   refreshGrants,
@@ -11,16 +13,10 @@ import {
 import { type FeedMode, endGrant } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
-import { handleAccountId } from '../sso-authority/prefetch';
-import { lockSubject } from '../subjects/authority-locks';
+
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
-import {
-  acceptClientAssertion,
-  byteaParameter,
-  liveWebSession,
-  webSessionState,
-} from './session-queries';
+import { acceptClientAssertion, byteaParameter, lockWebSessionForWrite } from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
 
 const endedAt = {
@@ -89,16 +85,12 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
 
 export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<EndAllResult> {
   const { handleHash, assertion } = input;
-  const accountId = await handleAccountId(tx, handleHash);
-  // Order end-all calls on different handles before any session row lock.
-  if (accountId !== null) await lockSubject(tx, accountId);
-  const state = accountId === null ? undefined : await webSessionState(tx, handleHash, 'update');
-  if (state && state.session.accountId === accountId && state.sessionLive && state.accountHeld)
-    return { outcome: 'temporarily_unavailable' };
+  const state = await lockWebSessionForWrite(tx, handleHash);
+  if (state?.sessionLive && state.accountHeld) return { outcome: 'temporarily_unavailable' };
   const { jkt, jti, expiresAt } = assertion;
   if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
     return { outcome: 'assertion_replay' };
-  if (!state || state.session.accountId !== accountId) return { outcome: 'invalid_session' };
+  if (!state) return { outcome: 'invalid_session' };
   const { session: named, sessionLive, accountActive } = state;
   if (sessionLive && accountActive) {
     const rows = await tx
@@ -193,10 +185,12 @@ export async function revokeWebDevice(
   input: HandleInput & { sid: string }
 ): Promise<DeviceRevokeResult> {
   const { environment, sid, assertion } = input;
+  const state = await lockWebSessionForWrite(tx, input.handleHash);
+  if (state?.sessionLive && state.accountHeld) return { outcome: 'temporarily_unavailable' };
   if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt)))
     return { outcome: 'assertion_replay' };
-  const caller = await liveWebSession(tx, input.handleHash);
-  if (!caller) return { outcome: 'invalid_session' };
+  if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
+  const caller = state.session;
   const grants = await tx
     .select({ id: refreshGrants.id })
     .from(refreshGrants)
@@ -366,7 +360,27 @@ export async function endDeviceGrantsOf(
         codeScope === 'first_party' ? sql`${deviceCodes.clientId} NOT LIKE 'https://%'` : undefined
       )
     );
-  return { deviceGrants, deviceCodes: rowCount ?? 0 };
+  // Outstanding first-party native authorization codes die with device-grant sign-out;
+  // full-subject revocation (`codeScope === 'all'`) deletes all issued codes itself and
+  // also runs under `uts_import`, which holds no SELECT privilege on `client_kind`/`client_id`.
+  let deletedCodes = 0;
+  if (codeScope === 'first_party') {
+    const nativeClientIds = UTS_FIRST_PARTY_CLIENTS.filter(
+      client => client.kind === 'public_native'
+    ).map(client => client.clientId);
+    const codes = await tx
+      .delete(authorizationCodes)
+      .where(
+        and(
+          eq(authorizationCodes.accountId, subject),
+          eq(authorizationCodes.status, 'issued'),
+          eq(authorizationCodes.clientKind, 'first_party'),
+          inArray(authorizationCodes.clientId, nativeClientIds)
+        )
+      );
+    deletedCodes = codes.rowCount ?? 0;
+  }
+  return { deviceGrants, deviceCodes: rowCount ?? 0, authorizationCodes: deletedCodes };
 }
 
 async function endSubjectSessionGrants(

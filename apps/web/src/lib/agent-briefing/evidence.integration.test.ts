@@ -559,7 +559,7 @@ it('settles a delayed usage delivery against its immutable occurrence generation
   });
   await db
     .insert(microdollar_usage_metadata)
-    .values({ id: usageId, session_id: generated.generation_id, message_id: 'summary-response' });
+    .values({ id: usageId, session_id: generated.generation_id });
   await db
     .update(agent_briefing_snapshots)
     .set({
@@ -623,9 +623,7 @@ describe('briefing charge reconciliation for retried generations', () => {
       cache_write_tokens: 0,
       cache_hit_tokens: 0,
     });
-    await db
-      .insert(microdollar_usage_metadata)
-      .values({ id: usageId, session_id: generationId, message_id: usageId });
+    await db.insert(microdollar_usage_metadata).values({ id: usageId, session_id: generationId });
   }
 
   async function record(

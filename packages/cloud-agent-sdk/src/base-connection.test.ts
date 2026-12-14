@@ -952,23 +952,247 @@ describe('createBaseConnection – stale WebSocket recovery', () => {
       connection.destroy();
     });
 
-    it('still reconnects if refreshAuth fails', async () => {
-      const refreshAuth = jest.fn(() => Promise.reject(new Error('refresh failed')));
-      const { connection } = createTestConnection({ refreshAuth });
+    it('keeps a socket that becomes healthy while a rejecting refresh is pending', async () => {
+      let promoteRefresh = false;
+      let rejectRefresh!: (error: Error) => void;
+      const pendingRefresh = new Promise<void>((_resolve, reject) => {
+        rejectRefresh = reject;
+      });
+      const refreshAuth = jest.fn(() => pendingRefresh);
+      const onUnexpectedDisconnect = jest.fn();
+      const { connection } = createTestConnection({
+        refreshAuth,
+        shouldRefreshAuthBeforeConnect: () => promoteRefresh,
+        onUnexpectedDisconnect,
+      });
       connection.connect();
+      expect(sockets).toHaveLength(1);
+
+      promoteRefresh = true;
+      mockWindow.dispatchEvent(new Event('online'));
+      expect(refreshAuth).toHaveBeenCalledTimes(1);
+
+      // The socket finishes its handshake and delivers its first message while
+      // the refresh is still pending.
       connectSocket(0);
 
+      rejectRefresh(new Error('refresh failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // The healthy socket is the route the refresh was for: the rejection
+      // reports no loss and opens no second socket.
+      expect(onUnexpectedDisconnect).not.toHaveBeenCalled();
+      expect(webSocketMock).toHaveBeenCalledTimes(1);
+      expect(sockets).toHaveLength(1);
+
+      connection.destroy();
+    });
+
+    it('keeps one pending reconnect when a close and a rejecting resume refresh both schedule', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0);
+      let rejectRefresh!: (error: Error) => void;
+      const pendingRefresh = new Promise<void>((_resolve, reject) => {
+        rejectRefresh = reject;
+      });
+      const refreshAuth = jest.fn(() => pendingRefresh);
+      const onUnexpectedDisconnect = jest.fn();
+      const { connection } = createTestConnection({ refreshAuth, onUnexpectedDisconnect });
+      connection.connect();
+      expect(webSocketMock).toHaveBeenCalledTimes(1);
+
+      // A resume starts the refresh while the first socket has not delivered.
+      mockWindow.dispatchEvent(new Event('online'));
+      expect(refreshAuth).toHaveBeenCalledTimes(1);
+
+      // The socket closes before the refresh settles, so the close handler
+      // reports the loss and schedules the next attempt. The rejection must not
+      // report it again or add a second timer.
+      closeSocket(0, 1006);
+      rejectRefresh(new Error('refresh failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(onUnexpectedDisconnect).toHaveBeenCalledTimes(1);
+      expect(webSocketMock).toHaveBeenCalledTimes(2);
+
+      connection.destroy();
+    });
+
+    it('reschedules when the close timer fires before the refresh rejects', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0);
+      let rejectRefresh!: (error: Error) => void;
+      const pendingRefresh = new Promise<void>((_resolve, reject) => {
+        rejectRefresh = reject;
+      });
+      const refreshAuth = jest
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(() => pendingRefresh)
+        .mockResolvedValueOnce(undefined);
+      const onUnexpectedDisconnect = jest.fn();
+      const { connection } = createTestConnection({
+        refreshAuth,
+        shouldRefreshAuthBeforeConnect: () => true,
+        onUnexpectedDisconnect,
+      });
+      connection.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(webSocketMock).toHaveBeenCalledTimes(1);
+
+      // The resume refresh starts while socket 0 is open but has not delivered.
+      mockWindow.dispatchEvent(new Event('online'));
+      expect(refreshAuth).toHaveBeenCalledTimes(2);
+
+      // The close schedules the next attempt, and that timer fires while the
+      // refresh still holds the pre-connect gate, so it opens no socket.
+      closeSocket(0, 1006);
+      expect(onUnexpectedDisconnect).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(500);
+      expect(webSocketMock).toHaveBeenCalledTimes(1);
+
+      // The rejection must keep a retry because the close's timer is spent.
+      rejectRefresh(new Error('refresh failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onUnexpectedDisconnect).toHaveBeenCalledTimes(1);
+
+      // The retry refreshes and opens the next socket with the fresh auth.
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(refreshAuth).toHaveBeenCalledTimes(3);
+      expect(webSocketMock).toHaveBeenCalledTimes(2);
+
+      connection.destroy();
+    });
+
+    it('does not restart retries when a terminal auth failure stops the connection during a resume refresh', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0);
+      let rejectRefresh!: (error: Error) => void;
+      const pendingRefresh = new Promise<void>((_resolve, reject) => {
+        rejectRefresh = reject;
+      });
+      const refreshAuth = jest
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(() => pendingRefresh);
+      const onReconnectExhaustionChange = jest.fn();
+      const { connection, onUnexpectedDisconnect } = createTestConnection({
+        refreshAuth,
+        shouldRefreshAuthBeforeConnect: () => true,
+        isAuthFailure: event => event.code === 4001,
+        onReconnectExhaustionChange,
+      });
+      connection.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(sockets).toHaveLength(1);
+      connectSocket(0);
+
+      // The authenticated socket closes for an auth failure, and its one
+      // refresh opens socket 1 with the auth-refresh marker set.
+      closeSocket(0, 4001);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(sockets).toHaveLength(2);
+
+      // A resume starts a refresh while socket 1 is the pre-refresh socket.
+      connection.retryReconnect();
+      expect(refreshAuth).toHaveBeenCalledTimes(3);
+
+      // Socket 1 then closes for auth after the one auth refresh was spent:
+      // the close handler stops retrying and schedules nothing.
+      closeSocket(1, 4001);
+      expect(onReconnectExhaustionChange).toHaveBeenCalledTimes(1);
+      expect(onReconnectExhaustionChange).toHaveBeenCalledWith(true);
+
+      // The rejection must not restart the terminal stop by scheduling the
+      // spent-timer retry: no further refresh and no socket.
+      rejectRefresh(new Error('refresh failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onUnexpectedDisconnect).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(refreshAuth).toHaveBeenCalledTimes(3);
+      expect(webSocketMock).toHaveBeenCalledTimes(2);
+      expect(sockets).toHaveLength(2);
+
+      connection.destroy();
+    });
+
+    it('reports no loss when a paused refresh rejects', async () => {
+      let rejectRefresh!: (error: Error) => void;
+      const pendingRefresh = new Promise<void>((_resolve, reject) => {
+        rejectRefresh = reject;
+      });
+      const refreshAuth = jest.fn(() => pendingRefresh);
+      const onUnexpectedDisconnect = jest.fn();
+      const { connection } = createTestConnection({
+        refreshAuth,
+        lifecycleHooks: { ...createTestLifecycleHooks(), hiddenPauseDelayMs: 0 },
+        onUnexpectedDisconnect,
+      });
+      connection.connect();
+      closeSocket(0, 1006);
+      expect(onUnexpectedDisconnect).toHaveBeenCalledTimes(1);
+
+      // With no socket, the resume refresh starts from a null baseline, so only
+      // the paused state can stop its rejection from reporting the loss again.
+      mockWindow.dispatchEvent(new Event('online'));
+      expect(refreshAuth).toHaveBeenCalledTimes(1);
+
+      simulateVisibilityChange('hidden');
+      jest.advanceTimersByTime(1);
+      rejectRefresh(new Error('refresh failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(onUnexpectedDisconnect).toHaveBeenCalledTimes(1);
+      expect(webSocketMock).toHaveBeenCalledTimes(1);
+
+      connection.destroy();
+    });
+
+    it('retries the refresh instead of connecting with the auth it could not replace', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0);
+      let refreshFails = false;
+      const refreshAuth = jest.fn(() =>
+        refreshFails ? Promise.reject(new Error('refresh failed')) : Promise.resolve()
+      );
+      const onUnexpectedDisconnect = jest.fn();
+      const { connection } = createTestConnection({
+        refreshAuth,
+        shouldRefreshAuthBeforeConnect: () => true,
+        onUnexpectedDisconnect,
+      });
+      connection.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+      connectSocket(0);
+
+      refreshFails = true;
       jest.advanceTimersByTime(DEFAULT_STALENESS_TIMEOUT_MS);
       simulateVisibilityChange('hidden');
       simulateVisibilityChange('visible');
 
       jest.advanceTimersByTime(DEFAULT_STALENESS_TIMEOUT_MS);
 
-      expect(refreshAuth).toHaveBeenCalledTimes(1);
+      expect(refreshAuth).toHaveBeenCalledTimes(2);
 
       await Promise.resolve();
       await Promise.resolve();
 
+      // A failed refresh is a lost route, and no socket opens with the ticket
+      // the refresh could not replace.
+      expect(onUnexpectedDisconnect).toHaveBeenCalled();
+      expect(sockets).toHaveLength(1);
+
+      // The scheduled retry owns a fresh refresh, and its ticket opens the socket.
+      refreshFails = false;
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(refreshAuth).toHaveBeenCalledTimes(3);
       expect(sockets).toHaveLength(2);
 
       connection.destroy();
@@ -1253,13 +1477,18 @@ describe('createBaseConnection – stale WebSocket recovery', () => {
 
       // Past the join window this resume trigger abandons the stuck auth-close
       // attempt and starts its own refresh, which rejects. A resume rejection
-      // keeps the existing ticket, so it opens one socket and reports nothing.
+      // reports the loss and spends the retry on a fresh attempt instead of
+      // opening with the ticket the refresh could not replace.
       jest.advanceTimersByTime(20_000);
       mockWindow.dispatchEvent(new Event('online'));
       expect(refreshAuth).toHaveBeenCalledTimes(2);
       await Promise.resolve();
       await Promise.resolve();
-      expect(onUnexpectedDisconnect).not.toHaveBeenCalled();
+      expect(onUnexpectedDisconnect).toHaveBeenCalledTimes(1);
+      expect(sockets).toHaveLength(1);
+
+      // The scheduled retry opens one socket from the newer attempt.
+      await jest.advanceTimersByTimeAsync(500);
       expect(sockets).toHaveLength(2);
 
       // The abandoned attempt's own rejection is what must stay silent: a newer
@@ -1271,13 +1500,13 @@ describe('createBaseConnection – stale WebSocket recovery', () => {
         '[Connection] Failed to refresh auth:',
         expect.any(Error)
       );
-      expect(onUnexpectedDisconnect).not.toHaveBeenCalled();
+      expect(onUnexpectedDisconnect).toHaveBeenCalledTimes(1);
       expect(sockets).toHaveLength(2);
 
       // No socket from a retry the abandoned attempt must not schedule either.
       jest.advanceTimersByTime(60_000);
       expect(sockets).toHaveLength(2);
-      expect(onUnexpectedDisconnect).not.toHaveBeenCalled();
+      expect(onUnexpectedDisconnect).toHaveBeenCalledTimes(1);
 
       // Two refreshes only: the stuck auth-close attempt, then the resume one.
       expect(refreshAuth).toHaveBeenCalledTimes(2);

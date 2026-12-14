@@ -8,23 +8,11 @@ const production = {
   VERCEL_ENV: 'production',
   VERCEL_TARGET_ENV: 'production',
 };
-const staging = {
-  UTS_BROWSER_SESSIONS: 'on',
-  VERCEL: '1',
-  VERCEL_ENV: 'preview',
-  VERCEL_TARGET_ENV: 'staging',
-};
 const local = { UTS_BROWSER_SESSIONS: 'on' };
 
 describe('utsConnectedAppsUrl', () => {
   it('points at the production issuer apps page in production when UTS sessions are on', () => {
     expect(utsConnectedAppsUrl(undefined, production)).toBe('https://uts.kiloapps.io/signin/apps');
-  });
-
-  it('points at the staging issuer apps page in staging when UTS sessions are on', () => {
-    expect(utsConnectedAppsUrl(undefined, staging)).toBe(
-      'https://uts-staging.kiloapps.io/signin/apps'
-    );
   });
 
   it('points at the local issuer apps page outside Vercel when UTS sessions are on', () => {
@@ -34,12 +22,6 @@ describe('utsConnectedAppsUrl', () => {
   it('binds the production apps page to the web account id', () => {
     expect(utsConnectedAppsUrl('user-123', production)).toBe(
       'https://uts.kiloapps.io/signin/apps?account=user-123'
-    );
-  });
-
-  it('binds the staging apps page to the web account id', () => {
-    expect(utsConnectedAppsUrl('user-123', staging)).toBe(
-      'https://uts-staging.kiloapps.io/signin/apps?account=user-123'
     );
   });
 
@@ -70,22 +52,24 @@ describe('utsConnectedAppsUrl', () => {
     ).toBeNull();
   });
 
-  it('returns null in a non-staging preview, which no UTS environment serves', () => {
-    expect(
-      utsConnectedAppsUrl(undefined, {
-        UTS_BROWSER_SESSIONS: 'on',
-        VERCEL: '1',
-        VERCEL_ENV: 'preview',
-        VERCEL_TARGET_ENV: 'preview',
-      })
-    ).toBeNull();
-    expect(
-      utsConnectedAppsUrl('user-123', {
-        UTS_BROWSER_SESSIONS: 'on',
-        VERCEL: '1',
-        VERCEL_ENV: 'preview',
-        VERCEL_TARGET_ENV: 'preview',
-      })
-    ).toBeNull();
+  it('returns null in a preview or retired staging target, which no UTS environment serves', () => {
+    for (const target of ['preview', 'staging']) {
+      expect(
+        utsConnectedAppsUrl(undefined, {
+          UTS_BROWSER_SESSIONS: 'on',
+          VERCEL: '1',
+          VERCEL_ENV: 'preview',
+          VERCEL_TARGET_ENV: target,
+        })
+      ).toBeNull();
+      expect(
+        utsConnectedAppsUrl('user-123', {
+          UTS_BROWSER_SESSIONS: 'on',
+          VERCEL: '1',
+          VERCEL_ENV: 'preview',
+          VERCEL_TARGET_ENV: target,
+        })
+      ).toBeNull();
+    }
   });
 });

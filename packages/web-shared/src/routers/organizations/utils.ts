@@ -60,6 +60,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
+  admitsBrowserSsoOrganizationPolicy,
   assertOrganizationSso,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
@@ -153,6 +154,7 @@ export type OrganizationAccessContext = Pick<
   | 'signedOrganizationId'
   | 'utsPersonalScopeOnly'
   | 'utsInteractiveSso'
+  | 'browserSso'
 > & {
   auditSurface?: 'trpc' | 'rest' | 'server-component';
   auditMethod?: string;
@@ -199,6 +201,17 @@ export function organizationRestAccessContext(
         utsInteractiveSso: auth.utsInteractiveSso,
       }),
     }),
+    ...(auth.webSessionId !== undefined &&
+      auth.userBearerFamily !== 'uts' && {
+        browserSso: {
+          ...(auth.ssoSourceOrganizationId !== undefined && {
+            ssoOrganizationId: auth.ssoSourceOrganizationId,
+          }),
+          ...(auth.browserSessionSsoOrganization !== undefined && {
+            workosOrganizationId: auth.browserSessionSsoOrganization,
+          }),
+        },
+      }),
     headersList: request.headers,
     restAuth: auth,
     auditSurface: request.surface ?? 'rest',
@@ -818,7 +831,7 @@ function groupRolesByOrganization(rows: CallerRoleRow[]): Map<string, Organizati
  *
  * This batch path never consults a support grant. Grants are resolved per
  * organization by {@link resolveOrganizationAccess} against the procedure
- * allowlist, and no procedure that gates on this helper is on that allowlist.
+ * allowlist, even when a procedure also accepts a batch of organizations.
  */
 export async function getOrganizationsAccessRoles(
   ctx: TRPCContext,
@@ -1035,15 +1048,40 @@ export { assertOrganizationSso };
  * {@link assertOrganizationSso} for a batch: one read of every named organization's live policy
  * instead of one read per organization, and the same admission rule per organization.
  */
-async function assertOrganizationsSso(
+export async function assertOrganizationsSso(
   ctx: Pick<
     OrganizationAccessContext,
-    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId'
+    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId' | 'browserSso'
   >,
   organizationIds: readonly string[]
 ): Promise<void> {
   const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined || organizationIds.length === 0) return;
+  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
+    // Browser credentials: one live policy read for the batch, enforced
+    // against the session's verified SSO provenance per organization.
+    if (ctx.browserSso === undefined || organizationIds.length === 0) return;
+    const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
+    let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+    try {
+      policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
+    } catch {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      });
+    }
+    for (const organizationId of canonicalIds) {
+      const policy = policies.get(organizationId);
+      if (policy === undefined || !admitsBrowserSsoOrganizationPolicy(policy, ctx.browserSso)) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      }
+    }
+    return;
+  }
+  if (organizationIds.length === 0) return;
   const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
   try {

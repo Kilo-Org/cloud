@@ -175,6 +175,9 @@ export const exemptOnlyStore: AttestationAccess = work =>
     settle: async () => {
       throw new Error('unexpected attestation settle');
     },
+    reservePlayDecode: async () => {
+      throw new Error('unexpected reservePlayDecode');
+    },
     exempt: async () => undefined,
     appAttestKey: async () => {
       throw new Error('unexpected appAttestKey');
@@ -235,6 +238,7 @@ export function oauthDeps(
     thirdParty: unexpectedStore,
     exchange: null,
     secretDeps: async () => secretDeps,
+    signInStore: secretDeps.signIn.signIn,
     web: {
       config,
       keys: async () => ({ status: 'unconfigured' }),

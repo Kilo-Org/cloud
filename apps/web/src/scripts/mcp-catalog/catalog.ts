@@ -50,7 +50,7 @@ export const ADMIN_GUARD_PROCEDURES = [
   'superadminProcedure',
   'sessionViewerProcedure',
   'apiRequestLogExporterProcedure',
-  'orgUsageExporterProcedure',
+  'internalReadProxyProcedure',
 ] as const;
 
 /** Instruction every generated summary must follow. */

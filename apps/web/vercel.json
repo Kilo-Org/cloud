@@ -162,11 +162,6 @@
       "path": "/api/cron/coding-plans-inventory-summary",
       "requestMethod": "GET"
     },
-    "usage-daily-rollup-repairs": {
-      "schedule": "5 * * * *",
-      "path": "/api/cron/usage-daily-rollup-repairs",
-      "requestMethod": "GET"
-    },
     "db-pool-metrics": {
       "schedule": "* * * * *",
       "path": "/api/cron/db-pool-metrics",
@@ -277,6 +272,11 @@
       "path": "/api/cron/usage-hourly-rollup",
       "requestMethod": "GET"
     },
+    "auto-routing-usage-rollup": {
+      "schedule": "12,27,42,57 * * * *",
+      "path": "/api/cron/auto-routing-usage-rollup",
+      "requestMethod": "GET"
+    },
     "code-review-outcome-aggregate": {
       "schedule": "*/5 * * * *",
       "path": "/api/cron/code-review-outcome-aggregate",
@@ -290,6 +290,11 @@
     "recover-code-reviews": {
       "schedule": "*/15 * * * *",
       "path": "/api/cron/recover-code-reviews",
+      "requestMethod": "GET"
+    },
+    "drain-read-proxy-revocations": {
+      "schedule": "*/5 * * * *",
+      "path": "/api/cron/drain-read-proxy-revocations",
       "requestMethod": "GET"
     }
   },

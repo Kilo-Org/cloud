@@ -70,8 +70,8 @@ async function fixtureToken(scope: string) {
     client_id: 'web',
     req: 'web',
     scope,
-    env: 'staging',
-    iss: STS_ISSUERS.staging,
+    env: 'development',
+    iss: STS_ISSUERS.development,
     aud: 'uts',
     sub: 'service:web',
     jti: randomUUID(),
@@ -307,7 +307,7 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     });
   });
 
-  it('renews only from a settled sender and never from quarantined or leased work', async () => {
+  it('renews past a UTS-recorded recovery row but never from leased or invalid work', async () => {
     const subject = await setup();
     expireHeartbeat();
     const signal = AbortSignal.timeout(5000);
@@ -337,6 +337,15 @@ proof('Web hold source adapters with a real UTS receiver', () => {
         .update(uts_web_authority_outbox)
         .set({ lease_id: null, dead_reason: 'credential_recovery_required' })
         .where(eq(uts_web_authority_outbox.operation_id, operation_id));
+      expireHeartbeat();
+      await expect(renewWebAuthorityReadiness(signal, verifyScopes, sendHeartbeat)).resolves.toBe(
+        true
+      );
+      await db
+        .update(uts_web_authority_outbox)
+        .set({ dead_reason: 'invalid_event' })
+        .where(eq(uts_web_authority_outbox.operation_id, operation_id));
+      expireHeartbeat();
       await expect(renewWebAuthorityReadiness(signal, verifyScopes, sendHeartbeat)).resolves.toBe(
         false
       );

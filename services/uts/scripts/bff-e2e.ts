@@ -37,6 +37,7 @@ import {
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
   BrowserSessionTokenSchema,
+  DeviceListSchema,
   DeviceRevokeSchema,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
@@ -559,7 +560,22 @@ async function run(admin: pg.Client) {
   await stopFeeds(1);
   await sleep(12_000);
 
-  // 5. One-device revoke.
+  // 5. Device list, one-device revoke, list again.
+  const deviceList = async () => {
+    const listed = await bff('/account/devices/list', {
+      ...(await assertion(`${issuer}/account/devices/list`)),
+      session_handle: stepped.session_handle,
+    });
+    check(listed.status === 200, 'device list answers 200');
+    return DeviceListSchema.parse(listed.body);
+  };
+  const beforeRevoke = await deviceList();
+  check(
+    beforeRevoke.devices.some(device => device.sid === cliRevoked.sid) &&
+      beforeRevoke.devices.some(device => device.sid === cliKept.sid) &&
+      beforeRevoke.devices.some(device => device.sid === mobile.sid),
+    'list names every live device grant'
+  );
   const deviceSessionOf = await admin.query<{ device_session_id: string }>(
     'SELECT device_session_id FROM uts.refresh_grants WHERE id = $1',
     [cliRevoked.sid]
@@ -575,6 +591,13 @@ async function run(admin: pg.Client) {
     sid: randomUUID(),
   });
   DeviceRevokeSchema.parse(revoked.body);
+  const afterList = await deviceList();
+  check(
+    !afterList.devices.some(device => device.sid === cliRevoked.sid) &&
+      afterList.devices.some(device => device.sid === cliKept.sid) &&
+      afterList.devices.some(device => device.sid === mobile.sid),
+    'list omits the revoked device'
+  );
   const afterRevoke = {
     revoked: await refreshStatus(cliRevoked),
     cliKept: await refreshStatus(cliKept),
@@ -591,6 +614,8 @@ async function run(admin: pg.Client) {
   );
   check(grantEntry.rows[0].count === 1, 'one grant feed entry');
   log('5 one-device revoke', {
+    listedBefore: beforeRevoke.devices.length,
+    listedAfter: afterList.devices.length,
     revoke: revoked.status,
     foreignSid: foreign.status,
     refreshAfter: afterRevoke,

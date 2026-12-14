@@ -1,9 +1,11 @@
 import { type StsEnvironment, type WorkloadName } from '@kilocode/sts-contracts';
+import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   base64url,
   createRemoteJWKSet,
   customFetch,
   decodeJwt,
+  decodeProtectedHeader,
   errors,
   jwtVerify,
   type JWTPayload,
@@ -21,16 +23,49 @@ import {
   VERCEL_ISSUER_PREFIX,
   githubLegacySubject,
   githubSubject,
-  vercelEnvironmentKey,
-  vercelStsEnvironments,
   type GithubIdentity,
   type Policy,
   type PolicyIdentity,
   type VercelEnvironment,
 } from '../policy/schema';
 
+/** Discovery and JWKS documents are small; a larger provider body is a provider fault. */
+const PROVIDER_BODY_MAX_BYTES = 256 * 1024;
+
+async function readProviderText(response: Response): Promise<string> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > PROVIDER_BODY_MAX_BYTES) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error('provider response body too large');
+  }
+  if (response.body === null) return '';
+  const read = await readBoundedBody(response.body, PROVIDER_BODY_MAX_BYTES);
+  if (!read.ok) throw new Error('provider response body could not be read');
+  return new TextDecoder().decode(read.bytes);
+}
+
+const FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
+const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+
+/** The issuer a parsed policy identity accepts tokens from; null for a worker binding. */
+export function issuerForPolicyIdentity(identity: PolicyIdentity): string | null {
+  switch (identity.kind) {
+    case 'worker-binding':
+      return null;
+    case 'fly-oidc':
+      return `${FLY_ISSUER_PREFIX}${identity.org}`;
+    case 'github-oidc':
+      return GITHUB_ISSUER;
+    case 'gcp-oidc':
+      return GCP_OIDC_ISSUER;
+    case 'vercel-oidc':
+      return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;
+  }
+}
+
 const DiscoverySchema = z.object({
   issuer: z.string().min(1),
+  // `discoverJwks` refuses any URI off the issuer's HTTPS origin, plain HTTP included.
   jwks_uri: z.url(),
 });
 
@@ -112,8 +147,6 @@ export type VerifyOutcome =
       status: 'verified';
       workload: WorkloadName;
       provider: IdentityProvider;
-      /** Verified deployment target for a Vercel caller on staging STS. */
-      vercelTarget?: string;
       /** The provider token's own `exp` and `iat`, in seconds; a minted token never outlives it. */
       attestationExp: number;
       attestationIat: number;
@@ -124,8 +157,6 @@ export type VerifyOutcome =
   /** A provider's discovery document or key set could not be fetched; the caller retries. */
   | { status: 'unavailable'; stage: 'discovery' | 'jwks'; outcome: 'timeout' | 'unavailable' };
 
-const FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
-const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 /** Every supported provider signs workload tokens with RS256. */
 const ALGORITHMS = ['RS256'];
 const CLOCK_TOLERANCE_SECONDS = 60;
@@ -138,9 +169,6 @@ export function attestationExpired(
 ): boolean {
   return nowSeconds >= attestationExp + (provider === 'gcp' ? 0 : CLOCK_TOLERANCE_SECONDS);
 }
-/** A Fly org slug or a Vercel team slug; Vercel's team id issuer form (`team_...`) is refused. */
-const ISSUER_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
-
 // Leave room for the 5 s signer hop inside the HTTP client's 10 s request timeout.
 const VERCEL_JWKS_BUDGET_MS = 4_000;
 const VERCEL_JWKS_FIRST_ATTEMPT_MS = 1_500;
@@ -156,6 +184,12 @@ class ProviderUnavailableError extends Error {
   }
 }
 
+/**
+ * A discovery document named a key endpoint off the issuer's own HTTPS origin. Unlike an outage,
+ * the provider answers it the same way every time, so a verifier caches the refusal for a while.
+ */
+class UntrustedJwksUriError extends ProviderUnavailableError {}
+
 function providerJsonResponse(text: string, schema?: z.ZodType): Response {
   let body: unknown;
   try {
@@ -167,21 +201,6 @@ function providerJsonResponse(text: string, schema?: z.ZodType): Response {
     throw new ProviderUnavailableError();
   }
   return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
-}
-
-function issuerFor(identity: PolicyIdentity): string | null {
-  switch (identity.kind) {
-    case 'worker-binding':
-      return null;
-    case 'fly-oidc':
-      return `${FLY_ISSUER_PREFIX}${identity.org}`;
-    case 'github-oidc':
-      return GITHUB_ISSUER;
-    case 'gcp-oidc':
-      return GCP_OIDC_ISSUER;
-    case 'vercel-oidc':
-      return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;
-  }
 }
 
 function claim(payload: JWTPayload, name: string): string | null {
@@ -210,16 +229,6 @@ function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | nul
   const run = { jobWorkflowRef, runId };
   const runAttempt = claim(payload, 'run_attempt');
   return runAttempt !== null && RUN_NUMBER.test(runAttempt) ? { ...run, runAttempt } : run;
-}
-
-function isKnownProviderIssuer(issuer: string): boolean {
-  if (issuer === GITHUB_ISSUER || issuer === GCP_OIDC_ISSUER) return true;
-  if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) {
-    return ISSUER_SLUG.test(issuer.slice(VERCEL_ISSUER_PREFIX.length));
-  }
-  return (
-    issuer.startsWith(FLY_ISSUER_PREFIX) && ISSUER_SLUG.test(issuer.slice(FLY_ISSUER_PREFIX.length))
-  );
 }
 
 /** Only called for an issuer some policy names, so anything else is a Fly org issuer. */
@@ -310,21 +319,16 @@ function isConsistentVercelToken(payload: JWTPayload, teamSlug: string): boolean
 }
 
 /**
- * The policy entry a Vercel token's environment matches. A custom environment matches only by its
- * stable `custom_environment_id`, never by its slug.
+ * True when a Vercel token's environment is one the policy lists. A custom environment's token
+ * (one carrying `custom_environment_id`) never matches.
  */
-function listedVercelEnvironment(
+function isListedVercelEnvironment(
   payload: JWTPayload,
   listed: readonly VercelEnvironment[]
-): VercelEnvironment | null {
-  if (payload.custom_environment_id !== undefined) {
-    const id = claim(payload, 'custom_environment_id');
-    return (
-      listed.find(entry => typeof entry !== 'string' && entry.customEnvironmentId === id) ?? null
-    );
-  }
+): boolean {
+  if (payload.custom_environment_id !== undefined) return false;
   const environment = claim(payload, 'environment');
-  return listed.find(entry => entry === environment) ?? null;
+  return listed.some(entry => entry === environment);
 }
 
 /**
@@ -385,60 +389,91 @@ function isDependencyFailure(error: unknown): boolean {
 /**
  * Verifies provider workload tokens and maps them to a policy. Each policy's own fields decide the
  * issuer and the claim bindings, so an unlisted identity can never match. The audience is the one
- * the verifier is built with: this STS's issuer. Discovery (where used) and key sets are cached for the
- * isolate; a failed lookup is not cached (design 7).
+ * the verifier is built with: this STS's issuer. Only two things are cached for the isolate: a
+ * finished key set per issuer, and for 30 s the refusal of a discovery document whose `jwks_uri`
+ * leaves the issuer's HTTPS origin (a deterministic answer). Any other failed lookup is not cached
+ * (design 7), so the next request recovers.
  *
- * Only a finished discovery is cached, never its promise: workerd ties a promise to the request
- * that created it, so a request awaiting another request's pending discovery stalls when that
- * request ends first. jose's key set holds plain data and, on Workers, makes each request that
- * needs a reload fetch for itself rather than share a pending fetch.
+ * No promise is shared across requests: workerd ties a promise to the request that created it, so
+ * a request awaiting another request's pending discovery stalls or fails when that request ends
+ * first. Concurrent cold requests each discover for themselves. jose's key set holds plain data
+ * and, on Workers, makes each request that needs a reload fetch for itself as well.
  */
+const UNTRUSTED_JWKS_URI_CACHE_MS = 30_000;
+
 export class IdentityVerifier {
   private readonly jwks = new Map<string, JWTVerifyGetKey>();
+  private readonly untrustedJwksUntil = new Map<string, number>();
+  private readonly policiesByIssuer = new Map<string, Policy[]>();
+  private readonly policiesForIssuer: ((issuer: string) => Policy[]) | null;
 
   constructor(
     private readonly options: {
-      policies: Policy[];
       environment: StsEnvironment;
       /** The only `aud` a token may carry. */
       audience: string;
       fetch: typeof fetch;
+    } & (
+      | { policies: Policy[] }
+      /**
+       * Lazily resolves the policies naming one issuer, validating only those files.
+       * The shipped index supplies this (`PolicyIndex.byIssuer`) so a cold verifier
+       * never parses policies for other issuers.
+       */
+      | { policiesForIssuer: (issuer: string) => Policy[] }
+    )
+  ) {
+    if ('policiesForIssuer' in options) {
+      this.policiesForIssuer = options.policiesForIssuer;
+    } else {
+      this.policiesForIssuer = null;
+      for (const policy of options.policies) {
+        const issuer = issuerForPolicyIdentity(policy.identity);
+        if (issuer === null) continue;
+        const bucket = this.policiesByIssuer.get(issuer);
+        if (bucket === undefined) this.policiesByIssuer.set(issuer, [policy]);
+        else bucket.push(policy);
+      }
     }
-  ) {}
+  }
 
   private async providerFetch(
     url: string,
     init?: RequestInit,
     schema?: z.ZodType
   ): Promise<Response> {
-    const timeout = AbortSignal.timeout(PROVIDER_FETCH_TIMEOUT_MS);
-    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-    let response: Response;
-    try {
-      response = await this.options.fetch(url, { ...init, signal });
-    } catch {
-      throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
-    }
-    if (response.status !== 200) {
-      // Cancelling an errored body can itself reject; that must not turn a provider outage into a
-      // rejection. Same as `vercelJwksResponse`.
-      void response.body?.cancel().catch(() => undefined);
-      throw new ProviderUnavailableError();
-    }
-    let text: string;
-    try {
-      text = await response.text();
-    } catch {
-      // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
-      throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
-    }
+    const text = await withTimeoutSignal(
+      PROVIDER_FETCH_TIMEOUT_MS,
+      async signal => {
+        let response: Response;
+        try {
+          // Never follow a redirect: a 3xx is not 200, so it answers as a provider outage below.
+          response = await this.options.fetch(url, { ...init, signal, redirect: 'manual' });
+        } catch {
+          throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
+        }
+        if (response.status !== 200) {
+          // Cancelling an errored body can itself reject; that must not turn a provider outage into a
+          // rejection. Same as `vercelJwksResponse`.
+          void response.body?.cancel().catch(() => undefined);
+          throw new ProviderUnavailableError();
+        }
+        try {
+          return await readProviderText(response);
+        } catch {
+          // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
+          throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
+        }
+      },
+      init?.signal
+    );
     return providerJsonResponse(text, schema);
   }
 
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
     let response: Response;
     try {
-      response = await this.options.fetch(url, init);
+      response = await this.options.fetch(url, { ...init, redirect: 'manual' });
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }
@@ -452,7 +487,7 @@ export class IdentityVerifier {
     }
     let text: string;
     try {
-      text = await response.text();
+      text = await readProviderText(response);
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }
@@ -497,13 +532,43 @@ export class IdentityVerifier {
     const response = await this.providerFetch(`${issuer}/.well-known/openid-configuration`);
     const document = DiscoverySchema.safeParse(await response.json());
     if (!document.success || document.data.issuer !== issuer) throw new ProviderUnavailableError();
+    // The discovered key endpoint must stay on the issuer's own HTTPS origin (the origin includes
+    // the scheme, so this also refuses plain HTTP): a document that points key fetches elsewhere
+    // (the SSRF / key-substitution surface) is a provider outage answer, never a caller rejection.
+    let jwksOrigin: string;
+    try {
+      jwksOrigin = new URL(document.data.jwks_uri).origin;
+    } catch {
+      throw new UntrustedJwksUriError();
+    }
+    const issuerUrl = new URL(issuer);
+    if (issuerUrl.protocol !== 'https:' || jwksOrigin !== issuerUrl.origin) {
+      throw new UntrustedJwksUriError();
+    }
     return document.data.jwks_uri;
   }
 
   private async jwksFor(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
     const existing = this.jwks.get(issuer);
     if (existing) return existing;
+    const untrustedUntil = this.untrustedJwksUntil.get(issuer);
+    if (untrustedUntil !== undefined) {
+      if (untrustedUntil > Date.now()) throw new UntrustedJwksUriError();
+      this.untrustedJwksUntil.delete(issuer);
+    }
+    // Do not share in-flight discovery promises across requests: workerd rejects or stalls
+    // awaiting another request's I/O when the first request cancels.
+    try {
+      return await this.#createJwks(issuer, provider);
+    } catch (error) {
+      if (error instanceof UntrustedJwksUriError) {
+        this.untrustedJwksUntil.set(issuer, Date.now() + UNTRUSTED_JWKS_URI_CACHE_MS);
+      }
+      throw error;
+    }
+  }
 
+  async #createJwks(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
     // Vercel and Google use pinned key endpoints. JOSE's fetch does not follow redirects.
     const vercel = provider === 'vercel';
     const url =
@@ -545,8 +610,17 @@ export class IdentityVerifier {
   }
 
   async verify(token: string): Promise<VerifyOutcome> {
+    // Cheap shape checks first, before any discovery or JWKS fetch: a malformed or
+    // wrong-algorithm token must not cost a provider call.
+    if (token.length > 16_384 || token.split('.').length !== 3) {
+      return { status: 'denied', reason: 'identity_rejected' };
+    }
     let unverified: JWTPayload;
     try {
+      const header = decodeProtectedHeader(token);
+      if (header.alg === undefined || !ALGORITHMS.includes(header.alg)) {
+        return { status: 'denied', reason: 'identity_rejected' };
+      }
       unverified = decodeJwt(token);
     } catch {
       return { status: 'denied', reason: 'identity_rejected' };
@@ -554,14 +628,9 @@ export class IdentityVerifier {
     const issuer = claim(unverified, 'iss');
     if (issuer === null) return { status: 'denied', reason: 'identity_rejected' };
 
-    const candidates = this.options.policies.filter(
-      policy => issuerFor(policy.identity) === issuer
-    );
+    const candidates = this.policiesForIssuer?.(issuer) ?? this.policiesByIssuer.get(issuer) ?? [];
     if (candidates.length === 0) {
-      return {
-        status: 'denied',
-        reason: isKnownProviderIssuer(issuer) ? 'unknown_workload' : 'identity_rejected',
-      };
+      return { status: 'denied', reason: 'identity_rejected' };
     }
 
     const provider = providerFor(issuer);
@@ -616,14 +685,10 @@ export class IdentityVerifier {
     ) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    const verified = (
-      workload: WorkloadName,
-      vercelTarget?: string
-    ): Extract<VerifyOutcome, { status: 'verified' }> => ({
+    const verified = (workload: WorkloadName): Extract<VerifyOutcome, { status: 'verified' }> => ({
       status: 'verified',
       workload,
       provider,
-      ...(vercelTarget === undefined ? {} : { vercelTarget }),
       attestationExp: exp,
       attestationIat: iat,
       run: null,
@@ -741,20 +806,14 @@ export class IdentityVerifier {
           if (!isConsistentVercelToken(payload, identity.teamSlug)) {
             return rejected(policy.workload, 'identity_rejected');
           }
-          const source = listedVercelEnvironment(payload, identity.environments);
-          if (source === null) return rejected(policy.workload, 'identity_rejected');
-          if (
-            !policy.environments.includes(this.options.environment) ||
-            !vercelStsEnvironments(source).includes(this.options.environment)
-          ) {
+          if (!isListedVercelEnvironment(payload, identity.environments)) {
+            return rejected(policy.workload, 'identity_rejected');
+          }
+          if (!policy.environments.includes(this.options.environment)) {
             mismatchedWorkload = policy.workload;
             continue;
           }
-          if (this.options.environment === 'production') return verified(policy.workload);
-          const target = vercelEnvironmentKey(source);
-          return policy.environmentGrants[target] === undefined
-            ? rejected(policy.workload, 'identity_rejected')
-            : verified(policy.workload, target);
+          return verified(policy.workload);
         }
         case 'worker-binding':
           continue;

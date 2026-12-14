@@ -6,6 +6,7 @@ import {
   type ByokPrivateProviderConnection,
   type ByokPrivateProviderDefinition,
   type ByokPrivateProviderReasoningFormat,
+  type ByokPrivateStandardModel,
   type CustomLlmApiKind,
 } from '@kilocode/db/schema-types';
 import {
@@ -13,13 +14,16 @@ import {
   getAwsBedrockResponseTransforms,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/bedrock';
 import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
-import type { ProviderResponseTransforms } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type {
+  GatewayChatApiKind,
+  ProviderResponseTransforms,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
 /**
  * How requests reach the upstream.
  * - `standard`: the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
- *   upstream model id as `model` in the body.
- * - `full-url`: the base URL itself, for a provider that serves one API there.
+ *   upstream model id as `model` in the body, or plus the model's `generateContent` path.
+ * - `full-url`: a full request URL, for a provider that serves one API there.
  * - `vertex-anthropic`, `vertex-mistral`: Vertex AI's `rawPredict` URLs of Claude and Mistral
  *   models, `<base URL>/publishers/<anthropic|mistralai>/models/<upstream model id>:rawPredict`,
  *   in Anthropic Messages or Mistral Chat Completions format.
@@ -35,17 +39,21 @@ export type ByokPrivateModelRoute = {
   /** The API root; the saved credentials are sent to its origin. */
   baseUrl: string;
   requestFormat: ByokPrivateRequestFormat;
-  apiKinds: CustomLlmApiKind[];
-  /** The API clients use. */
-  clientApiKind: CustomLlmApiKind;
+  /** The APIs the model serves, default first. */
+  apiKinds: GatewayChatApiKind[];
   upstreamModelId: string;
+  /**
+   * The API root and model's resource path for Gemini `generateContent`, when the gateway builds
+   * the path instead of using a full URL.
+   */
+  generateContent: { baseUrl: string; model: string } | null;
   responseTransforms: ProviderResponseTransforms | null;
   sendPromptCacheKey: boolean;
   /** Chat Completions requests send `max_completion_tokens` instead of `max_tokens`. */
   renameMaxTokens: boolean;
   /**
    * Chat Completions requests drop the reasoning a client asks for: the model has no `reasoning`
-   * flag, and the provider's reasoning format turns reasoning on, which such models reject or
+   * flag, and its effective reasoning format turns reasoning on, which such models reject or
    * answer in a shape only that format maps.
    */
   dropsReasoning: boolean;
@@ -60,8 +68,8 @@ type RouteConnection = Pick<
   | 'baseUrl'
   | 'requestFormat'
   | 'apiKinds'
-  | 'clientApiKind'
   | 'upstreamModelId'
+  | 'generateContent'
   | 'responseTransforms'
   | 'sendPromptCacheKey'
   | 'renameMaxTokens'
@@ -85,6 +93,11 @@ export function toGcpVertexOpenApiModelId(modelId: string) {
   return modelId.includes('/') ? modelId : `google/${modelId}`;
 }
 
+/** The resource path of a Gemini model under a Vertex AI location, for `generateContent`. */
+export function getGcpVertexGeminiModelPath(modelId: string) {
+  return `publishers/google/models/${modelId.startsWith('google/') ? modelId.slice('google/'.length) : modelId}`;
+}
+
 function toResponseTransforms(
   format: ByokPrivateProviderReasoningFormat
 ): ProviderResponseTransforms | null {
@@ -97,31 +110,37 @@ function getRouteConnection(
 ): RouteConnection {
   const fixed = (apiKind: CustomLlmApiKind) => ({
     apiKinds: [apiKind],
-    clientApiKind: apiKind,
     sendPromptCacheKey: false,
     renameMaxTokens: false,
     dropsReasoning: false,
     upstreamModelId: model.internal_id,
+    generateContent: null,
   });
   switch (definition.type) {
     case 'standard': {
-      const enablesReasoning = BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS.has(
-        definition.reasoning_format
-      );
+      const standardModel: ByokPrivateStandardModel = model;
+      const apiKinds = standardModel.api_kinds ?? definition.api_kinds;
+      const reasoningFormat = standardModel.reasoning_format ?? definition.reasoning_format;
+      const enablesReasoning =
+        BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS.has(reasoningFormat);
       const skipsReasoning = enablesReasoning && model.flags?.includes('reasoning') !== true;
       return {
         baseUrl: definition.base_url,
         requestFormat: definition.disable_url_suffix ? 'full-url' : 'standard',
-        apiKinds: definition.api_kinds,
-        clientApiKind: definition.client_api,
+        apiKinds,
         upstreamModelId: model.internal_id,
         // Models without reasoning get the common `reasoning_content` handling instead.
         responseTransforms: skipsReasoning
           ? ReasoningDetailsTransform.ReasoningContent
-          : toResponseTransforms(definition.reasoning_format),
-        sendPromptCacheKey: definition.send_prompt_cache_key,
-        renameMaxTokens: definition.send_max_completion_tokens,
+          : toResponseTransforms(reasoningFormat),
+        sendPromptCacheKey: standardModel.send_prompt_cache_key ?? definition.send_prompt_cache_key,
+        renameMaxTokens:
+          standardModel.send_max_completion_tokens ?? definition.send_max_completion_tokens,
         dropsReasoning: skipsReasoning,
+        generateContent:
+          !definition.disable_url_suffix && apiKinds.includes('generate_content')
+            ? { baseUrl: definition.base_url, model: model.internal_id }
+            : null,
       };
     }
     case 'bedrock': {
@@ -142,9 +161,14 @@ function getRouteConnection(
         case 'gemini':
           return {
             ...fixed('chat_completions'),
+            apiKinds: ['chat_completions', 'generate_content'],
             baseUrl: openApi,
             requestFormat: 'standard',
             upstreamModelId: toGcpVertexOpenApiModelId(model.internal_id),
+            generateContent: {
+              baseUrl: getVertexLocationBaseUrl(project, location),
+              model: getGcpVertexGeminiModelPath(model.internal_id),
+            },
             responseTransforms: ReasoningDetailsTransform.GeminiThought,
           };
         case 'other':
@@ -223,7 +247,14 @@ export function getByokPrivateProviderBaseUrls(
 /** The API roots `definition`'s models send requests to, a subset of `getByokPrivateProviderBaseUrls`. */
 export function getByokPrivateModelBaseUrls(definition: ByokPrivateProviderDefinition): string[] {
   return [
-    ...new Set(definition.models.map(model => getRouteConnection(definition, model).baseUrl)),
+    ...new Set(
+      definition.models.flatMap(model => {
+        const route = getRouteConnection(definition, model);
+        return route.generateContent
+          ? [route.baseUrl, route.generateContent.baseUrl]
+          : [route.baseUrl];
+      })
+    ),
   ];
 }
 

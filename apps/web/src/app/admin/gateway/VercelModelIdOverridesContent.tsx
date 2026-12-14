@@ -27,9 +27,8 @@ export function VercelModelIdOverridesContent() {
       <CardHeader>
         <CardTitle>Model ID Overrides</CardTitle>
         <CardDescription>
-          Read-only. The provider and model sync generates these from models.dev canonical IDs and
-          legacy aliases, keeping only OpenRouter model IDs whose Vercel ID differs from the
-          built-in mapping.
+          Read-only. The provider and model sync matches models by their models.dev canonical IDs
+          and lists only those whose Vercel ID differs from the built-in mapping.
         </CardDescription>
       </CardHeader>
       <CardContent>

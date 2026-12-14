@@ -4,7 +4,7 @@ import {
   type GitHubEgressTransport,
 } from '@kilocode/github-egress-client';
 import {
-  createWorkerServiceTokens,
+  workerServiceTokensFor,
   type MintBinding,
   type ServiceTokens,
 } from '@kilocode/service-token-client';
@@ -34,12 +34,6 @@ export type GitHubEgressOptions = {
   transport?: GitHubEgressTransport;
 };
 
-/**
- * One STS service-token client per binding, shared by every request in the isolate. The client
- * holds the token cache; nothing request-local is stored here.
- */
-const serviceTokensByBinding = new WeakMap<MintBinding, ServiceTokens>();
-
 function canMint(binding: Partial<MintBinding> | undefined): binding is MintBinding {
   return typeof binding?.mintTokens === 'function';
 }
@@ -58,11 +52,7 @@ export class GitHubEgressStsBindingMissingError extends Error {
 function serviceTokensFor(env: GitHubEgressBindings, options: GitHubEgressOptions): ServiceTokens {
   if (options.serviceTokens !== undefined) return options.serviceTokens;
   if (!canMint(env.STS)) throw new GitHubEgressStsBindingMissingError();
-  const existing = serviceTokensByBinding.get(env.STS);
-  if (existing !== undefined) return existing;
-  const created = createWorkerServiceTokens(env.STS);
-  serviceTokensByBinding.set(env.STS, created);
-  return created;
+  return workerServiceTokensFor(env.STS);
 }
 
 /**

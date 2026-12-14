@@ -9,7 +9,10 @@ import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import { waitUntil } from '@vercel/functions';
-import { deploymentStsIdentity } from './sts-deployment-identity';
+import {
+  deploymentStsIdentity,
+  resetDeploymentStsIdentityCacheForTest,
+} from './sts-deployment-identity';
 import { stsIssuerOfDeployment } from './sts-deployment';
 
 /**
@@ -37,7 +40,7 @@ export type StsSecretReader = {
    * names it marks missing, so a caller can tell an unpublished value from an ungranted name. A
    * bundle failure still rejects.
    */
-  readMany?: (names: readonly string[]) => Promise<StsSecretSnapshot>;
+  readMany: (names: readonly string[]) => Promise<StsSecretSnapshot>;
 };
 
 /**
@@ -45,9 +48,20 @@ export type StsSecretReader = {
  * and one Runtime Cache namespace. `requiredNames` is checked by each reader over that bundle,
  * never by the shared client: two readers of one issuer need different names in full.
  */
-const bundleClients = new Map<string, Secrets>();
+declare global {
+  // Instrumentation and route modules can live in different Next.js bundle layers, each with its
+  // own module-level state: the bundle client map every layer shares lives process-wide, so every
+  // layer reads through one bundle client, one revalidation and one Runtime Cache namespace.
+  var __kilocodeStsSecretBundleClients: Map<string, Secrets> | undefined;
+}
+
+function bundleClientsByIssuer(): Map<string, Secrets> {
+  globalThis.__kilocodeStsSecretBundleClients ??= new Map();
+  return globalThis.__kilocodeStsSecretBundleClients;
+}
 
 function bundleClientFor(issuer: string): Secrets {
+  const bundleClients = bundleClientsByIssuer();
   const held = bundleClients.get(issuer);
   if (held !== undefined) return held;
   const client = createHttpSecrets({
@@ -58,9 +72,10 @@ function bundleClientFor(issuer: string): Secrets {
   return client;
 }
 
-/** Test-only: forget the memoized clients so a test starts from an empty bundle cache. */
+/** Test-only: forget the memoized clients and deployment identities so a test starts clean. */
 export function resetStsSecretClientsForTest(): void {
-  bundleClients.clear();
+  bundleClientsByIssuer().clear();
+  resetDeploymentStsIdentityCacheForTest();
 }
 
 /**
@@ -83,7 +98,7 @@ function rethrowWithoutCause(error: unknown, secretName?: string): never {
 /**
  * One bundle client per process, built on the first read. Before building it, the read checks that
  * `STS_URL` names an issuer this deployment may present its identity to (its environment's, or the
- * loopback one a local run serves), so a staging deployment configured with production STS (or the
+ * loopback one a local run serves), so a non-production deployment configured with production STS (or the
  * reverse) refuses every read instead of presenting its identity there.
  */
 export function createStsSecretReader(options: {
@@ -113,7 +128,7 @@ export function createStsSecretReader(options: {
    * Verifies the required names of one bundle version, then records that version as checked. A
    * read that delivers another version checks again.
    */
-  const verifyRequired = async (read: SecretsValues): Promise<void> => {
+  const verifyRequired = (read: SecretsValues): void => {
     const { requiredNames } = options;
     if (requiredNames === undefined || read.etag === checkedEtag) return;
     for (const requiredName of requiredNames) {
@@ -135,19 +150,28 @@ export function createStsSecretReader(options: {
     checkedEtag = read.etag;
   };
 
-  const read: StsSecretReader = async name => {
+  const read = async (name: string): Promise<string> => {
     const secrets = client();
     try {
       const { requiredNames } = options;
       if (requiredNames === undefined) return await secrets.get(name, ctx);
-      // One `getMany` names the required names and the requested one, so every value this read
-      // validates and returns comes from the same bundle version. A separate snapshot could name
-      // one bundle and a later call serve another, unchecked one.
-      const read = await secrets.getMany(
-        requiredNames.has(name) ? requiredNames : [...requiredNames, name],
-        ctx
-      );
-      await verifyRequired(read);
+      let read: SecretsValues | null = null;
+      if (checkedEtag !== null) {
+        // The bundle version this reader already verified answers a one-name read: the etag names
+        // the whole version, so its required names are as complete as when they were checked.
+        const single = await secrets.getMany([name], ctx);
+        if (single.etag === checkedEtag) read = single;
+      }
+      if (read === null) {
+        // One `getMany` names the required names and the requested one, so every value this read
+        // validates and returns comes from the same bundle version. A separate snapshot could
+        // name one bundle and a later call serve another, unchecked one.
+        read = await secrets.getMany(
+          requiredNames.has(name) ? requiredNames : [...requiredNames, name],
+          ctx
+        );
+        verifyRequired(read);
+      }
       const value = read.values[name];
       if (Object.hasOwn(read.values, name) && value !== undefined) return value;
       // The checked bundle omits this name. Only the bundle's own `missing` mark lets the caller
@@ -160,17 +184,29 @@ export function createStsSecretReader(options: {
     }
   };
 
-  read.readMany = async names => {
+  const readMany = async (names: readonly string[]): Promise<StsSecretSnapshot> => {
     try {
       const secrets = client();
+      const { requiredNames } = options;
+      if (requiredNames !== undefined && checkedEtag !== null) {
+        // The bundle version this reader already verified answers the requested names alone, as
+        // for a one-name read: the etag names the whole version, so its required names are as
+        // complete as when they were checked. Another version takes the full read below.
+        const snapshot = await secrets.getMany(names, ctx);
+        if (snapshot.etag === checkedEtag) {
+          return { values: snapshot.values, missing: snapshot.missing };
+        }
+      }
+      const extra =
+        requiredNames === undefined ? [] : [...requiredNames].filter(name => !names.includes(name));
       // One `getMany` serves the snapshot read and the required-name check, so every returned
       // value and every `missing` mark comes from the bundle version whose completeness was
       // verified.
-      const read = await secrets.getMany(
-        [...new Set([...(options.requiredNames ?? []), ...names])],
-        ctx
-      );
-      await verifyRequired(read);
+      const read = await secrets.getMany(extra.length === 0 ? names : [...extra, ...names], ctx);
+      verifyRequired(read);
+      // `getMany` answers only the requested names, so without extra required names its values
+      // and `missing` marks are already the snapshot of `names`.
+      if (extra.length === 0) return { values: read.values, missing: read.missing };
       const values: Record<string, string> = {};
       const missing = new Set<string>();
       for (const name of names) {
@@ -184,7 +220,7 @@ export function createStsSecretReader(options: {
     }
   };
 
-  return read;
+  return Object.assign(read, { readMany });
 }
 
 /**

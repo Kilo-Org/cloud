@@ -86,8 +86,8 @@ WORKSPACE_SNAPSHOT_IDS=
 # Format for git config:
 #   user.name: {GITHUB_APP_SLUG}[bot]
 #   user.email: {GITHUB_APP_BOT_USER_ID}+{GITHUB_APP_SLUG}[bot]@users.noreply.github.com
-GITHUB_APP_SLUG=kiloconnect-development
-GITHUB_APP_BOT_USER_ID=242397087
+GITHUB_APP_SLUG=kilo-code-local-dev
+GITHUB_APP_BOT_USER_ID=367816113
 
 # GitHub Lite App identity for git commit attribution on OSS organizations (optional)
 GITHUB_LITE_APP_SLUG=

@@ -20,7 +20,6 @@ import { sendWidgetApns } from './apns-widget';
 import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
 import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
-import { skipProviderPush } from './push-gate';
 import { sessionCardSourceSchema, sessionLiveUpdateExpoMessage } from './session-card-delivery';
 
 const deliveryExtrasSchema = z.object({
@@ -30,6 +29,28 @@ const deliveryExtrasSchema = z.object({
 
 /** The identity store's widget-grant read accepts at most 200 SIDs per request. */
 const WIDGET_GRANT_STATUS_CHUNK = 200;
+
+/**
+ * How long one snapshot read may stay open. The refresh runs inside a caller's
+ * post-response budget (about 30 s for the ingest path), so a read that outlives
+ * this bound would hold the caller until it cancels the whole refresh instead of
+ * returning a failed read. Well above the route's normal and p99 latency.
+ */
+export const GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS = 10_000;
+
+/**
+ * One countable record for a read that produced no body: our own deadline, a body
+ * that was not JSON, or a transport failure. Carries no request or response content.
+ */
+function logSnapshotReadFailure(signal: AbortSignal, error: unknown): void {
+  console.warn('Glanceable snapshot read failed', {
+    reason: signal.aborted
+      ? 'timeout'
+      : error instanceof SyntaxError
+        ? 'invalid_json'
+        : 'transport',
+  });
+}
 
 /**
  * One target per installation token. A grant-bound row outranks a legacy row,
@@ -167,18 +188,31 @@ export function glanceableDeliveryDeps(
         return null;
       }
 
-      const response = await fetch(`${baseUrl}/api/internal/glanceable-agents-snapshot`, {
-        method: 'POST',
-        headers: {
-          accept: 'application/json',
-          'content-type': 'application/json',
-          [credential.header]: credential.value,
-        },
-        body: JSON.stringify({ userId, organizationId }),
-        // A redirect would carry the credential to wherever it points; a 3xx is a failed read
-        // below (not `ok`, not a 403), so the cards stay.
-        redirect: 'manual',
-      });
+      // One deadline covers the request and its body: a body read that outlives it
+      // is the same failed read, not an invalid snapshot.
+      const signal = AbortSignal.timeout(GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS);
+      let response: Response;
+      try {
+        response = await fetch(`${baseUrl}/api/internal/glanceable-agents-snapshot`, {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            'content-type': 'application/json',
+            [credential.header]: credential.value,
+          },
+          body: JSON.stringify({ userId, organizationId }),
+          // A redirect would carry the credential to wherever it points; a 3xx is a failed read
+          // below (not `ok`, not a 403), so the cards stay.
+          redirect: 'manual',
+          signal,
+        });
+      } catch (error) {
+        // An unclosed read is a failed read, like a 5xx: keep the cards and let
+        // the next status change refresh them. Without the bound the caller's
+        // post-response budget expired first and cancelled the whole refresh.
+        logSnapshotReadFailure(signal, error);
+        return null;
+      }
       if (!response.ok) {
         console.warn('Glanceable snapshot route failed', { status: response.status });
         // The route rechecks organization membership: a 403 means the user
@@ -193,7 +227,13 @@ export function glanceableDeliveryDeps(
         console.warn('Glanceable snapshot route returned a non-JSON response');
         return null;
       }
-      const raw: unknown = await response.json().catch(() => null);
+      let raw: unknown;
+      try {
+        raw = await response.json();
+      } catch (error) {
+        logSnapshotReadFailure(signal, error);
+        return null;
+      }
       const body = typeof raw === 'object' && raw !== null ? raw : {};
       const parsed = pushDataSchema.safeParse({ type: 'active_agents_glanceable', ...body });
       if (!parsed.success || parsed.data.type !== 'active_agents_glanceable') {
@@ -332,7 +372,6 @@ export function glanceableDeliveryDeps(
       );
     },
     sendAndroidSessionLiveUpdate: async (send, isCurrent) => {
-      if (skipProviderPush(env, 'expo_push')) return false;
       const accessToken = await readNotificationsSecret(
         env,
         'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
@@ -414,6 +453,7 @@ export function glanceableDeliveryDeps(
       onStarted,
       relevanceScore
     ) => {
+      if (tokens.length === 0) return;
       const credentials = await readApnsCredentials(env, ctx);
       if (credentials === null || (isCurrent && !(await isCurrent()))) return;
       const allowed = await sendable(tokens, item => grantKey(item.token));
@@ -537,6 +577,10 @@ export function glanceableDeliveryDeps(
         if (unavailableSids.has(row.grant_id)) return false;
         return !revoked.has(row.grant_id) && !held.has(row.grant_id);
       });
+      // Revoked grants are retired above regardless. With no deliverable row
+      // the widget send is a no-op, so reading the APNs credentials from STS
+      // would be wasted work.
+      if (deliverable.length === 0) return;
       const credentials = await readApnsCredentials(env, ctx);
       if (!credentials || (isCurrent && !(await isCurrent()))) return;
       await sendWidgetApns({
@@ -625,7 +669,7 @@ export function glanceableDeliveryDeps(
       return row !== undefined;
     },
     sendExpoPush: async (messages, isCurrent) => {
-      if (skipProviderPush(env, 'expo_push')) return;
+      if (messages.length === 0) return;
       const accessToken = await readNotificationsSecret(
         env,
         'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
@@ -642,14 +686,12 @@ export function glanceableDeliveryDeps(
 }
 
 /**
- * `null` skips the APNs send. The staging push gate answers before any
- * credential binding is read, so its skip never logs a missing credential.
+ * `null` skips the APNs send.
  */
 async function readApnsCredentials(
   env: Env,
   ctx: SecretsExecutionContext
 ): Promise<ApnsCredentials | null> {
-  if (skipProviderPush(env, 'apns')) return null;
   const { APNS_TEAM_ID: teamId, APNS_KEY_ID: keyId, APNS_TOPIC: topic } = env;
   // The Secrets Store binding is optional; the STS bundle holds the key or reports it unavailable,
   // which skips delivery below like a failed Secrets Store read.

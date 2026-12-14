@@ -89,7 +89,38 @@ export const SignerStateSchema = z.strictObject({
    */
   removed: z.array(KidRemovalSchema).default([]),
 });
-export type SignerState = z.infer<typeof SignerStateSchema>;
+
+/** The persisted signer state: exactly the pre-forgotten shape, so a rollback to a release whose
+ * strict schema knows no `forgotten` field still parses it. */
+export type StoredSignerState = z.infer<typeof SignerStateSchema>;
+
+/** KV key of the forgotten kids, kept apart from `SignerStateSchema` for rollback safety. */
+export const FORGOTTEN_KIDS_KEY = 'forgotten-kids';
+
+export const ForgottenKidSchema = z.strictObject({
+  kid: z.string().min(1),
+  until: TimestampSchema,
+});
+export type ForgottenKid = z.infer<typeof ForgottenKidSchema>;
+export const ForgottenKidsSchema = z.array(ForgottenKidSchema);
+
+/**
+ * The in-memory signer state: the persisted shape plus the forgotten kids. A retired key that
+ * left the published set stays listed here, by `kid` only, until `until`, while a verifier can
+ * still hold it, so an emergency removal must still reach it and put it on the revocation feed.
+ */
+export type SignerState = StoredSignerState & { forgotten: ForgottenKid[] };
+
+/** The persisted form of a state: the forgotten kids live under their own KV key, never here. */
+export function storedSignerState(state: SignerState): StoredSignerState {
+  return {
+    signer: state.signer,
+    current: state.current,
+    next: state.next,
+    retired: state.retired,
+    removed: state.removed,
+  };
+}
 
 export type GenerateKey = () => Promise<KeyMaterial>;
 
@@ -139,26 +170,28 @@ export async function bootstrapState(
     next: nextKey(next, now, now + ROTATION_INTERVAL_MS),
     retired: [],
     removed: [],
+    forgotten: [],
   };
 }
 
 /**
- * The time the state next changes on its own: a rotation, a retired key leaving, or a removal
- * receipt ending.
+ * The time the state next changes on its own: a rotation, a retired key leaving, a forgotten key
+ * ending, or a removal receipt ending.
  */
 export function nextChangeAt(state: SignerState): number {
   return Math.min(
     state.next.activatesAt,
     ...state.retired.map(key => key.publishedUntil),
+    ...state.forgotten.map(key => key.until),
     ...state.removed.map(removal => removalReceiptUntil(removal))
   );
 }
 
 /**
- * Applies every change due at `now`, in order: retired keys past their window and removal
- * receipts past the window a retry can still read leave, and a due next key becomes current while
- * a new next key is created to sign 30 days later. Returns the same state object when nothing is
- * due.
+ * Applies every change due at `now`, in order: retired keys past their window leave the published
+ * set but stay removable while a verifier can still hold them, forgotten keys and removal receipts
+ * past the window a retry can still read leave, and a due next key becomes current while a new
+ * next key is created to sign 30 days later. Returns the same state object when nothing is due.
  */
 export async function advance(
   state: SignerState,
@@ -168,7 +201,19 @@ export async function advance(
   let result = state;
   const events: SignerKeyEvent[] = [];
   if (result.retired.some(key => key.publishedUntil <= now)) {
-    result = { ...result, retired: result.retired.filter(key => key.publishedUntil > now) };
+    result = {
+      ...result,
+      retired: result.retired.filter(key => key.publishedUntil > now),
+      forgotten: [
+        ...result.forgotten,
+        ...result.retired
+          .filter(key => key.publishedUntil <= now)
+          .map(key => ({ kid: key.kid, until: key.publishedUntil + UTS_SIGNER_KEYS_HOLD_MS })),
+      ],
+    };
+  }
+  if (result.forgotten.some(key => key.until <= now)) {
+    result = { ...result, forgotten: result.forgotten.filter(key => key.until > now) };
   }
   if (result.removed.some(removal => removalReceiptUntil(removal) <= now)) {
     result = {
@@ -242,6 +287,10 @@ export async function removeKey(
   if (state.retired.some(key => key.kid === kid)) {
     role = 'retired';
     result = { ...state, retired: state.retired.filter(key => key.kid !== kid) };
+  } else if (state.forgotten.some(key => key.kid === kid)) {
+    // No longer published, but a verifier that read the key set before can still hold it.
+    role = 'retired';
+    result = { ...state, forgotten: state.forgotten.filter(key => key.kid !== kid) };
   } else if (state.next.kid === kid) {
     role = 'next';
     const activatesAt = Math.max(

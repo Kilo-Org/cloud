@@ -507,7 +507,12 @@ describe('organizations usage details trpc router', () => {
 
       expect(result.unavailable).toBe(false);
       // Members plus the three per-day reads each run in their own bounded transaction.
-      expect(transaction).toHaveBeenCalledTimes(4);
+      expect(transaction.mock.calls.map(([, config]) => config)).toEqual([
+        undefined,
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+        undefined,
+        undefined,
+      ]);
       for (const read of [
         getAgentInteractionsPerDay,
         getCloudAgentSessionsPerDay,

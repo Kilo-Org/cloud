@@ -62,7 +62,7 @@ export function claims(overrides: Partial<SignableClaims> = {}): SignableClaims 
     iat: now,
     jti: crypto.randomUUID(),
     scope: 'gateway:models.read',
-    sid: 'grant-test',
+    sid: '60223b50-29a9-491c-aa4e-22e9921874bf',
     env: 'development',
     ...overrides,
   };

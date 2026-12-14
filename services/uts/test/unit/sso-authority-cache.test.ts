@@ -13,9 +13,10 @@ import {
 } from '../../src/sso-authority/cache';
 
 /**
- * The per-isolate SSO authority memo: one answer per organization per minute, an absence per
- * fifteen seconds, and a failed read is the answer unless a hint opted into a stale grace. A
- * gated action must refuse, never fail open.
+ * The per-isolate SSO authority memo (FIX-01): no answer is retained across requests, so a
+ * member removed, demoted, blocked, or placed under SSO enforcement after an earlier answer
+ * can never keep acting on it. Concurrent reads of one key still coalesce onto the single
+ * in-flight read (single-flight only), and a failed read refuses, never fails open.
  */
 
 const ORGANIZATION = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -52,27 +53,35 @@ describe('memoizeSsoAuthority', () => {
     expect(inner).toHaveBeenCalledTimes(2);
   });
 
-  it('serves a stale answer inside the grace a hint opts into, then refuses', async () => {
-    let failing = false;
-    const inner = vi.fn(async () => (failing ? retry : ok));
-    const sso = memoizeSsoAuthority(inner, { staleGraceMs: 300_000 });
+  it('retains no answer across requests, however soon or however slow the first read was', async () => {
+    let calls = 0;
+    const inner = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) vi.setSystemTime(Date.now() + 5_000);
+      return ok;
+    });
+    const sso = memoizeSsoAuthority(inner);
     expect(await sso(request)).toEqual(ok);
-    failing = true;
-    // Past the 60 second positive TTL, so the read runs again and fails.
-    vi.setSystemTime(Date.now() + 61_000);
+    // The very next sequential request asks upstream again: no positive retention at all.
     expect(await sso(request)).toEqual(ok);
-    // Still inside the five minute grace: the last definite answer serves.
-    vi.setSystemTime(Date.now() + 200_000);
-    expect(await sso(request)).toEqual(ok);
-    // Beyond the grace the failed read is the answer: every gated caller refuses.
-    vi.setSystemTime(Date.now() + 300_000);
-    expect(await sso(request)).toEqual(retry);
+    expect(inner).toHaveBeenCalledTimes(2);
   });
 
-  it('never serves an expired answer on a failed read without a stale grace', async () => {
+  it('sees an upstream policy change on the next sequential request', async () => {
+    const updated: UtsSsoResolveResponse = { ...ok, enforcement: 'optional' };
+    let current = ok;
+    const inner = vi.fn(async () => current);
+    const sso = memoizeSsoAuthority(inner);
+    expect(await sso(request)).toEqual(ok);
+    current = updated;
+    expect(await sso(request)).toEqual(updated);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
+  it('never serves an expired answer on a failed read', async () => {
     let failing = false;
     const inner = vi.fn(async () => (failing ? retry : ok));
-    // The default is strict: every authorization decision sees the failed read itself.
+    // Every authorization decision sees the failed read itself.
     const sso = memoizeSsoAuthority(inner);
     expect(await sso(request)).toEqual(ok);
     failing = true;
@@ -82,15 +91,15 @@ describe('memoizeSsoAuthority', () => {
     expect(inner).toHaveBeenCalledTimes(3);
   });
 
-  it('serves one answer per key per minute without a second call', async () => {
+  it('asks upstream on every sequential request, immediately and after a minute', async () => {
     const inner = vi.fn(async () => ok);
     const sso = memoizeSsoAuthority(inner);
     expect(await sso(request)).toEqual(ok);
     expect(await sso(request)).toEqual(ok);
-    expect(inner).toHaveBeenCalledTimes(1);
+    expect(inner).toHaveBeenCalledTimes(2);
     vi.setSystemTime(Date.now() + 61_000);
     expect(await sso(request)).toEqual(ok);
-    expect(inner).toHaveBeenCalledTimes(2);
+    expect(inner).toHaveBeenCalledTimes(3);
   });
 
   it('never extends an expired absence when the next read fails', async () => {
@@ -100,32 +109,84 @@ describe('memoizeSsoAuthority', () => {
     const sso = memoizeSsoAuthority(inner);
     expect(await sso(request)).toEqual(notFound);
     failing = true;
-    // Past the fifteen second absence TTL the read runs again; its failure is the answer. The
-    // stale-absence grace a success gets must never keep gating an organization as absent.
+    // Past the fifteen second absence TTL the read runs again; its failure is the answer. An
+    // absence never keeps gating an organization past its TTL.
     vi.setSystemTime(Date.now() + 16_000);
     expect(await sso(request)).toEqual(retry);
     expect(await sso(request)).toEqual(retry);
     expect(inner).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps at most 1024 answers, evicting the oldest', async () => {
+  it('retains none of many answers across requests', async () => {
     const inner = vi.fn(async () => ok);
     const sso = memoizeSsoAuthority(inner);
     for (let index = 0; index < 1025; index += 1)
       await sso({ kind: 'connection', workosConnectionId: `conn_${index}` });
     const reads = inner.mock.calls.length;
-    // The first answer was evicted, so it is read again; the newest still serves.
+    // Neither the oldest nor the newest sequential key serves from retention.
     await sso({ kind: 'connection', workosConnectionId: 'conn_0' });
-    expect(inner.mock.calls.length).toBe(reads + 1);
     await sso({ kind: 'connection', workosConnectionId: 'conn_1024' });
-    expect(inner.mock.calls.length).toBe(reads + 1);
+    expect(inner.mock.calls.length).toBe(reads + 2);
+  });
+  it('coalesces concurrent reads for the same key into one upstream call', async () => {
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const first = sso(request);
+    const second = sso(request);
+    expect(inner).toHaveBeenCalledTimes(1);
+    deferred.resolve(ok);
+    expect(await first).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps coalesced waiters attached through a 12-second cold STS + Web delayed success', async () => {
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const first = sso(request);
+    const second = sso(request);
+    expect(inner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(12_000);
+    deferred.resolve(ok);
+    expect(await first).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a slower older read overwrite a newer policy answer after takeover', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const older = sso(request);
+    // Advance past the 18 s in-flight slot TTL so a second caller takes over with a fresh read.
+    vi.setSystemTime(Date.now() + 18_500);
+    const newer = sso(request);
+    expect(inner).toHaveBeenCalledTimes(2);
+    const updated: UtsSsoResolveResponse = { ...ok, enforcement: 'optional' };
+    pending[1]?.resolve(updated);
+    expect(await newer).toEqual(updated);
+    pending[0]?.resolve(ok);
+    expect(await older).toEqual(ok);
+    // The stale answer finished last and retained nothing: the next request asks again and
+    // sees the newer policy, never the stale answer.
+    const again = sso(request);
+    expect(inner).toHaveBeenCalledTimes(3);
+    pending[2]?.resolve(updated);
+    expect(await again).toEqual(updated);
   });
 });
 
 /**
- * The per-isolate organization memo the single-organization checks read: one answer per account
- * and organization for thirty seconds, no stale answer at all, no absence cached, one call at a
- * time per key, and a list request passed through.
+ * The per-isolate organization memo the single-organization checks read (FIX-01): no answer
+ * is retained across requests, no absence is cached, and a list request is passed through.
  */
 
 const ACCOUNT = 'dev:uts-local';
@@ -139,19 +200,20 @@ const emptyList: UtsOrgsListResponse = { outcome: 'ok', organizations: [] };
 const down: UtsOrgsListResponse = { outcome: 'retry' };
 
 describe('memoizeOrgsDirectory', () => {
-  it('serves one answer per account and organization for thirty seconds', async () => {
-    const inner = vi.fn(async () => member);
+  it('retains no answer across requests, so a role change takes effect at once', async () => {
+    const downgraded: UtsOrgsListResponse = {
+      outcome: 'ok',
+      organizations: [{ id: ORGS, name: 'Acme', role: 'member', ssoEnforcement: 'required' }],
+    };
+    let current = member;
+    const inner = vi.fn(async () => current);
     const orgs = memoizeOrgsDirectory(inner);
     expect(await orgs(orgRequest)).toEqual(member);
     expect(await orgs(orgRequest)).toEqual(member);
-    expect(inner).toHaveBeenCalledTimes(1);
-    vi.setSystemTime(Date.now() + 29_000);
-    expect(await orgs(orgRequest)).toEqual(member);
-    expect(inner).toHaveBeenCalledTimes(1);
-    // A role change or a removal must take effect within the half minute.
-    vi.setSystemTime(Date.now() + 2_000);
-    expect(await orgs(orgRequest)).toEqual(member);
     expect(inner).toHaveBeenCalledTimes(2);
+    current = downgraded;
+    expect(await orgs(orgRequest)).toEqual(downgraded);
+    expect(inner).toHaveBeenCalledTimes(3);
   });
 
   it('serves no answer at all after a failed read, however recent the success', async () => {
@@ -178,12 +240,13 @@ describe('memoizeOrgsDirectory', () => {
     }
   });
 
-  it('runs one call at a time for one key', async () => {
+  it('runs each concurrent read, sharing no promise across requests', async () => {
     const inner = vi.fn(async () => member);
     const orgs = memoizeOrgsDirectory(inner);
     const [a, b] = await Promise.all([orgs(orgRequest), orgs(orgRequest)]);
     expect([a, b]).toEqual([member, member]);
-    expect(inner).toHaveBeenCalledTimes(1);
+    // The memo holds plain data only; each request asks for itself until one answer is stored.
+    expect(inner).toHaveBeenCalledTimes(2);
   });
 
   it('passes a list request through, so the picker never offers a stale list', async () => {
@@ -195,15 +258,61 @@ describe('memoizeOrgsDirectory', () => {
     expect(inner).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps at most 1024 answers, evicting the oldest', async () => {
+  it('retains none of many answers across requests', async () => {
     const inner = vi.fn(async () => member);
     const orgs = memoizeOrgsDirectory(inner);
     for (let index = 0; index < 1025; index += 1)
       await orgs({ appUserId: `account-${index}`, appOrganizationId: ORGS });
     const reads = inner.mock.calls.length;
     await orgs({ appUserId: 'account-0', appOrganizationId: ORGS });
-    expect(inner.mock.calls.length).toBe(reads + 1);
     await orgs({ appUserId: 'account-1024', appOrganizationId: ORGS });
-    expect(inner.mock.calls.length).toBe(reads + 1);
+    expect(inner.mock.calls.length).toBe(reads + 2);
+  });
+  it('does not let a slower older read overwrite a role downgrade', async () => {
+    const pending: PromiseWithResolvers<UtsOrgsListResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsOrgsListResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const orgs = memoizeOrgsDirectory(inner);
+    const older = orgs(orgRequest);
+    const newer = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(2);
+    const downgraded: UtsOrgsListResponse = {
+      outcome: 'ok',
+      organizations: [{ id: ORGS, name: 'Acme', role: 'member', ssoEnforcement: 'required' }],
+    };
+    pending[1]?.resolve(downgraded);
+    expect(await newer).toEqual(downgraded);
+    pending[0]?.resolve(member);
+    expect(await older).toEqual(member);
+    // Nothing was retained: the next request asks again and sees the downgrade.
+    const again = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(3);
+    pending[2]?.resolve(downgraded);
+    expect(await again).toEqual(downgraded);
+  });
+
+  it('does not resurrect a membership removed by a newer read', async () => {
+    const pending: PromiseWithResolvers<UtsOrgsListResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsOrgsListResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const orgs = memoizeOrgsDirectory(inner);
+    const older = orgs(orgRequest);
+    const newer = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(emptyList);
+    expect(await newer).toEqual(emptyList);
+    pending[0]?.resolve(member);
+    expect(await older).toEqual(member);
+    // The removal stands: the next request asks again instead of serving the stale member.
+    const again = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(3);
+    pending[2]?.resolve(emptyList);
+    expect(await again).toEqual(emptyList);
   });
 });

@@ -232,12 +232,31 @@ async function listRepositoryIdentity(
  * {@link ORGANIZATION_MANAGE_ROLES} to edit. Responses never expose secret
  * values or envelopes, only key names.
  */
-/** EC2 environments keep network secret values in the owner's stack SSM. */
-function environmentNetworkSecretWrites(owner: ReturnType<typeof getOwner>) {
+type NetworkSecretPins = { safe: boolean; parameters: string[] };
+
+/**
+ * EC2 environments keep network secret values in the owner's stack SSM. A live workspace pins
+ * the parameter version it started with, so the Worker reports the parameters a live workspace
+ * still names. The report is fetched inside `settle`, after the SQL change, so a session that
+ * takes a pin during the write is still seen; when the report cannot prove safety, every
+ * candidate is kept.
+ */
+function environmentNetworkSecretWrites(
+  owner: ReturnType<typeof getOwner>,
+  pins?: () => Promise<NetworkSecretPins | undefined>
+) {
   return networkSecretWrites(
     awsNetworkSecretStore(
       owner.type === 'organization' ? { organizationId: owner.id } : { userId: owner.id }
-    )
+    ),
+    pins === undefined
+      ? undefined
+      : async candidates => {
+          const report = await pins();
+          return report === undefined || !report.safe
+            ? [...candidates]
+            : candidates.filter(parameter => report.parameters.includes(parameter));
+        }
   );
 }
 
@@ -422,7 +441,27 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
           );
         }
       }
-      const writes = environmentNetworkSecretWrites(owner);
+      // A network-secret change retires the SSM parameters it replaced; a live workspace may
+      // still pin one, so the Worker reports after the SQL change which parameters to keep.
+      const pins =
+        input.networkSecrets === undefined
+          ? undefined
+          : async (): Promise<NetworkSecretPins | undefined> => {
+              try {
+                const builds = await environmentBuildClientFor(
+                  ctx.user,
+                  ctx.headersList,
+                  input.organizationId
+                );
+                return await builds.networkSecretPins({
+                  environmentId: input.environmentId,
+                  ...(input.organizationId ? { kilocodeOrganizationId: input.organizationId } : {}),
+                });
+              } catch {
+                return undefined;
+              }
+            };
+      const writes = environmentNetworkSecretWrites(owner, pins);
       const { configurationRevision } = await writes.settle(db, () =>
         db.transaction(tx =>
           updateEnvironment(
@@ -458,16 +497,30 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
-      const writes = environmentNetworkSecretWrites(owner);
+      // A running workspace keeps its pinned SSM parameters; the report is fetched after the
+      // delete commits, and an incomplete report keeps every candidate. The client also
+      // carries the deletion notice below.
+      let builds: Awaited<ReturnType<typeof environmentBuildClientFor>> | undefined;
+      const writes = environmentNetworkSecretWrites(owner, async () => {
+        try {
+          builds ??= await environmentBuildClientFor(
+            ctx.user,
+            ctx.headersList,
+            input.organizationId
+          );
+          return await builds.networkSecretPins({
+            environmentId: input.environmentId,
+            ...(input.organizationId ? { kilocodeOrganizationId: input.organizationId } : {}),
+          });
+        } catch {
+          return undefined;
+        }
+      });
       await writes.settle(db, () => deleteEnvironment(db, input.environmentId, owner, writes));
       // Prompt build cleanup. Best effort: the coordinator also notices the
       // deletion on its own, so a failed notice changes nothing.
       try {
-        const builds = await environmentBuildClientFor(
-          ctx.user,
-          ctx.headersList,
-          input.organizationId
-        );
+        builds ??= await environmentBuildClientFor(ctx.user, ctx.headersList, input.organizationId);
         await builds.environmentDeleted(input.environmentId);
       } catch {
         // Ignored; see above.

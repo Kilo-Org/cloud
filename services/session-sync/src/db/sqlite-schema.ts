@@ -32,8 +32,10 @@ export const session = sqliteTable('session', {
     .default('idle_90d'),
   cloud_agent_session_id: text('cloud_agent_session_id'),
   created_on_platform: text('created_on_platform'),
-  /** A user rename; it takes precedence over the CLI's auto-generated session title. */
+  /** A user rename; it takes precedence over both the CLI title and any generated title. */
   title_override: text('title_override'),
+  /** A control-plane generated fallback title; yields to a user rename or real CLI entity title. */
+  generated_title: text('generated_title'),
   last_activity_at: integer('last_activity_at'),
   position: integer('position').notNull(),
   revision: integer('revision').notNull(),

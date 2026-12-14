@@ -9,19 +9,19 @@ export type StsEnv = {
   STS?: MintBinding;
   /** The STS issuer: the `iss` the publish verifier accepts and the base of its key-set URL. */
   STS_URL?: string;
-  /** `production` or `staging`: the one `env` claim accepted; must match `STS_URL`. */
+  /** `production` or `development`: the one `env` claim accepted; must match `STS_URL`. */
   STS_ENVIRONMENT?: string;
 };
 
 /**
  * This Worker's own origin per STS environment, named in the publish routes' 401 and 403
- * challenges: each script's `workers.dev` address, the one its publishers call (`wrangler.jsonc`
- * also serves `usage-ingest.kiloapps.io`). Fixed here, never taken from the request, so a client
- * cannot choose the challenge or a verifier instance.
+ * challenges: production's `workers.dev` address, the one its publishers call (`wrangler.jsonc`
+ * also serves `usage-ingest.kiloapps.io`), and the local run's loopback origin. Fixed here, never
+ * taken from the request, so a client cannot choose the challenge or a verifier instance.
  */
 export const USAGE_INGEST_RESOURCE_ORIGINS: Readonly<Record<StsEnvironment, string>> = {
   production: 'https://usage-ingest.engineering-e11.workers.dev',
-  staging: 'https://usage-ingest-staging.engineering-e11.workers.dev',
+  development: 'http://localhost:8787',
 };
 
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';

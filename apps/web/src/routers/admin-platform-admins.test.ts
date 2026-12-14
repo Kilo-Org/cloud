@@ -2,6 +2,7 @@ import { describe, test, expect } from '@jest/globals';
 import { eq, and, isNull } from 'drizzle-orm';
 import {
   admin_action_audit_logs,
+  internal_read_proxy_revocations,
   kilocode_users,
   support_access_grants,
   passkey_credentials,
@@ -281,7 +282,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
     expect(updated.can_view_sessions).toBe(false);
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
-    expect(updated.can_export_org_usage).toBe(false);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
     expect(updated.web_session_pepper).not.toBe('before-grant-pepper');
     // Grant must rotate api_token_pepper so pre-grant bearer tokens can't
     // inherit admin capability.
@@ -414,7 +415,7 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
       can_manage_credits: true,
       can_view_sessions: true,
       can_export_api_request_logs: true,
-      can_export_org_usage: true,
+      can_use_internal_read_proxy: true,
       web_session_pepper: 'before-revoke-pepper',
       api_token_pepper: 'before-revoke-api-pepper',
     });
@@ -433,7 +434,19 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
     expect(updated.can_view_sessions).toBe(false);
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
-    expect(updated.can_export_org_usage).toBe(false);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
+    expect(updated.internal_read_proxy_generation).toBe(2);
+    const revocations = await db
+      .select()
+      .from(internal_read_proxy_revocations)
+      .where(eq(internal_read_proxy_revocations.user_id, target.id));
+    expect(revocations).toEqual([
+      expect.objectContaining({
+        target_generation: 2,
+        reason: 'admin_demoted',
+        delivered_at: null,
+      }),
+    ]);
     expect(updated.web_session_pepper).not.toBe('before-revoke-pepper');
     // Revoke must rotate api_token_pepper so pre-revoke bearer tokens lose
     // their admin capability immediately.
@@ -649,33 +662,53 @@ describe('admin.users.setAdminPermissions', () => {
     ]);
   });
 
-  test('grants and revokes organization usage export access independently of other permissions', async () => {
+  test('grants and revokes internal read proxy access, enqueueing a revocation only on revoke', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertQualifyingAdmin({ can_export_api_request_logs: true });
     const caller = await createSessionCallerForUser(admin.id);
 
     const granted = await caller.admin.users.setAdminPermissions({
       userId: target.id,
-      permissions: { canExportOrgUsage: true },
+      permissions: { canUseInternalReadProxy: true },
     });
 
     expect(granted).toMatchObject({
       changed: true,
-      user: { can_export_org_usage: true, can_export_api_request_logs: true },
+      user: { can_use_internal_read_proxy: true, can_export_api_request_logs: true },
     });
+    expect((await getUser(target.id)).internal_read_proxy_generation).toBe(1);
+    expect(
+      await db
+        .select()
+        .from(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, target.id))
+    ).toEqual([]);
 
     await caller.admin.users.setAdminPermissions({
       userId: target.id,
-      permissions: { canExportOrgUsage: false },
+      permissions: { canUseInternalReadProxy: false },
     });
 
     const updated = await getUser(target.id);
-    expect(updated.can_export_org_usage).toBe(false);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(true);
+    expect(updated.internal_read_proxy_generation).toBe(2);
+    expect(
+      await db
+        .select()
+        .from(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, target.id))
+    ).toEqual([
+      expect.objectContaining({
+        target_generation: 2,
+        reason: 'permission_revoked',
+        delivered_at: null,
+      }),
+    ]);
     const notes = await getUserAdminNotes(target.id);
     expect(notes.map(note => note.note_content).sort()).toEqual([
-      'Granted organization usage export access.',
-      'Revoked organization usage export access.',
+      'Granted internal read proxy access.',
+      'Revoked internal read proxy access.',
     ]);
   });
 
@@ -712,6 +745,61 @@ describe('admin.users.setAdminPermissions', () => {
       where: eq(support_access_grants.id, grant.id),
     });
     expect(revoked?.status).toBe('revoked');
+  });
+
+  test('revoking superadmin access revokes its emergency grants and keeps standard ones', async () => {
+    const superadmin = await insertQualifyingAdmin();
+    const target = await insertQualifyingAdmin();
+    const owner = await insertTestUser({ is_admin: false });
+    const organization = await createTestOrganization(
+      `support-superadmin-demotion-${crypto.randomUUID()}`,
+      owner.id,
+      0
+    );
+    const now = new Date();
+    const live = {
+      requested_duration_seconds: 600,
+      status: 'active' as const,
+      issued_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+    };
+    const [emergency] = await db
+      .insert(support_access_grants)
+      .values({
+        ...live,
+        actor_kilo_user_id: target.id,
+        organization_id: organization.id,
+        action_class: 'support_write',
+        grant_kind: 'emergency',
+        review_required: true,
+        reason: 'production incident mitigation',
+      })
+      .returning();
+    const [standard] = await db
+      .insert(support_access_grants)
+      .values({
+        ...live,
+        actor_kilo_user_id: target.id,
+        organization_id: organization.id,
+        action_class: 'support_read',
+        reason: 'investigating a customer report',
+      })
+      .returning();
+
+    const caller = await createSessionCallerForUser(superadmin.id);
+    await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { isSuperadmin: false },
+    });
+
+    const statusOf = async (id: string) =>
+      (
+        await db.query.support_access_grants.findFirst({
+          where: eq(support_access_grants.id, id),
+        })
+      )?.status;
+    expect(await statusOf(emergency!.id)).toBe('revoked');
+    expect(await statusOf(standard!.id)).toBe('active');
   });
 
   test('rejects targets that are not platform admins', async () => {

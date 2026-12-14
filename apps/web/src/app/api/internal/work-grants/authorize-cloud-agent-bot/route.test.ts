@@ -64,7 +64,7 @@ async function token(
   tokenScope = scope,
   issuer: string = LOCAL_STS_ISSUER
 ) {
-  return new SignJWT({ client_id: workload, req: workload, env: 'staging', scope: tokenScope })
+  return new SignJWT({ client_id: workload, req: workload, env: 'development', scope: tokenScope })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'bot-admission-fixture' })
     .setIssuer(issuer)
     .setSubject(`service:${workload}`)

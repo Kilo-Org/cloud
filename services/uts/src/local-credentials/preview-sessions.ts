@@ -14,8 +14,17 @@ import { z } from 'zod';
 import { byteaParameter } from '../bff/session-queries';
 import { withIdentityStore } from '../db/client';
 import { jsonResponse } from '../responses';
-import { previewSessionBinding, ticketBinding } from '../sso-authority/prefetch';
-import { resolveOrgAuthorityOrNull } from '../sso-authority/ports';
+import {
+  previewSessionBinding,
+  previewSessionConnection,
+  ticketBinding,
+  ticketSessionConnection,
+} from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
+  type OrgAuthority,
+} from '../sso-authority/ports';
 import { randomCredential, sha256 } from '../token/credentials';
 import {
   localCredentialRefused,
@@ -53,7 +62,16 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
             binding === null
               ? null
               : await resolveOrgAuthorityOrNull(deps.ports, binding.accountId, binding.orgId);
-          return store.transaction(tx => inspectPreviewEntry(tx, ticketHash, resource, authority));
+          const target = await store.drizzle(db => ticketSessionConnection(db, ticketHash));
+          const sessionSso: OrgAuthority | null | undefined =
+            target === null
+              ? undefined
+              : target.connection === null
+                ? null
+                : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+          return store.transaction(tx =>
+            inspectPreviewEntry(tx, ticketHash, resource, authority, sessionSso)
+          );
         });
         return owner ? jsonResponse(owner, 200) : localCredentialRefused();
       }
@@ -66,6 +84,13 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
           ticket === null
             ? null
             : await resolveOrgAuthorityOrNull(deps.ports, ticket.accountId, ticket.orgId);
+        const target = await store.drizzle(db => ticketSessionConnection(db, ticketHash));
+        const sessionSso: OrgAuthority | null | undefined =
+          target === null
+            ? undefined
+            : target.connection === null
+              ? null
+              : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
         return store.transaction(tx =>
           issuePreviewSession(
             tx,
@@ -73,7 +98,8 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
             ticketHash,
             credentialHash,
             binding,
-            authority
+            authority,
+            sessionSso
           )
         );
       });
@@ -90,7 +116,16 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
         binding === null
           ? null
           : await resolveOrgAuthorityOrNull(deps.ports, binding.accountId, binding.orgId);
-      return store.transaction(tx => verifyPreviewSession(tx, hash, host, authority));
+      const target = await store.drizzle(db => previewSessionConnection(db, hash));
+      const sessionSso: OrgAuthority | null | undefined =
+        target === null
+          ? undefined
+          : target.connection === null
+            ? null
+            : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+      return store.transaction(tx =>
+        verifyPreviewSession(tx, hash, host, authority, binding, sessionSso)
+      );
     });
     if (!claims) return localCredentialRefused();
     const { parentSid, parentIssuedAt, ...response } = claims;

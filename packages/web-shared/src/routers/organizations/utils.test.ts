@@ -26,6 +26,7 @@ import {
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-up';
+import { evaluateSupportAccess } from '@kilocode/web-shared/lib/admin/support-access-resolver';
 import type { AdminStepUpDecision } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   adminProcedure,
@@ -1620,6 +1621,47 @@ describe('binary support organization access', () => {
         organization.id
       )
     ).resolves.toBe('admin');
+  });
+
+  test('an emergency grant stops admitting once its actor is no longer a superadmin', async () => {
+    setSupportEnabled(true);
+    const { organization } = await orgAndAdmin();
+    const superadmin = await staffAdmin({ is_super_admin: true });
+    const now = new Date();
+    const [grant] = await db
+      .insert(support_access_grants)
+      .values({
+        actor_kilo_user_id: superadmin.id,
+        organization_id: organization.id,
+        action_class: 'support_write',
+        grant_kind: 'emergency',
+        status: 'active',
+        reason: 'production incident mitigation',
+        requested_duration_seconds: 600,
+        issued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+        review_required: true,
+      })
+      .returning();
+    const evaluate = () =>
+      evaluateSupportAccess({
+        actorKiloUserId: superadmin.id,
+        organizationId: organization.id,
+        requiredActionClass: 'support_write',
+        roles: undefined,
+        surface: 'trpc',
+        key: 'organizations.withMembers',
+        supportActionId: null,
+      });
+    expect((await evaluate()).grantId).toBe(grant!.id);
+
+    // Still a platform admin, no longer a superadmin, and the grant row is still active.
+    await db
+      .update(kilocode_users)
+      .set({ is_super_admin: false })
+      .where(eq(kilocode_users.id, superadmin.id));
+
+    await expect(evaluate()).resolves.toMatchObject({ decision: 'deny_no_grant', grantId: null });
   });
 
   test('the fetch helper admits an allowlisted read when ON', async () => {

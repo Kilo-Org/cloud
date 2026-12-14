@@ -34,16 +34,56 @@ export const GITHUB_RELAY_UPSTREAM_HEADER = 'x-kilo-relay-upstream';
 export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
 
 /**
+ * The GitHub Apps STS may call through `services/github-app-relay`, by the name a policy uses:
+ * the write-capable Kilo Maintainer App and the strictly read-only KWF App. `clientId` is the
+ * App JWT's `iss`; `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
+ * installation reply it validates, so a key for one App can never mint for the other.
+ */
+export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
+  'kilo-maintainer': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-maintainer',
+    clientId: 'Iv23liaoCOSZgYYc58tR',
+    installationId: 109297838,
+  },
+  'kwf-readonly': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-kwf-readonly',
+    clientId: 'Iv23liMlEYSrUC604QEa',
+    installationId: 192631215,
+  },
+} as const;
+
+export type StsGithubAppRelayInstallationName = keyof typeof STS_GITHUB_APP_RELAY_INSTALLATIONS;
+
+export type StsGithubAppRelayInstallation = {
+  name: StsGithubAppRelayInstallationName;
+  owner: string;
+  appSlug: string;
+  clientId: string;
+  installationId: number;
+};
+
+/** The relay installation an App JWT names by its `iss` client id, or null when STS signs for no such App. */
+export function stsGithubAppRelayInstallationByClientId(
+  clientId: string
+): StsGithubAppRelayInstallation | null {
+  for (const [name, installation] of Object.entries(STS_GITHUB_APP_RELAY_INSTALLATIONS)) {
+    if (installation.clientId === clientId) {
+      return { name: name as StsGithubAppRelayInstallationName, ...installation };
+    }
+  }
+  return null;
+}
+
+/**
  * Pinned Kilo Maintainer App identity and relay path prefix used when STS calls GitHub through
  * `services/github-app-relay`.
  */
 export const STS_GITHUB_APP_RELAY = {
   prefix: '/sts-github-app',
-  owner: 'Kilo-Org',
-  appSlug: 'kilo-maintainer',
-  clientId: 'Iv23liaoCOSZgYYc58tR',
-  installationId: 109297838,
   assertionLifetimeSeconds: 600,
+  ...STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-maintainer'],
 } as const;
 
 /** GitHub repository names: an owner of up to 39 characters and a name of up to 100. */
@@ -114,8 +154,6 @@ export const GITHUB_APP_PERMISSION_NAMES = [
   'workflows',
 ] as const;
 
-export type GithubAppPermissionName = (typeof GITHUB_APP_PERMISSION_NAMES)[number];
-
 export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
 export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];
 
@@ -136,8 +174,6 @@ export const GithubAppPermissionMapSchema = z
     message: 'metadata is read-only',
   });
 
-export type GithubAppPermissionMap = z.infer<typeof GithubAppPermissionMapSchema>;
-
 /**
  * The mint body: nothing, so the policy's whole grant is used, or a subset of it. A repository or
  * permission outside the policy's grant is refused, never widened; a permission may be narrowed
@@ -147,7 +183,6 @@ export const GithubAppTokenRequestSchema = z.strictObject({
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32).optional(),
   permissions: GithubAppPermissionMapSchema.optional(),
 });
-export type GithubAppTokenRequest = z.infer<typeof GithubAppTokenRequestSchema>;
 
 /**
  * Non-retryable: the caller holds no grant (`grant_not_allowed`), asked for more than it grants
@@ -160,7 +195,6 @@ export const GITHUB_APP_TOKEN_DENIED_REASONS = [
   'request_exceeds_grant',
   'not_configured',
 ] as const;
-export type GithubAppTokenDeniedReason = (typeof GITHUB_APP_TOKEN_DENIED_REASONS)[number];
 
 /**
  * Retryable after `retryAfterSeconds`: the workload made its policy's number of mint requests in
@@ -176,7 +210,6 @@ const IssuedGithubAppTokenSchema = z.strictObject({
   /** GitHub's own expiry, never more than one hour after the mint. */
   expiresAt: z.iso.datetime(),
 });
-export type IssuedGithubAppToken = z.infer<typeof IssuedGithubAppTokenSchema>;
 
 export const GithubAppTokenResultSchema = z.discriminatedUnion('status', [
   IssuedGithubAppTokenSchema,

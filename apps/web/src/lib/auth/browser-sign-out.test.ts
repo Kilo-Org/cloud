@@ -126,6 +126,33 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/users/sign_in' });
   });
 
+  test('a bound local sign-out asks the route to clear only this browser', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(200, { 'x-kilo-session-cleared': '1' }));
+    await signOutBrowser('nextauth', {
+      callbackUrl: '/users/sign_in',
+      revokeAllBrowsers: false,
+      expectedUserId: 'user-a',
+    });
+    expect(signOutBodies()).toEqual([{ expectedUserId: 'user-a', localOnly: true }]);
+    // The route already cleared this browser's cookies: finish locally, never NextAuth sign-out.
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
+  });
+
+  test('a bound local sign-out refused as session_changed leaves the newer account intact', async () => {
+    fetchSpy.mockResolvedValueOnce(Response.json({ error: 'session_changed' }, { status: 409 }));
+    await expect(
+      signOutBrowser('nextauth', {
+        callbackUrl: '/',
+        revokeAllBrowsers: false,
+        expectedUserId: 'user-a',
+      })
+    ).rejects.toBeInstanceOf(SignOutUnfinishedError);
+    expect(signOutBodies()).toEqual([{ expectedUserId: 'user-a', localOnly: true }]);
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   test('before supported browser mode is settled, no sign-out or revocation is submitted', async () => {
     await expect(
       signOutBrowser('unresolved', { callbackUrl: '/', revokeAllBrowsers: true })
@@ -468,6 +495,26 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     if (!attempt) throw new Error('The probe did not capture the sign-out attempt');
     return attempt;
   }
+
+  test.each(['nextauth', 'uts'] as const)(
+    '%s reports an account change from the sign-out endpoint without retrying',
+    async mode => {
+      fetchSpy.mockResolvedValueOnce(Response.json({ error: 'session_changed' }, { status: 409 }));
+      const onUnfinished = jest.fn();
+
+      await expect(
+        attemptFrom(mode)({ callbackUrl: '/', expectedUserId: 'user-a', onUnfinished })
+      ).resolves.toBe(false);
+
+      expect(postedPaths()).toEqual([mode === 'nextauth' ? REVOKE : END]);
+      expect(mockToastError).toHaveBeenCalledWith(
+        'Your sign-in changed. Refresh the page, then sign out.'
+      );
+      expect(onUnfinished).toHaveBeenCalledTimes(1);
+      expect(mockSignOut).not.toHaveBeenCalled();
+      expect(assign).not.toHaveBeenCalled();
+    }
+  );
 
   test('a second attempt in flight is refused without a request or a toast', async () => {
     const end = deferredResponse();

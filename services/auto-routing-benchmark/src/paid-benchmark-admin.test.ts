@@ -751,6 +751,84 @@ describe('admin request reads', () => {
     ]);
   });
 
+  it('bounds the default list page to 10 requests and pages the remainder by cursor', async () => {
+    for (let i = 1; i <= 11; i++) {
+      const hex = i.toString(16).padStart(2, '0');
+      insertRequest({
+        id: `111111${hex}-1111-4111-8111-111111111111`,
+        routerId: `222222${hex}-2222-4222-8222-222222222222`,
+        status: 'paused',
+        updatedAt: `2026-11-20T10:${String(i).padStart(2, '0')}:00.000Z`,
+      });
+    }
+
+    const first = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+    expect(first.requests).toHaveLength(10);
+    expect(first.nextCursor).not.toBeNull();
+
+    const second = await listPaidBenchmarkAdminRequests(db, {
+      router: 'efficient',
+      cursor: first.nextCursor ?? undefined,
+    });
+    expect(second.requests).toHaveLength(1);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('aggregates Kilo cover across multiple models, variants, and engine identities while handling empty requests', async () => {
+    insertRequest({ id: REQUEST, routerId: ROUTER_ID, status: 'paused' });
+    insertRequest({
+      id: 'request-empty',
+      routerId: 'router-empty',
+      status: 'paused',
+      updatedAt: '2026-11-20T11:00:00.000Z',
+    });
+
+    const pairs = [
+      { engine: ENGINE, model: 'anthropic/claude', variant: 'high', caseId: 'c1', spend: 110 },
+      { engine: ENGINE, model: 'anthropic/claude', variant: 'low', caseId: 'c2', spend: 220 },
+      { engine: ENGINE, model: 'openai/gpt-test', variant: '', caseId: 'c3', spend: 330 },
+      { engine: 'engine-other', model: 'z/model', variant: 'fast', caseId: 'c4', spend: 440 },
+    ] as const;
+
+    for (const [idx, entry] of pairs.entries()) {
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_request_cases (
+            request_id, engine_identity, model, variant, rep, case_id, status, generation,
+            covered_by_kilo, charged_microdollars, reason, updated_at
+          ) VALUES (?, ?, ?, ?, 0, ?, 'done', 1, 1, 0, NULL, '2026-11-20T12:00:00.000Z')`
+        )
+        .run(REQUEST, entry.engine, entry.model, entry.variant, entry.caseId);
+      sqlite
+        .prepare(
+          `INSERT INTO paid_attempt_usage (
+            usage_id, model_request_id, request_id, engine_identity, model, variant, rep,
+            case_id, generation, owner_type, owner_id, microdollars, platform_covered, created_at
+          ) VALUES (?, ?, '', ?, ?, ?, 0, ?, 1, 'organization', 'platform-org', ?, 1, '2026-11-20T12:00:00.000Z')`
+        )
+        .run(
+          `usage-multi-${idx}`,
+          `mr-multi-${idx}`,
+          entry.engine,
+          entry.model,
+          entry.variant,
+          entry.caseId,
+          entry.spend
+        );
+    }
+
+    const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+    const main = listed.requests.find(entry => entry.id === REQUEST);
+    const empty = listed.requests.find(entry => entry.id === 'request-empty');
+    expect(main?.kiloCoveredModelRequests).toBe(4);
+    expect(main?.kiloCoveredMicrodollars).toBe(1100);
+    expect(empty?.kiloCoveredModelRequests).toBe(0);
+    expect(empty?.kiloCoveredMicrodollars).toBe(0);
+
+    const single = await readPaidBenchmarkAdminRequest(db, REQUEST);
+    expect(single).toEqual(main);
+  });
+
   it('rejects a cursor that is not this reader’s keyset', async () => {
     await expect(
       listPaidBenchmarkAdminRequests(db, { router: 'efficient', cursor: 'not-a-cursor' })

@@ -101,8 +101,9 @@ type LifecycleClientResolution =
 async function lifecycleClient(
   env: HostedLifecycleEnv,
   operation: LifecycleOperation,
-  ctx?: SecretsExecutionContext,
-  identity?: HostedSessionIdentity
+  ctx: SecretsExecutionContext | undefined,
+  identity: HostedSessionIdentity,
+  timeoutMs?: number
 ): Promise<LifecycleClientResolution> {
   const binding = env.SESSION_SYNC;
   if (binding === undefined || env.STS === undefined) {
@@ -127,9 +128,16 @@ async function lifecycleClient(
       origin: SESSION_SYNC_ORIGIN,
       token: read.token,
       fetch: (input, init) => binding.fetch(input, init),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
     }),
   };
 }
+
+/**
+ * Session Sync's tenant admission budget refusal. It is a decision, not a dependency failure: the
+ * same call cannot succeed until capacity is released, so this session stops attempting to host.
+ */
+export const HOSTED_STORAGE_LIMIT_CODE = 'tenant_budget_exceeded';
 
 /**
  * Precreates the hosted session before any sandbox exists. A create never adopts an existing row;
@@ -137,14 +145,17 @@ async function lifecycleClient(
  * Agent create: the PostgreSQL ownership row remains the authority, and the backfill reconciles a
  * session whose precreate did not reach Session Sync.
  *
- * `not_hosted` and `session_deleted` are terminal: the identity can never be hosted by retrying, so
- * the caller stops its recovery instead of minting another token forever.
+ * `not_hosted`, `session_deleted` and `hosted_storage_limit` are terminal: the identity cannot be
+ * hosted by retrying, so the caller stops its recovery instead of minting another token forever.
+ * `hosted_storage_limit` keeps the session's one clear reason: its tenant's admission budget is
+ * exhausted.
  */
 export type HostedPrecreateResult =
   | 'created'
   | 'already_hosted'
   | 'session_deleted'
   | 'not_hosted'
+  | 'hosted_storage_limit'
   | 'unconfigured'
   | 'failed';
 
@@ -165,6 +176,9 @@ export async function precreateHostedSession(
   };
   const result = await sync.client.precreateHostedSession(input.kiloSessionId, request);
   if (result.ok) return result.value.created ? 'created' : 'already_hosted';
+  // The tenant's admission budget is exhausted. A retry re-runs the same refusal, so the caller
+  // records the reason once and stops, and logs its own identifier-free warning for this code.
+  if (result.code === HOSTED_STORAGE_LIMIT_CODE) return 'hosted_storage_limit';
   logFailure('precreate', failureCode(result), input);
   // The tombstone proves that no hosted row exists, so retrying it forever cannot help.
   if (result.code === 'session_deleted') return 'session_deleted';
@@ -181,6 +195,7 @@ export async function precreateHostedSession(
 type BindingRead =
   | { kind: 'bound'; value: HostedPrecreateResponse }
   | { kind: 'not_hosted'; code: string }
+  | { kind: 'refused'; code: string }
   | { kind: 'unavailable'; code: string };
 
 async function readHostedBinding(
@@ -204,6 +219,9 @@ async function readHostedBinding(
   const code = failureCode(result);
   // A local (pre-cutover) row, a tombstone, or another hosted binding is not a transient fault.
   if (NOT_HOSTED_CODES.has(result.code)) return { kind: 'not_hosted', code };
+  // The tenant's admission budget is a decision: another read answers the same refusal.
+  if (result.code === HOSTED_STORAGE_LIMIT_CODE)
+    return { kind: 'refused', code: HOSTED_STORAGE_LIMIT_CODE };
   logFailure('precreate', code, input);
   return { kind: 'unavailable', code };
 }
@@ -218,7 +236,7 @@ const NOT_HOSTED_CODES: ReadonlySet<string> = new Set([
 
 export type LeaseAdvanceOutcome =
   | { ok: true; producerEpoch: number }
-  | { ok: false; kind: 'not_hosted' | 'unavailable'; code: string };
+  | { ok: false; kind: 'not_hosted' | 'refused' | 'unavailable'; code: string };
 
 /**
  * Binds the verified `(allocationId, wrapperInstanceId)` incarnation to its committed producer
@@ -230,6 +248,14 @@ export type LeaseAdvanceOutcome =
  * `expectedEpoch` is the last epoch this session persisted. When it is absent or stale, the
  * committed binding is read from Session Sync first, so a lost local state recovers instead of
  * fencing the session forever.
+ *
+ * A `refused` outcome is Session Sync's terminal tenant admission decision: the session has no row,
+ * and no later call can create one until capacity is released, so the caller records the reason and
+ * stops instead of retrying.
+ *
+ * `recoverMissing: false` turns the call into a probe for a row a backfill created: the first
+ * committed epoch is 0, and a missing row is reported instead of being created. A refused session
+ * uses it so later uploads can bind a confirmed hosted row without re-running the refused precreate.
  */
 export async function advanceHostedLease(
   env: HostedLifecycleEnv,
@@ -239,6 +265,7 @@ export async function advanceHostedLease(
     wrapperInstanceID: string;
     expectedEpoch: number | null;
     transitionId: string;
+    recoverMissing?: boolean;
   }
 ): Promise<LeaseAdvanceOutcome> {
   const sync = await lifecycleClient(env, 'advance_lease', ctx, input);
@@ -259,13 +286,23 @@ export async function advanceHostedLease(
     });
   let expectedEpoch = input.expectedEpoch;
   if (expectedEpoch === null) {
-    const read = await readHostedBinding(env, ctx, input);
-    if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
-    expectedEpoch = read.value.session.producerEpoch;
+    if (input.recoverMissing === false) {
+      // A refused session only probes for a backfilled row. A present row either accepts this
+      // incarnation's deterministic transition at epoch 0 or reports its committed epoch as a
+      // conflict, so no precreate is needed; a missing row is reported as not hosted.
+      expectedEpoch = 0;
+    } else {
+      const read = await readHostedBinding(env, ctx, input);
+      if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
+      expectedEpoch = read.value.session.producerEpoch;
+    }
   }
   const first = await advance(expectedEpoch);
   if (first.ok) return { ok: true, producerEpoch: first.value.producerEpoch };
   if (first.code === 'session_not_found') {
+    // A refused session probes only: creating the row is what its tenant admission refused.
+    if (input.recoverMissing === false)
+      return { ok: false, kind: 'not_hosted', code: failureCode(first) };
     // The create-time precreate did not reach Session Sync. Create the identity at epoch 0 and
     // then commit this incarnation's deterministic transition, so a replay returns epoch 1
     // instead of advancing a live wrapper a second time.
@@ -283,6 +320,8 @@ export async function advanceHostedLease(
     });
     if (!createdResult.ok) {
       const code = failureCode(createdResult);
+      if (createdResult.code === HOSTED_STORAGE_LIMIT_CODE)
+        return { ok: false, kind: 'refused', code: HOSTED_STORAGE_LIMIT_CODE };
       if (NOT_HOSTED_CODES.has(createdResult.code)) return { ok: false, kind: 'not_hosted', code };
       logFailure('precreate', code, input);
       return { ok: false, kind: 'unavailable', code };
@@ -311,23 +350,36 @@ export async function advanceHostedLease(
 }
 
 /**
- * Mirrors a status transition and its activity mark into the hosted summary. A user rename goes
- * through the rename route instead, so this never sets a title: the CLI's generated title is not
- * the user's title override. A failure is recorded and never affects the turn.
+ * Mirrors a status transition, activity mark, or conditional generated title into the hosted
+ * summary. A user rename goes through the rename route instead; `generatedTitle` is applied
+ * atomically by Session Sync only when no real title exists yet, so it never clobbers a user
+ * rename. A failure is recorded and never affects the turn.
  */
 export async function updateHostedSessionMetadata(
   env: HostedLifecycleEnv,
   ctx: SecretsExecutionContext | undefined,
-  input: HostedSessionIdentity & { status?: string | null; activityAt?: number }
+  input: HostedSessionIdentity & {
+    status?: string | null;
+    activityAt?: number;
+    generatedTitle?: string;
+    timeoutMs?: number;
+  }
 ): Promise<boolean> {
-  if (input.status === undefined && input.activityAt === undefined) return true;
-  const sync = await lifecycleClient(env, 'metadata', ctx, input);
+  if (
+    input.status === undefined &&
+    input.activityAt === undefined &&
+    input.generatedTitle === undefined
+  ) {
+    return true;
+  }
+  const sync = await lifecycleClient(env, 'metadata', ctx, input, input.timeoutMs);
   if (sync.kind !== 'client') return false;
   const result = await sync.client.updateHostedMetadata(input.kiloSessionId, {
     version: 1,
     principal: hostedPrincipal(input.userId, input.organizationId),
     ...(input.status === undefined ? {} : { status: input.status }),
     ...(input.activityAt === undefined ? {} : { activityAt: input.activityAt }),
+    ...(input.generatedTitle === undefined ? {} : { generatedTitle: input.generatedTitle }),
   });
   if (result.ok) return true;
   if (result.code === 'session_not_found' || result.code === 'session_type_conflict') return false;

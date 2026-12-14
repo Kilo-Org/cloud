@@ -32,6 +32,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
     appOrigin: 'http://127.0.0.1:3000',
     client: { createWorkflowGrant: async () => ({ kind: 'ok', value: crypto.randomUUID() }) },
   }),
+  existingBrowserSessionSetup: () => ({
+    appOrigin: 'http://127.0.0.1:3000',
+    client: { createWorkflowGrant: async () => ({ kind: 'ok', value: crypto.randomUUID() }) },
+  }),
 }));
 
 function repository(id: number) {

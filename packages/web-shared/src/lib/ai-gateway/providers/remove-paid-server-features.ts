@@ -62,11 +62,9 @@ export function removePaidServerFeatures(
   const body: { tools?: unknown; tool_choice?: unknown } = requestToMutate.body;
   const { tools, tool_choice } = body;
   const requestedPlugins = toPluginArray(requestToMutate.body.plugins);
-  const removedPlugins = requestedPlugins.filter(plugin => !isFreePlugin(plugin));
-  const keptPlugins: OpenRouterPlugin[] = [
-    ...requestedPlugins.filter(isFreePlugin),
-    ...(provider.type === 'openrouter' ? [FREE_PDF_PARSER_PLUGIN] : []),
-  ];
+  const keptPlugins = requestedPlugins.filter(isFreePlugin);
+  const removedPluginCount = requestedPlugins.length - keptPlugins.length;
+  if (provider.type === 'openrouter') keptPlugins.push(FREE_PDF_PARSER_PLUGIN);
   if (keptPlugins.length > 0) {
     requestToMutate.body.plugins = keptPlugins;
   } else {
@@ -92,7 +90,7 @@ export function removePaidServerFeatures(
     }
   }
 
-  if (removedPlugins.length === 0 && removedToolTypes.length === 0) {
+  if (removedPluginCount === 0 && removedToolTypes.length === 0) {
     return;
   }
   console.warn(
@@ -101,8 +99,8 @@ export function removePaidServerFeatures(
       userId,
       model: requestedModel,
       requestKind: requestToMutate.kind,
-      removedPlugins,
-      removedToolTypes,
+      removedPluginCount,
+      removedToolCount: removedToolTypes.length,
     }
   );
 }

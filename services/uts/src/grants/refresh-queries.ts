@@ -12,6 +12,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies as thirdPartyGrantFamiliesTable,
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
+  thirdPartyRotatedTokens,
 } from '../db/schema';
 import type { DpopProof } from '../oauth/dpop';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
@@ -108,7 +109,12 @@ export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Pro
   return rows.length !== 0;
 }
 
-export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lock = false) {
+export async function readFirstPartyRefresh(
+  tx: UtsDb,
+  tokenHash: Uint8Array,
+  lock: false | 'update' | 'no_wait' | 'share_no_wait' = false,
+  match?: { clientId: string; jkt: Uint8Array }
+) {
   const query = tx
     .select({
       id: refreshGrants.id,
@@ -161,8 +167,22 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-    .where(sql`${refreshGrants.tokenHash} = ${tokenHash}`);
-  const [row] = await (lock ? query.for('no key update', { of: refreshGrants }) : query);
+    .where(
+      match === undefined
+        ? sql`${refreshGrants.tokenHash} = ${tokenHash}`
+        : and(
+            sql`${refreshGrants.tokenHash} = ${tokenHash}`,
+            eq(refreshGrants.clientId, match.clientId),
+            sql`${refreshGrants.dpopJkt} = ${match.jkt}`
+          )
+    );
+  const [row] = await (lock === false
+    ? query
+    : lock === 'update'
+      ? query.for('no key update', { of: refreshGrants })
+      : lock === 'share_no_wait'
+        ? query.for('share', { of: refreshGrants, noWait: true })
+        : query.for('no key update', { of: refreshGrants, noWait: true }));
   return row;
 }
 
@@ -179,7 +199,23 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       browserSessionId: thirdPartyGrantFamilies.selectedSsoBrowserSessionId,
       connection: thirdPartyGrantFamilies.selectedSsoConnection,
       organization: thirdPartyGrantFamilies.selectedSsoOrganization,
+      /** The organization the approving browser proved through SSO; null for a legacy family. */
+      ssoOrganizationId: thirdPartyGrantFamilies.ssoOrganizationId,
       issuedAt: thirdPartyRefreshTokens.issuedAt,
+      /**
+       * Seconds until a rotated token may rotate again: a family that already rotated waits 30
+       * seconds between rotations, so a client cannot loop refreshes into unbounded rotated-token
+       * and audit rows. Null when the token may rotate now (or has never rotated). The tombstone
+       * read goes through the `family_expires_at` index, which a rotation copies from its family,
+       * so it touches only this family's tombstones instead of scanning the table.
+       */
+      rotationRetryAfter: sql<
+        number | null
+      >`case when ${thirdPartyRefreshTokens.issuedAt} > now() - interval '30 seconds'
+        and exists (select 1 from ${thirdPartyRotatedTokens}
+          where ${thirdPartyRotatedTokens.familyExpiresAt} = ${thirdPartyGrantFamilies.expiresAt}
+            and ${thirdPartyRotatedTokens.familyId} = ${thirdPartyGrantFamilies.id})
+        then greatest(1, ceil(extract(epoch from ${thirdPartyRefreshTokens.issuedAt} + interval '30 seconds' - now())))::int end`,
       expiresAt: thirdPartyGrantFamilies.expiresAt,
       deadline: sql<string>`least(${thirdPartyGrantFamilies.expiresAt}, ${thirdPartyRefreshTokens.idleExpiresAt})::text`,
       live: sql<boolean>`(${thirdPartyRefreshTokens.idleExpiresAt} > now()

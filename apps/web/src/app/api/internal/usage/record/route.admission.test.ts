@@ -39,7 +39,6 @@ const payload = UsageRecordRequestSchema.parse({
       Object.keys(UsageRecordRequestSchema.shape.metadata.shape).map(key => [key, null])
     ),
     id,
-    message_id: 'synthetic-message',
     created_at: createdAt,
     is_user_byok: false,
     http_x_forwarded_for: 'sensitive-address',

@@ -6,6 +6,7 @@ import {
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
 import { selectNextTaskForRequest } from '@/lib/user/deletion-queue/deletion-task-selector';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -22,7 +23,7 @@ describe('deletion task selector catalog compatibility', () => {
       .from(user_deletion_steps)
       .where(eq(user_deletion_steps.request_id, requestId));
 
-    expect(steps).toHaveLength(12);
+    expect(steps).toHaveLength(catalogForVersion(2).length);
     expect(steps.map(step => step.step_key)).not.toContain(UserDeletionStepKey.CsaSupportDb);
   });
 
@@ -110,6 +111,7 @@ async function createV2Request(): Promise<string> {
   const [result] = await enqueueUserDeletionTargets({
     actor: { kiloUserId: admin.id },
     targets: [{ email: user.google_user_email, trustedUserId: user.id }],
+    catalogVersion: 2,
   });
   expect(result.status).toBe('enqueued');
   if (result.status !== 'enqueued') throw new Error('expected enqueued request');

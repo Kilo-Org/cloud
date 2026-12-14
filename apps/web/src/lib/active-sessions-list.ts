@@ -5,7 +5,10 @@ import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
-import { ActiveSessionsReadError } from '@/lib/active-sessions-read-error';
+import {
+  ActiveSessionsReadError,
+  HostedCandidatesReadError,
+} from '@/lib/active-sessions-read-error';
 import {
   createWorkerConnectRetryCall,
   logWorkerConnectProcedure,
@@ -515,14 +518,6 @@ async function withinRemainingBudget<T>(
 /** One read's result: the rows it returned, or the error that kept it from answering. */
 type PhaseOutcome<T> = { ok: true; rows: T } | { ok: false; error: unknown };
 
-/** A hosted summary read that did not answer. The reason is a fixed code, never an error text. */
-class HostedCandidatesReadError extends Error {
-  constructor(readonly reason: 'summaries_unavailable') {
-    super(reason);
-    this.name = 'HostedCandidatesReadError';
-  }
-}
-
 /**
  * Start one read and settle it into a {@link PhaseOutcome}. This is what lets
  * two independent reads run concurrently: neither failure is a rejection its
@@ -878,8 +873,14 @@ export async function listActiveSessions({
           // Session Sync caps one summary page at 200; the reader follows nextCursor for the rest.
           limit: SESSION_SYNC_LIST_MAX_LIMIT,
           activeOrRecentSince: Date.now() - 15 * 60_000,
+          deadlineAt: mergeDeadlineAt,
         });
-        if (!result.ok) throw new HostedCandidatesReadError('summaries_unavailable');
+        if (!result.ok) {
+          throw new HostedCandidatesReadError(
+            result.failure?.reason ?? 'summaries_unavailable',
+            result.failure?.status ?? null
+          );
+        }
         return result.candidates;
       },
       mergeDeadlineAt,

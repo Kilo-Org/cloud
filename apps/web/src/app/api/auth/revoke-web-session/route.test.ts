@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 
 import { and, eq } from 'drizzle-orm';
-import { auth_audit_logs } from '@kilocode/db/schema';
+import { auth_audit_logs, kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -121,9 +121,19 @@ describe('POST /api/auth/revoke-web-session audit', () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'session_changed' });
-    expect(
-      await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
-    ).toEqual([]);
+    const rows = await db
+      .select()
+      .from(auth_audit_logs)
+      .where(eq(auth_audit_logs.user_id, user.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_out',
+        outcome: 'failure',
+        failure_reason: 'session_changed',
+        user_id: user.id,
+      }),
+    ]);
+    expect(rows.filter(row => row.outcome === 'success')).toEqual([]);
   });
 
   it('a session-less revocation is not reported as a revoked session', async () => {
@@ -133,5 +143,40 @@ describe('POST /api/auth/revoke-web-session audit', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true, revoked: false });
+  });
+
+  it('localOnly refuses session_changed on mismatch without touching cookies', async () => {
+    const user = await insertTestUser();
+    mockAuth.mockResolvedValue({ user, authFailedResponse: null } as never);
+
+    const response = await POST(
+      revokeRequest({ expectedUserId: 'synthetic-other-account', localOnly: true })
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'session_changed' });
+    expect(response.headers.get('x-kilo-session-cleared')).toBeNull();
+    expect(response.headers.getSetCookie()).toEqual([]);
+    const [row] = await db
+      .select({ pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(row?.pepper).toBeNull();
+  });
+
+  it('localOnly clears only this browser cookies without rotating the pepper', async () => {
+    const user = await insertTestUser();
+    mockAuth.mockResolvedValue({ user, authFailedResponse: null } as never);
+
+    const response = await POST(revokeRequest({ expectedUserId: user.id, localOnly: true }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true, revoked: true });
+    expect(response.headers.get('x-kilo-session-cleared')).toBe('1');
+    const [row] = await db
+      .select({ pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(row?.pepper).toBeNull();
   });
 });

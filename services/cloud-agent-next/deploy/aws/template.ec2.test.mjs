@@ -291,3 +291,38 @@ test('the EC2 controller role name follows the installation, so Kilo knows its A
   });
   assert.match(template.Parameters.InstallationId.AllowedPattern, /^\[a-f0-9\]\{8\}-/);
 });
+
+test('both stack IAM roles attach an optional permissions boundary when supplied', () => {
+  assert.equal(template.Parameters.PermissionsBoundaryArn.Default, '');
+  assert.deepEqual(template.Conditions.HasPermissionsBoundary, {
+    'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'PermissionsBoundaryArn' }, ''] }],
+  });
+  const expectedBoundary = {
+    'Fn::If': [
+      'HasPermissionsBoundary',
+      { Ref: 'PermissionsBoundaryArn' },
+      { Ref: 'AWS::NoValue' },
+    ],
+  };
+  assert.deepEqual(resources.ProxyRole.Properties.PermissionsBoundary, expectedBoundary);
+  assert.deepEqual(resources.ControllerRole.Properties.PermissionsBoundary, expectedBoundary);
+});
+
+test('the permissions boundary parameter accepts managed and customer-managed policy ARNs or empty', () => {
+  // CloudFormation requires AllowedPattern to match the entire parameter value.
+  const accepts = value =>
+    new RegExp(`^(?:${template.Parameters.PermissionsBoundaryArn.AllowedPattern})$`).test(value);
+  for (const value of [
+    '',
+    'arn:aws:iam::aws:policy/PermissionsBoundary',
+    'arn:aws:iam::aws:policy/aws-service-role/KiloBoundary',
+    'arn:aws:iam::123456789012:policy/kilo-workload-boundary',
+    'arn:aws:iam::123456789012:policy/team/kilo-boundary',
+  ]) {
+    assert.ok(accepts(value), value);
+  }
+  assert.ok(
+    !accepts('arn:aws:iam::123456789012:role/kilo-controller'),
+    'a role ARN is not a policy ARN'
+  );
+});

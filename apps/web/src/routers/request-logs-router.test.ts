@@ -57,7 +57,7 @@ function usageRow(
 }
 
 function metadataRow(id: string, overrides: Partial<MetadataInsert> = {}): MetadataInsert {
-  return { id, message_id: `msg-${id}`, ...overrides };
+  return { id, ...overrides };
 }
 
 async function listIds(filters: ListFilters = {}, userId = user.id): Promise<string[]> {
@@ -279,6 +279,8 @@ describe('requestLogs trpc router', () => {
           auto_routing: null,
         },
         metadata: { status: 'not-configured' },
+        upstream_id: null,
+        gateway_region: null,
       });
     });
 

@@ -230,8 +230,8 @@ describe('verifyServiceToken', () => {
     // verifier instead of reading the production key set another test already cached.
     stubKeySet(signer, { up: false });
     const verdict = await createServiceTokenVerifier()(
-      { STS_ENVIRONMENT: 'staging', STS_ISSUER: LOCAL_STS_ISSUER },
-      await bypassToken({ iss: LOCAL_STS_ISSUER, env: 'staging' }),
+      { STS_ENVIRONMENT: 'development', STS_ISSUER: LOCAL_STS_ISSUER },
+      await bypassToken({ iss: LOCAL_STS_ISSUER, env: 'development' }),
       BALANCE_BYPASS,
       undefined
     );
@@ -263,7 +263,7 @@ describe('verifyServiceToken', () => {
     });
     vi.stubGlobal('fetch', fetch);
     const env = {
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: LOCAL_STS_ISSUER,
       STS_RESOURCE_ORIGIN: 'http://127.0.0.1:8794',
     };
@@ -271,7 +271,7 @@ describe('verifyServiceToken', () => {
       env,
       await serviceToken(signer, {
         iss: LOCAL_STS_ISSUER,
-        env: 'staging',
+        env: 'development',
         workload: 'security-auto-analysis',
         scope: INTERNAL_PROCEDURES.prepareSession.scope,
       }),

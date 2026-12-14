@@ -173,4 +173,53 @@ describe('bot-token policies', () => {
     }
     expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
   });
+
+  it('memoizes the last (raw, environment, scopes) without leaking across registries', () => {
+    const raw = JSON.stringify([policy]);
+    const first = botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry);
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toBe(first);
+    // A different environment under the bundled selector is a different entry, never the
+    // cached production answer.
+    const bundled = botTokenPolicies(
+      { BOT_TOKEN_POLICIES: 'bundled:production', UTS_ENVIRONMENT: 'production' },
+      utsScopeEntry
+    );
+    expect(bundled.status).toBe('on');
+    expect(
+      botTokenPolicies(
+        { BOT_TOKEN_POLICIES: 'bundled:production', UTS_ENVIRONMENT: 'staging' },
+        utsScopeEntry
+      )
+    ).not.toBe(bundled);
+    // A fixture registry that registers nothing must not inherit the cached `on`.
+    const emptyRegistry = () => null;
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, emptyRegistry).status).toBe(
+      'misconfigured'
+    );
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toEqual(first);
+  });
+
+  it('admit bundled:production only when UTS_ENVIRONMENT is production', () => {
+    for (const raw of ['bundled:production', '  bundled:production\n']) {
+      const prod = botTokenPolicies(
+        { BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'production' },
+        utsScopeEntry
+      );
+      expect(prod.status).toBe('on');
+    }
+    for (const envName of [undefined, 'staging', 'development', 'test']) {
+      expect(
+        botTokenPolicies(
+          {
+            BOT_TOKEN_POLICIES: 'bundled:production',
+            ...(envName === undefined ? {} : { UTS_ENVIRONMENT: envName }),
+          },
+          utsScopeEntry
+        )
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['bundled:production BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=production'],
+      });
+    }
+  });
 });

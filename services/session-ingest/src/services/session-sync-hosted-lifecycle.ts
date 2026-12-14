@@ -20,8 +20,8 @@ const SESSION_SYNC_ORIGIN = 'https://session-sync';
 
 export type SessionSyncLifecycleEnv = {
   /**
-   * The STS broker. The secret bundle alone is not enough to mint a service token, so a test or a
-   * staging profile that holds only the bundle degrades to the PostgreSQL-only behavior.
+   * The STS broker. The secret bundle alone is not enough to mint a service token, so a test
+   * that holds only the bundle degrades to the PostgreSQL-only behavior.
    */
   STS?: Partial<Pick<StsBinding, 'mintTokens'>>;
   SESSION_SYNC?: Fetcher;
@@ -43,9 +43,9 @@ function logLifecycleUnavailable(operation: LifecycleOperation, reason: string):
 /**
  * The token for one call, or why the dual write cannot run.
  *
- * `unconfigured` means this deployment binds no Session Sync service or no STS broker (a closed
- * staging profile or a test), so the caller keeps its PostgreSQL-only behavior. `failed` means the
- * bindings ARE present and the token could not be minted: that is a transient dependency failure,
+ * `unconfigured` means this deployment binds no Session Sync service or no STS broker (a test
+ * deployment), so the caller keeps its PostgreSQL-only behavior. `failed` means the bindings
+ * ARE present and the token could not be minted: that is a transient dependency failure,
  * and a deletion must fail so its durable journal retries instead of committing an orphan.
  */
 type TokenRead =
@@ -111,8 +111,8 @@ function principalFor(input: {
 /**
  * The result of one tombstone. `deleted` and `missing` are both success: a session that never
  * reached Session Sync has nothing to remove. `failed` is a refusal and must not be ignored;
- * `unavailable` means this deployment cannot reach Session Sync at all, which only a staging
- * profile without STS or a service binding can produce.
+ * `unavailable` means this deployment cannot reach Session Sync at all, which only a
+ * deployment without STS or a service binding can produce.
  */
 export type TombstoneOutcome = 'deleted' | 'missing' | 'failed' | 'unavailable';
 

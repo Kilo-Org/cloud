@@ -10,6 +10,7 @@ import {
   dispatchRemoteSessionAttentionSignal,
   isEligibleForRemoteSessionAttention,
 } from '../remote-session-notifications';
+import { dbFailureFields } from '../util/db-failure';
 import {
   INGEST_CHUNK_MAX_BYTES,
   INGEST_CHUNK_MAX_ITEMS,
@@ -274,6 +275,8 @@ export async function handleDirectIngestRequest(
       ingestRequestId: request.ingestRequestId,
       sessionId: request.sessionId,
       skippedItems: validation.skippedItemCount,
+      skippedTypes: validation.skippedItemTypes,
+      skippedReasons: validation.skippedItemReasons,
     });
   }
 
@@ -492,7 +495,7 @@ async function runMetadataProjection(
       event: 'direct_ingest_metadata_error',
       ingestRequestId: request.ingestRequestId,
       sessionId: request.sessionId,
-      error: errorMessage(error),
+      ...dbFailureFields('metadata_projection_write', error),
     });
   });
 }

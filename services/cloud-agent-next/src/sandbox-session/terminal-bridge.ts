@@ -106,6 +106,15 @@ function readAttachment(socket: WebSocket): TerminalSocketAttachment | null {
   return parsed.success ? parsed.data : null;
 }
 
+/** A browser terminal is an attended workspace control for its worktree. */
+export function hasBrowserTerminalSocket(state: DurableObjectState): boolean {
+  return state
+    .getWebSockets(TERMINAL_TAG)
+    .some(
+      socket => socket.readyState === WebSocket.OPEN && readAttachment(socket)?.role === 'browser'
+    );
+}
+
 function socketTag(role: TerminalSocketAttachment['role'], ptyId: string): string {
   return `${TERMINAL_TAG}:${role}:${ptyId}`;
 }

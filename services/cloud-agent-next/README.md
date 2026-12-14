@@ -752,8 +752,8 @@ The `kilocode-app` switches below are independent. Unset, empty or `legacy` keep
 key. `sts` requires the production Web workload and `CLOUD_AGENT_NEXT_API_URL` set to exactly
 `https://cloud-agent-next.kilosessions.ai`. The sender does not follow redirects or fall back to
 the shared key on STS failure. The confirmed Vercel production deployment (`VERCEL_ENV` and
-`VERCEL_TARGET_ENV` both `production`) is pinned to `sts` whatever a switch says; staging,
-previews and local development read them.
+`VERCEL_TARGET_ENV` both `production`) is pinned to `sts` whatever a switch says; previews and
+local development read them.
 
 - `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
   balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch

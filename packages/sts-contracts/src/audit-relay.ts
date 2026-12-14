@@ -3,18 +3,25 @@ import {
   AuditBatchTooLargeError,
   AuditEventSchema,
   encodeAuditBatch,
-  type AuditBatch,
   type AuditEvent,
 } from './audit';
 
-export type AuditRow = { seq: number; event: AuditEvent };
+export type AuditRow<Row = AuditEvent> = { seq: number; event: Row };
 
-export type AuditRelayStore = {
+export type AuditRelayStore<Row = AuditEvent> = {
   /** Committed rows with a sequence above `afterSeq`, oldest first. */
-  nextRows(afterSeq: number, limit: number): AuditRow[];
+  nextRows(afterSeq: number, limit: number): readonly AuditRow<Row>[];
   watermark(): number;
   advanceWatermark(toSeq: number): void;
 };
+
+/** Encodes one contiguous batch of row payloads for `stream`. */
+export type AuditBatchEncode<Row> = (input: {
+  stream: string;
+  fromSeq: number;
+  toSeq: number;
+  rows: Row[];
+}) => Promise<Uint8Array>;
 
 /** An event that cannot travel in a queue message even alone. Appends refuse it. */
 export class AuditEventTooLargeError extends Error {
@@ -45,14 +52,28 @@ const MAX_BATCHES_PER_RUN = 20;
  */
 const ALWAYS_FITS_BYTES = 50_000;
 
+const utf8Encoder = new TextEncoder();
+
 /**
  * Throws `AuditEventInvalidError` when the batch schema would refuse `event`, and
  * `AuditEventTooLargeError` when it could not be relayed even as a batch of one. Called before
  * every append, so the relay never meets an event it would have to skip.
  */
 export async function assertRelayable(stream: string, event: AuditEvent): Promise<void> {
-  if (!AuditEventSchema.safeParse(event).success) throw new AuditEventInvalidError();
-  if (new TextEncoder().encode(JSON.stringify(event)).byteLength < ALWAYS_FITS_BYTES) return;
+  await assertRelayableSerialized(stream, event);
+}
+
+export async function assertRelayableSerialized(
+  stream: string,
+  event: AuditEvent,
+  options?: { prevalidated?: boolean }
+): Promise<string> {
+  if (options?.prevalidated !== true && !AuditEventSchema.safeParse(event).success) {
+    throw new AuditEventInvalidError();
+  }
+  const json = JSON.stringify(event);
+  if (json.length * 3 < ALWAYS_FITS_BYTES) return json;
+  if (utf8Encoder.encode(json).byteLength < ALWAYS_FITS_BYTES) return json;
   try {
     await encodeAuditBatch({
       schemaVersion: 1,
@@ -65,33 +86,7 @@ export async function assertRelayable(stream: string, event: AuditEvent): Promis
     if (error instanceof AuditBatchTooLargeError) throw new AuditEventTooLargeError();
     throw error;
   }
-}
-
-async function sendRows(
-  store: AuditRelayStore,
-  stream: string,
-  rows: AuditRow[],
-  send: (batch: AuditBatch) => Promise<void>
-): Promise<void> {
-  const toSeq = rows[rows.length - 1].seq;
-  try {
-    await send({
-      schemaVersion: 1,
-      stream,
-      fromSeq: rows[0].seq,
-      toSeq,
-      events: rows.map(row => row.event),
-    });
-    store.advanceWatermark(toSeq);
-  } catch (error) {
-    if (!(error instanceof AuditBatchTooLargeError)) throw error;
-    // Appends refuse an event that does not fit alone, so a single row here is a broken
-    // invariant: stop with the watermark where it is rather than leave a gap in the stream.
-    if (rows.length === 1) throw new AuditEventTooLargeError();
-    const middle = Math.ceil(rows.length / 2);
-    await sendRows(store, stream, rows.slice(0, middle), send);
-    await sendRows(store, stream, rows.slice(middle), send);
-  }
+  return json;
 }
 
 /**
@@ -100,18 +95,42 @@ async function sendRows(
  * each batch the queue accepted, so a failure leaves only unsent rows for the next alarm. Returns
  * the number of events sent.
  */
-export async function relayAudit(input: {
-  store: AuditRelayStore;
+export async function relayAudit<Row = AuditEvent>(input: {
+  store: AuditRelayStore<Row>;
   stream: string;
-  send: (batch: AuditBatch) => Promise<void>;
+  encode: AuditBatchEncode<Row>;
+  send: (bytes: Uint8Array) => Promise<void>;
 }): Promise<number> {
-  const { store, stream, send } = input;
+  const { store, stream, encode, send } = input;
+
+  async function sendRows(rows: readonly AuditRow<Row>[]): Promise<void> {
+    const toSeq = rows[rows.length - 1].seq;
+    try {
+      const bytes = await encode({
+        stream,
+        fromSeq: rows[0].seq,
+        toSeq,
+        rows: rows.map(row => row.event),
+      });
+      await send(bytes);
+      store.advanceWatermark(toSeq);
+    } catch (error) {
+      if (!(error instanceof AuditBatchTooLargeError)) throw error;
+      // Appends refuse an event that does not fit alone, so a single row here is a broken
+      // invariant: stop with the watermark where it is rather than leave a gap in the stream.
+      if (rows.length === 1) throw new AuditEventTooLargeError();
+      const middle = Math.ceil(rows.length / 2);
+      await sendRows(rows.slice(0, middle));
+      await sendRows(rows.slice(middle));
+    }
+  }
+
   let sent = 0;
   let cursor = store.watermark();
   for (let run = 0; run < MAX_BATCHES_PER_RUN; run += 1) {
     const rows = store.nextRows(cursor, AUDIT_BATCH_MAX_EVENTS);
     if (rows.length === 0) break;
-    await sendRows(store, stream, rows, send);
+    await sendRows(rows);
     sent += rows.length;
     cursor = rows[rows.length - 1].seq;
     if (rows.length < AUDIT_BATCH_MAX_EVENTS) break;

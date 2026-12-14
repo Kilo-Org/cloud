@@ -91,7 +91,6 @@ export async function buildClassifierUsage(
     },
     metadata: {
       id,
-      message_id: '<missing>',
       created_at: createdAt,
       http_x_forwarded_for: null,
       http_x_vercel_ip_city: null,

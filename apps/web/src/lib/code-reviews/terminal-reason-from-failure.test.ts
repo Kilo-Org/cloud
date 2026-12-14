@@ -207,6 +207,7 @@ describe('terminalReasonFromCloudAgentFailure', () => {
 
   it.each([
     ['chatgpt_usage_limit', 'assistant_chatgpt_usage_limit'],
+    ['account_quota_exceeded', 'assistant_account_quota_exceeded'],
     ['organization_unavailable', 'organization_unavailable'],
     ['model_catalog_unavailable', 'model_catalog_unavailable'],
     ['variant_unsupported', 'model_variant_unsupported'],

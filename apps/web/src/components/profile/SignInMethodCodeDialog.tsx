@@ -34,7 +34,13 @@ const CODE_ERROR_ID = 'sign-in-method-change-code-error';
 /** The page error code shown when the change fails for a reason this dialog does not explain. */
 const FALLBACK_PAGE_ERROR = 'LINKING-FAILED';
 
-type CodeStepErrorKind = 'invalid' | 'locked' | 'cooldown' | 'send_failed';
+/**
+ * Thrown by `onVerified` when confirmation failed transiently (e.g. a network
+ * drop) and the dialog must stay open with the current emailed code intact.
+ */
+export class SignInMethodCodeStepError extends Error {}
+
+type CodeStepErrorKind = 'invalid' | 'locked' | 'cooldown' | 'send_failed' | 'transport';
 
 type CodeStepError = {
   kind: CodeStepErrorKind;
@@ -137,6 +143,9 @@ export function SignInMethodCodeDialog({
         setCodeError(null);
       },
       onError: error => {
+        // No replacement arrived: a held code that has already expired cannot confirm anything,
+        // so it goes rather than leaving a dead code enterable.
+        if (challenge !== null && challenge.expiresAt <= Date.now()) onChallengeChange(null);
         const pageError = signInMethodChangeError(error);
         if (codeStepError(pageError)) return;
         onOpenChange(false);
@@ -187,7 +196,8 @@ export function SignInMethodCodeDialog({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!challengeId || isSubmitting || isLocked) return;
+    // A code being replaced cannot be confirmed: the new email ends it.
+    if (!challengeId || isSubmitting || isRequesting || isLocked) return;
     if (code.length !== SIGN_IN_METHOD_CHANGE_CODE_LENGTH) return;
     setIsSubmitting(true);
     setCodeError(null);
@@ -197,6 +207,10 @@ export function SignInMethodCodeDialog({
       onChallengeChange(null);
       onOpenChange(false);
     } catch (error) {
+      if (error instanceof SignInMethodCodeStepError) {
+        setCodeError({ kind: 'transport', message: error.message });
+        return;
+      }
       const pageError = signInMethodChangeError(error);
       const stepError = codeStepError(pageError);
       if (stepError) {
@@ -211,6 +225,8 @@ export function SignInMethodCodeDialog({
   };
 
   const handleResend = () => {
+    // A confirmation in flight owns the current code; a new email would end it mid-check.
+    if (isRequesting || isSubmitting || isLocked) return;
     setCodeError(null);
     requestCode.mutate({ change, provider });
   };
@@ -283,6 +299,7 @@ export function SignInMethodCodeDialog({
                 !challengeId ||
                 code.length !== SIGN_IN_METHOD_CHANGE_CODE_LENGTH ||
                 isSubmitting ||
+                isRequesting ||
                 isLocked
               }
             >

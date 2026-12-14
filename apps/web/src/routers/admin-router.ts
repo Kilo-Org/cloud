@@ -1,9 +1,9 @@
 import {
   apiRequestLogExporterProcedure,
-  orgUsageExporterProcedure,
   sessionViewerProcedure,
   superadminProcedure,
 } from '@/lib/trpc/admin-procedures';
+import { after } from 'next/server';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { adminUtsAccountRouter } from './admin/uts-account-router';
 import { adminUtsRecoveryRouter } from './admin/uts-recovery-router';
@@ -11,12 +11,13 @@ import { adminUtsSigningKeysRouter } from './admin/uts-signing-keys-router';
 import {
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   userCanExportApiRequestLogs,
-  userCanExportOrgUsage,
+  userCanUseInternalReadProxy,
   userCanViewSessions,
   userIsSuperadmin,
 } from '@/lib/admin/admin-permissions';
@@ -48,18 +49,15 @@ import {
   ai_gateway_sync_providers_state,
   ai_gateway_metadata_cache,
 } from '@kilocode/db/schema';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import {
+  isGoneOrDeletingBlockedReason,
+  isRetiredInternalBotBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
-import {
-  fetchSessionIngestHistory,
-  fetchSessionTranscript,
-  type SessionTranscript,
-} from '@/lib/session-transcript';
-import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
+import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
 import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
-import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
 import { isSyncStale, parseIsoTimestamp } from '@/lib/providers/sync-state';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
 import { syncAndStoreDirectByokProviders } from '@/lib/providers/direct-byok/sync-direct-byok';
@@ -114,6 +112,11 @@ import { adminActionAuditLogsRouter } from '@/routers/admin/admin-action-audit-l
 import { adminShellSecurityContentRouter } from '@/routers/admin/shell-security-content-router';
 import { adminWebhookTriggersRouter } from '@/routers/admin-webhook-triggers-router';
 import { adminSecretsRouter } from '@/routers/admin-secrets-router';
+import { adminReadProxyRouter } from '@/routers/admin-read-proxy-router';
+import {
+  deliverReadProxyRevocationRow,
+  type ReadProxyRevocationRow,
+} from '@/lib/internal-read-proxy/revocation-outbox';
 import { adminAlertingRouter } from '@/routers/admin-alerting-router';
 import { adminBotRequestsRouter } from '@/routers/admin-bot-requests-router';
 import { adminModelTrafficRouter } from '@/routers/admin/model-traffic-router';
@@ -147,6 +150,8 @@ import {
   inferRowlessAuthProviders,
 } from '@/lib/user';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { blockUser } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
@@ -170,18 +175,12 @@ import {
 import {
   endUtsBrowserSessionsOf,
   requiresUtsSignOutConfirmation,
-  utsSignOutEnvironment,
 } from '@/lib/auth/uts-sign-out-everywhere';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
-import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
-import {
-  kilo_pass_issuances,
-  kilo_pass_issuance_items,
-  microdollar_usage,
-  type User,
-} from '@kilocode/db/schema';
+import { kilo_pass_issuances, kilo_pass_issuance_items, type User } from '@kilocode/db/schema';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { sum } from 'drizzle-orm';
+import { readAdminKiloPassUsageMicrodollars } from '@/lib/kilo-pass/admin-period-usage';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { revalidatePath } from 'next/cache';
@@ -441,7 +440,7 @@ const SetAdminPermissionsSchema = z.object({
       canViewSessions: z.boolean().optional(),
       canManageCredits: z.boolean().optional(),
       canExportApiRequestLogs: z.boolean().optional(),
-      canExportOrgUsage: z.boolean().optional(),
+      canUseInternalReadProxy: z.boolean().optional(),
     })
     .refine(
       permissions => Object.values(permissions).some(value => value !== undefined),
@@ -465,7 +464,7 @@ const platformAdminUserColumns = {
   can_view_sessions: kilocode_users.can_view_sessions,
   can_manage_credits: kilocode_users.can_manage_credits,
   can_export_api_request_logs: kilocode_users.can_export_api_request_logs,
-  can_export_org_usage: kilocode_users.can_export_org_usage,
+  can_use_internal_read_proxy: kilocode_users.can_use_internal_read_proxy,
   is_admin: kilocode_users.is_admin,
 };
 
@@ -485,7 +484,7 @@ function toPlatformAdminUser(user: typeof kilocode_users.$inferSelect): Platform
     can_view_sessions: user.can_view_sessions,
     can_manage_credits: user.can_manage_credits,
     can_export_api_request_logs: user.can_export_api_request_logs,
-    can_export_org_usage: user.can_export_org_usage,
+    can_use_internal_read_proxy: user.can_use_internal_read_proxy,
     is_admin: user.is_admin,
   };
 }
@@ -604,7 +603,7 @@ function adminRoleSnapshot(user: User) {
     canViewSessions: user.can_view_sessions,
     canManageCredits: user.can_manage_credits,
     canExportApiRequestLogs: user.can_export_api_request_logs,
-    canExportOrgUsage: user.can_export_org_usage,
+    canUseInternalReadProxy: user.can_use_internal_read_proxy,
   };
 }
 
@@ -705,21 +704,13 @@ async function recordSessionContentView(
 }
 
 export const adminRouter = createTRPCRouter({
-  getPermissions: adminProcedure.query(async ({ ctx }) => {
-    const currentUser = await db.query.kilocode_users.findFirst({
-      where: eq(kilocode_users.id, ctx.user.id),
-    });
-
-    if (!currentUser || isBlockedAccount(currentUser) || !currentUser.is_admin) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin access required' });
-    }
-
+  getPermissions: adminProcedure.query(({ ctx }) => {
     return {
-      isSuperadmin: userIsSuperadmin(currentUser),
-      canViewSessions: userCanViewSessions(currentUser),
-      canManageCredits: userCanManageCredits(currentUser),
-      canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
-      canExportOrgUsage: userCanExportOrgUsage(currentUser),
+      isSuperadmin: userIsSuperadmin(ctx.user),
+      canViewSessions: userCanViewSessions(ctx.user),
+      canManageCredits: userCanManageCredits(ctx.user),
+      canExportApiRequestLogs: userCanExportApiRequestLogs(ctx.user),
+      canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
     };
   }),
   utsAccount: adminUtsAccountRouter,
@@ -728,6 +719,7 @@ export const adminRouter = createTRPCRouter({
   impactReferrals: adminImpactReferralsRouter,
   webhookTriggers: adminWebhookTriggersRouter,
   secrets: adminSecretsRouter,
+  readProxy: adminReadProxyRouter,
   github: createTRPCRouter({
     lookupOrganizationInstallation: adminProcedure
       .meta({
@@ -875,17 +867,45 @@ export const adminRouter = createTRPCRouter({
               id: kilocode_users.id,
               google_user_email: kilocode_users.google_user_email,
             });
+        // The pepper rotation evicts local device sessions in the same
+        // transaction: a refresh credential minted under the old pepper must
+        // not survive the reset on this service.
+        let revokedDeviceSessionIds: string[] = [];
         const target = webAuthorityEnabled()
           ? await withWebAuthorityWriter(async tx => {
               const [updated] = await update(tx);
-              if (updated)
+              if (updated) {
+                revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
+                  stepUp: 'staff_api_reset',
+                  deviceSession: 'staff_pepper_rotation',
+                });
                 await enqueueUserAuthority(tx, input.userId, {
                   kind: 'revoke-api-credentials',
                   body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
                 });
+              }
               return updated;
             })
-          : (await update(db))[0];
+          : await db.transaction(async tx => {
+              const [updated] = await update(tx);
+              if (updated) {
+                revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
+                  stepUp: 'staff_api_reset',
+                  deviceSession: 'staff_pepper_rotation',
+                });
+                // Disabled-authority branch: enqueueing only advances the
+                // read-proxy generation for this event kind.
+                await enqueueUserAuthority(tx, input.userId, {
+                  kind: 'revoke-api-credentials',
+                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+                });
+              }
+              return updated;
+            });
+        for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+        if (revokedDeviceSessionIds.length > 0) {
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+        }
 
         // The owner learns that support reset the token, never from where.
         if (target) {
@@ -933,7 +953,7 @@ export const adminRouter = createTRPCRouter({
           // A copy, an authority or any registered deployment this sign-out can reach still holds
           // UTS sessions to end, so only a deployment with none skips the confirmation.
           if (requiresUtsSignOutConfirmation()) {
-            const environment = utsSignOutEnvironment();
+            const environment = utsBrowserSessionServingEnvironment();
             const endedSession =
               attemptKey ??
               `staff:${ctx.user.id}:pepper:${(await readWebSessionPepper(input.userId)) ?? 'none'}`;
@@ -1282,6 +1302,12 @@ export const adminRouter = createTRPCRouter({
             .limit(1);
 
           if (input.blocked_reason) {
+            if (isRetiredInternalBotBlockedReason(input.blocked_reason.trim())) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Block reason prefix is reserved for internal bot retirement',
+              });
+            }
             didTransition = await blockUser({
               kiloUserId: input.userId,
               reason: input.blocked_reason,
@@ -1294,6 +1320,12 @@ export const adminRouter = createTRPCRouter({
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Cannot unblock a user that is being deleted or already deleted',
+              });
+            }
+            if (isRetiredInternalBotBlockedReason(current?.blocked_reason ?? null)) {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot unblock a retired internal bot user',
               });
             }
             await tx
@@ -1489,20 +1521,15 @@ export const adminRouter = createTRPCRouter({
 
         let currentPeriodUsageUsd: number | null = null;
         if (latestBaseIssuance) {
-          const result = await db
-            .select({
-              totalCost_mUsd: sql<unknown>`COALESCE(${sum(microdollar_usage.cost)}, 0)`,
-            })
-            .from(microdollar_usage)
-            .where(
-              and(
-                eq(microdollar_usage.kilo_user_id, input.userId),
-                isNull(microdollar_usage.organization_id),
-                sql`${microdollar_usage.created_at} >= ${latestBaseIssuance.itemCreatedAt}`,
-                sql`${microdollar_usage.created_at} < now()`
-              )
-            );
-          const raw = Number(result[0]?.totalCost_mUsd);
+          const raw = await db.transaction(
+            tx =>
+              readAdminKiloPassUsageMicrodollars(
+                tx,
+                input.userId,
+                latestBaseIssuance.itemCreatedAt
+              ),
+            { isolationLevel: 'repeatable read', accessMode: 'read only' }
+          );
           currentPeriodUsageUsd = isNaN(raw) ? 0 : Math.round(fromMicrodollars(raw) * 100) / 100;
         }
 
@@ -2449,7 +2476,7 @@ export const adminRouter = createTRPCRouter({
                       can_view_sessions: false,
                       can_manage_credits: false,
                       can_export_api_request_logs: false,
-                      can_export_org_usage: false,
+                      can_use_internal_read_proxy: false,
                       web_session_pepper: crypto.randomUUID(),
                       api_token_pepper: crypto.randomUUID(),
                     }
@@ -2464,16 +2491,38 @@ export const adminRouter = createTRPCRouter({
               });
             }
 
+            let revokedReadProxyRow: ReadProxyRevocationRow | undefined;
             if (!input.isAdmin) {
               await revokeOpenSupportGrants(tx, {
                 actorKiloUserId: target.id,
                 reason: 'platform admin access revoked',
                 performedByKiloUserId: actor.id,
               });
+              const revoked = await revokeInternalReadProxyForSubjects(
+                tx,
+                [target.id],
+                'admin_demoted',
+                {
+                  unconditional: true,
+                }
+              );
+              const inserted = revoked[0];
+              if (inserted) {
+                revokedReadProxyRow = {
+                  id: inserted.operationId,
+                  user_id: inserted.userId,
+                  target_generation: inserted.generation,
+                  reason: 'admin_demoted',
+                };
+              }
             }
             // The session pepper and API pepper rotated above, so every step-up
-            // proof bound to the old credentials is no longer usable.
-            await revokeStepUpProofs(target.id, 'role_change', tx);
+            // proof bound to the old credentials is no longer usable, and the
+            // local device sessions minted under them are evicted with it.
+            const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+              stepUp: 'role_change',
+              deviceSession: 'staff_pepper_rotation',
+            });
             await enqueueUserAuthority(
               tx,
               target.id,
@@ -2499,6 +2548,8 @@ export const adminRouter = createTRPCRouter({
               retryWithMembershipLock: false as const,
               result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
               previous: adminRoleSnapshot(target),
+              revokedReadProxyRow,
+              revokedDeviceSessionIds,
             };
           });
 
@@ -2512,7 +2563,27 @@ export const adminRouter = createTRPCRouter({
             message: 'Failed to serialize superadmin revocation',
           });
         }
-
+        const revokedRow =
+          'revokedReadProxyRow' in attempt ? attempt.revokedReadProxyRow : undefined;
+        const attemptRevokedSessions =
+          'revokedDeviceSessionIds' in attempt ? (attempt.revokedDeviceSessionIds ?? []) : [];
+        if (attempt.result.changed && attemptRevokedSessions.length > 0) {
+          for (const sessionId of attemptRevokedSessions) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
+        if (attempt.result.changed && revokedRow) {
+          try {
+            after(async () => {
+              await deliverReadProxyRevocationRow(revokedRow, {
+                deadlineMs: Date.now() + 8_000,
+              }).catch(() => undefined);
+            });
+          } catch {
+            // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.
+          }
+        }
         // user_admin_notes can be deleted by any admin, so the audit row is the
         // durable record of role changes.
         await recordAdminAction(ctx, {
@@ -2592,9 +2663,9 @@ export const adminRouter = createTRPCRouter({
               input.permissions.canExportApiRequestLogs !== target.can_export_api_request_logs && {
                 can_export_api_request_logs: input.permissions.canExportApiRequestLogs,
               }),
-            ...(input.permissions.canExportOrgUsage !== undefined &&
-              input.permissions.canExportOrgUsage !== target.can_export_org_usage && {
-                can_export_org_usage: input.permissions.canExportOrgUsage,
+            ...(input.permissions.canUseInternalReadProxy !== undefined &&
+              input.permissions.canUseInternalReadProxy !== target.can_use_internal_read_proxy && {
+                can_use_internal_read_proxy: input.permissions.canUseInternalReadProxy,
               }),
           };
 
@@ -2602,12 +2673,52 @@ export const adminRouter = createTRPCRouter({
             return {
               result: { changed: false as const, user: toPlatformAdminUser(target) },
               audit: null,
+              revokedReadProxyRow: undefined,
             };
           }
 
           if (changes.is_super_admin === false) {
             await assertNotLastUnblockedSuperadmin(tx, target);
           }
+
+          // The direct revocation and the authority enqueue run BEFORE the
+          // user update flips `can_use_internal_read_proxy`: the enqueue's
+          // read-proxy bump judges the pre-change entitlement, so granting
+          // proxy access enqueues no revocation (and bumps no generation),
+          // while revoking still bumps exactly once via the direct call
+          // (the enqueue's own bump then dedupes on this transaction).
+          let revokedReadProxyRow: ReadProxyRevocationRow | undefined;
+          if (changes.can_use_internal_read_proxy === false) {
+            const revoked = await revokeInternalReadProxyForSubjects(
+              tx,
+              [target.id],
+              'permission_revoked',
+              {
+                unconditional: true,
+              }
+            );
+            const inserted = revoked[0];
+            if (inserted) {
+              revokedReadProxyRow = {
+                id: inserted.operationId,
+                user_id: inserted.userId,
+                target_generation: inserted.generation,
+                reason: 'permission_revoked',
+              };
+            }
+          }
+          await enqueueUserAuthority(
+            tx,
+            target.id,
+            {
+              kind: 'end-browser-sessions',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
+            },
+            {
+              kind: 'revoke-api-credentials',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+            }
+          );
 
           const [updatedTarget] = await tx
             .update(kilocode_users)
@@ -2626,20 +2737,19 @@ export const adminRouter = createTRPCRouter({
             });
           }
 
-          await revokeStepUpProofs(target.id, 'permission_change', tx);
-          await enqueueUserAuthority(
-            tx,
-            target.id,
-            {
-              kind: 'end-browser-sessions',
-              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
-            },
-            {
-              kind: 'revoke-api-credentials',
-              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
-            }
-          );
-
+          // An emergency grant is self-issued super-admin authority, so it ends with the role.
+          if (changes.is_super_admin === false) {
+            await revokeOpenSupportGrants(tx, {
+              actorKiloUserId: target.id,
+              reason: 'superadmin access revoked',
+              performedByKiloUserId: actor.id,
+              grantKind: 'emergency',
+            });
+          }
+          const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+            stepUp: 'permission_change',
+            deviceSession: 'staff_pepper_rotation',
+          });
           const notes = [
             changes.is_super_admin !== undefined &&
               (changes.is_super_admin
@@ -2657,10 +2767,10 @@ export const adminRouter = createTRPCRouter({
               (changes.can_export_api_request_logs
                 ? 'Granted API request log export access.'
                 : 'Revoked API request log export access.'),
-            changes.can_export_org_usage !== undefined &&
-              (changes.can_export_org_usage
-                ? 'Granted organization usage export access.'
-                : 'Revoked organization usage export access.'),
+            changes.can_use_internal_read_proxy !== undefined &&
+              (changes.can_use_internal_read_proxy
+                ? 'Granted internal read proxy access.'
+                : 'Revoked internal read proxy access.'),
           ].filter((note): note is string => typeof note === 'string');
 
           await tx.insert(user_admin_notes).values(
@@ -2674,9 +2784,34 @@ export const adminRouter = createTRPCRouter({
           return {
             result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
             audit: { notes, changes, previous: adminRoleSnapshot(target) },
+            revokedReadProxyRow,
+            revokedDeviceSessionIds,
           };
         });
-
+        const outcomeRevokedSessions =
+          'revokedDeviceSessionIds' in outcome ? (outcome.revokedDeviceSessionIds ?? []) : [];
+        if (outcome.result.changed && outcomeRevokedSessions.length > 0) {
+          for (const sessionId of outcomeRevokedSessions) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
+        const revokedRow = outcome.revokedReadProxyRow;
+        if (
+          outcome.result.changed &&
+          outcome.audit?.changes.can_use_internal_read_proxy === false &&
+          revokedRow
+        ) {
+          try {
+            after(async () => {
+              await deliverReadProxyRevocationRow(revokedRow, {
+                deadlineMs: Date.now() + 8_000,
+              }).catch(() => undefined);
+            });
+          } catch {
+            // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.
+          }
+        }
         await recordAdminAction(ctx, {
           action: 'admin.permissions.set',
           target: userActionTarget(targetId),
@@ -3026,10 +3161,6 @@ export const adminRouter = createTRPCRouter({
     }),
   }),
 
-  orgUsageExport: createTRPCRouter({
-    checkAccess: orgUsageExporterProcedure.query(() => ({ ok: true as const })),
-  }),
-
   apiRequestLog: createTRPCRouter({
     checkAccess: apiRequestLogExporterProcedure.query(() => ({ ok: true as const })),
   }),
@@ -3254,109 +3385,57 @@ export const adminRouter = createTRPCRouter({
             reason: input.reason,
           });
 
-          let transcript: SessionTranscript | null | undefined;
-          let transcriptError: unknown;
-          try {
-            transcript = await fetchSessionTranscript(session);
-          } catch (error) {
-            transcriptError = error;
-            console.error('[SessionTraces] Failed to fetch v2 session snapshot', {
-              sessionId: input.session_id,
-              error,
-            });
+          const read = await readSessionTranscriptForDisplay(session);
+
+          for (const failure of read.failures) {
+            if (failure.source === 'transcript') {
+              console.error('[SessionTraces] Failed to fetch v2 session snapshot', {
+                sessionId: input.session_id,
+                error: failure.error,
+              });
+            } else if (failure.source === 'cloud-agent') {
+              console.error('[SessionTraces] Failed to fetch Cloud Agent session history', {
+                sessionId: input.session_id,
+                error: failure.error,
+              });
+            } else {
+              console.error('[SessionTraces] Failed to fetch v2 session history', {
+                event: 'admin_session_trace_ingest_history_failed',
+                sessionId: input.session_id,
+                error: failure.error,
+              });
+            }
           }
 
-          // A mirror with no record, no messages, or an error is not proof of
-          // an empty session: read the bounded source the transcript UI uses.
-          // `null` is a Session Sync tombstone and is left empty.
-          if (transcript && transcript.source !== 'missing' && transcript.messages.length > 0) {
+          if (read.messages.length > 0) {
             return {
-              messages:
-                transcript.source === 'ingest'
-                  ? sortSessionMessagesForDisplay(transcript.messages)
-                  : transcript.messages,
-              ...(transcript.source === 'sync' && transcript.incompleteMessageCount > 0
-                ? { incompleteMessageCount: transcript.incompleteMessageCount }
+              messages: read.messages,
+              ...(read.incompleteMessageCount > 0
+                ? { incompleteMessageCount: read.incompleteMessageCount }
                 : {}),
               format: 'v2' as const,
             };
           }
 
-          if (transcript !== null || transcriptError !== undefined) {
-            const workspaceSessionId = session.cloudAgentSessionId?.startsWith('workspace_')
-              ? session.cloudAgentSessionId
-              : undefined;
-            if (workspaceSessionId !== undefined) {
-              try {
-                const cloudAgentHistory = await fetchCloudAgentSessionHistory({
-                  ownerUserId: session.userId,
-                  organizationId: session.organizationId,
-                  cloudAgentSessionId: workspaceSessionId,
-                  kiloSessionId: session.sessionId,
-                });
-                if (
-                  cloudAgentHistory &&
-                  (cloudAgentHistory.messages.length > 0 || cloudAgentHistory.omittedItemCount > 0)
-                ) {
-                  return {
-                    messages: cloudAgentHistory.messages,
-                    ...(cloudAgentHistory.omittedItemCount > 0
-                      ? { incompleteMessageCount: cloudAgentHistory.omittedItemCount }
-                      : {}),
-                    format: 'v2' as const,
-                  };
-                }
-              } catch (error) {
-                console.error('[SessionTraces] Failed to fetch Cloud Agent session history', {
-                  sessionId: input.session_id,
-                  error,
-                });
-                transcriptError ??= error;
-              }
-            }
-
-            // A `workspace_` Session DO is not the only mirror for a hosted CLI
-            // session: its messages are also ingested. A missing or failed DO
-            // must not hide them, so this read also follows the DO branch.
-            try {
-              const ingestHistory = await fetchSessionIngestHistory(
-                session.sessionId,
-                session.userId
-              );
-              if (
-                ingestHistory &&
-                (ingestHistory.messages.length > 0 || ingestHistory.omittedItemCount > 0)
-              ) {
-                return {
-                  messages: sortSessionMessagesForDisplay(ingestHistory.messages),
-                  ...(ingestHistory.omittedItemCount > 0
-                    ? { incompleteMessageCount: ingestHistory.omittedItemCount }
-                    : {}),
-                  format: 'v2' as const,
-                };
-              }
-            } catch (error) {
-              console.error('[SessionTraces] Failed to fetch v2 session history', {
-                event: 'admin_session_trace_ingest_history_failed',
-                sessionId: input.session_id,
-                error,
-              });
-              transcriptError ??= error;
-            }
+          if (read.incompleteMessageCount > 0) {
+            return {
+              messages: [],
+              incompleteMessageCount: read.incompleteMessageCount,
+              format: 'v2' as const,
+            };
           }
 
-          if (transcriptError !== undefined) {
+          if (read.failures.length > 0) {
             throw new TRPCError({
               code: 'BAD_GATEWAY',
-              message: `Failed to load the session transcript: ${describeTranscriptFailure(transcriptError)}`,
+              message: `Failed to load the session transcript: ${describeTranscriptFailure(
+                read.failures[0]?.error
+              )}`,
             });
           }
 
           return {
             messages: [],
-            ...(transcript?.source === 'sync' && transcript.incompleteMessageCount > 0
-              ? { incompleteMessageCount: transcript.incompleteMessageCount }
-              : {}),
             format: 'v2' as const,
           };
         }

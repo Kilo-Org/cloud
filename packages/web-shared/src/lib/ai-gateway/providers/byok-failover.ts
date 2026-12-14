@@ -8,6 +8,8 @@ import {
   type SendUpstreamAttemptResult,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
 const MIN_FAILOVER_BUDGET_MS = 30_000;
@@ -70,14 +72,6 @@ async function readErrorCode(response: Response): Promise<string | undefined> {
  * organization policy refuses. */
 export type FailoverRoute = () => Promise<ProviderRoute | null>;
 
-async function firstUsable(routes: Iterator<FailoverRoute>): Promise<ProviderRoute | null> {
-  for (let next = routes.next(); !next.done; next = routes.next()) {
-    const route = await next.value();
-    if (route) return route;
-  }
-  return null;
-}
-
 function remainingBudgetMs(startedAt: number): number {
   // Node's AbortSignal.timeout throws for a fractional delay.
   return Math.floor(UPSTREAM_DURATION_BUDGET_MS - (performance.now() - startedAt));
@@ -88,15 +82,15 @@ type PendingAttempt = Omit<ByokFailoverAttempt, 'error_code'> & {
 };
 
 /**
- * Sends the request through its first route and, while a route's upstream fails with an
- * unsuccessful status, through the next of `failoverRoutes`. When every route fails, the last
+ * Sends the request through its first route and, on an unsuccessful status or a streamed
+ * admission refusal before inference, through the next route. When every route fails, the last
  * failure is returned. `getProvider` lists only the owner's BYOK routes after a BYOK route, so
  * failover never reaches another payer's connection from one, and reaches Kilo's route only as
  * the last route, when the owner's setting allows falling back to Kilo credits. A partner route
  * fails over to Kilo's gateway route, which Kilo pays for as well.
  */
 export async function sendUpstreamAttemptWithByokFailover(
-  input: Omit<SendUpstreamAttemptInput, 'upstreamDurationBudgetMs'>,
+  input: Omit<SendUpstreamAttemptInput, 'upstreamDurationBudgetMs' | 'hasFailoverRoute'>,
   failoverRoutes: readonly FailoverRoute[]
 ): Promise<ByokFailoverResult> {
   let providerContext = input.providerContext;
@@ -119,20 +113,23 @@ export async function sendUpstreamAttemptWithByokFailover(
   // Error codes are read off the request path, so reading a slow error body never delays failover
   // or the response.
   const pending: PendingAttempt[] = [];
-  const remainingRoutes = failoverRoutes.values();
+  let nextRouteIndex = 0;
   let attemptStartedAt = startedAt;
   let attempt = await sendUpstreamAttempt({
     ...input,
+    hasFailoverRoute: true,
     upstreamDurationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
   let attemptDurationMs = Math.round(performance.now() - attemptStartedAt);
   let stopReason: ByokFailoverAttempt['stop_reason'];
+  let recordedAttempt: SendUpstreamAttemptResult | null = null;
   for (;;) {
     if (attempt.type === 'unknown-gateway-model') {
       stopReason = 'model-unavailable';
       break;
     }
-    const failed = failedResponse(attempt);
+    const streamErrorCode = attempt.type === 'success' ? attempt.streamErrorCode : undefined;
+    const failed = streamErrorCode ? attempt.response : failedResponse(attempt);
     if (!failed) break;
     if (input.signal?.aborted) {
       stopReason = 'client-disconnected';
@@ -145,12 +142,34 @@ export async function sendUpstreamAttemptWithByokFailover(
       stopReason = 'budget-exhausted';
       break;
     }
-    const next = await firstUsable(remainingRoutes);
+    let next: ProviderRoute | null = null;
+    try {
+      while (!next && nextRouteIndex < failoverRoutes.length) {
+        next = await failoverRoutes[nextRouteIndex++]();
+      }
+    } catch (error) {
+      if (error instanceof GatewayRoutingConfigUnavailableError) {
+        // Keep the last invoked attempt for failover telemetry so earlier pending attempts do not
+        // misattribute this synthetic 503 to the previous upstream route.
+        recordedAttempt = attempt;
+        attempt = {
+          type: 'error',
+          response: temporarilyUnavailableResponse(),
+        };
+        stopReason = 'no-keys-left';
+        break;
+      }
+      throw error;
+    }
     if (!next) {
       stopReason = 'no-keys-left';
       break;
     }
     const budgetMs = remainingBudgetMs(startedAt);
+    if (input.signal?.aborted) {
+      stopReason = 'client-disconnected';
+      break;
+    }
     if (budgetMs < MIN_FAILOVER_BUDGET_MS) {
       stopReason = 'budget-exhausted';
       break;
@@ -159,13 +178,14 @@ export async function sendUpstreamAttemptWithByokFailover(
       failedProviderType: providerContext.provider.type,
       nextProviderType: next.provider.type,
       status: failed.status,
+      ...(streamErrorCode && { errorCode: streamErrorCode }),
       failedProviderIds: byokProviderIds(providerContext),
       nextProviderIds: byokProviderIds(next),
     });
     pending.push({
       ...attemptRoute(providerContext),
       status: failed.status,
-      errorCode: readErrorCode(failed),
+      errorCode: streamErrorCode ? Promise.resolve(streamErrorCode) : readErrorCode(failed),
       duration_ms: attemptDurationMs,
       outcome: 'failed-over',
     });
@@ -176,6 +196,7 @@ export async function sendUpstreamAttemptWithByokFailover(
       ...input,
       providerContext,
       request,
+      hasFailoverRoute: nextRouteIndex < failoverRoutes.length,
       upstreamDurationBudgetMs: budgetMs,
     });
     attemptDurationMs = Math.round(performance.now() - attemptStartedAt);
@@ -184,14 +205,17 @@ export async function sendUpstreamAttemptWithByokFailover(
   if (pending.length === 0) {
     return { attempt, providerContext, request, failoverAttempts: null };
   }
-  const failed = failedResponse(attempt);
+  const telemetryAttempt = recordedAttempt ?? attempt;
+  const streamErrorCode =
+    telemetryAttempt.type === 'success' ? telemetryAttempt.streamErrorCode : undefined;
+  const failed = failedResponse(telemetryAttempt);
   pending.push({
     ...attemptRoute(providerContext),
-    status: attemptStatus(attempt),
+    status: attemptStatus(telemetryAttempt),
     // The client still reads the failure, so the code comes from a copy.
-    errorCode: failed ? readErrorCode(failed.clone()) : Promise.resolve(undefined),
+    errorCode: failed ? readErrorCode(failed.clone()) : Promise.resolve(streamErrorCode),
     duration_ms: attemptDurationMs,
-    ...(failed || attempt.type === 'unknown-gateway-model'
+    ...(failed || streamErrorCode || telemetryAttempt.type === 'unknown-gateway-model'
       ? { outcome: 'failed' as const, stop_reason: stopReason ?? 'no-keys-left' }
       : { outcome: 'served' as const }),
   });

@@ -1,4 +1,5 @@
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
+import type { ControlPlaneGitFailure } from '../../src/shared/control-plane-protocol.js';
 
 export type WrapperBootstrapErrorCode =
   | 'WORKSPACE_RECONCILIATION_FAILED'
@@ -16,6 +17,12 @@ export class WrapperBootstrapError extends Error {
    */
   readonly gitFailure?: string;
   /**
+   * The same classifier decision as `gitFailure`, structured for the failure
+   * frame. Present only for an unmatched clone or checkout refusal, so a matched
+   * subtype never repeats its own evidence on the wire.
+   */
+  readonly gitFailureEvidence?: ControlPlaneGitFailure;
+  /**
    * How many `refs/remotes/origin/*` branches a fresh clone had when a requested
    * branch was absent from it. Only the count crosses the wire, on the failure
    * frame; the clone is never inspected for names.
@@ -29,6 +36,7 @@ export class WrapperBootstrapError extends Error {
     message: string;
     detail?: string;
     gitFailure?: string;
+    gitFailureEvidence?: ControlPlaneGitFailure;
     remoteBranchRefCount?: number;
     retryable: boolean;
   }) {
@@ -38,6 +46,7 @@ export class WrapperBootstrapError extends Error {
     this.subtype = options.subtype;
     this.detail = options.detail;
     this.gitFailure = options.gitFailure;
+    this.gitFailureEvidence = options.gitFailureEvidence;
     this.remoteBranchRefCount = options.remoteBranchRefCount;
     this.retryable = options.retryable;
   }

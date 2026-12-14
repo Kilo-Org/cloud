@@ -222,12 +222,20 @@ describe('UTS runtime handles', () => {
     const store = new IdentityStore(app);
     expect(
       await store.transaction(tx =>
-        issueRuntimeHandle(tx, 'development', hash, null, binding, null)
+        issueRuntimeHandle(tx, 'development', hash, null, binding, {
+          kind: 'member',
+          organization: {
+            id: orgId,
+            name: 'test-org',
+            role: 'member',
+            ssoEnforcement: 'off',
+          },
+          sso: { kind: 'not_checked' },
+        })
       )
     ).not.toBeNull();
     const base = authorityFixture.ports;
     const ports: AuthorityPorts = {
-      // The revocation lands while the authority read is in flight; the final local check runs
       // after it, so the handle cannot verify on an answer read before the revocation.
       orgs: async input => {
         await owner.query(
@@ -239,6 +247,81 @@ describe('UTS runtime handles', () => {
       sso: base.sso,
     };
     expect(await store.drizzle(db => verifyRuntimeHandle(db, ports, hash, false))).toBeNull();
+  });
+
+  it('refuses issue and verify when the organization requires SSO (FIX-02)', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    const iat = Math.floor(Date.now() / 1000);
+    const sessionId = `agent_${randomUUID()}`;
+    const binding = {
+      sessionId,
+      sandboxSessionKey: `${sessionId}:0`,
+      kiloSessionId: `ses_${randomUUID()}`,
+      grantId: randomUUID(),
+      authorizationId: randomUUID(),
+      allocationId: randomUUID(),
+      fence: {
+        plane: 'control',
+        connectionId: randomUUID(),
+        connectionOrdinal: 1,
+        providerInstanceId: randomUUID(),
+        wrapperInstanceId: randomUUID(),
+      },
+      mode: 'contained',
+      nonce: randomHash().toString('base64url'),
+      iat,
+      exp: iat + 3_600,
+    } satisfies RuntimeHandleBinding;
+    const issuedGrant = await identityStoreSandboxGrants(
+      new IdentityStore(app),
+      authorityFixture.ports,
+      'development'
+    ).issue({
+      accountId,
+      orgId,
+      sessionId: binding.sandboxSessionKey,
+      authorizationId: binding.authorizationId,
+      allocationId: binding.allocationId,
+      scopes: ['kilo-api:profile.read'],
+      ttlSeconds: 1800,
+      requestedAt: new Date(),
+    });
+    if (issuedGrant.outcome !== 'issued' && issuedGrant.outcome !== 'existing')
+      throw new Error(`sandbox grant refused: ${issuedGrant.outcome}`);
+    const store = new IdentityStore(app);
+    const required = {
+      kind: 'member',
+      organization: { id: orgId, name: 'test-org', role: 'member', ssoEnforcement: 'required' },
+      sso: { kind: 'not_checked' },
+    } as const;
+    const hash = randomHash();
+    // Issuing under a required-enforcement authority refuses, writing nothing.
+    expect(
+      await store.transaction(tx =>
+        issueRuntimeHandle(tx, 'development', hash, null, binding, required)
+      )
+    ).toBeNull();
+    // Issued while the policy was off, the same handle stops verifying once the
+    // organization requires SSO and the session carries no SSO proof for it.
+    const open = {
+      kind: 'member',
+      organization: { id: orgId, name: 'test-org', role: 'member', ssoEnforcement: 'off' },
+      sso: { kind: 'not_checked' },
+    } as const;
+    expect(
+      await store.transaction(tx =>
+        issueRuntimeHandle(tx, 'development', hash, null, binding, open)
+      )
+    ).not.toBeNull();
+    expect(
+      await store.drizzle(db => verifyRuntimeHandle(db, authorityFixture.ports, hash, false))
+    ).not.toBeNull();
+    authorityFixture.policy(orgId, 'required');
+    expect(
+      await store.drizzle(db => verifyRuntimeHandle(db, authorityFixture.ports, hash, false))
+    ).toBeNull();
   });
 });
 

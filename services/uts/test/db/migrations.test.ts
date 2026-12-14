@@ -10,7 +10,9 @@ import {
   applyMigrations,
   loadMigrations,
 } from '../../scripts/migrator';
-import { IDENTITY_STORE_TABLES } from '../../src/db/rows';
+import { is } from 'drizzle-orm';
+import { PgTable, getTableConfig } from 'drizzle-orm/pg-core';
+import * as schema from '../../src/db/schema';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
 describe('identity-store migrations', () => {
@@ -41,7 +43,11 @@ describe('identity-store migrations', () => {
        WHERE relnamespace = 'uts'::regnamespace AND relkind IN ('r', 'p') AND NOT relispartition
        ORDER BY relname`
     );
-    expect(tables.rows.map(row => row.relname)).toEqual(Object.keys(IDENTITY_STORE_TABLES).sort());
+    const expected = Object.values(schema)
+      .filter(table => is(table, PgTable))
+      .map(table => getTableConfig(table).name)
+      .sort();
+    expect(tables.rows.map(row => row.relname)).toEqual(expected);
 
     const owners = await admin.query<{ owner: string; count: number }>(
       `SELECT pg_get_userbyid(relowner) AS owner, count(*)::int AS count FROM pg_class
@@ -88,6 +94,55 @@ describe('identity-store migrations', () => {
     const inserted: Migration = { name: '0001_aaa_inserted.sql', sql: 'SELECT 1', checksum: 'x' };
     const withInserted = [...migrations, inserted].sort((a, b) => a.name.localeCompare(b.name));
     await expect(applyMigrations(admin, withInserted)).rejects.toThrow(/sorts before/);
+  });
+
+  it('refuses to write once the approved window has ended, before the first migration', async () => {
+    const admin = await db.connect();
+    const pending: Migration = {
+      name: '9999_after_window.sql',
+      sql: 'CREATE TABLE uts_migrations.after_window (id int);',
+      checksum: 'w',
+    };
+    await expect(
+      applyMigrations(admin, [...migrations, pending], () => true, Date.now() - 1_000)
+    ).rejects.toThrow(/window has ended/);
+    const state = await admin.query<{ table: string | null; recorded: boolean }>(
+      `SELECT to_regclass('uts_migrations.after_window')::text AS table,
+              EXISTS (SELECT 1 FROM uts_migrations.applied WHERE name = '9999_after_window.sql') AS recorded`
+    );
+    expect(state.rows[0]).toEqual({ table: null, recorded: false });
+  });
+
+  it('rechecks the approved window between migrations, keeping earlier commits', async () => {
+    const admin = await db.connect();
+    const first: Migration = {
+      name: '9998_first_in_window.sql',
+      // Runs well past the 50 ms window below, so the recheck before the second
+      // migration transaction is what must refuse it.
+      sql: 'SELECT pg_sleep(0.3); CREATE TABLE uts_migrations.first_in_window (id int);',
+      checksum: 'v',
+    };
+    const second: Migration = {
+      name: '9999_second_after_window.sql',
+      sql: 'CREATE TABLE uts_migrations.second_after_window (id int);',
+      checksum: 'u',
+    };
+    try {
+      await expect(
+        applyMigrations(admin, [...migrations, first, second], () => true, Date.now() + 50)
+      ).rejects.toThrow(/window has ended/);
+      const state = await admin.query<{ first: string | null; second: string | null }>(
+        `SELECT to_regclass('uts_migrations.first_in_window')::text AS first,
+                to_regclass('uts_migrations.second_after_window')::text AS second`
+      );
+      // Timing decides whether the first committed; the second never applies past the window.
+      expect(state.rows[0]?.second).toBeNull();
+    } finally {
+      await admin.query('DROP TABLE IF EXISTS uts_migrations.first_in_window');
+      await admin.query(
+        "DELETE FROM uts_migrations.applied WHERE name = '9998_first_in_window.sql'"
+      );
+    }
   });
 
   it('roll back a failing migration and record nothing', async () => {

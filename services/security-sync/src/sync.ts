@@ -974,9 +974,31 @@ function isRecentTimestamp(value: string | null | undefined, windowMs: number): 
   return Number.isFinite(timestamp) && Date.now() - timestamp < windowMs;
 }
 
+/**
+ * GitHub answered the installation-token mint with "installation not found" while the stored
+ * association is active. GitHub is then the only source that knows the installation is gone:
+ * another mint cannot succeed, and the owner has to reconnect the App.
+ *
+ * Both identifying properties survive the service-binding call because both Workers enable
+ * `enhanced_error_serialization`; the class name is checked first so another error that happens
+ * to carry a status is never read as this one.
+ */
+function isGitHubInstallationGoneTokenError(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name !== 'GitHubTokenGenerationError') return false;
+  const failure = error as { status?: unknown; reason?: unknown };
+  return failure.status === 404 || failure.reason === 'no_installation_found';
+}
+
+/**
+ * The reason recorded with `auth_invalid_at`; the web surfaces the marker as a request to
+ * reconnect, so this value is diagnostics and never user copy.
+ */
+type IntegrationAuthInvalidReason = 'github_dependabot_401' | 'github_installation_not_found';
+
 async function markIntegrationAuthInvalid(
   db: WorkerDb,
-  platformIntegrationId: string
+  platformIntegrationId: string,
+  reason: IntegrationAuthInvalidReason
 ): Promise<void> {
   try {
     const now = new Date().toISOString();
@@ -985,7 +1007,7 @@ async function markIntegrationAuthInvalid(
         .update(platform_integrations)
         .set({
           auth_invalid_at: now,
-          auth_invalid_reason: 'github_dependabot_401',
+          auth_invalid_reason: reason,
           updated_at: now,
         })
         .where(
@@ -1002,7 +1024,8 @@ async function markIntegrationAuthInvalid(
     });
   } catch (error) {
     console.error('Failed to mark GitHub integration auth invalid', {
-      error: error instanceof Error ? error.message : String(error),
+      error_code: 'AUTH_INVALID_MARK_FAILED',
+      ...errorClass(error),
       platformIntegrationId,
     });
   }
@@ -2497,6 +2520,14 @@ export async function syncOwner(params: {
       }
 
       if (repoResult.reauthRequired) {
+        if (repoResult.commandResultCode !== undefined) {
+          totalResult.commandResultCode = repoResult.commandResultCode;
+        }
+        break;
+      }
+      if (repoResult.commandResultCode !== undefined) {
+        outcome = 'error';
+        totalResult.commandResultCode = repoResult.commandResultCode;
         break;
       }
     } catch (error) {
@@ -2648,7 +2679,14 @@ export async function syncOwner(params: {
 
   // Prune stale configured repositories regardless of trigger so manual and scheduled
   // sync do not disagree about owner configuration after GitHub reports permanent loss.
-  if (totalResult.staleRepos.length > 0 || config.missingSelectedRepoCount > 0) {
+  // A denied token mint, and a mint GitHub rejected as a gone installation, never reached a
+  // repository access check, so a saved selection that is missing from the installation snapshot
+  // cannot be classified as inaccessible by this run.
+  if (
+    totalResult.commandResultCode !== 'GITHUB_TOKEN_DENIED' &&
+    totalResult.commandResultCode !== 'GITHUB_AUTH_INVALID' &&
+    (totalResult.staleRepos.length > 0 || config.missingSelectedRepoCount > 0)
+  ) {
     try {
       await pruneSelectedRepos(database, config, totalResult.staleRepos);
     } catch (error) {
@@ -2802,12 +2840,62 @@ async function syncRepo(params: {
   } = params;
   const commandOwner = toSecurityAgentCommandOwner(owner);
   await recordSecurityAgentRepositorySyncAttempt(database, { owner: commandOwner, repoFullName });
-  const token = await gitTokenService.getToken(
-    installationId,
-    githubAppType,
-    platformIntegrationId,
-    true
-  );
+  let token: string;
+  try {
+    token = await gitTokenService.getToken(
+      installationId,
+      githubAppType,
+      platformIntegrationId,
+      true
+    );
+  } catch (error) {
+    // The stored association is active, but GitHub answered the mint with "installation not
+    // found". Only GitHub knows the installation is gone: another mint cannot succeed, so record
+    // the repository and the integration, stop the run and let the queue message finish. Failing
+    // it would retry a permanent answer until the attempts run out, and the owner would never be
+    // asked to reconnect.
+    if (isGitHubInstallationGoneTokenError(error)) {
+      console.warn('GitHub App installation no longer exists; skipping repo sync', {
+        error_code: 'GITHUB_AUTH_INVALID',
+        platformIntegrationId,
+        repo_ref: redactedRepoRef(repoFullName),
+      });
+      await recordSecurityAgentRepositorySyncFailure(database, {
+        owner: commandOwner,
+        repoFullName,
+        failureCode: 'GITHUB_AUTH_INVALID',
+      });
+      await markIntegrationAuthInvalid(
+        database,
+        platformIntegrationId,
+        'github_installation_not_found'
+      );
+      return {
+        ...createAuthInvalidSyncResult([repoFullName]),
+        commandResultCode: 'GITHUB_AUTH_INVALID',
+      };
+    }
+    // The token service has no usable association for this installation. Minting again for the
+    // other repositories would only repeat the denial, so record it once and stop the run.
+    if (!(error instanceof Error && error.name === 'GitHubInstallationAccessDeniedError')) {
+      throw error;
+    }
+    console.warn('GitHub token mint was denied for this installation; skipping repo sync', {
+      error_code: 'GITHUB_TOKEN_DENIED',
+      platformIntegrationId,
+      repo_ref: redactedRepoRef(repoFullName),
+    });
+    await recordSecurityAgentRepositorySyncFailure(database, {
+      owner: commandOwner,
+      repoFullName,
+      failureCode: 'GITHUB_TOKEN_DENIED',
+    });
+    return {
+      ...createEmptySyncResult(),
+      errors: 1,
+      commandResultCode: 'GITHUB_TOKEN_DENIED',
+    };
+  }
   const result = createEmptySyncResult();
 
   const githubEgress = params.githubEgress?.() ?? null;
@@ -2823,7 +2911,7 @@ async function syncRepo(params: {
       installationId,
       repo_ref: redactedRepoRef(repoFullName),
     });
-    await markIntegrationAuthInvalid(database, platformIntegrationId);
+    await markIntegrationAuthInvalid(database, platformIntegrationId, 'github_dependabot_401');
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: commandOwner,
       repoFullName,

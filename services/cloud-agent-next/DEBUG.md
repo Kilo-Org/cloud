@@ -205,6 +205,37 @@ Uploads are best effort: an abrupt kill or network failure can lose unuploaded r
 
 Worker `worktree_ownership` records distinguish `exclusive`, `shared`, and `unresolved` decisions and identify the evidence used. Unresolved ownership is not proof of sharing or permission to destroy a sandbox. `worktree_cleanup_location` confirms resources cleaned at one runtime location; it is not overall deletion completion. Only `worktree_deletion` with `result=completed` or `result=replayed` confirms the complete deletion request. `worktree_deletion_retry` reports the scheduled sweep's batch: `due`, `completed`, `pending` and `failed` counts, plus one `result=failed` record with `worktreeId` and error class for a resumed deletion that hit a hard failure.
 
+### Sandbox DO Owner Modules
+
+`SandboxControlV2` (`src/control-plane/sandbox/sandbox-do.ts`) keeps the RPC entry points, the serial queue and the wiring. The flows live in owner modules of plain functions in the same folder. Each module owns its state. Other modules reach it through the owners record that the constructor builds, and `platform.ts` gives them the sandbox ID, the timers, the serial queue and the allocation events.
+
+A Sandbox DO record written on the serial queue, in the alarm, in `fetch`, in a WebSocket handler or during start carries `tags.sandboxId` (with `tags.source: SandboxControlV2`). A direct RPC read outside the queue has no log context. The records such a read can write name the sandbox in a `sandboxId` field instead: `preview_tunnel_admission`, `runtime_proxy_origin_unverified` and `session_sync_lease_advance_failed`. Many other records, on the queue or not, also have the field. To find all records of one sandbox, filter on either `tags.sandboxId` or `sandboxId`.
+
+To go from a log line to the code, search the folder for the `diagnosticEvent` value or the message text. The table names the modules that emit each event; some events come from more than one module, for example a snapshot restore from the launch and from the wrapper's report.
+
+| Module | Owns | Diagnostic events and messages |
+|---|---|---|
+| `allocation-events.ts`, `allocation-store.ts`, `allocation.ts` | The allocation row, its transitions and effects | `allocation_transition`, `native_startup_exhausted`, `runtime_startup_exhausted` |
+| `provider-pin.ts`, `provider-runtime.ts` | The provider pin, the provider binding, lease renewal, provider stop | `lease_renewal_failed`, `stop_origin` |
+| `launch.ts`, `snapshot-start.ts` | One container launch, snapshot starts and their retry | `container_launch_identity`, `create_failed`, `launch_interrupted`, `provider_launch_reconciliation_failed`, `snapshot_launch`, `snapshot_launch_failed`, `snapshot_launch_retry`, `snapshot_restore_attempt_finished`, `snapshot_start`, `snapshot_start_blocked`, `workspace_snapshot_launch`, `workspace_snapshot_restore` |
+| `wrapper-link.ts` | Wrapper socket admission, hello and socket attachments | `hello_admission`, `preview_tunnel_admission` |
+| `wrapper-frames.ts` | Frames from the wrapper and the hello fan-out | `Control-plane prepare failed`, `Control-plane workspace ready`, `cloud_wakeup_rejected`, `cloud_wakeup_request_failed`, `command_failure_noted`, `provider_admission_cleanup_failed`, `sandbox_v1_inventory_reconciled`, `sandbox_v1_process_exited`, `sandbox_v1_runtime_outdated`, `snapshot_restore_attempt_finished`, `workspace_snapshot_capability`, `workspace_snapshot_restore` |
+| `control-requests.ts` | Pending control requests and uploads to the wrapper | (none; timeouts surface to the caller) |
+| `routes.ts`, `route-prepare.ts` | Session routes, `session.prepare` and delivery | `route_attempt`, `route_progress`, `route_ready`, `route_failed`, `route_prepare_refused`, `allocation_stopped`, `sandbox_v1_chat_pin_conflict`, `MCP materialization failed before session.prepare`, `Materialized session.prepare secrets` |
+| `route-credentials.ts` | Route grants, scope handles, credential renewal and retry, workspace Git signing | `session.prepare dispatch failed`, `session.prepare frame materialization failed`, `Control-plane scope handle maintenance` |
+| `sandbox-do.ts` | Commit signing admission, credential admission, adoption | `cloud_agent_git_commit_sign_denied`, `runtime_proxy_origin_unverified`, `runtime_startup_failed`, `sandbox_v1_adopt_refused`, `sandbox_v1_workspace_adopted` |
+| `session-peers.ts` | Session DO peers, notifications, Session Sync leases, review publication | `session_sync_lease_advance_failed`, `session_sync_lease_bind_deadline`, `Sandbox notification retry`, `Sandbox notification loss`, `GitHub review publication *` |
+| `status-sockets.ts` | Status sockets and their snapshots | `Sandbox status recheck failed` |
+| `workspace-snapshot.ts` | Workspace snapshot eligibility, capture and selection | `workspace_snapshot_*` |
+| `sandbox-alarm.ts`, `storage-init.ts` | The alarm order and backoff, storage start | `sandbox_alarm_obligation_failed`, `workspace_snapshot_schedule` |
+| `workspace-prepare.ts` | Sandbox v1 prepare and wake | `sandbox_v1_prepare_started`, `sandbox_v1_prepare_finished`, `sandbox_v1_prepare_failed`, `sandbox_v1_prepare_error`, `sandbox_v1_prepare_refused`, `sandbox_v1_layers_required`, `workspace_credential_expired` |
+| `workspace-lease.ts` | Sandbox v1 compute admission and its lease | `sandbox_v1_compute_refused`, `sandbox_v1_compute_stop_requested`, `lease_renewal_failed` |
+| `workspace-stop.ts` | Sandbox v1 stop, reconnect and idle stop | `sandbox_v1_stop_requested`, `sandbox_v1_stop_capture_failed`, `sandbox_v1_reconnect_disk_unverified` |
+| `workspace-teardown.ts` | Sandbox v1 delete and worktree deletion | `sandbox_v1_workspace_delete_started`, `sandbox_v1_workspace_delete_pending`, `retained_workspace_deletion_failed`, `worktree_deletion_refused` |
+| `workspace-processes.ts`, `workspace-io.ts`, `workspace-placement.ts` | Sandbox v1 processes, files and paths | `sandbox_v1_process_*`, `sandbox_v1_exec_*`, `sandbox_v1_signal_*`, `sandbox_v1_file_refused`, `sandbox_v1_placement_conflict` |
+
+Helper modules such as `notifications.ts`, `accepted-handles.ts` and `scope-handle-*.ts` are not in the table. Search the folder for their messages. Tests that need the DO's private fields use `test/integration/helpers/sandbox-seams.ts`.
+
 ## Interpreting Common States
 
 - Worker queueing succeeds, but no wrapper logs appear:

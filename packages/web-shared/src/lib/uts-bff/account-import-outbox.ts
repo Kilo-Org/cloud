@@ -1,15 +1,21 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, exists, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  user_deletion_requests,
   uts_account_import_drain_state as drainState,
   uts_account_import_outbox as outbox,
   uts_web_authority_intents,
   uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  ACTIVE_DELETION_REQUEST_STATUSES,
+  DELETION_REQUEST_HOLD_MS,
+} from '@kilocode/web-shared/lib/user/account-status';
 import type { AccountImportAnswer } from '@kilocode/uts-contracts';
 import {
   isUtsAccountImportScrubEnabled,
@@ -18,7 +24,8 @@ import {
 } from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 import { webCopySubject } from './account-import-marker';
-import type { SourceRefusal } from './account-import-source';
+import type { SourceRefusal } from './account-snapshot';
+import { webAuthorityEnabled } from './web-authority-events';
 
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
@@ -42,6 +49,59 @@ export async function enqueueUtsAccountImport(
   const subjects = await keyUtsImportSubjects([userId]);
   if (tx) await admitUtsImportPage(tx, subjects);
   else await db.transaction(connection => admitUtsImportPage(connection, subjects));
+}
+
+/**
+ * Completes the pending, unclaimed, exact-version import row an immediate delivery already
+ * satisfied, so the cron drain never has to claim and rebuild it. Only runs when monotonic web
+ * authority versioning is enabled (so every mirror mutation advances `source_version` via
+ * `markUtsAccountCopy`), and atomically verifies both the outbox row and live authority version
+ * with zero pending authority intents/outbox so a racing account change can never be erased.
+ * The caller swallows errors; the cron retry path stays the backstop.
+ */
+export async function acknowledgeImmediateUtsAccountImport(
+  userId: string,
+  sourceVersion: number
+): Promise<boolean> {
+  if (!webAuthorityEnabled()) return false;
+  const [row] = await db
+    .update(outbox)
+    .set({
+      status: 'completed',
+      available_at: clock,
+      claim_id: null,
+      signaled_during_claim: false,
+      last_outcome: 'imported',
+    })
+    .where(
+      and(
+        eq(outbox.user_id, userId),
+        eq(outbox.status, 'pending'),
+        isNull(outbox.claim_id),
+        eq(outbox.source_version, sourceVersion),
+        sql`EXISTS (
+          SELECT 1 FROM ${uts_web_authority_versions}
+          WHERE ${uts_web_authority_versions.stream} = 'user'
+            AND ${uts_web_authority_versions.subject} = ${userId}
+            AND ${uts_web_authority_versions.source_version} = ${sourceVersion}
+            AND NOT ${uts_web_authority_versions.deleted}
+            AND NOT ${uts_web_authority_versions.mailbox_unconfirmed}
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${uts_web_authority_intents}
+          WHERE ${uts_web_authority_intents.subject} = ${userId}
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${uts_web_authority_outbox}
+          WHERE ${uts_web_authority_outbox.stream} = 'user'
+            AND ${uts_web_authority_outbox.subject} = ${userId}
+            AND ${uts_web_authority_outbox.kind} <> 'membership'
+            AND ${uts_web_authority_outbox.dead_reason} IS NULL
+        )`
+      )
+    )
+    .returning({ status: outbox.status });
+  return row !== undefined;
 }
 
 /** Isolate an absent import table without permitting erasure to skip an existing row. */
@@ -142,15 +202,24 @@ function leaseFence(leaseId: string) {
 }
 
 export async function acquireUtsImportDrain(): Promise<string | null> {
-  await db.insert(drainState).values({ singleton: true }).onConflictDoNothing();
   const leaseId = randomUUID();
-  const { rowCount } = await db
-    .update(drainState)
-    .set({ lease_id: leaseId, lease_expires_at: sql`${clock} + ${LEASE_WINDOW}` })
-    .where(
-      sql`${drainState.lease_expires_at} <= ${clock} AND ${drainState.next_dispatch_at} <= ${clock}`
-    );
-  return rowCount === 1 ? leaseId : null;
+  const rows = await db
+    .insert(drainState)
+    .values({
+      singleton: true,
+      lease_id: leaseId,
+      lease_expires_at: sql`${clock} + ${LEASE_WINDOW}`,
+    })
+    .onConflictDoUpdate({
+      target: drainState.singleton,
+      set: {
+        lease_id: leaseId,
+        lease_expires_at: sql`${clock} + ${LEASE_WINDOW}`,
+      },
+      setWhere: sql`${drainState.lease_expires_at} <= ${clock} AND ${drainState.next_dispatch_at} <= ${clock}`,
+    })
+    .returning({ leaseId: drainState.lease_id });
+  return rows.length === 1 ? leaseId : null;
 }
 
 /**
@@ -253,6 +322,19 @@ export async function claimUtsImportBatch(
                     WHERE intent.subject = ${outbox.user_id}
                   )`
                 : undefined,
+              // An account with a live deletion request or pending deletion hold cannot import
+              // cleanly through the backfill outbox (deletion completion reaches UTS via the
+              // authority outbox instead); skip claiming it so the cron does not burn retries.
+              sql`NOT EXISTS (
+                  SELECT 1 FROM ${user_deletion_requests}
+                  WHERE ${user_deletion_requests.user_id} = ${outbox.user_id}
+                    AND ${inArray(user_deletion_requests.status, ACTIVE_DELETION_REQUEST_STATUSES)}
+                ) AND NOT EXISTS (
+                  SELECT 1 FROM ${kilocode_users}
+                  WHERE ${kilocode_users.id} = ${outbox.user_id}
+                    AND ${kilocode_users.account_deletion_requested_at} IS NOT NULL
+                    AND ${kilocode_users.account_deletion_requested_at} > ${clock} - (${DELETION_REQUEST_HOLD_MS} * interval '1 millisecond')
+                )`,
               exists(
                 db
                   .select({ singleton: drainState.singleton })
@@ -309,57 +391,158 @@ function afterMs(ms: number) {
   return sql`${clock} + (${ms} * interval '1 millisecond')`;
 }
 
+async function runSettleUtsImportUpdate(
+  executor: Pick<typeof db, 'update'>,
+  claim: UtsImportClaim,
+  settlement: UtsImportSettlement
+): Promise<UtsImportStatus | null> {
+  const claimFence = and(
+    eq(outbox.subject_key, claim.subjectKey),
+    eq(outbox.claim_id, claim.claimId),
+    eq(outbox.attempts, claim.attempts)
+  );
+  const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
+  const readmit =
+    settlement.status === 'refused' ? sql`${newer} OR ${outbox.signaled_during_claim}` : newer;
+  const [settled] = await executor
+    .update(outbox)
+    .set({
+      status: sql`CASE WHEN ${readmit} THEN 'pending' ELSE ${settlement.status} END`,
+      user_id:
+        settlement.status === 'deleted'
+          ? sql`CASE WHEN ${readmit} THEN ${outbox.user_id} ELSE NULL END`
+          : outbox.user_id,
+      available_at:
+        settlement.status === 'pending'
+          ? sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${afterMs(settlement.retryMs)} END`
+          : clock,
+      claim_id: null,
+      signaled_during_claim: false,
+      attempts: sql`CASE WHEN ${readmit} THEN 0 ELSE ${outbox.attempts} END`,
+      source_version:
+        settlement.status === 'completed' && settlement.version !== undefined
+          ? sql`CASE WHEN ${newer} THEN ${outbox.source_version} ELSE ${settlement.version} END`
+          : outbox.source_version,
+      enqueued_at: sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
+      last_outcome: sql`CASE WHEN NOT (${newer}) THEN ${settlement.reason}::text END`,
+    })
+    .where(claimFence)
+    .returning({ status: outbox.status });
+  return settled?.status ?? null;
+}
+
 export async function settleUtsImport(
   leaseId: string,
   claim: UtsImportClaim,
   settlement: UtsImportSettlement,
   cooldownMs: number
 ): Promise<UtsImportStatus | null> {
+  // When no per-row cooldown write is needed, the single fenced UPDATE is already atomic;
+  // skipping `BEGIN`/`COMMIT` removes 2 DB round-trips per row.
+  if (cooldownMs <= 0) {
+    return runSettleUtsImportUpdate(db, claim, settlement);
+  }
   return db.transaction(async tx => {
-    const claimFence = and(
-      eq(outbox.subject_key, claim.subjectKey),
-      eq(outbox.claim_id, claim.claimId),
-      eq(outbox.attempts, claim.attempts)
-    );
     // A receiver cooldown belongs to the current lease, even if deletion cleared the row claim.
     // The wave records its longest pause before any row settles; this fallback is best effort, so a
     // lease this tick no longer owns never strands a valid claim. The claim fence decides.
-    if (cooldownMs > 0) {
-      await tx
-        .update(drainState)
-        .set({
-          next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
-        })
-        .where(leaseFence(leaseId));
-    }
-
-    const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
-    const readmit =
-      settlement.status === 'refused' ? sql`${newer} OR ${outbox.signaled_during_claim}` : newer;
-    const [settled] = await tx
-      .update(outbox)
+    await tx
+      .update(drainState)
       .set({
-        status: sql`CASE WHEN ${readmit} THEN 'pending' ELSE ${settlement.status} END`,
-        user_id:
-          settlement.status === 'deleted'
-            ? sql`CASE WHEN ${readmit} THEN ${outbox.user_id} ELSE NULL END`
-            : outbox.user_id,
-        available_at:
-          settlement.status === 'pending'
-            ? sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${afterMs(settlement.retryMs)} END`
-            : clock,
-        claim_id: null,
-        signaled_during_claim: false,
-        attempts: sql`CASE WHEN ${readmit} THEN 0 ELSE ${outbox.attempts} END`,
-        source_version:
-          settlement.status === 'completed' && settlement.version !== undefined
-            ? sql`CASE WHEN ${newer} THEN ${outbox.source_version} ELSE ${settlement.version} END`
-            : outbox.source_version,
-        enqueued_at: sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
-        last_outcome: sql`CASE WHEN NOT (${newer}) THEN ${settlement.reason}::text END`,
+        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
       })
-      .where(claimFence)
-      .returning({ status: outbox.status });
-    return settled?.status ?? null;
+      .where(leaseFence(leaseId));
+    return runSettleUtsImportUpdate(tx, claim, settlement);
   });
+}
+
+/**
+ * Settles an entire wave of cooldown-free rows in one bulk `UPDATE ... FROM jsonb_to_recordset`
+ * statement (collapses up to 64 transactions / 192 statements into 1 DB round-trip while keeping
+ * every row's `(subject_key, claim_id, attempts)` fence and readmit semantics identical).
+ */
+export async function settleUtsImportBatch(
+  entries: readonly { claim: UtsImportClaim; settlement: UtsImportSettlement }[]
+): Promise<Map<string, UtsImportStatus>> {
+  const result = new Map<string, UtsImportStatus>();
+  if (entries.length === 0) return result;
+  const payload = JSON.stringify(
+    entries.map(({ claim, settlement }) => ({
+      subject_key: claim.subjectKey,
+      claim_id: claim.claimId,
+      attempts: claim.attempts,
+      source_version: claim.sourceVersion,
+      status: settlement.status,
+      reason: settlement.reason,
+      retry_ms: settlement.status === 'pending' ? settlement.retryMs : null,
+      version:
+        settlement.status === 'completed' && settlement.version !== undefined
+          ? settlement.version
+          : null,
+    }))
+  );
+  const { rows } = await db.execute<{ subject_key: string; status: UtsImportStatus }>(sql`
+    UPDATE ${outbox} AS o
+    SET
+      status = CASE
+        WHEN (o.source_version IS DISTINCT FROM v.source_version)
+          OR (v.status = 'refused' AND o.signaled_during_claim)
+        THEN 'pending'
+        ELSE v.status
+      END,
+      user_id = CASE
+        WHEN v.status = 'deleted'
+          AND NOT (o.source_version IS DISTINCT FROM v.source_version)
+        THEN NULL
+        ELSE o.user_id
+      END,
+      available_at = CASE
+        WHEN v.status = 'pending'
+          AND NOT (o.source_version IS DISTINCT FROM v.source_version)
+        THEN ${clock} + (v.retry_ms * interval '1 millisecond')
+        ELSE ${clock}
+      END,
+      claim_id = NULL,
+      signaled_during_claim = false,
+      attempts = CASE
+        WHEN (o.source_version IS DISTINCT FROM v.source_version)
+          OR (v.status = 'refused' AND o.signaled_during_claim)
+        THEN 0
+        ELSE o.attempts
+      END,
+      source_version = CASE
+        WHEN v.status = 'completed'
+          AND v.version IS NOT NULL
+          AND NOT (o.source_version IS DISTINCT FROM v.source_version)
+        THEN v.version
+        ELSE o.source_version
+      END,
+      enqueued_at = CASE
+        WHEN (o.source_version IS DISTINCT FROM v.source_version)
+          OR (v.status = 'refused' AND o.signaled_during_claim)
+        THEN ${clock}
+        ELSE o.enqueued_at
+      END,
+      last_outcome = CASE
+        WHEN NOT (o.source_version IS DISTINCT FROM v.source_version)
+        THEN v.reason
+        ELSE NULL
+      END
+    FROM jsonb_to_recordset(${payload}::jsonb) AS v(
+      subject_key text,
+      claim_id uuid,
+      attempts integer,
+      source_version bigint,
+      status text,
+      reason text,
+      retry_ms integer,
+      version bigint
+    )
+    WHERE o.subject_key = v.subject_key
+      AND o.claim_id = v.claim_id
+      AND o.attempts = v.attempts
+    RETURNING o.subject_key, o.status
+  `);
+  for (const row of rows) result.set(row.subject_key, row.status);
+  return result;
 }

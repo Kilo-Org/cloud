@@ -83,15 +83,17 @@ afterEach(() => {
 describe('secretsSource', () => {
   it.each([
     ['production', 'sts'],
-    ['staging', 'secrets-store'],
     ['development', 'secrets-store'],
   ] as const)('fixes %s to %s', (workerEnv, source) => {
     expect(secretsSource({ WORKER_ENV: workerEnv })).toBe(source);
   });
 
-  it.each([undefined, '', 'preview', 'Production'])('names no source for %j', workerEnv => {
-    expect(secretsSource({ WORKER_ENV: workerEnv })).toBeUndefined();
-  });
+  it.each([undefined, '', 'staging', 'preview', 'Production'])(
+    'names no source for %j',
+    workerEnv => {
+      expect(secretsSource({ WORKER_ENV: workerEnv })).toBeUndefined();
+    }
+  );
 });
 
 describe('readNotificationsSecret', () => {
@@ -118,17 +120,6 @@ describe('readNotificationsSecret', () => {
       expect(sts.getBundle).toHaveBeenCalledOnce();
     }
   );
-
-  it('reads only the Secrets Store in staging and refuses a name it does not bind', async () => {
-    const { env, sts } = bothSources('staging');
-
-    expect(await readNotificationsSecret(env, 'NEXTAUTH_SECRET', lifetime())).toBe(
-      STORE.NEXTAUTH_SECRET
-    );
-    const unbound = readNotificationsSecret(env, 'NOTIFICATIONS_APNS_PRIVATE_KEY', lifetime());
-    await expect(unbound).rejects.toThrow(/APNS_PRIVATE_KEY Secrets Store binding is missing/);
-    expect(sts.getBundle).not.toHaveBeenCalled();
-  });
 
   it('refuses a name the bundle does not serve without reading the Secrets Store', async () => {
     const { env, storeReads } = bothSources(

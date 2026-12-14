@@ -51,7 +51,7 @@ describe('readSessionIngestSecret', () => {
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
-  it('fails closed without STS, including closed staging', async () => {
+  it('fails closed without STS', async () => {
     await expect(readSessionIngestSecret({}, 'INTERNAL_API_SECRET')).rejects.toThrow(
       /STS service binding is missing/
     );

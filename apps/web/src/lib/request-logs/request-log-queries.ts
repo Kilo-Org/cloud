@@ -35,6 +35,7 @@ import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { readAiProviderMetadata } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
+import { archivedKiloFacts, isUpstreamIdRecord } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { and, desc, eq, gt, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -129,19 +130,56 @@ function nullIfBlank(value: string | null): string | null {
   return value?.trim() ? value : null;
 }
 
-export async function readRequestLogMetadata(usageId: string): Promise<RequestLogMetadata> {
+/**
+ * Whether the user paid for the request with their own key or subscription. Their upstream ids are
+ * shown even when the upstream account is Kilo's, as with Vercel and the ChatGPT and Claude
+ * subscriptions, so they can quote them in support requests.
+ */
+function isUserByokRequest(provider: string | null, isUserByok: boolean | null) {
+  return (
+    provider === OPENAI_CHATGPT_PROVIDER_ID ||
+    provider === CLAUDE_BILLING_PROVIDER_ID ||
+    isUserByok === true
+  );
+}
+
+type ArchivedRequestLog = {
+  metadata: RequestLogMetadata;
+  upstreamId: string | null;
+  /** The region the gateway function ran in, such as `fra1`. */
+  gatewayRegion: string | null;
+};
+
+/** The routing details and Kilo's own facts archived for a request. */
+async function readArchivedRequestLog(usageId: string): Promise<ArchivedRequestLog> {
   try {
     const object = await readAiProviderMetadata(usageId, LOG_SOURCE);
-    if (object.status !== 'found') return { status: object.status };
+    if (object.status !== 'found') {
+      return { metadata: { status: object.status }, upstreamId: null, gatewayRegion: null };
+    }
+    const kilo = archivedKiloFacts(object.body);
+    const facts = {
+      upstreamId: kilo?.upstream_id || null,
+      gatewayRegion: kilo?.vercel_region || null,
+    };
+    // Requests without a routing decision, such as embeddings, archive only their upstream id.
+    if (isUpstreamIdRecord(object.body)) return { metadata: { status: 'not-found' }, ...facts };
     const routing = parseRoutingDetails(object.body);
-    return routing ? { status: 'available', routing } : { status: 'unreadable' };
+    return {
+      metadata: routing ? { status: 'available', routing } : { status: 'unreadable' },
+      ...facts,
+    };
   } catch (error) {
     console.error(`[${LOG_SOURCE}] failed to read AI provider metadata`, {
       usageId,
       errorType: error instanceof Error ? error.name : 'unknown',
     });
-    return { status: 'unreadable' };
+    return { metadata: { status: 'unreadable' }, upstreamId: null, gatewayRegion: null };
   }
+}
+
+export async function readRequestLogMetadata(usageId: string): Promise<RequestLogMetadata> {
+  return (await readArchivedRequestLog(usageId)).metadata;
 }
 
 export async function listRequestLogs(
@@ -240,10 +278,8 @@ export async function listRequestLogs(
     input_tokens: row.input_tokens,
     output_tokens: row.output_tokens,
     cache_hit_tokens: row.cache_hit_tokens,
-    is_user_byok:
-      row.provider === OPENAI_CHATGPT_PROVIDER_ID ||
-      row.provider === CLAUDE_BILLING_PROVIDER_ID ||
-      row.is_user_byok,
+    // Null stays null so a request without metadata shows as unknown rather than not BYOK.
+    is_user_byok: isUserByokRequest(row.provider, row.is_user_byok) ? true : row.is_user_byok,
     has_error: row.has_error,
     project_id: row.project_id,
     feature: row.feature,
@@ -260,6 +296,7 @@ export async function getRequestLogDetails(scope: RequestLogScope, usageId: stri
       requested_model: microdollar_usage.requested_model,
       provider: microdollar_usage.provider,
       inference_provider: microdollar_usage.inference_provider,
+      is_user_byok: microdollar_usage_metadata.is_user_byok,
       cache_write_tokens: microdollar_usage.cache_write_tokens,
       status_code: microdollar_usage_metadata.status_code,
       finish_reason: finish_reason.finish_reason,
@@ -366,13 +403,17 @@ export async function getRequestLogDetails(scope: RequestLogScope, usageId: stri
     fresh_pick_variant: nullIfBlank(routing.fresh_pick_variant),
   };
 
+  const { is_user_byok: isUserByok, ...requestFields } = request;
+  const archived = await readArchivedRequestLog(usageId);
   return {
     request: {
-      ...request,
+      ...requestFields,
       reasoning_setting: nullIfBlank(request.reasoning_setting),
       parent_session_id: nullIfBlank(request.parent_session_id),
       auto_routing: Object.values(autoRouting).some(value => value !== null) ? autoRouting : null,
     },
-    metadata: await readRequestLogMetadata(usageId),
+    metadata: archived.metadata,
+    upstream_id: isUserByokRequest(request.provider, isUserByok) ? archived.upstreamId : null,
+    gateway_region: archived.gatewayRegion,
   };
 }

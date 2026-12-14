@@ -44,7 +44,10 @@ import {
   type TestSigner,
 } from '@kilocode/sts-contracts/testing';
 import { lockSessionRetirement } from '../../src/services/session-row';
-import { sendWithSessionRetirementFence } from '../../src/services/session-creation-fence';
+import {
+  sendWithSessionRetirementFence,
+  sessionRetirementForCreation,
+} from '../../src/services/session-creation-fence';
 import {
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
@@ -55,6 +58,7 @@ import {
   confirmManagedPersonalSessionTeardown,
   prepareManagedPersonalSessionDelete,
 } from '../../src/services/personal-session-tree';
+import { sqlStateOf } from '../../src/util/db-failure';
 
 import { readPersonalRelayLineage } from '../../src/services/personal-relay-sessions';
 
@@ -438,6 +442,31 @@ async function waitForBlockedBackend(queryPattern: string, timeoutMs = 2_000): P
   }
 }
 
+async function waitsForApplicationBlockedBy(
+  applicationName: string,
+  blockerPid: number,
+  timeoutMs = 2_000
+): Promise<boolean> {
+  const observer = await client.pool.connect();
+  try {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const { rows } = await observer.query<{ pid: number }>(
+        `select pid from pg_stat_activity
+          where wait_event_type = 'Lock'
+            and application_name = $1
+            and $2 = any(pg_blocking_pids(pid))`,
+        [applicationName, blockerPid]
+      );
+      if (rows.length > 0) return true;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return false;
+  } finally {
+    observer.release();
+  }
+}
+
 async function renameServiceBearer(scope = 'session-ingest:session-rename.notify') {
   return `Bearer ${await signToken(
     stsSigner,
@@ -448,6 +477,29 @@ async function renameServiceBearer(scope = 'session-ingest:session-rename.notify
       scope,
     })
   )}`;
+}
+
+/**
+ * The KV surface `UserConnectionDO` uses. Storage `get` accepts one key or a
+ * batch of up to 128 keys and returns a Map for the batch form, so this fake
+ * answers both shapes; a batch of missing keys yields an empty Map.
+ */
+function renameStorage(stored: Map<string, unknown>) {
+  return {
+    put: async (key: string, value: unknown) => void stored.set(key, value),
+    get: async (key: string | string[]) => {
+      if (Array.isArray(key)) {
+        const found = new Map<string, unknown>();
+        for (const item of key) {
+          if (stored.has(item)) found.set(item, stored.get(item));
+        }
+        return found;
+      }
+      return stored.get(key);
+    },
+    delete: async (key: string) => void stored.delete(key),
+    kv: { get: () => undefined },
+  };
 }
 
 describe('Session Ingest personal rename relay', () => {
@@ -466,9 +518,10 @@ describe('Session Ingest personal rename relay', () => {
       {},
       makeEnv({
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-        // Staging: production now pins every selector but `disabled` to STS, so only this
-        // deployment can exercise a mixed receiver whose STS origin cannot be verified.
-        STS_ENVIRONMENT: 'staging',
+        // Development with a non-local issuer: production pins every selector but `disabled` to
+        // STS, so only this deployment can exercise a mixed receiver whose STS cannot be verified.
+        STS_ENVIRONMENT: 'development',
+        STS_ISSUER: 'https://sts.example.test',
       })
     );
     expect(scopesSupported.parse(await noSts.json()).scopes_supported).not.toContain(
@@ -719,12 +772,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -765,12 +813,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -799,12 +842,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -850,12 +888,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -883,12 +916,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -930,12 +958,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -979,12 +1002,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -1030,12 +1048,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -1073,7 +1086,12 @@ describe('Session Ingest personal rename relay', () => {
     const stale = { title, at: 1 };
     const replacement = { title: 'New pending title', at: 2, personalKiloUserId: userId };
     let reads = 0;
-    const get = vi.fn(async () => (reads++ === 0 ? stale : replacement));
+    const get = vi.fn(async (_key: string | string[]) => {
+      // The first read is the batch of advertised keys; cleanup then re-reads the
+      // single key it would delete.
+      if (reads++ === 0) return new Map([[`rename:${id}`, stale]]);
+      return replacement;
+    });
     const remove = vi.fn(async () => undefined);
     const connection = new UserConnection(
       {
@@ -1093,6 +1111,10 @@ describe('Session Ingest personal rename relay', () => {
     ]);
 
     expect(send).not.toHaveBeenCalled();
+    // Cleanup re-read the key and found the replacement, so it deleted nothing.
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(Array.isArray(get.mock.calls[0][0])).toBe(true);
+    expect(get.mock.calls[1][0]).toBe(`rename:${id}`);
     expect(remove).not.toHaveBeenCalled();
   });
 
@@ -2049,6 +2071,168 @@ describe('Session Ingest personal browser deletion', () => {
         )
       );
   });
+
+  it('does not serialize sibling retirement fences under one parent', async () => {
+    const parent = await seedSession();
+    const first = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const second = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const holderName = `hold-sibling-${parent}`;
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('application_name', ${holderName}, true)`);
+      await sessionRetirementForCreation(tx, {
+        kiloUserId: userId,
+        sessionId: first,
+        parentSessionId: parent,
+      });
+      held.resolve();
+      await release.promise;
+    });
+    void holder.catch(held.reject);
+    await held.promise;
+    try {
+      await expect(
+        client.db.transaction(async tx => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '300ms'`);
+          await sessionRetirementForCreation(tx, {
+            kiloUserId: userId,
+            sessionId: second,
+            parentSessionId: parent,
+          });
+        })
+      ).resolves.toBeUndefined();
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
+
+  it('keeps the retirement fence exclusive against a sibling writer', async () => {
+    const parent = await seedSession();
+    const child = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const holderName = `hold-exclusive-${parent}`;
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('application_name', ${holderName}, true)`);
+      await lockSessionRetirement(tx, userId, [parent]);
+      held.resolve();
+      await release.promise;
+    });
+    void holder.catch(held.reject);
+    await held.promise;
+    try {
+      const error = await client.db
+        .transaction(async tx => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '300ms'`);
+          await sessionRetirementForCreation(tx, {
+            kiloUserId: userId,
+            sessionId: child,
+            parentSessionId: parent,
+          });
+        })
+        .then(
+          () => null,
+          (failure: unknown) => failure
+        );
+      expect(sqlStateOf(error)).toBe('55P03');
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
+
+  it('keeps an adoption from deadlocking with a projection on the same child', async () => {
+    const child = await seedSession(null, { parent_session_id: null });
+    const scopeId = `agent-${child}`;
+    const root = await seedSession(null, { cloud_agent_session_id: scopeId });
+    const projectionName = `projection-${child}`;
+    const adoptionName = `adoption-${child}`;
+    const projectionPid = Promise.withResolvers<number>();
+    // A failed test can stop at childLocked before it awaits this promise.
+    void projectionPid.promise.catch(() => undefined);
+    const childLocked = Promise.withResolvers<void>();
+    const updateNow = Promise.withResolvers<void>();
+    const projection = client.db.transaction(async tx => {
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+      if (!rows[0]) throw new Error('Missing projection backend PID');
+      projectionPid.resolve(rows[0].pid);
+      await tx.execute(sql`SELECT set_config('application_name', ${projectionName}, true)`);
+      await sessionRetirementForCreation(tx, {
+        kiloUserId: userId,
+        sessionId: child,
+        parentSessionId: root,
+      });
+      await tx
+        .select({ id: cli_sessions_v2.session_id })
+        .from(cli_sessions_v2)
+        .where(and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId)))
+        .for('update');
+      childLocked.resolve();
+      await updateNow.promise;
+      await tx
+        .update(cli_sessions_v2)
+        .set({ parent_session_id: root })
+        .where(
+          and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId))
+        );
+    });
+    void projection.catch(error => {
+      projectionPid.reject(error);
+      childLocked.reject(error);
+    });
+    await childLocked.promise;
+
+    const adoption = request(
+      '/internal/cloud-agent/v1/session',
+      legacyBearer,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-internal-secret': internalSecret,
+          [cloudAgentSessionScopeHeaders.protocolVersion]: '1',
+          [cloudAgentSessionScopeHeaders.cloudAgentSessionId]: scopeId,
+          [cloudAgentSessionScopeHeaders.rootKiloSessionId]: root,
+          [cloudAgentSessionScopeHeaders.trustedLineage]: '1',
+        },
+        body: JSON.stringify({ sessionId: child, parentSessionId: root }),
+      },
+      deletionEnvFor(adoptionName)
+    );
+
+    try {
+      expect(await waitsForApplicationBlockedBy(adoptionName, await projectionPid.promise)).toBe(
+        true
+      );
+      updateNow.resolve();
+      expect((await adoption).status).toBe(200);
+      await projection;
+
+      const [adopted] = await client.db
+        .select({
+          parent: cli_sessions_v2.parent_session_id,
+          scope: cli_sessions_v2.cloud_agent_session_scope_id,
+        })
+        .from(cli_sessions_v2)
+        .where(
+          and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId))
+        );
+      expect(adopted).toEqual({ parent: root, scope: scopeId });
+    } finally {
+      updateNow.resolve();
+      await Promise.allSettled([adoption, projection]);
+      await client.db
+        .delete(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, userId),
+            inArray(cli_sessions_v2.session_id, [child, root])
+          )
+        );
+    }
+  }, 15_000);
 
   it('resumes a partially erased delete instead of answering 404', async () => {
     const root = await seedSession();

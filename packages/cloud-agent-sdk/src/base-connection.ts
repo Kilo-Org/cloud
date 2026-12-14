@@ -35,6 +35,9 @@ export type BaseConnectionConfig<T = unknown> = {
   onReplacingConnection?: (() => void) | undefined;
   onError?: ((message: string) => void) | undefined;
   isAuthFailure?: ((event: CloseEvent) => boolean) | undefined;
+  /** Refresh the auth before a connect. A rejection leaves this attempt without
+   *  the auth it was refreshing: the connection reports the loss and retries the
+   *  refresh after backoff instead of opening a socket with the old auth. */
   refreshAuth?: (() => Promise<void>) | undefined;
   shouldRefreshAuthBeforeConnect?: (() => boolean) | undefined;
   onOpen?: ((ws: WebSocket) => void) | undefined;
@@ -224,7 +227,37 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
             scheduleReconnect(reconnectAttempt, expectedGeneration);
             return;
           }
-          // Continue with existing auth — the old ticket might still work
+          // The refresh could not mint a replacement credential. The credential
+          // refreshed here is a one-use or expiring ticket, so the old one is
+          // spent or expired: connecting with it is a guaranteed rejection.
+          // Report the loss and spend this attempt's retry on a fresh refresh.
+          if (destroyed || intentionalDisconnect || paused || expectedGeneration !== generation)
+            return;
+          if (!entry.holdingGate || inflightRefresh !== entry) return;
+          // A socket that existed when the refresh started and has since closed
+          // already reported the loss from its own close handler. Its reconnect
+          // may have fired while this refresh held the gate, so keep a retry
+          // scheduled when none is pending; do not report the loss twice. A
+          // terminal stop recorded during the gap stays stopped: only a resume,
+          // online, or explicit retry trigger starts the next attempt.
+          if (socketBeforeRefresh !== null && ws === null) {
+            if (exhaustionReason === null && reconnectTimeoutId === null) {
+              scheduleReconnect(reconnectAttempt, expectedGeneration);
+            }
+            return;
+          }
+          // The async refresh gap can let the in-flight socket finish its
+          // handshake and receive its first message. A socket that became
+          // healthy during the gap is the route this attempt was refreshing
+          // for: keeping it replaces nothing and reports no loss.
+          if (connected && ws !== null && ws.readyState === WebSocket.OPEN) return;
+          // A socket another recovery path opened during the gap is already the
+          // route this generation owns; replacing it would report its loss.
+          if (ws !== null && ws !== socketBeforeRefresh && ws.readyState === WebSocket.CONNECTING)
+            return;
+          config.onUnexpectedDisconnect?.();
+          scheduleReconnect(reconnectAttempt, expectedGeneration);
+          return;
         }
         if (destroyed || intentionalDisconnect || expectedGeneration !== generation) return;
         // This attempt was abandoned: a newer one owns the connection state and
@@ -313,6 +346,10 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
 
   function scheduleReconnect(attempt: number, expectedGeneration: number) {
     if (destroyed || intentionalDisconnect || paused || expectedGeneration !== generation) return;
+    // One pending timer owns the next attempt for this generation. A socket
+    // close can schedule it while a resume refresh is still pending; the
+    // refresh's rejection must not schedule a second timer and lose the first.
+    if (reconnectTimeoutId !== null) return;
 
     if (attempt >= maxReconnectAttempts) {
       if (mutationRecovery === 'pending') {

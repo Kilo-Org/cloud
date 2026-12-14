@@ -121,6 +121,7 @@ export const SCRIPT_IDS = [
   'notify-auto-routing-pool-users-dry-run',
   'revoke-device-sessions-for-secret-rotation',
   'backfill-free-trial-end-at',
+  'cleanup-stale-membership-removals',
 ];
 
 const NOTIFY_COUNT_KEYS = [
@@ -205,10 +206,14 @@ export const SCRIPTS = {
   'revoke-device-sessions-for-secret-rotation': {
     lane: { 'dry-run': 'read', apply: 'write' },
     install: 'web',
+    // `--require-realtime-close` exits 1 by design when a close stays
+    // unconfirmed; the runner still parses the counts into the artifact so
+    // the operator sees them while the run fails.
+    parseOnNonZero: true,
     description: 'Count (dry-run) or revoke device sessions for a secret rotation.',
     build: (args, mode, context) => {
       const { flags } = scanArgs(args, {
-        booleans: ['--execute', '--yes'],
+        booleans: ['--execute', '--yes', '--retry-realtime-closes', '--require-realtime-close'],
         values: ['--created-before', '--batch-size'],
       });
       const createdBefore = assertIso(required(flags, '--created-before'));
@@ -222,6 +227,8 @@ export const SCRIPTS = {
         ...webScript('src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts'),
         `--created-before=${createdBefore}`,
         ...(batchSize === undefined ? [] : [`--batch-size=${assertInteger(batchSize, 1, 10_000)}`]),
+        ...(flags.has('--retry-realtime-closes') ? ['--retry-realtime-closes'] : []),
+        ...(flags.has('--require-realtime-close') ? ['--require-realtime-close'] : []),
         ...(mode === 'apply' ? ['--execute', '--yes'] : []),
       ];
     },
@@ -236,6 +243,10 @@ export const SCRIPTS = {
       const revoked = /^Revoked: (\d+) in (\d+) batches$/m.exec(stdout);
       const remaining = /^Live device sessions remaining before cutoff: (\d+)$/m.exec(stdout);
       const total = /^Sessions with reason secret_rotation: (\d+)$/m.exec(stdout);
+      const unconfirmed =
+        /^Unconfirmed realtime device-session closes: session-ingest (\d+), event-service (\d+)$/m.exec(
+          stdout
+        );
       return {
         mode: mode === 'execute' ? 'apply' : 'dry-run',
         createdBefore,
@@ -246,6 +257,10 @@ export const SCRIPTS = {
         batches: revoked === null ? null : Number(revoked[2]),
         liveSessionsRemaining: remaining === null ? null : Number(remaining[1]),
         totalSecretRotationRevoked: total === null ? null : Number(total[1]),
+        unconfirmedRealtimeClosures:
+          unconfirmed === null
+            ? null
+            : { sessionIngest: Number(unconfirmed[1]), eventService: Number(unconfirmed[2]) },
       };
     },
   },
@@ -261,6 +276,50 @@ export const SCRIPTS = {
       const match = /^✓ Backfilled free_trial_end_at for (\d+) organizations$/m.exec(stdout);
       if (match === null) fail('missing_backfill_summary');
       return { alreadyComplete: false, backfilledOrganizations: Number(match[1]) };
+    },
+  },
+  'cleanup-stale-membership-removals': {
+    lane: { 'dry-run': 'read', apply: 'write' },
+    install: 'web',
+    description:
+      'Count (dry-run) or delete stale organization_membership_removals rows for active members.',
+    build: (args, mode, context) => {
+      const { flags } = scanArgs(args, {
+        booleans: ['--execute', '--yes'],
+        values: ['--removed-before'],
+      });
+      const removedBefore = assertIso(required(flags, '--removed-before'));
+      const nowMs = context.nowMs ?? Date.now();
+      if (Date.parse(removedBefore) > nowMs) fail('removed_before_not_past');
+      if (flags.has('--execute') || flags.has('--yes')) fail('runner_adds_execute');
+      return [
+        ...webScript('src/scripts/cleanup-stale-membership-removals.ts'),
+        `--removed-before=${removedBefore}`,
+        ...(mode === 'apply' ? ['--execute', '--yes'] : []),
+      ];
+    },
+    parse: stdout => {
+      const removedBefore = /^Removed before: (\S+)$/m.exec(stdout)?.[1];
+      if (removedBefore === undefined) fail('missing_removed_before');
+      const mode = /^Mode: (execute|dry run)$/m.exec(stdout)?.[1];
+      if (mode === undefined) fail('missing_mode');
+      const before = /^Stale removal tombstones before: (\d+) \(organizations: (\d+)\)$/m.exec(
+        stdout
+      );
+      if (before === null) fail('missing_stale_removal_counts');
+      const deleted = /^Deleted: (\d+)$/m.exec(stdout);
+      const remaining = /^Stale removal tombstones remaining before cutoff: (\d+)$/m.exec(stdout);
+      if (mode === 'execute' && (deleted === null || remaining === null)) {
+        fail('missing_cleanup_outcome');
+      }
+      return {
+        mode: mode === 'execute' ? 'apply' : 'dry-run',
+        removedBefore,
+        staleRemovalsBefore: Number(before[1]),
+        affectedOrganizationsBefore: Number(before[2]),
+        deletedTotal: deleted === null ? null : Number(deleted[1]),
+        staleRemovalsRemaining: remaining === null ? null : Number(remaining[1]),
+      };
     },
   },
 };

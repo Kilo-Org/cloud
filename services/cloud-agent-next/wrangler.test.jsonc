@@ -42,6 +42,10 @@
         "name": "PREVIEW_PORT_TEST",
       },
       {
+        "class_name": "LegacyOutcomeSessionProbe",
+        "name": "LEGACY_OUTCOME_SESSION_PROBE",
+      },
+      {
         "class_name": "EnvironmentBuild",
         "name": "ENVIRONMENT_BUILD",
       },
@@ -121,6 +125,10 @@
     {
       "new_sqlite_classes": ["VercelSnapshotBuild"],
       "tag": "v16",
+    },
+    {
+      "new_sqlite_classes": ["LegacyOutcomeSessionProbe"],
+      "tag": "legacy-outcome-probe",
     },
   ],
   "r2_buckets": [

@@ -9,7 +9,9 @@ import {
   importPKCS8,
   jwtVerify,
 } from 'jose';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { readBoundedText } from '../../request-body';
 import type { ClientCredentials, SsoConfig } from './config';
 import type { DiscordSpec, GitHubSpec, OidcSpec, ProviderSpec } from './specs';
 import type { ProviderIdentity } from './store';
@@ -34,6 +36,8 @@ import type { ProviderIdentity } from './store';
  */
 
 const CALL_TIMEOUT_MS = 10_000;
+/** A provider's token and identity answers are small documents, never held whole beyond this. */
+const PROVIDER_RESPONSE_MAX_BYTES = 64 * 1024;
 const KEY_SET_CACHE_MS = 10 * 60 * 1000;
 const KEY_SET_COOLDOWN_MS = 30 * 1000;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
@@ -187,24 +191,35 @@ function clampedDelay(seconds: number | undefined): number | undefined {
 async function call(url: string, init: CallInit, step: string): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(url, {
-      ...init,
-      headers: { ...init.headers, 'User-Agent': USER_AGENT },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-    });
+    response = await fetchWithTimeout(
+      fetch,
+      url,
+      {
+        ...init,
+        headers: { ...init.headers, 'User-Agent': USER_AGENT },
+        redirect: 'manual',
+      },
+      CALL_TIMEOUT_MS
+    );
   } catch {
     throw new ProviderError('retryable', `${step}_unreachable`);
   }
   let body: unknown;
   try {
-    body = await response.json();
+    const text = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES);
+    // An oversized answer is an upstream failure the caller may retry, like a stalled body.
+    if (text === null) throw new ProviderError('retryable', `${step}_unreachable`);
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // A completed body that is not JSON classifies by its status alone.
+      body = null;
+    }
   } catch (error) {
-    // A completed body that is not JSON classifies by its status alone; a transport failure
-    // while the body streamed (abort, timeout, reset) is retryable, never a malformed answer.
-    if (!(error instanceof SyntaxError))
-      throw new ProviderError('retryable', `${step}_unreachable`);
-    body = null;
+    if (error instanceof ProviderError) throw error;
+    // A transport failure while the body streamed (abort, timeout, reset) is retryable,
+    // never a malformed answer.
+    throw new ProviderError('retryable', `${step}_unreachable`);
   }
   const code = oauthErrorCode(body);
   const reason =
@@ -374,8 +389,43 @@ export const IdTokenClaimsSchema = z.looseObject({
  * drops the fact instead of failing the whole parse, so a provider cannot refuse a sign-in with
  * a name. The picture is not a page image (`img-src 'self'`); it is stored for the Web account.
  */
-const ProfileNameSchema = z.string().min(1).max(256);
-const ProfilePictureSchema = z.string().min(1).max(2048);
+const ProfileNameSchema = z.string().trim().min(1).max(256);
+const ProfileNamePartSchema = z.string().trim().min(1);
+const ProfilePictureSchema = z.string().trim().min(1).max(2048);
+const RawAttributesSchema = z.record(z.string(), z.unknown());
+const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
+
+function isUsableDisplayName(value: string | undefined): value is string {
+  return (
+    value !== undefined &&
+    !value.includes('@') &&
+    !value.includes('＠') &&
+    !PLACEHOLDER_DISPLAY_NAME_RE.test(value)
+  );
+}
+
+function isEmailLocalPart(value: string, email?: string | null): boolean {
+  const localPart = email?.split('@')[0]?.toLowerCase();
+  return localPart !== undefined && localPart.length > 0 && value.toLowerCase() === localPart;
+}
+
+/**
+ * The `name` claim, else the given and family names. Prefers a real name over
+ * an email local-part fallback and drops email-shaped or placeholder values so
+ * private addresses never enter display-name fields.
+ */
+function displayNameOf(payload: JWTPayload, email?: string | null): string | undefined {
+  const rawName = ProfileNameSchema.safeParse(payload.name).data;
+  const name = isUsableDisplayName(rawName) ? rawName : undefined;
+  const parts = [payload.given_name, payload.family_name].flatMap(
+    part => ProfileNamePartSchema.safeParse(part).data ?? []
+  );
+  const rawFull = ProfileNameSchema.safeParse(parts.join(' ')).data;
+  const fullName = isUsableDisplayName(rawFull) ? rawFull : undefined;
+  if (name !== undefined && !isEmailLocalPart(name, email)) return name;
+  if (fullName !== undefined && !isEmailLocalPart(fullName, email)) return fullName;
+  return name ?? fullName;
+}
 
 export async function verifyIdToken(
   spec: OidcSpec,
@@ -458,7 +508,7 @@ async function oidcIdentity(
       ? claims.hd
       : undefined;
   // Read apart: an over-long picture never drops a valid name, and the reverse.
-  const displayName = ProfileNameSchema.safeParse(payload.name).data;
+  const displayName = displayNameOf(payload, email);
   const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
   return {
     subject: claims.sub,
@@ -629,15 +679,40 @@ export async function workosIdentity(
       ),
       'profile_response'
     );
+    const email = normalizeEmail(profile.email);
+    const rawAttributes = RawAttributesSchema.safeParse(profile.raw_attributes).data ?? {};
+    const displayName = displayNameOf(
+      {
+        name:
+          typeof rawAttributes.name === 'string'
+            ? rawAttributes.name
+            : typeof rawAttributes.displayName === 'string'
+              ? rawAttributes.displayName
+              : undefined,
+        given_name: ProfileNamePartSchema.safeParse(profile.first_name).data,
+        family_name: ProfileNamePartSchema.safeParse(profile.last_name).data,
+      },
+      email
+    );
+    const displayPicture = ProfilePictureSchema.safeParse(rawAttributes.picture).data;
     return {
       status: 'ok',
       identity: {
         subject: profile.id,
-        email: normalizeEmail(profile.email),
+        email,
         // An SSO sign-in never links by email (design 5.2); its domain is checked instead.
         emailProven: false,
         workosConnectionId: profile.connection_id,
         workosOrganizationId: profile.organization_id ?? null,
+        ...(displayName !== undefined || displayPicture !== undefined
+          ? {
+              profile: {
+                clientId,
+                ...(displayName === undefined ? {} : { name: displayName }),
+                ...(displayPicture === undefined ? {} : { imageUrl: displayPicture }),
+              },
+            }
+          : {}),
       },
     };
   } catch (error) {

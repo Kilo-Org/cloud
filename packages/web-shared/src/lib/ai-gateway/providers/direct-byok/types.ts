@@ -8,7 +8,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type {
   ByokPrivateProviderId,
-  CustomLlmProvider,
+  GatewayAiSdkProvider,
   DirectByokModel,
   OpenRouterProvider,
 } from '@kilocode/db/schema-types';
@@ -55,7 +55,7 @@ export type DirectByokResolveUpstreamInput = {
 };
 
 /** The AI SDK provider that serves a direct BYOK model; `openrouter` is the default. */
-export type DirectByokAiSdkProvider = Exclude<CustomLlmProvider, 'openrouter'>;
+export type DirectByokAiSdkProvider = Exclude<GatewayAiSdkProvider, 'openrouter'>;
 
 /**
  * A provider's AI SDK choice for one model. `aiSdkProvider: undefined` means Chat Completions,

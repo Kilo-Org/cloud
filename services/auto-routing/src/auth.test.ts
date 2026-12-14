@@ -208,6 +208,43 @@ describe('the internal routes', () => {
     expect(text).not.toContain(LEGACY_SECRET);
   });
 
+  it('keeps the real classify route disabled after gateway STS admission', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const configGet = vi.fn(async () => '1');
+    const response = await workerApp.request(
+      'https://auto-routing.kiloapps.io/classify',
+      {
+        method: 'POST',
+        headers: { ...bearer(await token('decide')), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          input: {
+            apiKind: 'chat_completions',
+            requestedModel: 'synthetic/manual-model',
+            systemPromptPrefix: null,
+            userPromptPrefix: 'Synthetic request',
+            messageCount: 1,
+            hasTools: false,
+            stream: false,
+            providerHints: { provider: null, providerOptions: null },
+          },
+          userId: 'synthetic-user',
+          sessionId: null,
+          machineId: null,
+          clientRequestId: null,
+          mode: null,
+          userAgent: null,
+          bodyBytes: 0,
+        }),
+      },
+      { ...env, AUTO_ROUTING_CONFIG: { get: configGet } } as unknown as Env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ sampled: false, classification: null });
+    expect(configGet).not.toHaveBeenCalled();
+    expect(secretReads()).toBe(0);
+    expect(fetches.every(url => url === JWKS_URL)).toBe(true);
+  });
+
   it('answers 500 for an STS token while STS_ENVIRONMENT is unset', async () => {
     const { env } = makeEnv();
     const response = await call(testApp(), 'decide', env, bearer(await token('decide')));
@@ -224,10 +261,10 @@ describe('the internal routes', () => {
 });
 
 describe('STS token checks', () => {
-  it('limits preview to the gateway decide credential', async () => {
+  it.each(['/preview', '/classify'])('limits %s to the gateway decide credential', async path => {
     const { env, secretReads } = makeEnv(PRODUCTION);
     const hono = testApp();
-    const preview = { method: 'POST', path: '/preview' };
+    const preview = { method: 'POST', path };
 
     expect((await call(hono, preview, env, bearer(await token('decide')))).status).toBe(200);
     expect((await call(hono, preview, env, bearer(await token('adminRead')))).status).toBe(403);
@@ -235,6 +272,7 @@ describe('STS token checks', () => {
       403
     );
     expect((await call(hono, preview, env, bearer(LEGACY_SECRET))).status).toBe(401);
+    expect((await call(hono, preview, env)).status).toBe(401);
     expect(secretReads()).toBe(0);
   });
 
@@ -243,8 +281,8 @@ describe('STS token checks', () => {
     ['a wrong audience', () => token('decide', { aud: 'o11y' }), 403],
     ['the scope of another route', () => token('adminRead', {}, 'ai-gateway'), 403],
     ['an expired token', () => token('decide', { iat: now - 900, exp: now - 600 }), 401],
-    ['a wrong issuer', () => token('decide', { iss: STS_ISSUERS.staging }), 401],
-    ['another environment', () => token('decide', { env: 'staging' }), 401],
+    ['a wrong issuer', () => token('decide', { iss: 'https://sts.example.test' }), 401],
+    ['another environment', () => token('decide', { env: 'development' }), 401],
     ['a workload outside the route', () => token('decide', {}, 'web'), 403],
   ];
 
@@ -288,7 +326,7 @@ describe('unregistered paths', () => {
 });
 
 describe('route table', () => {
-  it('names every registered /admin, /decide and /preview route, and nothing else', () => {
+  it('names every registered internal route, and nothing else', () => {
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [
       ...new Set(
@@ -296,7 +334,8 @@ describe('route table', () => {
           .filter(
             r =>
               r.method !== 'ALL' &&
-              (r.path.startsWith('/admin/') || r.path === '/decide' || r.path === '/preview')
+              (r.path.startsWith('/admin/') ||
+                ['/decide', '/preview', '/classify'].includes(r.path))
           )
           .map(r => `${r.method} ${r.path}`)
       ),

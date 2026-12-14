@@ -209,7 +209,7 @@ function KiloCommandForm(props: KiloCommandFormProps) {
         isFree: m.isFree,
         mayTrainOnYourPrompts: m.mayTrainOnYourPrompts,
         hasUserByokAvailable: m.hasUserByokAvailable,
-        variants: findModelVariantKeys(m.opencode),
+        variants: findModelVariantKeys(m.opencode, m.id),
       })),
     [modelsData]
   );

@@ -2,6 +2,8 @@ import {
   assistantErrorDetail,
   assistantReportsNoActionableOutput,
 } from '../../src/shared/assistant-failure.js';
+import { isBitbucketCodeReviewSummaryBody } from '../../src/shared/bitbucket-review-summary.js';
+import type { BitbucketReviewTarget } from '../../src/shared/bitbucket-review-target.js';
 import { GITHUB_REVIEW_TOOL_PERMISSION_KEY } from '../../src/shared/github-review-target.js';
 import {
   CODE_REVIEW_PUBLICATION_ERROR_CODES,
@@ -21,6 +23,14 @@ export const PUBLICATION_RECOVERY_PROMPT =
 export const GITLAB_PUBLICATION_RECOVERY_PROMPT =
   'The turn ended before the review finished and the summary was not published. Continue from the current repository state; do not repeat completed analysis or answer with a plan. Post the verified inline findings, then run the instructed summary command exactly once.';
 
+/**
+ * Bitbucket posts its summary directly with `bb`. The reminder keeps the
+ * skill's stop rules: it asks the agent to finish the publication step, not to
+ * bypass a changed head or an incomplete read.
+ */
+export const BITBUCKET_PUBLICATION_RECOVERY_PROMPT =
+  'The turn ended before the review summary was published. Continue from the current repository state; do not repeat completed analysis or answer with a plan. Follow the skill again, post the verified inline findings, then run the instructed summary command exactly once.';
+
 const NO_PROMPT_ERROR_CODES = new Set([
   'locked',
   'rate_limited',
@@ -32,13 +42,18 @@ const NO_PROMPT_ERROR_CODES = new Set([
 export type PublicationRecoverySignal =
   | { kind: 'verified'; commentId: number }
   | { kind: 'verified-gitlab' }
+  | { kind: 'verified-bitbucket' }
   | { kind: 'error'; code: string };
 
 export type PublicationRecoveryDecision = 'seal' | 'prompt';
 
 /** Whether a signal proves the summary reached the provider. */
 export function isVerifiedPublicationSignal(signal: PublicationRecoverySignal | null): boolean {
-  return signal?.kind === 'verified' || signal?.kind === 'verified-gitlab';
+  return (
+    signal?.kind === 'verified' ||
+    signal?.kind === 'verified-gitlab' ||
+    signal?.kind === 'verified-bitbucket'
+  );
 }
 
 /**
@@ -304,6 +319,102 @@ function positiveInteger(text: string | undefined): number | undefined {
 /** The project path with the percent-encoding a clone URL uses for separators. */
 function projectPathOf(project: string): string {
   return project.replace(/%2f/gi, '/');
+}
+
+/** The shell tools Kilo uses for a direct command, by native harness version. */
+const BITBUCKET_PUBLICATION_SHELL_TOOLS = new Set(['bash', 'shell']);
+
+/**
+ * The scratch JSON path the Bitbucket review cue hands the agent. The skill
+ * requires the summary write to use that exact path, so a write that names
+ * another file is not credited here.
+ */
+const BITBUCKET_SUMMARY_INPUT_PATH =
+  /^\/tmp\/bb-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/input\.json$/i;
+
+/**
+ * Reads a positive Bitbucket publication signal: a completed shell tool whose
+ * own command is one direct `bb comments create <pr> --input - < <file>` or
+ * `bb comments update <pr> <comment-id> --input - < <file>`, exiting 0, and
+ * whose provider response proves a top-level summary. The provider CLI rejects a
+ * write to another pull request before it reaches the provider, so a zero exit
+ * already proves the trusted target; the command is still compared with it. The
+ * JSON body is never read. The web layer owns the real verification (the summary
+ * comment and the true author); this only decides whether the wrapper should
+ * spend its one recovery prompt.
+ */
+export function classifyBitbucketPublicationToolPart(
+  tool: ActivityTool,
+  target: BitbucketReviewTarget
+): PublicationRecoverySignal | null {
+  if (tool.status !== 'completed') return null;
+  if (!BITBUCKET_PUBLICATION_SHELL_TOOLS.has(tool.name)) return null;
+  if (tool.exit !== 0 || tool.command === undefined) return null;
+  const write = matchesBitbucketSummaryCommand(tool.command, target.pullRequestId);
+  if (write === null) return null;
+  // The same create command publishes an inline finding when its JSON carries
+  // an `inline` target. Only the CLI's own response proves which comment the
+  // provider stored, and the body rule is the one the provider CLI and this
+  // wrapper share in src/shared/bitbucket-review-summary.ts. The web verifier
+  // applies an equivalent rule separately, so keep the two in sync.
+  if (write === 'create' && !isBitbucketSummaryResponse(tool.output)) return null;
+  return { kind: 'verified-bitbucket' };
+}
+
+/**
+ * A created Bitbucket comment is the review summary only when the provider
+ * response carries it as a top-level comment whose body is a Code Review
+ * Summary (heading or legacy marker, from the shared rule). An inline finding, a
+ * reply, a missing response or one the wrapper cannot parse keeps no signal.
+ */
+function isBitbucketSummaryResponse(output: string | undefined): boolean {
+  if (output === undefined) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(output);
+  } catch {
+    return false;
+  }
+  if (!isRecord(parsed)) return false;
+  if (parsed.inline !== undefined && parsed.inline !== null) return false;
+  if (parsed.parent !== undefined && parsed.parent !== null) return false;
+  const content = parsed.content;
+  if (!isRecord(content) || typeof content.raw !== 'string') return false;
+  return isBitbucketCodeReviewSummaryBody(content.raw);
+}
+
+/**
+ * A deliberately restricted recognition of the cue's one write form, not a
+ * shell parser: `bb` must be the first word, the command must be one line, and
+ * every remaining token must be the trusted pull request, an optional positive
+ * comment id, `--input -`, the `<` redirection and the cue's scratch path. A
+ * second command, a pipe, a here-doc or another redirect never matches.
+ */
+function matchesBitbucketSummaryCommand(
+  command: string,
+  pullRequestId: number
+): 'create' | 'update' | null {
+  const lines = command.replace(/\r\n?/g, '\n').split('\n');
+  if (lines.slice(1).some(line => line.trim() !== '')) return null;
+  const tokens = (lines[0] ?? '').trim().split(/\s+/);
+  if (tokens[0] !== 'bb' || tokens[1] !== 'comments') return null;
+  const trustedPullRequest = tokens[3] === String(pullRequestId);
+  const redirection = (index: number) =>
+    tokens[index] === '--input' &&
+    tokens[index + 1] === '-' &&
+    tokens[index + 2] === '<' &&
+    BITBUCKET_SUMMARY_INPUT_PATH.test(tokens[index + 3] ?? '');
+  if (tokens[2] === 'create' && trustedPullRequest && tokens.length === 8 && redirection(4))
+    return 'create';
+  if (
+    tokens[2] === 'update' &&
+    trustedPullRequest &&
+    tokens.length === 9 &&
+    positiveInteger(tokens[4]) !== undefined &&
+    redirection(5)
+  )
+    return 'update';
+  return null;
 }
 
 export { assistantReportsNoActionableOutput };

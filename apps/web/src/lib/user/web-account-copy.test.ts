@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import {
   kilocode_users,
@@ -25,6 +25,7 @@ import {
   claimUtsImportBatch,
   releaseUtsImportDrain,
   settleUtsImport,
+  settleUtsImportBatch,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   advanceUserAuthorityVersion,
@@ -103,14 +104,12 @@ it('rolls back the block, dirty version, and unsent revoke together', async () =
 it.each([
   ['production', 'access_block'],
   ['production', 'account_deleted'],
-  ['staging', 'access_block'],
-  ['staging', 'account_deleted'],
 ] as const)(
   'sends %s %s after commit and retries the same operation',
   async (environment, reason) => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      VERCEL_ENV: environment === 'production' ? 'production' : 'preview',
+      VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: environment,
     });
     jest.mocked(stsServiceToken).mockClear();
@@ -351,4 +350,114 @@ it('holds a claimed copy until its pending session end settles', async () => {
   ).resolves.toMatchObject({ completed_count: 1 });
   expect(send).toHaveBeenCalledTimes(1);
   await db.delete(drainState).where(eq(drainState.singleton, true));
+});
+
+test('settleUtsImportBatch settles completed, deleted, pending, refused-readmit, stale-version, and claim-fenced rows in one statement', async () => {
+  const prefix = `batch-settle-${randomUUID().slice(0, 8)}`;
+  const ids = Array.from({ length: 6 }, (_, i) => `${prefix}-${i}`);
+  const [idCompleted, idDeleted, idPending, idRefusedSignaled, idNewerVersion, idStaleClaim] = ids;
+
+  for (const id of ids) {
+    await seedTestUser({ id, google_user_email: `${id}@gmail.com` });
+  }
+  await db.insert(copyOutbox).values(
+    ids.map(id => ({
+      subject_key: id,
+      user_id: id,
+      status: 'pending' as const,
+      source_version: 10,
+    }))
+  );
+
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('Expected to own the import lease');
+  try {
+    const claims = await claimUtsImportBatch(lease, { mode: 'all' }, 10);
+    const byId = new Map(claims.map(c => [c.subjectKey, c]));
+    for (const id of ids) expect(byId.get(id)).toBeDefined();
+
+    // Mutate signaled_during_claim on refused row, bump source_version on newer-version row,
+    // and tamper claim_id on stale-claim row before settling in bulk.
+    await db
+      .update(copyOutbox)
+      .set({ signaled_during_claim: true })
+      .where(eq(copyOutbox.subject_key, idRefusedSignaled));
+    await db
+      .update(copyOutbox)
+      .set({ source_version: 20 })
+      .where(eq(copyOutbox.subject_key, idNewerVersion));
+
+    const settled = await settleUtsImportBatch([
+      {
+        claim: byId.get(idCompleted)!,
+        settlement: { status: 'completed', reason: 'imported', version: 15 },
+      },
+      {
+        claim: byId.get(idDeleted)!,
+        settlement: { status: 'deleted', reason: 'account_deleted' },
+      },
+      {
+        claim: byId.get(idPending)!,
+        settlement: { status: 'pending', reason: 'throttled', retryMs: 30_000 },
+      },
+      {
+        claim: byId.get(idRefusedSignaled)!,
+        settlement: { status: 'refused', reason: 'unsupported_provider' },
+      },
+      {
+        claim: byId.get(idNewerVersion)!,
+        settlement: { status: 'completed', reason: 'imported', version: 10 },
+      },
+      {
+        claim: { ...byId.get(idStaleClaim)!, claimId: randomUUID() },
+        settlement: { status: 'completed', reason: 'imported', version: 10 },
+      },
+    ]);
+
+    expect(settled.get(idCompleted)).toBe('completed');
+    expect(settled.get(idDeleted)).toBe('deleted');
+    expect(settled.get(idPending)).toBe('pending');
+    expect(settled.get(idRefusedSignaled)).toBe('pending');
+    expect(settled.get(idNewerVersion)).toBe('pending');
+    expect(settled.has(idStaleClaim)).toBe(false);
+
+    const stored = await db.select().from(copyOutbox).where(inArray(copyOutbox.subject_key, ids));
+    const storedById = new Map(stored.map(r => [r.subject_key, r]));
+    expect(storedById.get(idCompleted)).toMatchObject({
+      status: 'completed',
+      source_version: 15,
+      claim_id: null,
+      last_outcome: 'imported',
+    });
+    expect(storedById.get(idDeleted)).toMatchObject({
+      status: 'deleted',
+      user_id: null,
+      claim_id: null,
+      last_outcome: 'account_deleted',
+    });
+    expect(storedById.get(idPending)).toMatchObject({
+      status: 'pending',
+      claim_id: null,
+      last_outcome: 'throttled',
+    });
+    expect(storedById.get(idRefusedSignaled)).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      signaled_during_claim: false,
+      claim_id: null,
+    });
+    expect(storedById.get(idNewerVersion)).toMatchObject({
+      status: 'pending',
+      source_version: 20,
+      attempts: 0,
+      last_outcome: null,
+    });
+    // Claim fence left the tampered row untouched.
+    expect(storedById.get(idStaleClaim)?.claim_id).toBe(byId.get(idStaleClaim)!.claimId);
+  } finally {
+    await releaseUtsImportDrain(lease);
+    await db.delete(copyOutbox).where(inArray(copyOutbox.subject_key, ids));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, ids));
+    await db.delete(drainState).where(eq(drainState.singleton, true));
+  }
 });

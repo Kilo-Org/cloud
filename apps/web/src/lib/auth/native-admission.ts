@@ -5,7 +5,6 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { native_admission_challenges, native_attested_keys } from '@kilocode/db/schema';
 import { eq, and, lt, isNull, gt } from 'drizzle-orm';
-import type { NextRequest } from 'next/server';
 import {
   appAttestClientDataHash,
   verifyAppleAttestation,
@@ -82,7 +81,7 @@ const CHALLENGE_RATE_LIMIT_ID = 'native-admission-challenge';
  * evaluated through one throttled reporter.
  */
 export async function issueAdmissionChallenge(
-  request: NextRequest,
+  request: Request,
   ipAddress: string
 ): Promise<{ challenge: string; expiresIn: number }> {
   const limit = await checkFirewallRateLimit(CHALLENGE_RATE_LIMIT_ID, {
@@ -138,9 +137,22 @@ export type AdmissionMissingReason =
   | 'platform_invalid'
   | 'kind_invalid'
   | 'challenge_missing'
+  | 'challenge_invalid'
   | 'payload_missing'
   | 'payload_oversized'
-  | 'key_id_missing';
+  | 'payload_invalid'
+  | 'key_id_missing'
+  | 'key_id_invalid';
+
+/** Server challenges are 32 random bytes in base64url; the bound leaves headroom. */
+const MAX_ADMISSION_CHALLENGE_CHARS = 128;
+/** Apple credential IDs are 32 bytes; both base64 alphabets stay well under this. */
+const MAX_ADMISSION_KEY_ID_CHARS = 256;
+const ADMISSION_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const ADMISSION_KEY_ID_PATTERN = /^[A-Za-z0-9+/=_-]{1,256}$/;
+/** A compact JWE has five base64url segments; a real verdict is far longer than this floor. */
+const PLAY_INTEGRITY_PAYLOAD_PATTERN = /^(?:[A-Za-z0-9_-]+\.){4}[A-Za-z0-9_-]+$/;
+const MIN_PLAY_INTEGRITY_PAYLOAD_CHARS = 100;
 
 export type AdmissionClassification =
   | { ok: true; payload: AdmissionPayload }
@@ -148,8 +160,8 @@ export type AdmissionClassification =
 
 /**
  * Classify the admission payload received from the client against the wire
- * contract. This is the single shape rule `validateAdmissionPayload` and
- * `requireAdmissionPayload` apply; it additionally names the rule that failed.
+ * contract. This is the single shape rule `requireAdmissionPayload` applies;
+ * it additionally names the rule that failed.
  */
 export function classifyAdmissionPayload(raw: unknown): AdmissionClassification {
   if (raw === undefined) return { ok: false, reason: 'absent' };
@@ -178,15 +190,44 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
   if (typeof challenge !== 'string' || !challenge) {
     return { ok: false, reason: 'challenge_missing' };
   }
+  // Bounds before any indexed DB work: an out-of-contract challenge never
+  // reaches a lookup.
+  if (
+    challenge.length > MAX_ADMISSION_CHALLENGE_CHARS ||
+    !ADMISSION_CHALLENGE_PATTERN.test(challenge)
+  ) {
+    return { ok: false, reason: 'challenge_invalid' };
+  }
 
   const payload = obj['payload'];
   if (typeof payload !== 'string' || !payload) {
     return { ok: false, reason: 'payload_missing' };
   }
 
+  // An Android proof is a Play Integrity verdict: a five-segment base64url
+  // compact JWE. Anything else cannot decode, so it is refused here instead
+  // of spending a Play Integrity decode (a quota'd provider call) on it. The
+  // non-production sentinel keeps its exact spelling; the gate below still
+  // only honors it outside production.
+  if (
+    platform === 'android' &&
+    payload !== DEV_SENTINEL_PAYLOAD &&
+    (payload.length < MIN_PLAY_INTEGRITY_PAYLOAD_CHARS ||
+      !PLAY_INTEGRITY_PAYLOAD_PATTERN.test(payload))
+  ) {
+    return { ok: false, reason: 'payload_invalid' };
+  }
+
   const keyId = obj['keyId'];
   if (platform === 'ios' && (typeof keyId !== 'string' || !keyId)) {
     return { ok: false, reason: 'key_id_missing' };
+  }
+  if (
+    typeof keyId === 'string' &&
+    keyId &&
+    (keyId.length > MAX_ADMISSION_KEY_ID_CHARS || !ADMISSION_KEY_ID_PATTERN.test(keyId))
+  ) {
+    return { ok: false, reason: 'key_id_invalid' };
   }
 
   return {
@@ -201,15 +242,6 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
   };
 }
 
-/**
- * Validate the shape of the admission payload received from the client.
- * Returns a sanitized AdmissionPayload on success, undefined on failure.
- */
-export function validateAdmissionPayload(raw: unknown): AdmissionPayload | undefined {
-  const result = classifyAdmissionPayload(raw);
-  return result.ok ? result.payload : undefined;
-}
-
 // ── Admission gate ─────────────────────────────────────────────────────────
 
 /**
@@ -219,17 +251,22 @@ export function validateAdmissionPayload(raw: unknown): AdmissionPayload | undef
  * non-production sentinel below, which no production request can reach.
  */
 export function requireAdmissionPayload(
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  onMissing?: (reason: AdmissionMissingReason) => void
 ): AdmissionPayload | undefined {
   rollAdmissionWindowIfNeeded(Date.now());
 
   const result = classifyAdmissionPayload(body['admission']);
-  // A payload longer than the contract accepts is aggregated as
-  // native_admission_oversized.
-  if (!result.ok && result.reason === 'payload_oversized') {
-    countAdmissionCondition('native_admission_oversized');
+  if (!result.ok) {
+    // A payload longer than the contract accepts is aggregated as
+    // native_admission_oversized.
+    if (result.reason === 'payload_oversized') {
+      countAdmissionCondition('native_admission_oversized');
+    }
+    onMissing?.(result.reason);
+    return undefined;
   }
-  return result.ok ? result.payload : undefined;
+  return result.payload;
 }
 
 /**
@@ -417,12 +454,14 @@ type AttestedKeyExecutor = typeof db | DrizzleTransaction;
  * Ownership is not implied: the row may belong to another account, and each
  * caller applies its own ownership predicate.
  */
-function findAttestedKey(
+async function findAttestedKey(
   executor: AttestedKeyExecutor,
   keyId: string,
   platform: AdmissionPlatform
 ) {
-  return executor.query.native_attested_keys.findFirst({
+  // Materialize a single native Promise: Drizzle's QueryPromise invokes execute() on every
+  // .then()/.catch(), so returning it directly would run the query twice when overlapped.
+  return await executor.query.native_attested_keys.findFirst({
     where: and(eq(native_attested_keys.key_id, keyId), eq(native_attested_keys.platform, platform)),
   });
 }
@@ -459,7 +498,10 @@ async function verifyAppleAdmission(
   }
 
   if (kind === 'attestation') {
-    // First-time attestation: verify and extract public key
+    // Start the lazy query before crypto. An invalid attestation still answers
+    // before an ownership lookup failure, and never needs the lookup result.
+    const existingKey = findAttestedKey(db, keyId, 'ios');
+    void existingKey.catch(() => undefined);
     const result = await verifyAppleAttestation(payload, challenge, keyId);
 
     if (!result.ok) {
@@ -478,16 +520,12 @@ async function verifyAppleAdmission(
       };
     }
 
-    // Check whether this keyId already exists — the caller uses this for
-    // preflight ownership checks before committing a sign-in code.
-    const existingKey = await findAttestedKey(db, keyId, 'ios');
-
     return {
       ok: true,
       platform: 'ios',
       keyId,
       publicKey: result.publicKeySpkiBase64,
-      existingKeyUserId: existingKey?.kilo_user_id,
+      existingKeyUserId: (await existingKey)?.kilo_user_id,
     };
   }
 
@@ -666,8 +704,10 @@ export async function persistAttestedKey(
   if (keyId === undefined) return;
 
   if (verification.publicKey !== undefined) {
-    // Attestation: insert new key
-    await executor
+    // Attestation: insert the new key. `RETURNING` says whether this call
+    // inserted it; the ownership read runs only on conflict, when an existing
+    // row decided the outcome.
+    const [inserted] = await executor
       .insert(native_attested_keys)
       .values({
         key_id: keyId,
@@ -677,16 +717,20 @@ export async function persistAttestedKey(
         sign_count: 0,
         attested_at: new Date().toISOString(),
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ kilo_user_id: native_attested_keys.kilo_user_id });
 
-    // Verify the inserted key belongs to this user (cross-user collision check)
-    const inserted = await findAttestedKey(executor, keyId, verification.platform);
+    if (inserted === undefined) {
+      // The key id already exists: this sign-in proceeds only when the
+      // existing row belongs to this user (cross-user collision check).
+      const existing = await findAttestedKey(executor, keyId, verification.platform);
 
-    if (!inserted || inserted.kilo_user_id !== userId) {
-      // The caller is the single reporting point: the route that catches this
-      // error counts the refusal and sends one throttled per-event report
-      // through reportAttestedKeyCollision, so reporting here would duplicate it.
-      throw new KeyCollisionError();
+      if (!existing || existing.kilo_user_id !== userId) {
+        // The caller is the single reporting point: the route that catches this
+        // error counts the refusal and sends one throttled per-event report
+        // through reportAttestedKeyCollision, so reporting here would duplicate it.
+        throw new KeyCollisionError();
+      }
     }
   } else if (verification.signCount !== undefined) {
     // Assertion: refresh last_used_at only. The sign count was already bumped

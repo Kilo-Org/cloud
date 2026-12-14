@@ -6,6 +6,8 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type SelectedOrganizationMcpCurrentRequest,
   UTS_GRANT_TYPES,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
+  UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_SCOPE_REGISTRY,
   utsScopeEntry,
@@ -26,6 +28,7 @@ import {
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
 import { identityStoreSignIn, type SignInStore } from '../../src/signin/store';
 import { devOrgsDirectory, setDevOrganizations } from '../../src/sso-authority/dev-resolver';
+import { resolveOrgAuthorityOrNull } from '../../src/sso-authority/ports';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
@@ -127,7 +130,11 @@ async function client(
   return clientId;
 }
 
-async function thirdPartyDevice(clientId: string, sessionTokenHash: Uint8Array) {
+async function thirdPartyDevice(
+  clientId: string,
+  sessionTokenHash: Uint8Array,
+  scopes: readonly string[] = [SCOPE]
+) {
   const userCodeHash = randomBytes(32);
   const deviceCodeHash = randomBytes(32);
   expect(
@@ -135,7 +142,7 @@ async function thirdPartyDevice(clientId: string, sessionTokenHash: Uint8Array) 
       deviceCodeHash,
       userCodeHash,
       clientId,
-      scopes: [SCOPE],
+      scopes,
       orgId: null,
       network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
     })
@@ -156,7 +163,7 @@ async function thirdPartyDevice(clientId: string, sessionTokenHash: Uint8Array) 
       clientIp: null,
       approve: true,
       deviceCodeId: pending.deviceCodeId,
-      thirdParty: { orgId: null, consent: [SCOPE], scopes: utsScopeEntry },
+      thirdParty: { orgId: null, consent: scopes, scopes: utsScopeEntry },
     },
     exchange: {
       environment,
@@ -202,6 +209,104 @@ class ApprovalAfterPrefetch extends IdentityStore {
     return result;
   }
 }
+
+describe('pre-registered third-party clients', () => {
+  it('migrates all four registrations and binds a bearer device family to the consent organization', async () => {
+    const names = ['oh-my-pi', 'OpenCode', 'OpenClaw', 'Hermes Agent'];
+    const registeredIds = [
+      'https://uts.kiloapps.io/oauth/clients/omp',
+      'https://uts.kiloapps.io/oauth/clients/opencode',
+      'https://uts.kiloapps.io/oauth/clients/openclaw',
+      'https://uts.kiloapps.io/oauth/clients/hermes',
+    ] as const;
+    expect(UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS).toEqual(registeredIds);
+    for (const [index, clientId] of registeredIds.entries()) {
+      expect(await thirdParty.readClient(clientId)).toMatchObject({
+        status: 'active',
+        fresh: true,
+        record: {
+          clientId,
+          name: names[index],
+          redirectUris: ['http://127.0.0.1:49152/callback'],
+          authorizationCode: true,
+          deviceGrant: true,
+        },
+      });
+    }
+
+    const [clientId] = registeredIds;
+    const scopes = UTS_PREREGISTERED_THIRD_PARTY_SCOPES;
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    const consent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId,
+      scopes,
+    });
+    if (consent.outcome !== 'granted') throw new Error(`expected consent, got ${consent.outcome}`);
+    const { approval, exchange } = await thirdPartyDevice(clientId, sessionTokenHash, scopes);
+    expect(
+      await signIn.decideDeviceCode({ ...approval, thirdParty: { ...approval.thirdParty, orgId } })
+    ).toBe('approved');
+    const familyId = approval.deviceCodeId;
+    expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+      outcome: 'issued',
+      grantId: familyId,
+      orgId,
+      orgRole: 'member',
+      scopes,
+      refreshExpiresAt: expect.any(Date),
+    });
+    const { rows } = await app.query(
+      `SELECT code.org_id AS code_org_id, family.org_id, family.consent_id
+       FROM uts.device_codes code JOIN uts.third_party_grant_families family ON family.id = code.id
+       WHERE code.id = $1`,
+      [familyId]
+    );
+    expect(rows).toEqual([{ code_org_id: null, org_id: orgId, consent_id: consent.consentId }]);
+    expect(
+      await grants.introspect({ tokenHash: exchange.refreshTokenHash, clientId, proof: null })
+    ).toMatchObject({ outcome: 'active', grantId: familyId, scopes });
+
+    const refreshedTokenHash = sha256(token());
+    const refresh = (tokenHash: Uint8Array, newTokenHash: Uint8Array) =>
+      grants.refreshThirdParty({
+        environment,
+        clientId,
+        tokenHash,
+        newTokenHash,
+        scopes: null,
+        resources: null,
+      });
+    expect(await refresh(exchange.refreshTokenHash, refreshedTokenHash)).toMatchObject({
+      outcome: 'issued',
+      familyId,
+      orgId,
+    });
+    const introspect = () =>
+      grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null });
+    expect(await introspect()).toMatchObject({ outcome: 'active', grantId: familyId });
+    expect(
+      await thirdParty.withdrawConsent({
+        environment,
+        sessionTokenHash,
+        consentId: consent.consentId,
+      })
+    ).toMatchObject({
+      outcome: 'withdrawn',
+      endedFamilies: 1,
+      feedEntries: [expect.objectContaining({ kind: 'third_party_family', id: familyId })],
+    });
+    expect(await introspect()).toEqual({ outcome: 'inactive' });
+    expect(await refresh(refreshedTokenHash, sha256(token()))).toMatchObject({
+      outcome: 'invalid_grant',
+    });
+  });
+});
 
 describe('third-party device approval and redemption', () => {
   it('releases an expired approval slot and retires the family when cleaning up its code', async () => {
@@ -557,6 +662,7 @@ describe('third-party device approval and redemption', () => {
         workosConnectionId,
         workosOrganizationId,
       });
+      authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
       connectionOf.set(orgId, {
         connection: seeded.workosConnectionId,
         organization: workosOrganizationId,
@@ -750,6 +856,80 @@ describe('third-party device approval and redemption', () => {
       feedEntries: [],
     });
   });
+
+  /** A pending third-party device code of a new account, its approval and its exchange. */
+  async function approvableCode(decide: SignInStore = signIn) {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    const userCodeHash = randomBytes(32);
+    const deviceCodeHash = randomBytes(32);
+    expect(
+      await signIn.createDeviceCode({
+        deviceCodeHash,
+        userCodeHash,
+        clientId,
+        scopes: [SCOPE],
+        orgId: null,
+        network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
+      })
+    ).toMatchObject({ outcome: 'created' });
+    const pending = await signIn.readDeviceCode({
+      userCodeHash,
+      sessionTokenHash,
+      clientIp: null,
+      rpId: RP_ID,
+    });
+    if (pending.outcome !== 'pending_third_party') throw new Error('expected a third-party code');
+    const decision = (approve: boolean, orgId: string | null = null) =>
+      decide.decideDeviceCode({
+        environment,
+        userCodeHash,
+        sessionTokenHash,
+        source: 'typed',
+        clientIp: null,
+        approve,
+        deviceCodeId: pending.deviceCodeId,
+        thirdParty: {
+          orgId,
+          consent: [SCOPE],
+          scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+        },
+      });
+    const exchange = {
+      environment,
+      clientId,
+      deviceCodeHash,
+      refreshTokenHash: sha256(token()),
+      scopes: null,
+      resources: null,
+    };
+    return { accountId, decision, exchange };
+  }
+
+  it('refuses to mint a third-party device family approved before the subject revocation (B3-05)', async () => {
+    const code = await approvableCode();
+    expect(await code.decision(true)).toBe('approved');
+    await owner.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
+      code.accountId,
+    ]);
+    expect(await signIn.exchangeDeviceCode(code.exchange)).toMatchObject({
+      outcome: 'invalid_grant',
+    });
+  });
+
+  it('reads no organization authority for a denial, whatever org the page names (B3-22)', async () => {
+    let orgReads = 0;
+    const counting = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso, {
+      freshOrgs: async request => {
+        orgReads += 1;
+        return await authorityFixture.orgs(request);
+      },
+    });
+    const code = await approvableCode(counting);
+    expect(await code.decision(false, randomUUID())).toBe('denied');
+    expect(orgReads).toBe(0);
+  });
 });
 
 it('refuses an MCP consent for an optional organization whose session proved another', async () => {
@@ -763,6 +943,14 @@ it('refuses an MCP consent for an optional organization whose session proved ano
     workosConnectionId: 'conn_target',
     workosOrganizationId: 'org_target',
   });
+  // Register the foreign organization's connection as live so the session itself is valid,
+  // proving the refusal comes from cross-organization mismatch rather than an inactive connection.
+  const foreignOrg = randomUUID();
+  authorityFixture.connection(foreignOrg, {
+    workosConnectionId: 'conn_foreign',
+    workosOrganizationId: 'org_foreign',
+  });
+  authorityFixture.domain(foreignOrg, `${foreignOrg.slice(0, 8)}.example.test`);
   // The browser proved another organization's connection: an optional policy is no excuse for the
   // selected scope, which always carries the target organization's own proof.
   await owner.query(
@@ -1329,6 +1517,9 @@ describe('consent', () => {
        RETURNING id`,
       [accountId, browserSessionId, passkeyId]
     );
+    expect(await thirdParty.hasPasskey(accountId, 'app.kilo.ai')).toBe(true);
+    expect(await thirdParty.hasPasskey(accountId, 'other.example')).toBe(false);
+    expect(await thirdParty.hasPasskey(randomUUID(), 'app.kilo.ai')).toBe(false);
     expect(await thirdParty.hasFreshGateStepUp(accountId, browserSessionId)).toBe(true);
     expect(await thirdParty.hasFreshGateStepUp(accountId, randomUUID())).toBe(false);
     // A completion older than 10 minutes no longer passes the gate.
@@ -1381,6 +1572,7 @@ describe('consent', () => {
         workosConnectionId: connection,
         workosOrganizationId: workosOrganization,
       });
+      authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
       authorityFixture.member(accountId, orgId, 'member');
       authorityFixture.policy(orgId, enforcement);
       return {
@@ -1778,6 +1970,7 @@ describe('the broker exchange statement', () => {
       workosConnectionId,
       workosOrganizationId,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     await owner.query(
       `INSERT INTO uts.browser_sessions
        (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
@@ -1875,6 +2068,14 @@ describe('the broker exchange statement', () => {
       outcome: 'invalid_grant',
     });
     authorityFixture.member(accountId, orgId, 'member');
+    // The family rotated moments ago: let its 30-second rotation floor pass first.
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [grantId]
+    );
     await expect(rotate()).resolves.toMatchObject({ outcome: 'issued', familyId: grantId });
     await expect(grants.exchangeDelegated(delegated)).resolves.toMatchObject({
       outcome: 'issued',
@@ -1895,6 +2096,7 @@ describe('the broker exchange statement', () => {
     const workosOrganizationId = `org_${randomUUID()}`;
     authorityFixture.member(accountId, orgId, 'member');
     authorityFixture.policy(orgId, 'required');
+    authorityFixture.domain(orgId, `${orgId}.example`);
     const seeded = authorityFixture.connection(orgId, {
       workosConnectionId,
       workosOrganizationId,
@@ -1957,6 +2159,7 @@ describe('selected organization MCP delegation', () => {
       workosConnectionId: workosConnectionId,
       workosOrganizationId: workosOrganizationId,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     authorityFixture.policy(orgId, 'required');
     await owner.query(
       `INSERT INTO uts.browser_sessions
@@ -2137,6 +2340,33 @@ describe('selected organization MCP delegation', () => {
     // Re-enabling keeps the same connection ids, so the live authority still names the proof.
     await expect(current()).resolves.toBe(true);
     await expect(exchange()).resolves.toMatchObject({ outcome: 'issued' });
+    // Rotating the token moves the old hash to the rotated table. Replaying a rotated token
+    // must always trigger reuse containment and revoke the active family even when the MCP
+    // selection flag is absent (matching base behavior and tombstone security guarantees).
+    await expect(
+      grants.refreshThirdParty({
+        environment,
+        tokenHash: refreshTokenHash,
+        clientId,
+        newTokenHash: sha256(token()),
+        selectedMcpEnabled: true,
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued', familyId: grantId });
+    await expect(
+      grants.refreshThirdParty({
+        environment,
+        tokenHash: refreshTokenHash,
+        clientId,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'reuse_detected' });
+    await expect(
+      owner.query('SELECT status FROM uts.third_party_grant_families WHERE id = $1', [grantId])
+    ).resolves.toMatchObject({ rows: [{ status: 'revoked' }] });
 
     const freshBrowserId = randomUUID();
     const freshBrowserToken = sha256(token());
@@ -2224,6 +2454,9 @@ describe('selected organization MCP delegation', () => {
       await withdrawer.query('SELECT 1 FROM uts.third_party_consents WHERE id = $1 FOR UPDATE', [
         freshConsent.consentId,
       ]);
+      const authority = await resolveOrgAuthorityOrNull(authorityFixture.ports, accountId, orgId, {
+        requireSsoAuthority: true,
+      });
       await refresher.query("BEGIN; SET LOCAL lock_timeout = '1s'");
       const refreshed = await refreshThirdParty(
         createUtsDb(refresher),
@@ -2236,7 +2469,7 @@ describe('selected organization MCP delegation', () => {
           scopes: null,
           resources: null,
         },
-        null
+        authority
       );
       expect(refreshed).toMatchObject({ outcome: 'issued', familyId: freshGrantId });
 
@@ -2296,6 +2529,7 @@ describe('bearer-only selected organization MCP families', () => {
       workosConnectionId: `conn_${randomUUID()}`,
       workosOrganizationId: `org_${randomUUID()}`,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     authorityFixture.policy(orgId, 'required');
     await owner.query(
       `INSERT INTO uts.browser_sessions

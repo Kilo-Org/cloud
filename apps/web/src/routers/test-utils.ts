@@ -1,4 +1,5 @@
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { rootRouter } from '@/routers/root-router';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
@@ -39,6 +40,7 @@ export async function createSessionCallerForUser(
     webSessionPepper?: string | null;
     browserSessionFamily?: 'uts';
     interactiveUtsBrowser?: true;
+    utsBrowserSession?: RequestSessionMintSession;
     headers?: Record<string, string>;
   }
 ) {
@@ -57,6 +59,7 @@ export async function createSessionCallerForUser(
       browserSessionFamily: 'uts' as const,
       scopedUtsBrowserSession: true as const,
     }),
+    ...(opts?.utsBrowserSession !== undefined && { utsBrowserSession: opts.utsBrowserSession }),
     ...(opts?.interactiveUtsBrowser === true && { interactiveUtsBrowser: true as const }),
     headersList: new Headers(opts?.headers),
   });

@@ -6,7 +6,6 @@ import { unstable_readConfig, type Unstable_Config as Effective } from 'wrangler
 // than the raw file, so a key the environment silently inherits is caught too.
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
 
-const PRODUCTION_STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
 const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
 const PRODUCTION_USER_EXISTS_CACHE = 'ab836697b6034a95beb92aceea474b10';
 
@@ -15,27 +14,18 @@ const VARS = {
   DIRECT_INGEST_MAX_BYTES: '4194304',
   SESSION_SHARE_TOKEN_MIN_IAT: '0',
 };
-// The live staging script's lineage: three classes at migration tag v2.
-const STAGING_DURABLE_OBJECTS = {
+const DURABLE_OBJECTS = {
   bindings: [
     { name: 'SESSION_INGEST_DO', class_name: 'SessionIngestDO' },
     { name: 'SESSION_ACCESS_CACHE_DO', class_name: 'SessionAccessCacheDO' },
     { name: 'USER_CONNECTION_DO', class_name: 'UserConnectionDO' },
-  ],
-};
-const STAGING_MIGRATIONS = [
-  { tag: 'v1', new_sqlite_classes: ['SessionIngestDO', 'SessionAccessCacheDO'] },
-  { tag: 'v2', new_sqlite_classes: ['UserConnectionDO'] },
-];
-const DURABLE_OBJECTS = {
-  bindings: [
-    ...STAGING_DURABLE_OBJECTS.bindings,
     { name: 'CONNECTION_TICKET_DO', class_name: 'ConnectionTicketDO' },
     { name: 'TENANT_CONNECTION_DO', class_name: 'TenantConnectionDO' },
   ],
 };
 const MIGRATIONS = [
-  ...STAGING_MIGRATIONS,
+  { tag: 'v1', new_sqlite_classes: ['SessionIngestDO', 'SessionAccessCacheDO'] },
+  { tag: 'v2', new_sqlite_classes: ['UserConnectionDO'] },
   { tag: 'v3', new_sqlite_classes: ['ConnectionTicketDO'] },
   { tag: 'v4', new_sqlite_classes: ['TenantConnectionDO'] },
 ];
@@ -95,7 +85,7 @@ describe('session-ingest wrangler.jsonc', () => {
 
     expect(production.name).toBe('session-ingest');
     expect(production.targetEnvironment).toBeUndefined();
-    expect(production.definedEnvironments).toEqual(['staging']);
+    expect(production.definedEnvironments).toEqual([]);
     expect(production.routes).toEqual([
       { pattern: 'ingest.kilosessions.ai', zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
@@ -170,47 +160,13 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(production.secrets_store_secrets).toEqual([]);
   });
 
-  it('closes staging: its live v2 Durable Objects only, no ingress, schedule or Workers Logs', () => {
-    const staging = unstable_readConfig({ config, env: 'staging' });
-
-    expect(staging.name).toBe('session-ingest-staging');
-    expect(staging.targetEnvironment).toBe('staging');
-    expect(staging.workers_dev).toBe(false);
-    expect(staging.preview_urls).toBe(false);
-    expect(staging.routes ?? []).toEqual([]);
-    expect(staging.route).toBeUndefined();
-    expect(staging.triggers).toEqual({ crons: [] });
-    expect(staging.logpush).toBe(true);
-    expect(staging.observability).toEqual({ enabled: false, traces: { enabled: false } });
-    expect(staging.vars).toEqual(VARS);
-
-    expect(boundKinds(staging)).toEqual(['durable_objects']);
-    expect(staging.durable_objects).toEqual(STAGING_DURABLE_OBJECTS);
-    expect(staging.migrations).toEqual(STAGING_MIGRATIONS);
-
-    const rendered = JSON.stringify(staging);
-    for (const absentValue of [
-      PRODUCTION_HYPERDRIVE,
-      PRODUCTION_USER_EXISTS_CACHE,
-      PRODUCTION_STORE,
-      'kilosessions.ai',
-      'session-ingest-processing',
-      'session-ingest-dlq',
-      '"o11y"',
-      '"notifications"',
-      // No v3 class change and no ticket namespace until the isolated staging change.
-      'ConnectionTicketDO',
-      'TenantConnectionDO',
-      '"v3"',
-    ]) {
-      expect(rendered).not.toContain(absentValue);
-    }
-  });
-
   it('refuses an undeclared environment instead of rendering production', () => {
     // Wrangler's own reason when `env` is declared but has no section of that name.
     expect(() => unstable_readConfig({ config, env: 'preview' })).toThrow(
       'No environment found in configuration with name "preview".'
+    );
+    expect(() => unstable_readConfig({ config, env: 'staging' })).toThrow(
+      'No environment found in configuration with name "staging".'
     );
   });
 });

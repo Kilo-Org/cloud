@@ -6,7 +6,6 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  KWF_INTERNAL_BOT_GRANT,
 } from '@kilocode/uts-contracts';
 import { createVerifier } from '@kilocode/verify';
 import {
@@ -28,7 +27,7 @@ import { utsEnvironmentTransportFor } from '@kilocode/web-shared/lib/user/uts-en
  */
 describe('the production Gateway UTS verifier configuration', () => {
   test('admits a CI client on inference that the registry client list omits', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return;
 
@@ -77,18 +76,16 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
           : null,
     },
   });
-  const payer = KWF_INTERNAL_BOT_GRANT.organizationId;
-  const subject = 'bot-internal-kwf-factory-control';
-  const workload = KWF_INTERNAL_BOT_GRANT.workload;
-  const route = { allowInternalBot: true, requestedOrganizationId: null };
+  const payer = BOUNCER_WATCH_BOT.organizationId;
+  const route = { watch: true, requestedOrganizationId: null };
   const verify = async (claims: Record<string, unknown>, context?: GatewayChatContext) =>
     verifyGatewayUtsAccess(
       `Bearer ${await fixture.token({
         aud: KILO_GATEWAY_AUDIENCE,
         scope: KILO_GATEWAY_INFERENCE_SCOPE,
-        sub: subject,
-        client_id: workload,
-        req: workload,
+        sub: BOUNCER_WATCH_BOT.userId,
+        client_id: BOUNCER_WATCH_BOT.workload,
+        req: BOUNCER_WATCH_BOT.workload,
         org: payer,
         bot_user: true,
         ...claims,
@@ -98,13 +95,17 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
       context
     );
 
-  for (const sub of KWF_INTERNAL_BOT_GRANT.subjects) {
-    expect(await verify({ sub }, route)).toEqual({
-      kind: 'uts-internal-bot',
-      subject: sub,
-      organizationId: payer,
-    });
-  }
+  // Retired legacy KWF bot grants are refused even on routes with allowInternalBot.
+  expect(
+    await verify(
+      {
+        sub: 'bot-internal-kwf-factory-control',
+        client_id: 'kwf-drain',
+        req: 'kwf-drain',
+      },
+      { allowInternalBot: true, requestedOrganizationId: null }
+    )
+  ).toEqual(expect.objectContaining({ kind: 'refused', status: 403, reason: 'non_user_grant' }));
   const ci = GATEWAY_CI_BOTS['ci-kilocode-docs-sync'];
   for (const org of [
     KILO_CI_BOT_PAYER_ORGANIZATION_ID,
@@ -127,20 +128,10 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
     });
   }
   expect(await verify({ org: payer.toUpperCase() }, route)).toEqual({
-    kind: 'uts-internal-bot',
-    subject,
+    kind: 'uts-watch',
+    subject: BOUNCER_WATCH_BOT.userId,
     organizationId: payer,
   });
-  expect(
-    await verify(
-      {
-        sub: BOUNCER_WATCH_BOT.userId,
-        client_id: BOUNCER_WATCH_BOT.workload,
-        req: BOUNCER_WATCH_BOT.workload,
-      },
-      { watch: true, requestedOrganizationId: payer }
-    )
-  ).toMatchObject({ kind: 'uts-watch' });
   expect(
     await verify(
       {
@@ -180,7 +171,7 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
 
 describe('the Gateway interactive token decision', () => {
   test('marks an interactive user token for the organization SSO check', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return;
 
@@ -223,7 +214,7 @@ describe('the Gateway interactive token decision', () => {
   });
 
   test('carries the token WorkOS provenance into the SSO marker', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return;
 
@@ -269,7 +260,7 @@ describe('the Gateway interactive token decision', () => {
 
 describe('the Gateway runtime delegation decision', () => {
   async function decideGatewayToken(claims: Record<string, unknown>) {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return null;
 
@@ -442,6 +433,71 @@ describe('the Gateway org bot key decision', () => {
       error: 'insufficient_scope',
     });
   });
+
+  test.each(['kwf-scanner', 'kwf-fixer', 'kwf-publisher'])(
+    'admits %s as a UTS internal bot only on routes allowing internal bots',
+    async workload => {
+      const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
+      expect(config.status).toBe('configured');
+      if (config.status !== 'configured') return;
+
+      const fixture = await createUtsFixture([]);
+      const transport = fixture.transport({ list: emptyRevocationList(), available: true });
+      const verifier = createVerifier({
+        audience: KILO_GATEWAY_AUDIENCE,
+        environment: 'development',
+        resourceMetadataUrl: `${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource`,
+        uts: {
+          issuer: transport.issuer,
+          jwks: transport.jwks,
+          revocation: transport.revocation,
+          bootstrap: transport.bootstrap,
+          scopeRegistry: config.transport.scopeRegistry,
+        },
+      });
+      const subject = `bot-internal-${workload}`;
+      const issuedAt = Math.floor(Date.now() / 1000);
+      const token = await fixture.token({
+        sub: subject,
+        aud: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        client_id: workload,
+        req: workload,
+        org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+        bot_user: true,
+        iat: issuedAt,
+        exp: issuedAt + 900,
+      });
+      const result = await verifier.verify(
+        `Bearer ${token}`,
+        { issuer: 'uts', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+        { waitUntil: promise => void promise.catch(() => {}) }
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      await expect(
+        decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE, {
+          requestedOrganizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          allowInternalBot: true,
+        })
+      ).resolves.toEqual({
+        kind: 'uts-internal-bot',
+        subject,
+        organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      });
+      await expect(
+        decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE, {
+          requestedOrganizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          allowInternalBot: false,
+        })
+      ).resolves.toMatchObject({
+        kind: 'refused',
+        status: 403,
+        reason: 'non_user_grant',
+      });
+    }
+  );
 
   test('passes a refused verification through unchanged', async () => {
     expect(

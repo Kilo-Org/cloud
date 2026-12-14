@@ -27,30 +27,27 @@ export const JWKS_PATH = '/.well-known/jwks.json';
 /** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
 export const STS_TOKEN_HTTP_PATH = '/v1/token';
 
+/**
+ * The issuer `sts-local` serves: the local block of `services/sts/wrangler.jsonc` runs the
+ * development environment and signs with its own keys, served at this origin's
+ * `/.well-known/jwks.json`. No deployed block names it, so no deployment accepts a loopback issuer.
+ */
+export const LOCAL_STS_ISSUER = 'http://localhost:8825';
+
 /** The `iss` of STS-issued tokens, per environment; equals `STS_ISSUER` in `services/sts/wrangler.jsonc`. */
 export const STS_ISSUERS: Readonly<Record<StsEnvironment, string>> = {
-  staging: 'https://sts-staging.kiloapps.io',
+  development: LOCAL_STS_ISSUER,
   production: 'https://sts.kiloapps.io',
 };
 
 /**
- * The issuer `sts-local` serves: the local block of `services/sts/wrangler.jsonc` runs the staging
- * environment and signs with its own keys, served at this origin's `/.well-known/jwks.json`. Only a
- * local run names it; no deployed block sets it, so no deployment accepts a loopback issuer.
- */
-export const LOCAL_STS_ISSUER = 'http://localhost:8825';
-
-/**
  * The issuer a verifier checks for `environment`, from its own configuration: `STS_ISSUERS` when
- * `configured` is absent, that entry again when it repeats it, or, outside production, the local
- * issuer a local run serves. `null`: the configured value is neither, so the check is
- * misconfigured. A deployed block names no loopback issuer, so production never accepts one.
+ * `configured` is absent or repeats that entry. `null`: the configured value is another issuer, so
+ * the check is misconfigured.
  */
 export function stsIssuerOf(environment: StsEnvironment, configured?: string): string | null {
   if (configured === undefined || configured === '') return STS_ISSUERS[environment];
-  if (configured === STS_ISSUERS[environment]) return configured;
-  if (environment !== 'production' && configured === LOCAL_STS_ISSUER) return configured;
-  return null;
+  return configured === STS_ISSUERS[environment] ? configured : null;
 }
 
 /** A service that accepts tokens: one audience per token, never a list. */
@@ -73,7 +70,6 @@ export const AccessTokenHeaderSchema = z.looseObject({
   typ: z.literal(ACCESS_TOKEN_TYPE),
   kid: z.string().min(1),
 });
-export type AccessTokenHeader = z.infer<typeof AccessTokenHeaderSchema>;
 
 /** JWT NumericDate in whole seconds. */
 const NumericDateSchema = z.number().int().nonnegative();
@@ -145,7 +141,6 @@ export const ServiceTokenClaimsSchema = AccessTokenClaimsSchema.extend({
     });
   }
 });
-export type ServiceTokenClaims = z.infer<typeof ServiceTokenClaimsSchema>;
 
 /**
  * A token-signing public key: Ed25519 only. A key set may hold other keys (a verifier skips any
@@ -159,7 +154,6 @@ export const Ed25519PublicJwkSchema = z.looseObject({
   alg: z.literal(ACCESS_TOKEN_ALGORITHM).optional(),
   use: z.literal('sig').optional(),
 });
-export type Ed25519PublicJwk = z.infer<typeof Ed25519PublicJwkSchema>;
 
 const MintEntrySchema = z
   .strictObject({ audience: AudienceSchema, scope: ScopeSchema })

@@ -10,7 +10,7 @@
   "vars": {
     "AXIOM_DATASET": "kilo-audit-test",
     "AXIOM_URL": "https://axiom.test",
-    "AUDIT_ENVIRONMENT": "local",
+    "AUDIT_ENVIRONMENT": "development",
     "INFISICAL_AUDIT_URL": "https://infisical.test",
     "INFISICAL_AUDIT_EXPORT_ENABLED": "true",
     "AUDIT_RELAY_LOCAL_SECRETS": "{\"AUDIT_RELAY_AXIOM_TOKEN\":\"test-axiom-token\",\"AUDIT_RELAY_SLACK_WEBHOOK_PAGE\":\"https://hooks.slack.test/audit-relay\"}",

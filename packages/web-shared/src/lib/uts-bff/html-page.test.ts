@@ -244,14 +244,14 @@ describe('browserSessionResponse html', () => {
     );
   });
 
-  test('an invalid formActionOrigin never shadows a valid appOrigin', () => {
+  test('an invalid formActionOrigins entry never shadows a valid appOrigin', () => {
     const response = browserSessionResponse({
       status: 200,
       html: {
         title: 'T',
         message: 'M',
         appOrigin: 'https://app.example.test',
-        formActionOrigin: 'not a url',
+        formActionOrigins: ['not a url'],
       },
     });
     expect(response.headers.get('Content-Security-Policy')).toContain(

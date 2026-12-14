@@ -5,7 +5,7 @@ import type { MintDeniedReason } from './token';
 /**
  * The STS canary pair (decision D6c): usage-ingest, a Worker with the `worker-binding` identity,
  * and the web app, a Vercel function with the `vercel-oidc` identity, each mint a token for the
- * other and verify the other's token, every 5 minutes, in production and staging.
+ * other and verify the other's token, every 5 minutes, in production.
  */
 
 /** The token usage-ingest presents to the web app's canary route. */
@@ -43,7 +43,7 @@ export function isStsDeniedProbe(attributes: {
 
 /**
  * `isStsDeniedProbe` as the APL line every Axiom query or monitor over `token.denied` rows in
- * `kilo-audit` (staging `kilo-audit-staging`) adds; the dataset flattens nested fields with dots.
+ * `kilo-audit` adds; the dataset flattens nested fields with dots.
  * `column_ifexists` keeps the query valid before any row carried the field (Axiom refuses a
  * field it has never seen), and `tostring` turns a missing value (a whole-call refusal names no
  * scope) into an empty string, so such a row is kept.

@@ -1,5 +1,23 @@
+import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { CLOUDFLARE_FETCH_TIMEOUT_MS, DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX } from '../constants';
+
+/** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
+async function readCappedJson(response: Response, limit: number): Promise<unknown> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) {
+    void response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (response.body === null) return null;
+  const read = await readBoundedBody(response.body, limit).catch(() => null);
+  if (read === null || !read.ok) return null;
+  try {
+    return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  } catch {
+    return null;
+  }
+}
 
 /** https://developers.cloudflare.com/api/ */
 export const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
@@ -138,6 +156,22 @@ export type ListedRoute = { id: string; pattern: string; script: string | null }
 
 export type RouteList = { status: 'ok'; routes: ListedRoute[] } | CloudflareUnreachable;
 
+export type ListedCustomDomain = { id: string; hostname: string; service: string };
+
+export type CustomDomainList =
+  | { status: 'ok'; domains: ListedCustomDomain[] }
+  | CloudflareUnreachable;
+
+const ListedCustomDomainsSchema = z.object({
+  success: z.literal(true),
+  result: z.array(
+    z.object({
+      id: z.string(),
+      hostname: z.string(),
+      service: z.string(),
+    })
+  ),
+});
 /** A 429 without a readable `Retry-After` still asks STS to wait this long. */
 const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
 
@@ -147,7 +181,9 @@ const CREATE_RETRY_AFTER_CAP_MS = 3_600_000;
 function retryAfterMs(response: Response): number | null {
   if (response.status !== 429) return null;
   const seconds = Number(response.headers.get('retry-after'));
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : RATE_LIMITED_DEFAULT_WAIT_MS;
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.min(CREATE_RETRY_AFTER_CAP_MS, seconds * 1000)
+    : RATE_LIMITED_DEFAULT_WAIT_MS;
 }
 
 /** Parses a bounded `Retry-After` header on a 503 create response without affecting other calls. */
@@ -187,14 +223,18 @@ async function cloudflareFetch(
   const headers = new Headers({ authorization: `Bearer ${credential}` });
   if (init.body !== undefined) headers.set('content-type', 'application/json');
   try {
-    return await fetch(`${CLOUDFLARE_API_BASE}${path}`, {
-      method: init.method,
-      headers,
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      // A redirected API call is not the call STS signed for: answer it as the response it is.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(CLOUDFLARE_FETCH_TIMEOUT_MS),
-    });
+    return await fetchWithTimeout(
+      fetch,
+      `${CLOUDFLARE_API_BASE}${path}`,
+      {
+        method: init.method,
+        headers,
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        // A redirected API call is not the call STS signed for: answer it as the response it is.
+        redirect: 'manual',
+      },
+      CLOUDFLARE_FETCH_TIMEOUT_MS
+    );
   } catch (error) {
     const timedOut = error instanceof Error && error.name === 'TimeoutError';
     throw new CloudflareTransportError(
@@ -264,7 +304,7 @@ export class CloudflareTokens {
         httpStatus: response.status,
       };
     }
-    const body: unknown = await response.json().catch(() => null);
+    const body: unknown = await readCappedJson(response, 1024 * 1024);
     const parsed = CreatedTokenSchema.safeParse(body);
     if (!parsed.success) {
       const named = CreatedTokenIdSchema.safeParse(body);
@@ -339,45 +379,16 @@ export class CloudflareTokens {
    * for (https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/list/).
    */
   async list(credential: string, page: number, perPage: number): Promise<TokenPage> {
-    let response: Response;
-    try {
-      response = await cloudflareFetch(
-        credential,
-        `/accounts/${this.accountId}/tokens?page=${page}&per_page=${perPage}&include_expired=true`,
-        { method: 'GET' }
-      );
-    } catch (error) {
-      if (error instanceof CloudflareTransportError) {
-        return {
-          status: 'unreachable',
-          detail: error.detail,
-          credentialRefused: false,
-          retryAfterMs: null,
-        };
-      }
-      throw error;
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      return {
-        status: 'unreachable',
-        detail: `cloudflare token list failed with status ${response.status}`,
-        credentialRefused: isCredentialRefused(response.status),
-        retryAfterMs: retryAfterMs(response),
-      };
-    }
-    const parsed = ListedTokensSchema.safeParse(await response.json().catch(() => null));
-    if (!parsed.success) {
-      return {
-        status: 'unreachable',
-        detail: 'cloudflare token list response did not match',
-        credentialRefused: false,
-        retryAfterMs: null,
-      };
-    }
+    const read = await this.getJson(
+      credential,
+      `/accounts/${this.accountId}/tokens?page=${page}&per_page=${perPage}&include_expired=true`,
+      'token list',
+      ListedTokensSchema
+    );
+    if (read.status !== 'ok') return read;
     return {
       status: 'ok',
-      tokens: parsed.data.result.map(token => ({
+      tokens: read.body.result.map(token => ({
         id: token.id,
         name: token.name,
         expiresAt: token.expires_on ? Date.parse(token.expires_on) : null,
@@ -444,6 +455,25 @@ export class CloudflareTokens {
     };
   }
 
+  /** `GET /accounts/{account_id}/workers/domains`: Workers Custom Domains attached to the account. */
+  async listCustomDomains(credential: string): Promise<CustomDomainList> {
+    const read = await this.getJson(
+      credential,
+      `/accounts/${encodeURIComponent(this.accountId)}/workers/domains`,
+      'custom domain list',
+      ListedCustomDomainsSchema
+    );
+    if (read.status !== 'ok') return read;
+    return {
+      status: 'ok',
+      domains: read.body.result.map(domain => ({
+        id: domain.id,
+        hostname: domain.hostname,
+        service: domain.service,
+      })),
+    };
+  }
+
   /** One GET whose answer must match `schema`; `what` names it in an error detail. */
   private async getJson<T>(
     credential: string,
@@ -474,7 +504,7 @@ export class CloudflareTokens {
         retryAfterMs: retryAfterMs(response),
       };
     }
-    const parsed = schema.safeParse(await response.json().catch(() => null));
+    const parsed = schema.safeParse(await readCappedJson(response, 4 * 1024 * 1024));
     if (!parsed.success) {
       return {
         status: 'unreachable',

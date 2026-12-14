@@ -1,20 +1,29 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, and, inArray, sql } from 'drizzle-orm';
+import { eq, and, asc, inArray, isNull, ne, or, gt, sql } from 'drizzle-orm';
+import { UTS_MEMBERSHIP_NOTIFY_MAX } from '@kilocode/uts-contracts';
 import {
+  internal_read_proxy_revocations,
   kilocode_users,
+  organization_memberships,
+  organizations,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import { RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from './account-import-config';
+import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy, webCopySubject } from './account-import-marker';
+import type { UtsImportSubject } from './account-import-key';
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
+  fencedWebAuthorityWriters,
   invalidatesWebAccountCopy,
   legacyWebAuthorityEnabled,
   webAuthorityEnabled,
+  webAuthorityPayloads,
   type WebAuthorityEvent,
 } from './web-authority-events';
 
@@ -24,6 +33,11 @@ export type UserAuthorityEvent = WebAuthorityEvent & { invalidates?: boolean };
 type UserAuthorityInput = UserAuthorityEvent & { subject: string };
 
 const copySubject = webCopySubject(sql`u.id`, sql`u.is_bot`);
+// Retired internal bots (`bot-internal-*` carrying the permanent retirement marker) are
+// provisioned directly in UTS rather than mirrored by account copy, so their terminal
+// `revoke` must enter the authority outbox in copy-only mode without creating copy markers
+// or emitting reversible tombstones for active fixed/CI bots.
+const retiredDirectUtsBotSubject = sql`u.is_bot AND starts_with(u.id, 'bot-internal-') AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})`;
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -59,14 +73,18 @@ export async function withWebAuthorityWriter<T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
   { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
 ): Promise<T> {
-  const legacy = legacyWebAuthorityEnabled();
+  const fenced = fencedWebAuthorityWriters();
   const copy = webAccountCopyEnabled();
-  if (!legacy && !copy) return database.transaction(work);
+  if (!fenced && !copy) {
+    const value = await database.transaction(work);
+    bumpBrowserSessionReadEpoch();
+    return value;
+  }
   const deadline = signal ?? AbortSignal.timeout(30_000);
   for (;;) {
     deadline.throwIfAborted();
     const attempt = await database.transaction(async tx => {
-      if (legacy) {
+      if (fenced) {
         const waitMs = await writerFenceWaitMs(tx);
         if (waitMs > 0) return { kind: 'wait' as const, waitMs };
         deadline.throwIfAborted();
@@ -77,6 +95,9 @@ export async function withWebAuthorityWriter<T>(
       return { kind: 'written' as const, value: await work(tx), operations };
     });
     if (attempt.kind === 'written') {
+      // Invalidate any in-flight same-request auth reuse at the DB commit boundary, before
+      // foreground authority delivery can stall on remote I/O.
+      bumpBrowserSessionReadEpoch();
       await pushCommittedWebAuthority(attempt.operations);
       return attempt.value;
     }
@@ -176,34 +197,91 @@ export function primaryEmailAuthorityEvent(email: string, actor: string): UserAu
   };
 }
 
+export type MembershipRemoval = {
+  subject: string;
+  organizationId: string;
+  change: 'removed' | 'demoted';
+  actor: string;
+};
+
+/**
+ * The `membership-removed` event for a membership change, naming the organization's owners and
+ * admins UTS notifies: direct, unblocked, human members other than the subject, of a live
+ * organization. Read in the writer's transaction; the subject is never a recipient, so the read
+ * names the same accounts before and after the subject's own membership write.
+ */
+export async function membershipRemovedEvent(
+  tx: DrizzleTransaction,
+  { subject, organizationId, change, actor }: MembershipRemoval
+): Promise<UserAuthorityEvent> {
+  const recipients = await tx
+    .select({ id: organization_memberships.kilo_user_id })
+    .from(organization_memberships)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        inArray(organization_memberships.role, ['owner', 'admin']),
+        isNull(kilocode_users.blocked_at),
+        isNull(kilocode_users.blocked_reason),
+        eq(kilocode_users.is_bot, false),
+        ne(kilocode_users.id, subject),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .orderBy(asc(organization_memberships.kilo_user_id))
+    .limit(UTS_MEMBERSHIP_NOTIFY_MAX);
+  return {
+    kind: 'membership-removed',
+    body: webAuthorityPayloads['membership-removed'].parse({
+      actor,
+      org_id: organizationId,
+      change,
+      notify: recipients.map(row => row.id),
+    }),
+  };
+}
+
+/** Enqueues the subject's `membership-removed` event after its membership write committed in `tx`. */
+export async function enqueueMembershipRemoved(
+  tx: DrizzleTransaction,
+  removal: MembershipRemoval
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  await enqueueUserAuthority(tx, removal.subject, await membershipRemovedEvent(tx, removal));
+}
+
 export async function enqueueUserAuthority(
   tx: DrizzleTransaction,
   subject: string,
   ...events: (UserAuthorityEvent | undefined)[]
 ): Promise<void> {
-  if (!webAuthorityEnabled()) return;
-  await enqueue(
-    tx,
-    events.flatMap(event => (event ? [{ subject, ...event }] : []))
-  );
+  const input = events.flatMap(event => (event ? [{ subject, ...event }] : []));
+  // A read-proxy token outlives the UTS feed window, so its revocation never waits for the switch.
+  if (webAuthorityEnabled()) await enqueue(tx, input);
+  else await revokeInternalReadProxyOnAuthorityEvents(tx, input);
 }
 
 export async function enqueueUserAuthorities(
   tx: DrizzleTransaction,
   events: readonly UserAuthorityInput[]
 ): Promise<void> {
-  if (!webAuthorityEnabled()) return;
-  await enqueue(tx, events);
+  if (webAuthorityEnabled()) await enqueue(tx, events);
+  else await revokeInternalReadProxyOnAuthorityEvents(tx, events);
 }
 
 export async function advanceUserAuthorityVersion(
   tx: DrizzleTransaction,
   subject: string,
-  { invalidates = false }: { invalidates?: boolean } = {}
+  {
+    invalidates = false,
+    precomputedSubjectKey,
+  }: { invalidates?: boolean; precomputedSubjectKey?: UtsImportSubject } = {}
 ) {
   if (!webAuthorityEnabled()) return;
   const legacy = legacyWebAuthorityEnabled();
-  if (legacy) requireWebAuthorityWriter(tx);
+  if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const updated = await tx.execute<{
     subject: string;
@@ -238,10 +316,10 @@ export async function advanceUserAuthorityVersion(
   if (copy)
     await markUtsAccountCopy(
       tx,
-      updated.rows.filter(row => row.copy_subject)
+      updated.rows.filter(row => row.copy_subject),
+      precomputedSubjectKey === undefined ? undefined : [precomputedSubjectKey]
     );
 }
-
 /**
  * Whether the subject's authority row is enrolled in an operator-held mutation. Such a row belongs
  * to its prepared hold, so an ordinary authority mutation must not advance or enqueue for it.
@@ -266,30 +344,134 @@ export async function captureDeletedUserAuthority(
   actor: string
 ) {
   const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
-  if (webAuthorityEnabled()) {
-    await enqueue(tx, [event]);
+  if (!webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') {
+    await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
     return;
   }
-  if (process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') return;
-  try {
-    await tx.transaction(savepoint => enqueue(savepoint, [event]));
-  } catch (error) {
-    const cause = error instanceof Error && error.cause ? error.cause : error;
-    if (typeof cause !== 'object' || cause === null || !('code' in cause) || cause.code !== '42P01')
-      throw error;
-    const { rows } = await tx.execute(sql`
-      SELECT to_regclass('web_uts_authority.uts_web_authority_versions') IS NULL
-        AND to_regclass('web_uts_authority.uts_web_authority_outbox') IS NULL AS absent
-    `);
-    if (rows[0]?.absent !== true) throw error;
+  await enqueue(tx, [event]);
+}
+
+/**
+ * Atomically advances `internal_read_proxy_generation` and enqueues durable revocation rows ONLY
+ * for accounts that hold (or previously held) read-proxy access (`can_use_internal_read_proxy` or
+ * `internal_read_proxy_generation > 1`). Safe for 1,000-user bulk blocks (zero work for non-proxy users).
+ */
+const readProxyRevokedInTx = new WeakMap<object, Set<string>>();
+
+export async function revokeInternalReadProxyForSubjects(
+  tx: DrizzleTransaction,
+  subjects: readonly string[],
+  reason: 'account_blocked' | 'account_deleted' | 'permission_revoked' | 'admin_demoted',
+  options?: { unconditional?: boolean }
+): Promise<Array<{ userId: string; generation: number; operationId: string }>> {
+  if (subjects.length === 0) return [];
+  const existing = readProxyRevokedInTx.get(tx);
+  const pending =
+    options?.unconditional || !existing ? [...subjects] : subjects.filter(s => !existing.has(s));
+  if (pending.length === 0) return [];
+  const bumped = await tx
+    .update(kilocode_users)
+    .set({
+      internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
+    })
+    .where(
+      options?.unconditional
+        ? inArray(kilocode_users.id, pending)
+        : and(
+            inArray(kilocode_users.id, pending),
+            or(
+              eq(kilocode_users.can_use_internal_read_proxy, true),
+              gt(kilocode_users.internal_read_proxy_generation, 1)
+            )
+          )
+    )
+    .returning({
+      id: kilocode_users.id,
+      generation: kilocode_users.internal_read_proxy_generation,
+    });
+  const result =
+    bumped.length > 0
+      ? await tx
+          .insert(internal_read_proxy_revocations)
+          .values(
+            bumped.map(row => ({
+              user_id: row.id,
+              target_generation: row.generation,
+              reason,
+            }))
+          )
+          .returning({
+            userId: internal_read_proxy_revocations.user_id,
+            generation: internal_read_proxy_revocations.target_generation,
+            operationId: internal_read_proxy_revocations.id,
+          })
+      : [];
+  if (bumped.length > 0) {
+    const seen = existing ?? new Set<string>();
+    if (!existing) readProxyRevokedInTx.set(tx, seen);
+    for (const row of bumped) {
+      seen.add(row.id);
+    }
+  }
+  return result;
+}
+
+/**
+ * Atomically advances `internal_read_proxy_generation` and enqueues durable revocation rows
+ * whenever any UTS subject-wide revocation, credential removal (provider unlink / passkey delete),
+ * or primary mailbox move is committed for a user who holds (or previously held) read-proxy access.
+ * This guarantees dormant 7d/30d proxy tokens stay revoked past the 70-minute UTS feed window.
+ */
+export async function revokeInternalReadProxyOnAuthorityEvents(
+  tx: DrizzleTransaction,
+  events: readonly UserAuthorityInput[]
+): Promise<void> {
+  const byReason = new Map<
+    'account_blocked' | 'account_deleted' | 'permission_revoked',
+    Set<string>
+  >();
+  const seenReason = new Map<
+    string,
+    'account_blocked' | 'account_deleted' | 'permission_revoked'
+  >();
+  for (const ev of events) {
+    // A staff API-credential reset is a permission revocation for read-proxy
+    // purposes in both branches: the generation advances with the event, not
+    // only when the legacy pepper path runs.
+    if (
+      ev.kind !== 'revoke' &&
+      ev.kind !== 'credential-removal' &&
+      ev.kind !== 'email' &&
+      ev.kind !== 'revoke-api-credentials'
+    )
+      continue;
+    const reason =
+      ev.kind === 'revoke' && ev.body.reason === 'account_deleted'
+        ? 'account_deleted'
+        : ev.kind === 'revoke' && ev.body.reason === 'access_block'
+          ? 'account_blocked'
+          : 'permission_revoked';
+    const prev = seenReason.get(ev.subject);
+    if (prev === undefined || reason === 'account_deleted') {
+      seenReason.set(ev.subject, reason);
+    }
+  }
+  for (const [subject, reason] of seenReason) {
+    const set = byReason.get(reason) ?? new Set<string>();
+    set.add(subject);
+    byReason.set(reason, set);
+  }
+  for (const [reason, subjectSet] of byReason) {
+    await revokeInternalReadProxyForSubjects(tx, [...subjectSet], reason);
   }
 }
 
 async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInput[]) {
   if (input.length === 0) return [];
+  await revokeInternalReadProxyOnAuthorityEvents(tx, input);
   const events = input;
   const legacy = legacyWebAuthorityEnabled();
-  if (legacy) requireWebAuthorityWriter(tx);
+  if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const rows = events.map(event => ({
     ...event,
@@ -305,6 +487,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     source_version: number;
     deleted: boolean;
     copy_subject: boolean;
+    direct_bot_op: boolean;
   }>(sql`
     WITH input AS (
       SELECT e->>'subject' AS subject, e->>'kind' AS kind, e->'body' AS body,
@@ -314,7 +497,9 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       FROM jsonb_array_elements(${JSON.stringify(rows)}::jsonb) WITH ORDINALITY AS data(e, ordinal)
     ), batch AS (
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
-        bool_or(invalidates) AS invalidates FROM input GROUP BY subject
+        bool_or(invalidates) AS invalidates,
+        bool_and(kind = 'revoke') AS direct_bot_allowed
+      FROM input GROUP BY subject
     ), mailbox AS (
       SELECT DISTINCT ON (subject) subject, mailbox_unconfirmed FROM input
       WHERE mailbox_unconfirmed IS NOT NULL ORDER BY subject, ordinal DESC
@@ -322,10 +507,13 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       SELECT batch.*, mailbox.mailbox_unconfirmed, batch.size + greatest(
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
-      ) AS source_version, (${copySubject}) AS copy_subject FROM batch
+      ) AS source_version, (${copySubject}) AS copy_subject,
+        (coalesce(${retiredDirectUtsBotSubject}, false) AND batch.direct_bot_allowed) AS direct_bot_op
+      FROM batch
       LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON u.id = batch.subject
       WHERE ${legacy || !copy} OR (${copySubject})
+        OR (coalesce(${retiredDirectUtsBotSubject}, false) AND batch.direct_bot_allowed)
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
         (stream, subject, source_version, deleted, last_invalidating_version, mailbox_unconfirmed)
@@ -355,14 +543,17 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       RETURNING operation_id, subject, kind, body
     )
     SELECT operations.operation_id, operations.kind, versions.subject,
-      versions.source_version::float8 AS source_version, versions.deleted, seed.copy_subject
+      versions.source_version::float8 AS source_version, versions.deleted,
+      seed.copy_subject, seed.direct_bot_op
     FROM operations JOIN versions USING (subject) JOIN seed USING (subject)
   `);
   if (copy) {
     const copied = written.rows.filter(row => row.copy_subject);
     await markUtsAccountCopy(tx, [...new Map(copied.map(row => [row.subject, row])).values()]);
     const operations = committedEffects.get(tx);
-    for (const row of copied) operations?.push(row.operation_id);
+    for (const row of written.rows) {
+      if (row.copy_subject || row.direct_bot_op) operations?.push(row.operation_id);
+    }
   }
   const [held] = await tx
     .select({ subject: uts_web_authority_versions.subject })

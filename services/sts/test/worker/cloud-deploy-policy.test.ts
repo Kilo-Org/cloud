@@ -110,7 +110,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
       });
       expect(policy?.dynamic.map(entry => entry.grant)).toEqual(['cloudflare-deploy']);
       // Default deny: no other STS environment serves it.
-      for (const other of ['staging', 'production'] as const) {
+      for (const other of ['development', 'production'] as const) {
         if (other !== environment) expect(policyIndex.get(other, workload)).toBeNull();
       }
     }
@@ -291,7 +291,6 @@ describe('Kilo-Org/cloud deploy policies', () => {
         queues: true,
         ttlSeconds: 1800,
         maxActive: 2,
-        maxPerHour: 12,
       },
       {
         workload: 'ci-deploy-uts',
@@ -319,7 +318,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
       const { workload, workflow, script, tag, permissionSet, queues } = entry;
       const ttlSeconds = 'ttlSeconds' in entry ? entry.ttlSeconds : 3600;
       const maxActive = 'maxActive' in entry ? entry.maxActive : 1;
-      const maxPerHour = 'maxPerHour' in entry ? entry.maxPerHour : 6;
+      const maxPerHour = 12;
       const policy = policyIndex.get('production', workload);
       if (policy?.identity.kind !== 'github-oidc') throw new Error(`${workload} is github-oidc`);
       expect(policy.identity).toMatchObject({
@@ -439,7 +438,7 @@ dynamic:
   });
 
   it('keep the environment binding a workflow_run policy needs', () => {
-    expect(() => load(deployPolicy({ environments: '[staging]', environment: '' }))).toThrow(
+    expect(() => load(deployPolicy({ environments: '[development]', environment: '' }))).toThrow(
       'a github-oidc policy that accepts workflow_run must bind identity.environment'
     );
   });
@@ -496,6 +495,7 @@ dynamic:
       },
       zones: [KILOAPPS_ZONE],
       intendedRoutes: [],
+      maxPerRun: 2,
     });
   });
 
@@ -548,7 +548,7 @@ dynamic:
     const policy = policyIndex.get('production', 'ci-deploy-bouncer');
     if (policy === null) throw new Error('missing Bouncer deploy policy');
     expect(
-      policyFileProblems({ ...policy, environments: ['production', 'staging'] }).join('\n')
+      policyFileProblems({ ...policy, environments: ['production', 'development'] }).join('\n')
     ).toContain('Workers Routes Write requires zone patterns');
   });
 
@@ -578,6 +578,33 @@ dynamic:
     expect(() => load(source)).toThrow('does not match the policy schema');
   });
 
+  it.each([
+    [undefined, 'require intendedRoutesByScript'],
+    ['', 'must map every intended route'],
+    [
+      "\n      x: ['example.com/*']\n      y: ['example.com/*']",
+      'maps example.com/* more than once',
+    ],
+  ])('refuses ambiguous route ownership (%s)', (mapping, problem) => {
+    const source = deployPolicy().replace(
+      '    intendedScripts: [x]',
+      `    intendedScripts: [x, y]
+    intendedRoutes: ['example.com/*']${mapping === undefined ? '' : `\n    intendedRoutesByScript:${mapping || ' {}'}`}`
+    );
+    expect(() => load(source)).toThrow(problem);
+  });
+
+  it('binds each production deploy route to its owning Worker', () => {
+    expect(policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0]).toMatchObject({
+      intendedRoutesByScript: {
+        'kilo-ai-attribution': ['ai-attribution.kiloapps.io/*'],
+        'kilo-ops': ['ops.kiloapps.io/*'],
+        'cloud-agent-next': ['*.cloud-agent.kiloapps.ai/*'],
+        kiloclaw: ['*.kiloclaw.ai/*'],
+      },
+    });
+  });
+
   it('accepts Cloudflare hostname and wildcard route forms', () => {
     const source = deployPolicy().replace(
       '    intendedScripts: [x]',
@@ -600,7 +627,7 @@ dynamic:
     ).toThrow(
       "the production cloudflare-deploy policies may hold 160 tokens at once, above the environment's share of 100"
     );
-    // The shipped set fits: 2 x 40 + bouncer 2 + kilo-bench 2 + runtime 1 + catalog 1 in production.
+    // The shipped set fits: 2 x 40 + bouncer 4 + kilo-bench 2 + runtime 1 + catalog 1 in production.
     expect(policyIndex.has('ci-deploy-cloud')).toBe(true);
   });
 });

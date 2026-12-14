@@ -28,7 +28,7 @@ const E2E_PINS: CloudflareDeployPins = {
     { id: 'e2e0000000000000000000000000a002', scope: 'account' },
     { id: 'e2e0000000000000000000000000a003', scope: 'zone' },
   ],
-  allowedZones: { staging: ['e2e0000000000000000000000000c001'], production: [] },
+  allowedZones: { development: ['e2e0000000000000000000000000c001'], production: [] },
   scriptsWriteGroupId: 'e2e0000000000000000000000000a008',
   perWorkerScriptsGroup: {
     id: 'e2e0000000000000000000000000a009',
@@ -40,7 +40,7 @@ const E2E_POLICIES = loadPolicies(
   {
     'secrets-broker-e2e-probe.yaml': `
 workload: secrets-broker-e2e-probe
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: []
@@ -48,7 +48,7 @@ scopes: ['e2e-alpha:probe.read', 'e2e-beta:probe.read']
 `,
     'ci-e2e-release.yaml': `
 workload: ci-e2e-release
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: kilo-e2e/ci-fixture
@@ -63,7 +63,7 @@ secrets: [E2E_RELEASE_KEY, E2E_SHARED_WEBHOOK]
 `,
     'ci-e2e-deploy.yaml': `
 workload: ci-e2e-deploy
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: kilo-e2e/ci-fixture
@@ -88,7 +88,7 @@ dynamic:
 `,
     'ci-e2e-deploy-short.yaml': `
 workload: ci-e2e-deploy-short
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: kilo-e2e/other-fixture

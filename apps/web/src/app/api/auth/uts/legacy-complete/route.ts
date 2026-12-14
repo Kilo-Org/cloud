@@ -15,6 +15,7 @@ import {
   browserSessionResponse,
   browserSessionSetup,
   endBrowserSession,
+  existingBrowserSessionSetup,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -31,9 +32,11 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
+  consumeWorkOsProvenanceReceipt,
   legacyBrowserFactsSchema,
   legacyBrowserReturnPath,
   pendingLegacyBrowserProof,
+  readWorkOsProvenanceReceipt,
 } from '@/lib/auth/legacy-browser-attempt';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
@@ -41,12 +44,18 @@ import {
   recordAcceptedUtsAccountImport,
 } from '@/lib/auth/uts-account-import';
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
+import { authAuditCode, authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 import {
   createPendingLinkForDifferentOAuth,
   pendingLinkPageUrl,
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
-import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
+import {
+  createOrUpdateUser,
+  findUserByEmail,
+  findUserIdByAuthProvider,
+  SsoRequiredDomainError,
+} from '@/lib/user';
 import { processSSOUserLogin } from '@/lib/user/sso';
 import {
   getImpactTrackingContextFromAuthFlow,
@@ -54,15 +63,14 @@ import {
 } from '@/lib/user/next-auth-options';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
+const ROUTE = '/api/auth/uts/legacy-complete';
+
 export async function POST(request: NextRequest): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
   const issuance = browserSessionSetup();
   const requireReauth = issuance === null;
   const setup =
-    issuance ??
-    (hasBrowserBinding(cookieHeader)
-      ? browserSessionSetup(undefined, undefined, 'existing')
-      : null);
+    issuance ?? (hasBrowserBinding(cookieHeader) ? existingBrowserSessionSetup() : null);
   if (setup === null) return browserSessionResponse({ status: 404 });
   if (!isAppOriginSubmission(setup, request) || request.headers.has('authorization')) {
     return browserSessionResponse({ status: 403 });
@@ -75,8 +83,20 @@ export async function POST(request: NextRequest): Promise<Response> {
     });
   let handoffId: string | undefined;
   let denied = false;
-  const refused = (status: number, error: string, location?: string) => {
+  // Once the proof names its provider, every refusal is a failed sign-in in the audit log,
+  // attributed to the account that provider identity already belongs to, when there is one.
+  let failedSignIn: { method: string; userId: string | null } | undefined;
+  const refused = async (status: number, error: string, location?: string) => {
     if (status === 403) denied = true;
+    if (failedSignIn !== undefined) {
+      await recordAuthEvent(authAuditRequestFromHeaders(request.headers, ROUTE), {
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: failedSignIn.method,
+        failureReason: authAuditCode(error) ?? 'refused',
+        ...(failedSignIn.userId === null ? {} : { userId: failedSignIn.userId }),
+      }).catch(() => warnExceptInTest('Could not schedule the legacy sign-in failure audit'));
+    }
     return browserSessionResponse({ status, json: { status: 'refused', error, location } });
   };
   const secure = setup.appOrigin.startsWith('https://');
@@ -88,7 +108,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     if (
       selected.kind === 'unbound' ||
       selected.kind === 'missing_credential' ||
-      selected.kind === 'recoverable'
+      selected.kind === 'recoverable' ||
+      selected.kind === 'stale'
     ) {
       return refused(409, 'fresh_sign_in_required');
     }
@@ -126,8 +147,10 @@ export async function POST(request: NextRequest): Promise<Response> {
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
     handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
+    failedSignIn = { method: provider, userId: null };
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
+    failedSignIn = { method: provider, userId: existingId ?? null };
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
     const existing = existingId ? await findUserById(existingId, db) : null;
@@ -206,6 +229,25 @@ export async function POST(request: NextRequest): Promise<Response> {
     ) {
       return refused(403, 'INVALID_VERIFICATION');
     }
+    // A WorkOS settlement rechecks the exact organization and connection the
+    // callback verified. Preflight reads the sibling provenance receipt
+    // non-destructively so a retryable 503 during prior-session retirement
+    // keeps both the main proof and its receipt intact; the receipt is deleted
+    // only after retirement succeeds and the main proof is claimed. An unmarked
+    // pre-cutover continuation has neither and is refused 409.
+    let organizationId =
+      account.organization_id && account.connection_id ? account.organization_id : undefined;
+    let connectionId =
+      account.organization_id && account.connection_id ? account.connection_id : undefined;
+    const needsWorkOsReceipt = provider === 'workos' && !(organizationId && connectionId);
+    if (needsWorkOsReceipt) {
+      const provenance = await readWorkOsProvenanceReceipt(
+        proof.proof_hash,
+        authority.binding_hash,
+        authority.generation
+      );
+      if (!provenance) return refused(409, 'fresh_sign_in_required');
+    }
     const retirement = `legacy-retirement:${receipt}`;
     const ownsRetirement = ownsBrowserReservation(authority, retirement, 'issue');
     if (
@@ -253,13 +295,26 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(409, 'fresh_sign_in_required');
     }
     claim = { authority, receipt };
+    if (needsWorkOsReceipt) {
+      const provenance = await consumeWorkOsProvenanceReceipt(
+        proof.proof_hash,
+        authority.binding_hash,
+        authority.generation
+      );
+      organizationId = provenance?.organizationId;
+      connectionId = provenance?.connectionId;
+      if (!organizationId || !connectionId) return refused(409, 'fresh_sign_in_required');
+    }
 
     const { affiliateTrackingId, trackingContext } = await getImpactTrackingContextFromAuthFlow(
       request.headers
     );
     if (provider === 'workos') {
+      if (!organizationId || !connectionId) return refused(409, 'fresh_sign_in_required');
+      // Strict settlement: the restored ids are re-verified against the
+      // domain's live WorkOS authority inside `processSSOUserLogin`.
       const result = await processSSOUserLogin(
-        account,
+        { ...account, organization_id: organizationId, connection_id: connectionId },
         request.headers,
         affiliateTrackingId,
         trackingContext,
@@ -292,20 +347,39 @@ export async function POST(request: NextRequest): Promise<Response> {
       await recordAcceptedUtsAccountImport(user.id, account, handoffId);
       return response;
     }
-    const result = await createOrUpdateUser(
-      account,
-      proof.captcha_guid === null
-        ? undefined
-        : z.custom<UUID>(value => z.uuid().safeParse(value).success).parse(proof.captcha_guid),
-      verifiedEmail,
-      request.headers,
-      affiliateTrackingId,
-      trackingContext,
-      true,
-      undefined,
-      githubMailboxProof === null ? {} : { resolveEmailProof: async () => githubMailboxProof }
-    );
+    // Settlement resolves existing-account links before requiring mailbox proof for signup.
+    const effectiveEmailVerified = verifiedEmail || githubMailboxProof === true;
+    let result: Awaited<ReturnType<typeof createOrUpdateUser>>;
+    try {
+      result = await createOrUpdateUser(
+        { ...account, email_verified: effectiveEmailVerified },
+        proof.captcha_guid === null
+          ? undefined
+          : z.custom<UUID>(value => z.uuid().safeParse(value).success).parse(proof.captcha_guid),
+        verifiedEmail,
+        request.headers,
+        affiliateTrackingId,
+        trackingContext,
+        true,
+        undefined,
+        // Rechecked inside the settlement transaction: a domain that became
+        // SSO-required after the pre-check refuses there instead of settling.
+        {
+          forbidSsoRequiredDomain: true,
+          ...(githubMailboxProof === null
+            ? {}
+            : { resolveEmailProof: async () => githubMailboxProof }),
+        }
+      );
+    } catch (error) {
+      if (!(error instanceof SsoRequiredDomainError)) throw error;
+      const domain = getLowerDomainFromEmail(account.google_user_email);
+      return domain
+        ? refused(403, 'SSO-REQUIRED', ssoSignInRedirectUrl(domain))
+        : refused(409, 'fresh_sign_in_required');
+    }
     if (!result.success) {
+      if (result.error === 'DIFFERENT-OAUTH') failedSignIn.userId = result.targetUserId;
       const pending =
         result.error === 'DIFFERENT-OAUTH'
           ? await createPendingLinkForDifferentOAuth(

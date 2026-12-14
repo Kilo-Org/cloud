@@ -5,16 +5,15 @@ import {
   type ServiceSenderCredentialFailure,
 } from './service-credential-failure';
 import type { StsTokenFailure } from './sts-service-tokens';
-import { senderStsEnvironmentOf, type StsDeploymentRuntime } from './sts-deployment';
+import { stsEnvironmentOfRuntime, type StsDeploymentRuntime } from './sts-deployment';
 
 /**
- * The credential switch of a web sender to a Kilo service whose receiver has no staging STS
- * deployment (D59). Exact lowercase values:
+ * The credential switch of a web sender to a Kilo service (D59). Exact lowercase values:
  * - unset, empty or `legacy`: the edge's shared credential, exactly as before the switch existed;
  * - `sts`: only an STS service token in `Authorization: Bearer`, never the shared credential and no
  *   return to it when the mint or the request fails. Vercel production mints from production STS
- *   and a process outside Vercel (local development) from its loopback STS. The staging custom
- *   environment and previews refuse `sts`, since no receiver verifies staging STS tokens.
+ *   and a process outside Vercel (local development) from its loopback STS. All other targets
+ *   refuse `sts`.
  * Any other value is refused: nothing is sent. Confirmed Vercel production always resolves `sts`,
  * so no switch value can return it to the shared credential there.
  *
@@ -124,7 +123,7 @@ export function resolveServiceSenderAuth(config: {
   runtime: VercelRuntime;
   webOnly?: boolean;
 }): ServiceSenderAuth {
-  const environment = senderStsEnvironmentOf(config.runtime);
+  const environment = stsEnvironmentOfRuntime(config.runtime);
   const auth = SenderAuthSchema.safeParse(environment === 'production' ? 'sts' : config.auth);
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
   if (auth.data === 'legacy') return { kind: 'legacy' };

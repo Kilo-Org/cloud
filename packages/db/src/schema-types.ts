@@ -205,6 +205,7 @@ export type KiloPassOrgIssuanceKind =
 export const FeedbackFor = {
   Unknown: 'unknown',
   KiloPass: 'kilopass',
+  Mcp: 'mcp',
 } as const;
 
 export type FeedbackFor = (typeof FeedbackFor)[keyof typeof FeedbackFor];
@@ -212,6 +213,7 @@ export type FeedbackFor = (typeof FeedbackFor)[keyof typeof FeedbackFor];
 export const FeedbackSource = {
   Web: 'web',
   Email: 'email',
+  Mcp: 'mcp',
   Unknown: 'unknown',
 } as const;
 
@@ -573,6 +575,7 @@ export const UserDeletionStepKey = {
   UsagePromptPrefixes: 'usage_prompt_prefixes',
   Posthog: 'posthog',
   Substack: 'substack',
+  Iterable: 'iterable',
   Anonymize: 'anonymize',
   PylonReply: 'pylon_reply',
   PylonFinalize: 'pylon_finalize',
@@ -960,6 +963,7 @@ export const AdminActionAuditAction = z.enum([
   'internal_bot_user.ensure_ci_bot',
   'internal_bot_user.provision_ci_bots',
   'internal_bot_user.ensure_internal_bot',
+  'internal_bot_user.remove',
   'sales_demo.create',
   'sales_demo.reset',
   'oss_sponsorship.enroll',
@@ -1203,6 +1207,9 @@ export const AdminActionAuditAction = z.enum([
   'secret_crud.dev_write',
   'secret_crud.dev_delete',
   'secret_crud.dev_reveal',
+  'internal_read_proxy.token.minted',
+  'internal_read_proxy.token.revoked',
+  'internal_read_proxy.subject.revoked',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;
@@ -1896,6 +1903,9 @@ export const ORGANIZATION_BROWSER_CONTROL_MODES = ['allow', 'playwright_only', '
 export const OrganizationBrowserControlSchema = z.enum(ORGANIZATION_BROWSER_CONTROL_MODES);
 export type OrganizationBrowserControl = z.infer<typeof OrganizationBrowserControlSchema>;
 
+export const OrganizationLocalSessionSyncSchema = z.enum(['allow', 'deny']);
+export type OrganizationLocalSessionSync = z.infer<typeof OrganizationLocalSessionSyncSchema>;
+
 export const MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS = 200;
 export const MAX_ORGANIZATION_BROWSER_ORIGIN_LENGTH = 2048;
 
@@ -2006,6 +2016,8 @@ const OrganizationSettingsSchema = z.object({
   // Browser automation policy. Absent means `allow`, which leaves the choice of
   // backend and origins to each member's client.
   browserControl: OrganizationBrowserControlSchema.optional(),
+  // Absent allows members' local v2 sessions to sync to this organization.
+  localSessionSync: OrganizationLocalSessionSyncSchema.optional(),
   // Origins every member's client treats as granted for browser read, act, and navigate.
   browserAllowedOrigins: z
     .array(OrganizationBrowserAllowedOriginSchema)
@@ -3157,6 +3169,7 @@ export const OpenRouterEndpoint = z.object({
     .object({
       training: z.boolean().optional(),
       retainsPrompts: z.boolean().optional(),
+      safetyRetention: z.boolean().optional(),
     })
     .nullish(),
   /**
@@ -3283,7 +3296,11 @@ export const EnkryptVerificationsSchema = z.record(z.string().min(1), EnkryptVer
 
 export type EnkryptVerifications = z.infer<typeof EnkryptVerificationsSchema>;
 
-export type EnkryptGuardrailApiKind = 'chat_completions' | 'messages' | 'responses';
+export type EnkryptGuardrailApiKind =
+  | 'chat_completions'
+  | 'messages'
+  | 'responses'
+  | 'generate_content';
 
 export type EnkryptGuardrailDecision = 'allowed' | 'blocked' | 'error';
 
@@ -3368,6 +3385,14 @@ export const CustomLlmProviderSchema = z.enum([
 
 export type CustomLlmProvider = z.infer<typeof CustomLlmProviderSchema>;
 
+/**
+ * The `ai_sdk_provider` values model lists name. `google` uses Gemini's `generateContent`, which
+ * only gateway routes serve, so custom LLMs cannot name it.
+ */
+export const GatewayAiSdkProviderSchema = z.enum([...CustomLlmProviderSchema.options, 'google']);
+
+export type GatewayAiSdkProvider = z.infer<typeof GatewayAiSdkProviderSchema>;
+
 export const OpenCodeVariantSchema = z.object({
   verbosity: VerbositySchema.optional(),
   reasoning: z
@@ -3435,7 +3460,7 @@ export const DirectByokModelArraySchema = z.array(DirectByokModelSchema);
 export type DirectByokModel = z.infer<typeof DirectByokModelSchema>;
 
 export const OpenCodeSettingsSchema = z.object({
-  ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  ai_sdk_provider: GatewayAiSdkProviderSchema.optional(),
   family: OpenCodeFamilySchema.optional(),
   prompt: OpenCodePromptSchema.optional(),
   variants: z.record(z.string(), OpenCodeVariantSchema).optional(),
@@ -3456,7 +3481,9 @@ export const CustomLlmMetadataSchema = z.object({
   context_length: z.number(),
   max_completion_tokens: z.number(),
   supports_image_input: z.boolean().optional(),
-  opencode_settings: OpenCodeSettingsSchema.optional(),
+  opencode_settings: OpenCodeSettingsSchema.extend({
+    ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  }).optional(),
 });
 
 export type CustomLlmMetadata = z.infer<typeof CustomLlmMetadataSchema>;
@@ -3475,7 +3502,13 @@ export const ReasoningDetailsTransformSchema = z.enum(ReasoningDetailsTransform)
 
 export type ReasoningDetailsTransform = z.infer<typeof ReasoningDetailsTransformSchema>;
 
-export const CustomLlmApiKindSchema = z.enum(['chat_completions', 'messages', 'responses']);
+/** Every gateway chat API. */
+export const CustomLlmApiKindSchema = z.enum([
+  'chat_completions',
+  'messages',
+  'responses',
+  'generate_content',
+]);
 
 export type CustomLlmApiKind = z.infer<typeof CustomLlmApiKindSchema>;
 
@@ -3661,7 +3694,7 @@ export type ByokPrivateProviderReasoningFormat = z.infer<
 >;
 
 /**
- * The request headers a private provider may set, lowercase. The definition is stored
+ * The request headers offered for private providers, lowercase. The definition is stored
  * unencrypted, so only headers that carry identifiers, versions or feature flags are allowed, never
  * credentials:
  * - `openai-organization`, `openai-project`: the OpenAI organization and project ids a request is
@@ -3669,7 +3702,6 @@ export type ByokPrivateProviderReasoningFormat = z.infer<
  * - `openai-beta`: OpenAI beta feature flags.
  * - `anthropic-version`, `anthropic-beta`: the Anthropic API version and beta feature flags.
  *   `anthropic-beta` is added to the flags the gateway sets.
- * - `http-referer`, `x-title`: OpenRouter's app attribution, replacing Kilo's.
  * - `x-goog-user-project`: the Google Cloud project billed for quota.
  * Configured headers are applied after the gateway's own and never include the auth headers
  * (`authorization`, `x-api-key`), so they cannot replace the saved credentials.
@@ -3680,8 +3712,6 @@ export const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = [
   'openai-beta',
   'anthropic-version',
   'anthropic-beta',
-  'http-referer',
-  'x-title',
   'x-goog-user-project',
 ] as const;
 
@@ -3838,7 +3868,8 @@ export const ByokPrivateProviderBaseUrlSchema = z
  * How a private provider's requests are built. The type follows the upstream's protocol, not its
  * vendor: vendor differences are explicit settings.
  * - `standard`: a base URL that serves OpenAI's Chat Completions or Responses API or Anthropic's
- *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway.
+ *   Messages API, or Gemini's `generateContent` API, such as an OpenAI, Anthropic, Gemini, Mistral,
+ *   Azure OpenAI v1, or gateway endpoint.
  * - `bedrock`: Amazon Bedrock in one region; each model picks the Bedrock endpoint it is served by.
  * - `vertex`: Google Vertex AI in one project and location; each model picks its model family.
  */
@@ -3867,7 +3898,7 @@ export type ByokPrivateBedrockEndpoint = z.infer<typeof ByokPrivateBedrockEndpoi
 /**
  * The family of a Google Vertex AI model, which decides its URL, API and response handling:
  * - `gemini`: Gemini over the OpenAI-compatible Chat Completions endpoint, with Gemini thought
- *   signatures.
+ *   signatures, and over Gemini's `generateContent` API.
  * - `claude`: Claude over Anthropic Messages on its `rawPredict` URL.
  * - `mistral`: Mistral over Mistral's Chat Completions on its `rawPredict` URL. Vertex AI serves
  *   Mistral only in some regions, not in `global`.
@@ -3956,11 +3987,6 @@ export const ByokPrivateVertexModelSchema = ByokPrivateModelBaseSchema.extend({
   family: ByokPrivateVertexModelFamilySchema,
 });
 
-export type ByokPrivateModel =
-  | z.infer<typeof ByokPrivateModelBaseSchema>
-  | z.infer<typeof ByokPrivateBedrockModelSchema>
-  | z.infer<typeof ByokPrivateVertexModelSchema>;
-
 export const BYOK_PRIVATE_PROVIDER_MAX_MODELS = 500;
 
 function modelsSchema<T extends z.ZodType>(model: T) {
@@ -3979,6 +4005,11 @@ const ByokPrivateProviderCommonFields = {
   reasoning_effort_map: ReasoningEffortMapSchema.optional(),
 };
 
+const ByokPrivateApiKindsSchema = z
+  .array(CustomLlmApiKindSchema)
+  .min(1)
+  .refine(apiKinds => new Set(apiKinds).size === apiKinds.length, 'Duplicate supported API');
+
 /**
  * Where a private provider sends requests and how it authenticates, without its models and request
  * options. `credentials_type` is the type of the encrypted credentials, stored in the clear so
@@ -3987,16 +4018,17 @@ const ByokPrivateProviderCommonFields = {
 export const ByokPrivateProviderConnectionSchemas = {
   /**
    * Requests go to the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
-   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`.
+   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`. Gemini
+   * `generateContent` requests go to `<base URL>/models/<upstream model id>:generateContent`, or
+   * `<base URL>/<upstream model id>:generateContent` for an id with a slash, such as
+   * `publishers/google/models/<model>` under a Vertex AI location.
    */
   standard: z.object({
     type: z.literal('standard'),
     credentials_type: z.enum(['api_key', 'x-api-key', 'service_account']),
     base_url: ByokPrivateProviderBaseUrlSchema,
-    /** The APIs the upstream serves. */
-    api_kinds: z.array(CustomLlmApiKindSchema).min(1),
-    /** The API clients use; one of `api_kinds`. */
-    client_api: CustomLlmApiKindSchema,
+    /** The APIs the upstream serves, with the default client API first. */
+    api_kinds: ByokPrivateApiKindsSchema,
     /**
      * Sends requests to the base URL itself instead of appending the API path, for full request
      * URLs. The provider then supports one API.
@@ -4033,6 +4065,23 @@ export const ByokPrivateProviderConnectionSchemas = {
 } as const satisfies Record<ByokPrivateProviderType, z.ZodObject>;
 
 const connections = ByokPrivateProviderConnectionSchemas;
+const standardProviderFields = connections.standard.shape;
+
+/** Standard models may override request behavior without changing the provider's connection. */
+export const ByokPrivateStandardModelSchema = ByokPrivateModelBaseSchema.extend({
+  /** Replaces the provider's API list with a subset in the model's preferred order. */
+  api_kinds: ByokPrivateApiKindsSchema.optional(),
+  reasoning_format: standardProviderFields.reasoning_format.optional(),
+  send_prompt_cache_key: standardProviderFields.send_prompt_cache_key.optional(),
+  send_max_completion_tokens: standardProviderFields.send_max_completion_tokens.optional(),
+});
+
+export type ByokPrivateStandardModel = z.infer<typeof ByokPrivateStandardModelSchema>;
+
+export type ByokPrivateModel =
+  | ByokPrivateStandardModel
+  | z.infer<typeof ByokPrivateBedrockModelSchema>
+  | z.infer<typeof ByokPrivateVertexModelSchema>;
 
 export const ByokPrivateProviderConnectionSchema = z.discriminatedUnion('type', [
   connections.standard,
@@ -4053,7 +4102,7 @@ export const BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS: ReadonlySet<ByokP
 const ByokPrivateProviderDefinitionUnionSchema = z.discriminatedUnion('type', [
   connections.standard.extend({
     ...ByokPrivateProviderCommonFields,
-    models: modelsSchema(ByokPrivateModelBaseSchema),
+    models: modelsSchema(ByokPrivateStandardModelSchema),
   }),
   connections.bedrock.extend({
     ...ByokPrivateProviderCommonFields,
@@ -4079,6 +4128,18 @@ export const ByokPrivateProviderDefinitionSchema =
       }
       seen.add(model.id);
       if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
+      if (definition.type === 'standard' && 'api_kinds' in model) {
+        const unsupportedApi = model.api_kinds?.find(
+          apiKind => !definition.api_kinds.includes(apiKind)
+        );
+        if (unsupportedApi !== undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['models', index, 'api_kinds'],
+            message: `The provider does not support ${unsupportedApi}`,
+          });
+        }
+      }
       if (model.reasoning_options && !model.flags?.includes('reasoning')) {
         ctx.addIssue({
           code: 'custom',
@@ -4100,15 +4161,12 @@ export const ByokPrivateProviderDefinitionSchema =
       }
     }
     if (definition.type === 'standard') {
-      const apiKinds: readonly CustomLlmApiKind[] = definition.api_kinds;
-      if (new Set(apiKinds).size !== apiKinds.length) {
-        ctx.addIssue({ code: 'custom', path: ['api_kinds'], message: 'Duplicate supported API' });
-      }
-      if (!apiKinds.includes(definition.client_api)) {
+      const apiKinds = definition.api_kinds;
+      if (apiKinds.includes('generate_content') && definition.base_url.includes('?')) {
         ctx.addIssue({
           code: 'custom',
-          path: ['client_api'],
-          message: `The supported APIs must include ${definition.client_api}, the API clients use`,
+          path: ['base_url'],
+          message: 'Gemini generateContent needs a base URL without a query',
         });
       }
       if (definition.disable_url_suffix && apiKinds.length !== 1) {
@@ -4196,6 +4254,9 @@ export const CustomLlmPublicSchema = z.object({
   inference_providers: z.array(CustomLlmInferenceProviderSlugSchema).min(1),
   /** Shown in model pickers instead of the private custom LLM disclaimer. */
   description: z.string().trim().min(1),
+  /** True refuses anonymous callers, which a free public custom LLM otherwise serves. It also
+   * keeps the model out of `kilo-auto/free`. A paid model already requires authentication. */
+  require_authentication: z.boolean().optional(),
   /** True serves only signed-in users who accepted the model's data terms on the
    * `/consent/<public_id>` page, so it also refuses anonymous callers and keeps the model out
    * of `kilo-auto/free`. Requires `pricing` to be unset, since the terms promise a free model. */
@@ -4295,6 +4356,23 @@ export const CustomLlmDefinitionSchema = z
         path: ['api_kinds'],
         message: `api_kinds must include ${clientApiKind}, the API clients use for this ai_sdk_provider`,
       });
+    }
+    if (definition.api_kinds?.includes('generate_content')) {
+      // generateContent names the model and the streaming mode in the request path.
+      if (definition.internal_id === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['internal_id'],
+          message: 'api_kinds with generate_content needs internal_id, the upstream model',
+        });
+      }
+      if (definition.disable_url_suffix) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['disable_url_suffix'],
+          message: 'api_kinds with generate_content cannot use disable_url_suffix',
+        });
+      }
     }
     if (definition.may_train_on_prompts !== undefined && !definition.pricing) {
       ctx.addIssue({
@@ -4790,6 +4868,9 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'selected_model_unavailable',
   'repeated_repository_clone_timeout',
   'user_cancelled',
+  // The pull request was closed unmerged before the review started. The same
+  // commit can be reopened and reviewed later, so this is not supersession.
+  'pull_request_closed',
   'superseded',
   'interrupted',
   'timeout',
@@ -4815,6 +4896,11 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // not a rate limit that clears in minutes, so it is kept apart from
   // assistant_rate_limited.
   'assistant_chatgpt_usage_limit',
+  // A confirmed account quota: the gateway or the runtime said the account's
+  // allowance is used up, so this is an expected limit and not an unattributed
+  // rate limit. A bare HTTP 429 is not enough evidence and stays
+  // assistant_rate_limited.
+  'assistant_account_quota_exceeded',
   'assistant_unavailable',
   // `assistant_unavailable` collapsed two different gateway outcomes under one
   // label: a real upstream provider connection failure, and the gateway's own
@@ -4878,6 +4964,9 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   'byok_invalid_key',
   'selected_model_unavailable',
   'user_cancelled',
+  // A pull request the customer closed is their decision, not a system fault,
+  // and the same commit can be reopened for review later.
+  'pull_request_closed',
   'superseded',
   // The repository's own setup command failed. That is the customer's script,
   // not our infrastructure, so it must not page us. Every other new reason is
@@ -4898,6 +4987,11 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   // between the variants we offer and the runtime's list, and in the second
   // admission accepted an organization that the runtime cannot use.
   'assistant_chatgpt_usage_limit',
+  // The account reached a confirmed quota, including Kilo's own shared-provider
+  // allowance. That is an expected account limit rather than a platform defect,
+  // so it is excluded from the system-failure rate while the review still counts
+  // as failed. An unattributed 429 is not this reason and stays non-benign.
+  'assistant_account_quota_exceeded',
   // Set only by the stale review reaper, which measures cleanup rather than the
   // fault that stranded the review, so alerting on it would count janitorial work
   // as incidents. Every stranded pending review measured on 2026-08-04 traced to

@@ -225,7 +225,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: findModelVariantKeys(model.opencode),
+        variants: findModelVariantKeys(model.opencode, model.id),
       })),
     [allModels]
   );
@@ -266,6 +266,8 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
   });
   const stackedSource = stackedSourceQuery.data;
   const stackIpAllowListMessage = stackedTarget ? stackedSourceQuery.ipAllowListMessage : null;
+  // A failed refetch keeps the last source, so a refusal shows even while one is still held.
+  const stackRefusalMessage = stackedTarget ? stackedSourceQuery.refusalMessage : null;
   const [mode, setMode] = useState<AgentMode>('code');
   const [model, setModel] = useState<string>('');
   const [variant, setVariant] = useState<string | undefined>(undefined);
@@ -1241,7 +1243,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
       return;
     }
     if (stackedTarget && stackedSourceQuery.isError) {
-      toast.error('That workspace is no longer available to stack on.');
+      toast.error(stackRefusalMessage ?? 'That workspace is no longer available to stack on.');
       setStackedWorkspaceTarget(null);
       guard.end();
       return;
@@ -1348,6 +1350,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     selectedGitHubIntegrationId,
     sessionEnvironment.selection,
     stackIpAllowListMessage,
+    stackRefusalMessage,
     stackedTarget,
     stackedSource,
     stackedSourceQuery.isError,
@@ -2015,9 +2018,11 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
             </div>
           </div>
           {(stackIpAllowListMessage ||
+            stackRefusalMessage ||
             (stackedTarget && !stackedSource && stackedSourceQuery.isError)) && (
             <p className="text-status-destructive text-xs" role="status">
               {stackIpAllowListMessage ??
+                stackRefusalMessage ??
                 'This workspace is being deleted or no longer exists. Remove the stack target and start a normal session.'}
             </p>
           )}

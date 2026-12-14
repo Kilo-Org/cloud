@@ -231,6 +231,7 @@ export function createAgentChatFixtureManager(
     retryRemoteModels: () => undefined,
     retryRemoteCommands: () => undefined,
     retryBackgroundActivity: () => undefined,
+    refreshBackgroundActivity: () => undefined,
     createRemoteSession: async () => AGENT_CHAT_FIXTURE_SESSION_ID,
     exitRemoteSession: async () => undefined,
     interrupt: async () => undefined,

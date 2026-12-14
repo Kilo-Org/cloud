@@ -7,7 +7,9 @@ import * as z from 'zod';
 import {
   AutoRouterSchema,
   AutoRoutingPreviewRequestSchema,
+  BenchmarkPairSchema,
   estimateRoutingTokens,
+  type BenchmarkPair,
   isVirtualAutoModelId,
   normalizeClassifierInput,
 } from '@kilocode/auto-routing-contracts';
@@ -15,10 +17,12 @@ import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/clas
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
+import { getPreviewCandidateComparisons } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-preview-comparisons';
 import {
   candidateModelIdsFromTable,
   deniedAutoRoutingModelIdsForMember,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import { getConfiguredUnavailableModelIdSet } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import {
   gatewayAccountRateLimitRejection,
@@ -51,6 +55,7 @@ const MINUTE_MS = 60_000;
 const PreviewInputSchema = z.strictObject({
   prompt: z.string().trim().min(1).max(8_000),
   profile: AutoRouterSchema,
+  currentModel: BenchmarkPairSchema.strict().optional(),
 });
 const CounterResultSchema = z.tuple([z.number().int().positive(), z.literal(1)]);
 
@@ -93,45 +98,111 @@ async function takePreviewQuota(userId: string): Promise<NextResponse | null> {
       });
 }
 
+type ModelVerdict = { denied: boolean; target: string };
+type PreviewPolicy = ReturnType<typeof previewPolicy>;
+
 /** Recheck the exact model IDs when the worker and gateway see different routing tables. */
 function previewPolicy(
   userId: string,
   organizationId: string | undefined,
   organizationBot: boolean
 ) {
-  return async (modelIds: readonly string[]): Promise<Set<string>> => {
-    const unique = [...new Set(modelIds)];
-    const denied = new Set(unique.filter(isVirtualAutoModelId));
-    if (!organizationId || unique.length === denied.size) return denied;
+  // Selection, drift, comparison and current-model checks reuse each ID's verdict in this request.
+  const verdicts = new Map<string, Promise<ModelVerdict>>();
 
-    const pairs = await Promise.all(
-      unique
-        .filter(id => !denied.has(id))
-        .map(async id => ({
-          id,
-          target: await resolveOpenRouterModelAlias(id),
-        }))
-    );
-    const deniedInScope = new Set(
-      await deniedAutoRoutingModelIdsForMember({
-        userId,
-        organizationId,
-        organizationBot,
-        modelIds: [...new Set(pairs.flatMap(({ id, target }) => [id, target]))],
-      })
-    );
-    for (const { id, target } of pairs) {
-      if (
-        deniedInScope.has(id) ||
-        deniedInScope.has(target) ||
-        isVirtualAutoModelId(target) ||
-        isLatestAliasId(target)
-      ) {
-        denied.add(id);
-      }
-    }
-    return denied;
+  function verdictsFor(ids: readonly string[]): Promise<ModelVerdict>[] {
+    const missing = ids.filter(id => !verdicts.has(id));
+    let batch: Promise<Map<string, ModelVerdict>> | undefined;
+    return ids.map(id => {
+      const cached = verdicts.get(id);
+      if (cached) return cached;
+      batch ??= verdictsForCaller(userId, organizationId, organizationBot, missing);
+      const verdict = batch.then(results => {
+        const result = results.get(id);
+        if (!result) throw new Error('Missing model policy verdict');
+        return result;
+      });
+      verdicts.set(id, verdict);
+      // A failed check is retried by the next caller rather than reused.
+      verdict.catch(() => {
+        if (verdicts.get(id) === verdict) verdicts.delete(id);
+      });
+      return verdict;
+    });
+  }
+
+  return {
+    deniedModels: async (modelIds: readonly string[]): Promise<Set<string>> => {
+      const unique = [...new Set(modelIds)];
+      const denied = new Set(unique.filter(isVirtualAutoModelId));
+      if (unique.length === denied.size) return denied;
+
+      const ids = unique.filter(id => !denied.has(id));
+      const results = await Promise.all(verdictsFor(ids));
+      ids.forEach((id, index) => {
+        if (results[index]?.denied) denied.add(id);
+      });
+      return denied;
+    },
+    /** The canonical target of a concrete model allowed in the caller's scope, or null. */
+    allowedTarget: async (modelId: string): Promise<string | null> => {
+      if (isVirtualAutoModelId(modelId)) return null;
+      const [verdict] = await Promise.all(verdictsFor([modelId]));
+      return verdict && !verdict.denied ? verdict.target : null;
+    },
   };
+}
+
+async function verdictsForCaller(
+  userId: string,
+  organizationId: string | undefined,
+  organizationBot: boolean,
+  modelIds: readonly string[]
+): Promise<Map<string, ModelVerdict>> {
+  const pairs = await Promise.all(
+    modelIds.map(async id => ({ id, target: await resolveOpenRouterModelAlias(id) }))
+  );
+  const deniedInScope = organizationId
+    ? new Set(
+        await deniedAutoRoutingModelIdsForMember({
+          userId,
+          organizationId,
+          organizationBot,
+          apiKind: 'chat_completions',
+          modelIds: [...new Set(pairs.flatMap(({ id, target }) => [id, target]))],
+        })
+      )
+    : await getConfiguredUnavailableModelIdSet();
+  return new Map(
+    pairs.map(({ id, target }) => [
+      id,
+      {
+        target,
+        denied:
+          deniedInScope.has(id) ||
+          deniedInScope.has(target) ||
+          isVirtualAutoModelId(target) ||
+          isLatestAliasId(target),
+      },
+    ])
+  );
+}
+
+/** Resolve the caller's current model once; a failed lookup leaves it out of the comparison. */
+async function resolvePreviewCurrentModel(
+  currentModel: BenchmarkPair | undefined,
+  policy: PreviewPolicy
+): Promise<BenchmarkPair | null> {
+  if (!currentModel) return null;
+  try {
+    const model = await policy.allowedTarget(currentModel.model.toLowerCase());
+    return model ? { model, variant: currentModel.variant } : null;
+  } catch (error) {
+    console.warn('Auto routing preview current model unavailable', {
+      reason: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'lookup_failed',
+    });
+    return null;
+  }
 }
 
 /** The preview and its policy evaluator belong to this authenticated request only. */
@@ -162,7 +233,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     }
     const parsed = await readPreviewInput(request);
     if (parsed instanceof NextResponse) return { kind: 'error', response: parsed } as const;
-    const { profile, prompt } = parsed;
+    const { profile, prompt, currentModel } = parsed;
     const { user, organizationId } = caller;
     const organizationBot = isOrganizationBot(caller.botId);
     const principalKiloUserId =
@@ -212,12 +283,18 @@ export async function prepareAutoRoutingPreview(request: Request) {
       response.headers.set('cache-control', 'no-store');
       return { kind: 'error', response } as const;
     }
-    const deniedModels = previewPolicy(principalKiloUserId, organizationId, organizationBot);
+    const policy = previewPolicy(principalKiloUserId, organizationId, organizationBot);
+    const { deniedModels } = policy;
     const table = organizationId ? await getCachedRoutingTable(profile) : null;
     if (organizationId && !table) {
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
     }
-    const deniedModelIds = await deniedModels(candidateModelIdsFromTable(table));
+    const [tableDenied, configuredUnavailable, current] = await Promise.all([
+      deniedModels(candidateModelIdsFromTable(table)),
+      getConfiguredUnavailableModelIdSet(),
+      resolvePreviewCurrentModel(currentModel, policy),
+    ]);
+    const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
 
     const body = { model: `kilo-auto/${profile}`, messages: [{ role: 'user', content: prompt }] };
     const input = normalizeClassifierInput('chat_completions', body);
@@ -280,6 +357,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
       ...(bouncerSpendWatch && { bouncerSpendWatch }),
       ...(deniedModelIds.size && { routingPolicy: { deniedModelIds: [...deniedModelIds] } }),
       ...(promptTokensEstimate > 0 && { constraints: { promptTokensEstimate } }),
+      ...(current && { currentModel: current }),
     });
     if (!result)
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
@@ -293,35 +371,22 @@ export async function prepareAutoRoutingPreview(request: Request) {
       comparisonContext,
     } = result;
     const allowedModel = model && !(await deniedModels([model])).has(model) ? model : null;
-    const comparison = comparisonContext
-      ? await deniedModels(
-          comparisonContext.eligibleCandidates
-            .filter(pair => pair.model !== model)
-            .map(pair => pair.model)
-        ).then(
-          denied => ({
-            tableVersion: comparisonContext.tableVersion,
-            eligibleCandidates: comparisonContext.eligibleCandidates.filter(pair =>
-              pair.model === model ? allowedModel !== null : !denied.has(pair.model)
-            ),
-          }),
-          error => {
-            console.warn('Auto routing preview comparison candidates unavailable', {
-              reason:
-                error instanceof Error && error.name === 'TimeoutError'
-                  ? 'timeout'
-                  : 'policy_failed',
-            });
-            return undefined;
-          }
-        )
-      : undefined;
+    const predictedModel = allowedModel ? { model: allowedModel, variant: predictedVariant } : null;
     return {
       kind: 'ok',
-      profile,
-      preview: { model: allowedModel, taskType, subtaskType, classifierAttributes },
-      predictedModel: allowedModel ? { model: allowedModel, variant: predictedVariant } : null,
-      comparisonContext: comparison,
+      preview: {
+        model: allowedModel,
+        predictedVariant: predictedModel?.variant ?? null,
+        taskType,
+        subtaskType,
+        classifierAttributes,
+      },
+      comparisons: await getPreviewCandidateComparisons({
+        comparisonContext: comparisonContext ?? null,
+        predictedModel,
+        currentModel: current,
+        deniedModels,
+      }),
       deniedModels,
     } as const;
   } catch (error) {
@@ -335,5 +400,8 @@ export async function prepareAutoRoutingPreview(request: Request) {
 export async function handleAutoRoutingPreview(request: Request): Promise<Response> {
   const result = await prepareAutoRoutingPreview(request);
   if (result.kind === 'error') return result.response;
-  return NextResponse.json(result.preview, { headers: { 'cache-control': 'no-store' } });
+  return NextResponse.json(
+    { ...result.preview, comparisons: result.comparisons },
+    { headers: { 'cache-control': 'no-store' } }
+  );
 }

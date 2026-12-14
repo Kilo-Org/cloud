@@ -18,6 +18,7 @@ import {
   runtimeDelegationReservationSchema,
 } from '../../src/uts/runtime-delegation.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import { readProviderPinJson } from '../../src/control-plane/sandbox/allocation-store.js';
 import { routes as sandboxRoutes } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type {
   ControlPlaneSessionRegistration,
@@ -55,6 +56,7 @@ import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { waitFor } from './wait-for.js';
 import { router } from '../../src/router/auth.js';
 import { createSessionManagementHandlers } from '../../src/router/handlers/session-management.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const stopTestAccess = vi.hoisted(() => new Map<string, string>());
 vi.mock(import('../../src/session-access.js'), async importOriginal => {
@@ -229,7 +231,7 @@ async function installSandbox(
       KILO_SESSION_INGEST_URL: 'https://control.test',
     });
     installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, { createProviderAdapter: () => provider, provider });
+    installFakeProvider(instance, provider);
   });
   return sandboxStub;
 }
@@ -421,14 +423,14 @@ describe('UTS runtime reservation', () => {
       });
     });
     const delegationId = crypto.randomUUID();
-    const reply = () =>
+    const reply = (includeDelegationId = true) =>
       Response.json({
         access_token: 'fixture.inference.token',
         token_type: 'Bearer',
         expires_in: 300,
         issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
         scope: 'kilo-gateway:inference',
-        delegation_id: delegationId,
+        ...(includeDelegationId ? { delegation_id: delegationId } : {}),
       });
     return { stub, input, mint, reply, delegationId };
   }
@@ -520,7 +522,7 @@ describe('UTS runtime reservation', () => {
       .mockImplementation(async () => {
         entered.resolve();
         await release.promise;
-        return reply();
+        return reply(false);
       });
     await stub.registerSessionFromMetadata(input, undefined, 'fixture.parent.bearer');
     const joined = Promise.withResolvers<void>();
@@ -2329,10 +2331,13 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     // Vercel pins each physical allocation under its own immutable name.
     const allocation = await sandboxStub.getAllocationState();
     expect(allocation.allocationId).toEqual(expect.any(String));
-    await expect(sandboxStub.getProviderRuntime()).resolves.toEqual({
-      provider: 'vercel',
-      allocationName: `sbx-${allocation.allocationId?.replaceAll('-', '')}`,
-    });
+    expect(allocation.provider).toBe('vercel');
+    const pin = await runInDurableObject(sandboxStub, (_instance, state) =>
+      readProviderPinJson(drizzle(state.storage, { logger: false }))
+    );
+    expect(JSON.parse(String(pin)).allocationName).toBe(
+      `sbx-${allocation.allocationId?.replaceAll('-', '')}`
+    );
     expect(provider.createCalls).toBe(1);
 
     // The stored route keeps isolation for legacy wrappers. Preparation removes

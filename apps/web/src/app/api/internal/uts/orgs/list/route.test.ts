@@ -2,45 +2,46 @@ import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_invitations,
+  organization_membership_removals,
   organization_memberships,
   organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { UtsOrgsListResponseSchema } from '@kilocode/uts-contracts';
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { UTS_ORGS_LIST_MAX, UtsOrgsListResponseSchema } from '@kilocode/uts-contracts';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
-  webStsDeployment: jest.fn(),
-  verifyServiceToken: jest.fn(),
+  verifyInternalServiceCall: jest.fn(),
 }));
 const mockEffectiveMemberships = jest.fn();
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/organizations/effective-membership');
   return {
     ...actual,
-    loadEffectiveMembershipRowsForUser: (...args: unknown[]) => mockEffectiveMemberships(...args),
+    loadEffectiveMembershipNames: (...args: unknown[]) => mockEffectiveMemberships(...args),
   };
 });
 
 type MembershipLoader = {
-  loadEffectiveMembershipRowsForUser: (userId: string) => Promise<unknown[]>;
+  loadEffectiveMembershipNames: (userId: string, organizationId?: string) => Promise<unknown[]>;
 };
 
 const userIds: string[] = [];
 const organizationIds: string[] = [];
-const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-orgs.list' };
-const staging = {
-  environment: 'staging',
+const development = {
+  environment: 'development',
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
-const call = (body: object) =>
+const call = (body: object, extraHeaders?: Record<string, string>) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/orgs/list', {
       method: 'POST',
+      headers: extraHeaders,
       body: JSON.stringify(body),
     })
   );
@@ -52,17 +53,18 @@ const callJson = async (body: object) => {
     body: await response.json(),
   };
 };
-const deployment = jest.mocked(webStsDeployment);
+const admission = jest.mocked(verifyInternalServiceCall);
 
 beforeEach(() => {
-  jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
-  deployment.mockReset().mockResolvedValue(staging);
+  admission.mockReset().mockResolvedValue({ ok: true, deployment: development });
   const actual = jest.requireActual<MembershipLoader>(
     '@kilocode/web-shared/lib/organizations/effective-membership'
   );
   mockEffectiveMemberships
     .mockReset()
-    .mockImplementation((userId: string) => actual.loadEffectiveMembershipRowsForUser(userId));
+    .mockImplementation((userId: string, organizationId?: string) =>
+      actual.loadEffectiveMembershipNames(userId, organizationId)
+    );
 });
 
 afterEach(async () => {
@@ -74,6 +76,12 @@ afterEach(async () => {
     userIds.length = 0;
   }
   if (organizationIds.length > 0) {
+    await db
+      .delete(organization_invitations)
+      .where(inArray(organization_invitations.organization_id, organizationIds));
+    await db
+      .delete(organization_membership_removals)
+      .where(inArray(organization_membership_removals.organization_id, organizationIds));
     // A child's `parent_organization_id` is a RESTRICT reference, so break the links first.
     await db
       .update(organizations)
@@ -164,6 +172,38 @@ describe('the organizations list answer', () => {
     expect(parsed).toMatchObject({
       outcome: 'ok',
       organizations: [{ id: organizationId, name: 'a'.repeat(255), role: 'member' }],
+    });
+  });
+
+  it('uses the bounded display names and then ids to choose the last picker entry', async () => {
+    const userId = await seedUser();
+    const prefix = randomUUID().slice(0, 24);
+    const displayName = 'x'.repeat(255);
+    const makeId = (index: number) => `${prefix}${String(index).padStart(12, '0')}`;
+    const candidates = Array.from({ length: UTS_ORGS_LIST_MAX + 1 }, (_, index) => ({
+      id: makeId(index),
+      name:
+        index < UTS_ORGS_LIST_MAX - 1 ? 'A' : displayName + (index < UTS_ORGS_LIST_MAX ? 'z' : 'a'),
+      require_seats: false,
+    }));
+    organizationIds.push(...candidates.map(({ id }) => id));
+    await db.insert(organizations).values(candidates);
+    await db.insert(organization_memberships).values(
+      candidates.map(({ id }) => ({
+        organization_id: id,
+        kilo_user_id: userId,
+        role: 'member' as const,
+      }))
+    );
+
+    const { body } = await callJson({ appUserId: userId });
+    const parsed = UtsOrgsListResponseSchema.parse(body);
+    expect(parsed.outcome).toBe('ok');
+    if (parsed.outcome !== 'ok') throw new Error('expected picker entries');
+    expect(parsed.organizations).toHaveLength(UTS_ORGS_LIST_MAX);
+    expect(parsed.organizations.at(-1)).toMatchObject({
+      id: makeId(UTS_ORGS_LIST_MAX - 1),
+      name: displayName,
     });
   });
 
@@ -296,7 +336,7 @@ describe('one named organization', () => {
       organizations: [{ id: named, name: 'a'.repeat(255), role: 'admin', ssoEnforcement: 'off' }],
     });
     // The named organization is read by its own key: the capped list is never built for it.
-    expect(mockEffectiveMemberships).not.toHaveBeenCalled();
+    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, named);
   });
 
   it('answers a child organization with the role its live parent confers', async () => {
@@ -378,7 +418,7 @@ describe('one named organization', () => {
     const { body } = await callJson({ appUserId: userId, appOrganizationId: elsewhere });
 
     expect(body).toEqual({ outcome: 'ok', organizations: [] });
-    expect(mockEffectiveMemberships).not.toHaveBeenCalled();
+    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, elsewhere);
   });
 
   it('answers an empty list for a soft-deleted organization', async () => {
@@ -450,7 +490,10 @@ describe('the route itself', () => {
   });
 
   it('answers 503 without an STS deployment', async () => {
-    deployment.mockResolvedValue(null);
+    admission.mockImplementationOnce(async (_request, _grants, body) => ({
+      ok: false,
+      response: Response.json(body, { status: 503, headers: { 'cache-control': 'no-store' } }),
+    }));
 
     const { status, body } = await callJson({ appUserId: 'user-1' });
 
@@ -461,5 +504,98 @@ describe('the route itself', () => {
     for (const body of [{}, { appUserId: '' }, { appUserId: 7 }]) {
       expect((await call(body)).status).toBe(400);
     }
+  });
+});
+
+describe('pending WorkOS restoration invitation header on sign-in checks', () => {
+  it('sets x-uts-pending-workos-invite only for signin purpose when a newer live WorkOS invite exists', async () => {
+    const domain = `restore-${randomUUID().slice(0, 8)}.example.test`;
+    const userId = `user-${randomUUID()}`;
+    const email = `member@${domain}`;
+    userIds.push(userId);
+    await db.insert(kilocode_users).values(
+      defineTestUserInsert({
+        id: userId,
+        google_user_email: email,
+      })
+    );
+    const organizationId = await seedOrganization({ name: 'Restore SSO', domains: [domain] });
+    await db.insert(organization_membership_removals).values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      previous_role: 'member',
+      removed_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    await db.insert(organization_invitations).values({
+      organization_id: organizationId,
+      email,
+      role: 'member',
+      invited_by: userId,
+      token: `tok-${randomUUID()}`,
+      created_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      authentication_requirement: 'workos',
+      sso_source_organization_id: organizationId,
+    });
+
+    // Without the signin purpose header, no restoration header is emitted and organizations stays empty.
+    const picker = await call({ appUserId: userId, appOrganizationId: organizationId });
+    expect(picker.status).toBe(200);
+    expect(picker.headers.get('x-uts-pending-workos-invite')).toBeNull();
+    expect(UtsOrgsListResponseSchema.parse(await picker.json())).toEqual({
+      outcome: 'ok',
+      organizations: [],
+    });
+
+    // With x-uts-orgs-purpose: signin, the strict JSON stays unchanged and the header attests the invite.
+    const signin = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      { 'x-uts-orgs-purpose': 'signin' }
+    );
+    expect(signin.status).toBe(200);
+    expect(signin.headers.get('x-uts-pending-workos-invite')).toBe('1');
+    expect(UtsOrgsListResponseSchema.parse(await signin.json())).toEqual({
+      outcome: 'ok',
+      organizations: [],
+    });
+  });
+
+  it('omits x-uts-pending-workos-invite when the invitation predates the removal tombstone', async () => {
+    const domain = `stale-${randomUUID().slice(0, 8)}.example.test`;
+    const userId = `user-${randomUUID()}`;
+    const email = `member@${domain}`;
+    userIds.push(userId);
+    await db.insert(kilocode_users).values(
+      defineTestUserInsert({
+        id: userId,
+        google_user_email: email,
+      })
+    );
+    const organizationId = await seedOrganization({ name: 'Stale SSO', domains: [domain] });
+    await db.insert(organization_membership_removals).values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      previous_role: 'member',
+      removed_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+    });
+    await db.insert(organization_invitations).values({
+      organization_id: organizationId,
+      email,
+      role: 'member',
+      invited_by: userId,
+      token: `tok-${randomUUID()}`,
+      created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      authentication_requirement: 'workos',
+      sso_source_organization_id: organizationId,
+    });
+
+    const signin = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      { 'x-uts-orgs-purpose': 'signin' }
+    );
+    expect(signin.status).toBe(200);
+    expect(signin.headers.get('x-uts-pending-workos-invite')).toBeNull();
+    expect(await signin.json()).toEqual({ outcome: 'ok', organizations: [] });
   });
 });

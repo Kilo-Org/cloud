@@ -64,6 +64,7 @@ import {
   AUTOMATIC_RETRY_ATTEMPT_LIMIT,
   isAutomaticallyRetryableFailure,
   isAutomaticallyRetryableReview,
+  isPullRequestClosedCancellation,
   retryFailedCodeReview,
 } from './retry-review';
 
@@ -201,6 +202,19 @@ describe('isAutomaticallyRetryableFailure', () => {
   });
 });
 
+describe('isPullRequestClosedCancellation', () => {
+  it.each([
+    ['cancelled', 'pull_request_closed', true],
+    ['cancelled', 'superseded', false],
+    ['failed', 'pull_request_closed', false],
+    ['pending', null, false],
+  ])('status %s with reason %s answers %s', (status, terminalReason, expected) => {
+    expect(isPullRequestClosedCancellation({ status, terminal_reason: terminalReason })).toBe(
+      expected
+    );
+  });
+});
+
 describe('retryFailedCodeReview', () => {
   it('resets the review, records the attempt, recreates the gate and dispatches', async () => {
     const review = makeReview();
@@ -230,6 +244,21 @@ describe('retryFailedCodeReview', () => {
       'standard'
     );
     expect(mockedUpdateCheckRunId).toHaveBeenCalledWith('review-1', 990);
+    expect(mockedDispatch).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('restarts a review cancelled because its pull request closed unmerged', async () => {
+    const result = await retryFailedCodeReview({
+      review: makeReview({ status: 'cancelled', terminal_reason: 'pull_request_closed' }),
+      owner: OWNER,
+      retryReason: 'manual_retrigger',
+    });
+
+    expect(result).toEqual({ outcome: 'retried' });
+    expect(mockedReset).toHaveBeenCalledWith('review-1');
+    expect(mockedCreateAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ retryReason: 'manual_retrigger' })
+    );
     expect(mockedDispatch).toHaveBeenCalledWith(OWNER);
   });
 

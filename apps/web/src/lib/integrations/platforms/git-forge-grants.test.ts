@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE } from '@kilocode/uts-contracts';
 import { webStsDeployment } from '@/lib/internal-api-auth';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -33,7 +34,7 @@ beforeEach(() => {
   fetchSpy = jest.spyOn(globalThis, 'fetch');
   mockWebStsDeployment.mockResolvedValue({
     environment: 'production',
-    issuer: 'https://sts.example.test',
+    issuer: STS_ISSUERS.production,
     origin: 'https://app.example.test',
   });
   mockStsServiceTokenFrom.mockResolvedValue('synthetic-sts-token');
@@ -57,7 +58,7 @@ describe('migrateGitForgeGrant', () => {
       })
     ).resolves.toEqual({ kind: 'created', grantId });
 
-    expect(mockStsServiceTokenFrom).toHaveBeenCalledWith('https://sts.example.test', {
+    expect(mockStsServiceTokenFrom).toHaveBeenCalledWith(STS_ISSUERS.production, {
       audience: 'uts',
       scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
     });
@@ -124,6 +125,72 @@ describe('migrateGitForgeGrant', () => {
     ).resolves.toEqual({ kind: 'subject_revoked' });
   });
 
+  it('reports a hold-fenced subject absence apart from a final refusal', async () => {
+    fetchSpy.mockResolvedValue(
+      Response.json(
+        { error: 'subject_not_found' },
+        { status: 404, headers: { 'X-Kilo-Subject-Absent': '1' } }
+      )
+    );
+
+    await expect(
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
+    ).resolves.toEqual({ kind: 'denied', reason: 'subject_not_found' });
+  });
+
+  it('treats a legacy 404 subject_not_found without the hold-fenced absence header as an ordinary denial', async () => {
+    fetchSpy.mockResolvedValue(Response.json({ error: 'subject_not_found' }, { status: 404 }));
+
+    await expect(
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
+    ).resolves.toEqual({ kind: 'denied' });
+  });
+
+  it('reports subject_not_found only on a 404', async () => {
+    fetchSpy.mockResolvedValue(
+      Response.json(
+        { error: 'subject_not_found' },
+        { status: 403, headers: { 'X-Kilo-Subject-Absent': '1' } }
+      )
+    );
+
+    await expect(
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
+    ).resolves.toEqual({ kind: 'denied' });
+  });
+
+  it.each([
+    ['a non-JSON body', () => new Response('not json', { status: 404 })],
+    ['a non-string error code', () => Response.json({ error: 404 }, { status: 404 })],
+    ['an array body', () => Response.json(['subject_not_found'], { status: 404 })],
+  ])('treats a 404 with %s as a plain final refusal', async (_label, body) => {
+    fetchSpy.mockResolvedValue(body());
+
+    await expect(
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
+    ).resolves.toEqual({ kind: 'denied' });
+  });
+
   it.each([500, 503])('treats %i as retryable', async status => {
     fetchSpy.mockResolvedValue(Response.json({ error: 'unavailable' }, { status }));
 
@@ -188,7 +255,7 @@ describe('revokeMigratedGitForgeGrant', () => {
       kind: 'revoked',
     });
 
-    expect(mockStsServiceTokenFrom).toHaveBeenCalledWith('https://sts.example.test', {
+    expect(mockStsServiceTokenFrom).toHaveBeenCalledWith(STS_ISSUERS.production, {
       audience: 'uts',
       scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
     });

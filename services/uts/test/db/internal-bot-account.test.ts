@@ -4,7 +4,6 @@ import {
   GATEWAY_CI_BOTS,
   InternalBotAccountResponseSchema,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  KWF_INTERNAL_BOT_SLUGS,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   type EnsurableInternalBot,
 } from '@kilocode/uts-contracts';
@@ -32,13 +31,10 @@ const WATCH = { ...BOUNCER_WATCH_BOT, bot: 'bouncer-watch' } as const;
 const BENCHMARK = {
   bot: 'benchmark',
   userId: 'bot-internal-benchmark',
+  email: 'benchmark-internal-bot@kilocode.internal',
   organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
 } as const;
-const KWF = {
-  bot: 'kwf-factory-control',
-  userId: 'bot-internal-kwf-factory-control',
-  email: 'kwf-factory-control-internal-bot@kilocode.internal',
-} as const;
+const KWF_BOTS = ['kwf-scanner', 'kwf-fixer', 'kwf-publisher'] as const;
 const BOTS: ReadonlyArray<{
   bot: EnsurableInternalBot;
   userId: string;
@@ -46,15 +42,15 @@ const BOTS: ReadonlyArray<{
 }> = [
   WATCH,
   BENCHMARK,
+  ...KWF_BOTS.map(bot => ({
+    bot,
+    userId: `bot-internal-${bot}`,
+    organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  })),
   ...Object.values(GATEWAY_CI_BOTS).map(bot => ({
     bot: bot.slug,
     userId: bot.accountId,
     organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  })),
-  ...KWF_INTERNAL_BOT_SLUGS.map(bot => ({
-    bot,
-    userId: `bot-internal-${bot}`,
-    organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
   })),
 ];
 
@@ -139,16 +135,20 @@ describe('uts.ensure_internal_bot_account', () => {
     ],
     ['another email', 'UPDATE uts.accounts SET primary_email = $2 WHERE id = $1', 'x@example.com'],
   ])('refuses %s without changing it', async (_name, change, value) => {
-    expect((await ensure(KWF.bot)).status).toBe(200);
-    await owner.query(change, [KWF.userId, value]);
+    expect((await ensure(BENCHMARK.bot)).status).toBe(200);
+    await owner.query(change, [BENCHMARK.userId, value]);
     const state = () =>
-      owner.query('SELECT status, primary_email FROM uts.accounts WHERE id = $1', [KWF.userId]);
+      owner.query('SELECT status, primary_email FROM uts.accounts WHERE id = $1', [
+        BENCHMARK.userId,
+      ]);
     const before = await state();
-    const response = await ensure(KWF.bot);
+    const response = await ensure(BENCHMARK.bot);
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'account_unusable' });
     expect((await state()).rows).toEqual(before.rows);
-    expect((await auditTypes(KWF.userId)).at(-1)).toBe('ai.kilo.uts.internal_bot_account.denied');
+    expect((await auditTypes(BENCHMARK.userId)).at(-1)).toBe(
+      'ai.kilo.uts.internal_bot_account.denied'
+    );
   });
 
   it.each([
@@ -163,27 +163,40 @@ describe('uts.ensure_internal_bot_account', () => {
        VALUES ('subject', $1, now(), now() + interval '10 minutes')`,
     ],
   ])('does not create an account with %s', async (_name, insert) => {
-    await owner.query(insert, [KWF.userId]);
-    expect((await ensure(KWF.bot)).status).toBe(409);
+    await owner.query(insert, [BENCHMARK.userId]);
+    expect((await ensure(BENCHMARK.bot)).status).toBe(409);
     expect(
-      (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [KWF.userId])).rows
+      (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [BENCHMARK.userId])).rows
     ).toEqual([]);
+  });
+
+  it('does not re-ensure a bot under a durable revoked_before cutoff (FIX-24)', async () => {
+    expect((await ensure(BENCHMARK.bot)).status).toBe(200);
+    await owner.query('UPDATE uts.accounts SET revoked_before = now() WHERE id = $1', [
+      BENCHMARK.userId,
+    ]);
+    const response = await ensure(BENCHMARK.bot);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'account_unusable' });
   });
 
   it('refuses a canonical email that belongs to a different account', async () => {
     const otherSubject = 'fixture-other-account';
-    const priorAudit = await auditTypes(KWF.userId);
+    const priorAudit = await auditTypes(BENCHMARK.userId);
     await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
       otherSubject,
-      KWF.email,
+      BENCHMARK.email,
     ]);
     try {
-      expect((await ensure(KWF.bot)).status).toBe(409);
+      expect((await ensure(BENCHMARK.bot)).status).toBe(409);
       expect(
-        (await owner.query('SELECT id FROM uts.accounts WHERE primary_email = $1', [KWF.email]))
-          .rows
+        (
+          await owner.query('SELECT id FROM uts.accounts WHERE primary_email = $1', [
+            BENCHMARK.email,
+          ])
+        ).rows
       ).toEqual([{ id: otherSubject }]);
-      expect(await auditTypes(KWF.userId)).toEqual([
+      expect(await auditTypes(BENCHMARK.userId)).toEqual([
         ...priorAudit,
         'ai.kilo.uts.internal_bot_account.denied',
       ]);
@@ -192,11 +205,13 @@ describe('uts.ensure_internal_bot_account', () => {
     }
   });
 
-  it('refuses an unlisted slug and a non-Web workload without provisioning', async () => {
-    const priorAudit = await auditTypes(KWF.userId);
+  it('refuses retired or unlisted slugs and a non-Web workload without provisioning', async () => {
+    const priorAudit = await auditTypes(BENCHMARK.userId);
+    expect((await ensure('kwf-factory-control')).status).toBe(400);
     expect((await ensure('kwf-unlisted')).status).toBe(400);
-    expect((await ensure(KWF.bot, 'kwf-bot-token-refresh')).status).toBe(403);
-    expect(await auditTypes(KWF.userId)).toEqual(priorAudit);
+    expect((await ensure('kwf-fixer-launcher')).status).toBe(400);
+    expect((await ensure(BENCHMARK.bot, 'kwf-drain')).status).toBe(403);
+    expect(await auditTypes(BENCHMARK.userId)).toEqual(priorAudit);
   });
 });
 
@@ -227,7 +242,13 @@ describe('reserved bot identities', () => {
       ensure('bot-internal-kwf-unlisted', 'kwf-unlisted-internal-bot@kilocode.internal')
     ).rejects.toMatchObject({ code: '42501' });
     await expect(
-      ensure(KWF.userId, 'kwf-experiment-a-internal-bot@kilocode.internal')
+      ensure('bot-internal-kwf-fixer-launcher', 'kwf-fixer-launcher-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure('bot-internal-kwf-fixer', 'kwf-publisher-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure(BENCHMARK.userId, 'bouncer-watch-internal-bot@kilocode.internal')
     ).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, ciBot.email)).resolves.toMatchObject({ rowCount: 1 });

@@ -1,12 +1,13 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
+import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 
 /**
  * The API-metrics sender to o11y `POST /ingest/api-metrics`, set per Vercel project
  * (`kilocode-app`, `kilocode-ai-gateway`): only an `o11y:api-metrics.write` STS service token in
  * `Authorization: Bearer`, only to o11y's production origin. o11y has no staging or preview
  * deployment, so a staging or preview deployment sends nothing. A process outside Vercel (local
- * development) sends only to o11y's local origin, minting from the issuer its own `STS_URL` names.
+ * development) sends only to o11y's local origin, minting from its loopback STS.
  *
  * This module imports no STS client, so a deployment that sends nothing never loads the token
  * client or the Vercel OIDC exchange; `api-metrics-sts.ts` holds them.
@@ -26,16 +27,11 @@ export function o11yStsOriginOf(
 }
 
 /**
- * The STS environment an `sts` sender to o11y mints from: Vercel production is production, and a
- * process outside Vercel (local development) is staging. Every other deployment, the `staging`
- * custom environment and previews included, has none: o11y has no deployment there. The API-metrics
- * and admin-alerting senders both use it.
+ * The STS environment for the API-metrics and admin-alerting senders. Only Vercel production and
+ * local development serve o11y.
  */
 export function o11yStsEnvironmentOf(runtime: VercelRuntime): O11yStsEnvironment | null {
-  const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
-  if (environment === 'production' && target === 'production') return 'production';
-  if (environment === undefined && target === undefined) return 'staging';
-  return null;
+  return stsEnvironmentOfRuntime(runtime);
 }
 
 export type ApiMetricsSenderMisconfiguration = 'origin_mismatch';

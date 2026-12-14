@@ -25,6 +25,12 @@ function describeByokUnservableReason(reason: ByokUnservableReason): {
     case 'byok-key': {
       const key = `The BYOK key for ${reason.provider_id}`;
       switch (reason.reason) {
+        case 'metadata-unavailable':
+          return {
+            problem: `Kilo could not check whether the BYOK key for ${reason.provider_id} supports this model.`,
+            fix: 'Try again in a moment.',
+            retryable: true,
+          };
         case 'provider-settings':
           return {
             problem: `${key} cannot serve this model under the request's provider settings.`,

@@ -509,7 +509,11 @@ describe('gatewaySettingsIneligibleCandidates', () => {
       mockProviderModels({ [BESPOKE]: US_ONLY });
 
       await expect(ineligible([BESPOKE], withKeys())).resolves.toEqual([]);
-      expect(findDirectByokCatalogModels).toHaveBeenCalledWith(US_ONLY);
+      expect(findDirectByokCatalogModels).toHaveBeenCalledWith(
+        US_ONLY,
+        undefined,
+        expect.any(Function)
+      );
       expect(createDirectByokReferenceResolver).toHaveBeenCalledWith([
         { providerId: 'synthetic', serveCatalogModels: true },
       ]);

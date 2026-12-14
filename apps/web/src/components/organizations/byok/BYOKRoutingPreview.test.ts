@@ -15,6 +15,28 @@ function getProviderName(providerId: string) {
   return NAMES[providerId] ?? providerId;
 }
 
+const unavailableMetadataSteps: ByokRoutePreviewStep[] = [
+  {
+    route: 'direct-byok',
+    outcome: 'skipped',
+    providerId: 'zai-coding',
+    reason: 'metadata-unavailable',
+    supportedApiKinds: [],
+  },
+  {
+    route: 'vercel-byok',
+    outcome: 'skipped',
+    providerIds: ['bedrock'],
+    reason: 'metadata-unavailable',
+  },
+  {
+    route: 'gateway-byok',
+    outcome: 'skipped',
+    providerId: 'openrouter',
+    reason: 'metadata-unavailable',
+  },
+];
+
 describe('describeRouteStep', () => {
   it('explains a catalog-mode key whose upstream lacks the API kind', () => {
     expect(
@@ -34,6 +56,16 @@ describe('describeRouteStep', () => {
       detail: 'Skipped: the provider serves this model over Chat Completions only.',
     });
   });
+
+  it.each(unavailableMetadataSteps)(
+    'explains unavailable model metadata for a skipped $route route',
+    step => {
+      const description = describeRouteStep(step, getProviderName, false);
+
+      expect(description.detail).toContain('model availability could not be checked');
+      expect(description.detail).not.toContain('metadata-unavailable');
+    }
+  );
 
   it.each([
     [

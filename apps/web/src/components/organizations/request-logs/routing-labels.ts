@@ -38,6 +38,7 @@ const BYOK_SKIP_REASON_LABELS: Record<string, string> = {
   disabled: 'Key disabled',
   'not-catalog-mode': 'Key uses provider model IDs',
   'model-unavailable': 'Model not offered through this gateway',
+  'metadata-unavailable': 'Model availability could not be checked right now',
   'provider-settings': 'Excluded by provider settings',
   'ignored-by-request': 'Provider ignored by the request',
   'unusable-credential': 'Credential unusable',
@@ -363,6 +364,8 @@ function describeUnservableReason(reason: RequestLogKiloCreditsFallbackReason): 
     case 'direct-byok-model': {
       const key = reason.provider_id ? keyLabel([reason.provider_id]) : 'BYOK key';
       switch (reason.reason) {
+        case 'metadata-unavailable':
+          return `Model availability could not be checked for the ${key} right now`;
         case 'provider-settings':
           return `The ${key} is excluded by provider settings`;
         case 'unsupported-api-kind':

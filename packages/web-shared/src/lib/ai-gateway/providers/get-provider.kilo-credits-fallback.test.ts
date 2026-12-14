@@ -240,6 +240,104 @@ beforeEach(() => {
   jest.spyOn(console, 'error').mockImplementation(() => {});
 });
 
+describe('missing model metadata', () => {
+  test.each(['vercel-ai-gateway', 'moonshotai', 'synthetic', 'openrouter'] as const)(
+    'gates the paid route for an unverified %s key and records the outcome',
+    async providerId => {
+      if (providerId === 'synthetic') {
+        jest
+          .mocked(findDirectByokCatalogModels)
+          .mockImplementation(async (_id, _providers, unavailable) => {
+            unavailable?.(syntheticDefinition);
+            return [];
+          });
+      } else if (providerId === 'openrouter') {
+        jest
+          .mocked(getModelGatewayUserByokProviders)
+          .mockImplementation(async (_id, unavailable) => {
+            unavailable?.('openrouter');
+            return [];
+          });
+      } else {
+        jest.mocked(getModelInferenceUserByokProviders).mockResolvedValue(null);
+      }
+      const keys = [{ providerId, catalogMode: providerId === 'synthetic', throws: true }];
+      const reasons = [
+        { route: 'byok-key', provider_id: providerId, reason: 'metadata-unavailable' },
+      ];
+      const off = await run({ fallback: false, keys });
+      expect(off.result).toEqual(refused(...reasons));
+      expect(fallbackSteps(off)).toEqual([
+        { step: 'kilo-credits-fallback', outcome: 'refused', reasons },
+      ]);
+      expect(off.decision.byok_candidates).toMatchObject([
+        { provider_id: providerId, outcome: 'skipped', reason: 'metadata-unavailable' },
+      ]);
+
+      for (const setting of [{ fallback: true }, { fallback: false, autoModel: true }]) {
+        const on = await run({ ...setting, keys });
+        await expectKiloOnly(on);
+        expect(fallbackSteps(on)).toEqual([
+          { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
+        ]);
+      }
+    }
+  );
+
+  test('uses a verified owner key instead of uncertain keys with fallback off', async () => {
+    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValue(null);
+    const { result } = await run({
+      fallback: false,
+      keys: [
+        { providerId: 'moonshotai', priority: 0, throws: true },
+        { providerId: 'openrouter', priority: 1 },
+      ],
+    });
+    expect(await resolvedRoutes(result)).toMatchObject([
+      { userByok: [{ providerId: 'openrouter' }] },
+    ]);
+  });
+
+  test('prefers a retryable metadata failure to changing APIs when another key may serve', async () => {
+    jest
+      .mocked(findDirectByokCatalogModels)
+      .mockResolvedValue([catalogModel('synthetic', ['responses'])]);
+    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValue(null);
+    const routed = await run({
+      fallback: false,
+      keys: [
+        { providerId: 'synthetic', catalogMode: true, priority: 0 },
+        { providerId: 'moonshotai', priority: 1 },
+      ],
+    });
+    expect(routed.result).toEqual(
+      refused(
+        { route: 'byok-key', provider_id: 'synthetic', reason: 'unsupported-api-kind' },
+        { route: 'byok-key', provider_id: 'moonshotai', reason: 'metadata-unavailable' }
+      )
+    );
+  });
+
+  test('a missing list does not make a disabled or bespoke-only key a fallback', async () => {
+    jest
+      .mocked(findDirectByokCatalogModels)
+      .mockImplementation(async (_id, _providers, unavailable) => {
+        unavailable?.(syntheticDefinition);
+        return [];
+      });
+    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValue(null);
+    const routed = await run({
+      fallback: false,
+      keys: [
+        { providerId: 'synthetic', catalogMode: false },
+        { providerId: 'moonshotai', isEnabled: false },
+      ],
+    });
+    await expectKiloOnly(routed);
+    expect(fallbackSteps(routed)).toEqual([]);
+  });
+});
+
 describe('a catalog key that cannot serve', () => {
   test.each([false, true])(
     'a disabled key alone is an ordinary Kilo request, whatever the setting (falling back %s)',
@@ -1736,6 +1834,17 @@ describe('previewByokRouting and the Kilo-credits fallback setting', () => {
     if (!kilo) throw new Error('the preview has no Kilo step');
     return { steps: result.steps, kilo };
   }
+
+  test('shows a refusal instead of predicting ordinary Kilo billing for unknown coverage', async () => {
+    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValue(null);
+    const { steps, kilo } = await preview([{ providerId: 'moonshotai' }], false);
+    expect(steps[0]).toMatchObject({
+      route: 'vercel-byok',
+      outcome: 'skipped',
+      reason: 'metadata-unavailable',
+    });
+    expect(kilo).toMatchObject({ outcome: 'skipped', byokFallback: 'refused' });
+  });
 
   test('marks Kilo’s route as unable to serve generateContent when no BYOK route is configured', async () => {
     const { kilo } = await preview([], true, 'generate_content');

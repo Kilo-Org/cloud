@@ -5,7 +5,10 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { cachedDirectByokModelList } from './model-list';
-import { FAILURE_BACKOFF_MS as failureBackoffMs } from '@kilocode/web-shared/lib/cached-fetch';
+import {
+  FAILURE_BACKOFF_MS as failureBackoffMs,
+  readCachedWithSource,
+} from '@kilocode/web-shared/lib/cached-fetch';
 import type { DirectByokModel } from './types';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -40,20 +43,20 @@ function model(id: string, overrides: Partial<DirectByokModel> = {}): DirectByok
 }
 
 const failures = [
-  { name: 'malformed JSONB', failure: [model('valid'), { id: 'invalid' }] },
-  { name: 'null JSONB', failure: null },
-  { name: 'replica read error', failure: new Error('replica unavailable') },
+  { name: 'missing row', failNextRead: () => mockLimit.mockResolvedValueOnce([]) },
+  {
+    name: 'malformed JSONB',
+    failNextRead: () =>
+      mockLimit.mockResolvedValueOnce([{ models: [model('valid'), { id: 'invalid' }] }]),
+  },
+  { name: 'null JSONB', failNextRead: () => mockLimit.mockResolvedValueOnce([{ models: null }]) },
+  {
+    name: 'replica read error',
+    failNextRead: () => mockLimit.mockRejectedValueOnce(new Error('replica unavailable')),
+  },
 ];
 let now: number;
 let getModels: ReturnType<typeof cachedDirectByokModelList>;
-
-function failNextRead(failure: unknown) {
-  if (failure instanceof Error) {
-    mockLimit.mockRejectedValueOnce(failure);
-  } else {
-    mockLimit.mockResolvedValueOnce([{ models: failure }]);
-  }
-}
 
 function expectProviderReads(...providerIds: string[]) {
   expect(mockReplicaSelect.mock.calls).toEqual(
@@ -89,18 +92,21 @@ afterEach(() => {
 });
 
 describe('cachedDirectByokModelList', () => {
-  test.each([
-    { name: 'missing row', rows: [] },
-    { name: 'empty list', rows: [{ models: [] }] },
-  ])('returns no models for a $name using only the replica', async ({ rows }) => {
-    mockLimit.mockResolvedValueOnce(rows);
+  test('treats an empty synced list as known, even if a warm refresh finds no row', async () => {
+    mockLimit.mockResolvedValueOnce([{ models: [] }]);
 
-    const result = await getModels();
+    const result = await readCachedWithSource(getModels);
 
-    expect(result).toStrictEqual([]);
+    expect(result).toStrictEqual({ value: [], coldDefault: false });
     now += ttl - 1;
-    await expect(getModels()).resolves.toBe(result);
+    await expect(getModels()).resolves.toBe(result.value);
     expectProviderReads('chutes-byok');
+
+    now += 1;
+    const refreshed = await readCachedWithSource(getModels);
+    expect(refreshed.coldDefault).toBe(false);
+    expect(refreshed.value).toBe(result.value);
+    expectProviderReads('chutes-byok', 'chutes-byok');
   });
 
   test('returns only synced models with their metadata and order unchanged', async () => {
@@ -125,15 +131,16 @@ describe('cachedDirectByokModelList', () => {
 
   test.each(failures)(
     'falls back on cold $name and refreshes after the backoff',
-    async ({ failure }) => {
-      failNextRead(failure);
+    async ({ failNextRead }) => {
+      failNextRead();
 
-      const fallback = await getModels();
-      expect(fallback).toStrictEqual([]);
+      const fallback = await readCachedWithSource(getModels);
+      expect(fallback).toStrictEqual({ value: [], coldDefault: true });
       expectProviderReads('chutes-byok');
 
       now += failureBackoffMs - 1;
-      await expect(getModels()).resolves.toBe(fallback);
+      await expect(getModels()).resolves.toBe(fallback.value);
+      await expect(readCachedWithSource(getModels)).resolves.toStrictEqual(fallback);
       expectProviderReads('chutes-byok');
 
       now += 1;
@@ -148,7 +155,7 @@ describe('cachedDirectByokModelList', () => {
 
   test.each(failures)(
     'retains last-good on warm $name and refreshes after the backoff',
-    async ({ failure }) => {
+    async ({ failNextRead }) => {
       mockLimit.mockResolvedValueOnce([{ models: [model('last-good')] }]);
       const lastGood = await getModels();
       expect(lastGood.map(entry => entry.id)).toEqual(['last-good']);
@@ -158,8 +165,10 @@ describe('cachedDirectByokModelList', () => {
       expectProviderReads('chutes-byok');
 
       now += 1;
-      failNextRead(failure);
-      await expect(getModels()).resolves.toBe(lastGood);
+      failNextRead();
+      const fallback = await readCachedWithSource(getModels);
+      expect(fallback.coldDefault).toBe(false);
+      expect(fallback.value).toBe(lastGood);
       expectProviderReads('chutes-byok', 'chutes-byok');
 
       now += failureBackoffMs - 1;

@@ -490,6 +490,49 @@ describe('RoutingSections Kilo credits fallback', () => {
     expect(document.querySelector('[aria-label="BYOK failover attempts"]')).toBeNull();
   });
 
+  it.each([
+    ['fell-back', true],
+    ['refused', false],
+  ] as const)('explains unavailable model metadata when fallback is %s', (outcome, enabled) => {
+    const document = render(
+      fallbackRouting({
+        byok_kilo_credits_fallback: enabled,
+        byok_candidates: [
+          {
+            route: 'vercel-byok',
+            provider_id: 'openai',
+            outcome: 'skipped',
+            reason: 'metadata-unavailable',
+          },
+        ],
+        steps: [
+          { step: 'byok-key', outcome: 'skipped', reason: 'none-served' },
+          {
+            step: 'kilo-credits-fallback',
+            outcome,
+            reasons: [{ route: 'byok-key', provider_id: 'openai', reason: 'metadata-unavailable' }],
+          },
+          ...(enabled ? [kiloStep] : []),
+        ],
+        result: enabled ? kiloResult : { kind: 'byok-kilo-credits-fallback-refused' },
+      })
+    );
+    expect(candidateRows(document)[0]).toContain(
+      'Model availability could not be checked right now'
+    );
+    const text = document.body.textContent ?? '';
+
+    expect(text).toContain(
+      'Model availability could not be checked for the OpenAI API key right now'
+    );
+    expect(text).toContain(
+      enabled
+        ? 'The organization allows falling back to Kilo credits'
+        : 'Falling back to Kilo credits is off for this organization'
+    );
+    expect(text).not.toContain('metadata-unavailable');
+  });
+
   it('shows the routing-stage refusal as a rejected request', () => {
     const text =
       render(

@@ -272,6 +272,26 @@ describe('direct BYOK model lists in catalog mode', () => {
 });
 
 describe('findDirectByokCatalogModels', () => {
+  test('reports only matching direct keys when the gateway catalog is incomplete', async () => {
+    mockedIsValid.mockImplementationOnce(async (_id, missing) => {
+      missing?.();
+      return false;
+    });
+    const report = jest.fn();
+    const matches = await findDirectByokCatalogModels(
+      'moonshotai/kimi-k2.6',
+      [provider('synthetic'), provider('morph-byok')],
+      report
+    );
+    expect(matches).toEqual([]);
+    expect(report.mock.calls).toEqual([
+      [
+        provider('synthetic'),
+        expect.objectContaining({ catalog_model_id: 'moonshotai/kimi-k2.6' }),
+      ],
+    ]);
+  });
+
   test('returns the primary model of each supporting provider in provider order', async () => {
     const found = await findDirectByokCatalogModels('moonshotai/kimi-k2.6');
 
@@ -279,6 +299,58 @@ describe('findDirectByokCatalogModels', () => {
       ['synthetic', 'hf:moonshotai/Kimi-K2.6'],
       ['zai-coding', 'kimi-k2.6'],
     ]);
+  });
+
+  test('reports unavailable catalog-capable providers and returns known matches', async () => {
+    const unavailableModels = Object.assign(
+      jest.fn(async () => []),
+      {
+        getWithSource: jest.fn(async () => ({ value: [], coldDefault: true })),
+      }
+    );
+    const emptyModels = Object.assign(
+      jest.fn(async () => []),
+      {
+        getWithSource: jest.fn(async () => ({ value: [], coldDefault: false })),
+      }
+    );
+    const unavailableChutes = { ...provider('chutes-byok'), models: unavailableModels };
+    const unavailableMorph = { ...provider('morph-byok'), models: unavailableModels };
+    const emptyZai = { ...provider('zai-coding'), models: emptyModels };
+    const nonCatalogKimi = { ...provider('kimi-coding'), models: unavailableModels };
+    const synthetic = provider('synthetic');
+    const onUnavailable = jest.fn();
+
+    const found = await findDirectByokCatalogModels(
+      '~moonshotai/kimi-latest',
+      [unavailableChutes, emptyZai, unavailableMorph, synthetic, nonCatalogKimi],
+      onUnavailable
+    );
+
+    expect(found.map(({ provider, model }) => [provider.id, model.id])).toEqual([
+      ['synthetic', 'hf:moonshotai/Kimi-K2.6'],
+    ]);
+    expect(onUnavailable).toHaveBeenCalledTimes(2);
+    expect(onUnavailable).toHaveBeenCalledWith(unavailableChutes);
+    expect(onUnavailable).toHaveBeenCalledWith(unavailableMorph);
+    expect(unavailableModels.getWithSource).toHaveBeenCalledTimes(2);
+    expect(emptyModels.getWithSource).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    FREE_CATALOG_MODEL_ID,
+    AUTO_SMALL_TARGET_MODELS.free,
+    'moonshotai/retired',
+    '~moonshotai/retired-latest',
+  ])('does not check provider availability for unservable id %s', async modelId => {
+    const models = jest.fn(async () => []);
+    const onUnavailable = jest.fn();
+
+    await expect(
+      findDirectByokCatalogModels(modelId, [{ ...provider('synthetic'), models }], onUnavailable)
+    ).resolves.toEqual([]);
+    expect(models).not.toHaveBeenCalled();
+    expect(onUnavailable).not.toHaveBeenCalled();
   });
 
   test('ignores unmapped and retired catalog ids', async () => {

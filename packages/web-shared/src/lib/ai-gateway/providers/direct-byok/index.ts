@@ -28,7 +28,11 @@ import {
   getOpenRouterModelsMetadataFromDatabase,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { isByokServableCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
+import {
+  isByokServableCatalogModelId,
+  lookupByokCatalogModel,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
+import { readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { getAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
@@ -432,29 +436,42 @@ export type DirectByokCatalogModel = { provider: DirectByokProvider; model: Dire
  * The catalog id that serves `catalogModelId`: a latest alias's current target, or the id itself.
  * Null when the id, or the target its alias points at, is no longer a servable catalog id.
  */
-async function resolveServedCatalogModelId(catalogModelId: string): Promise<string | null> {
+async function resolveServedCatalogModelId(catalogModelId: string) {
   const targetModelId = await resolveOpenRouterModelAlias(catalogModelId);
-  if (!(await isByokServableCatalogModelId(catalogModelId))) return null;
-  if (targetModelId !== catalogModelId && !(await isByokServableCatalogModelId(targetModelId))) {
-    return null;
-  }
-  return targetModelId;
+  const listed = await lookupByokCatalogModel(catalogModelId);
+  if (listed === false) return null;
+  const targetListed =
+    targetModelId === catalogModelId ? listed : await lookupByokCatalogModel(targetModelId);
+  if (targetListed === false) return null;
+  return { id: targetModelId, verified: listed === true && targetListed === true };
 }
 
 /**
  * The primary model of each provider that serves `catalogModelId`, in provider order. A latest
  * alias (`~vendor/family-latest`) is served by the models that serve its current target.
+ * `onUnavailable` reports providers whose list is missing, or a matching model whose gateway
+ * listing is incomplete. An explicit per-model opt-out still excludes the latter.
  */
 export async function findDirectByokCatalogModels(
   catalogModelId: string,
-  providers: ReadonlyArray<DirectByokProvider> = directByokProviderList
+  providers: ReadonlyArray<DirectByokProvider> = directByokProviderList,
+  onUnavailable?: (provider: DirectByokProvider, model?: DirectByokModel) => void
 ): Promise<DirectByokCatalogModel[]> {
-  const servedModelId = await resolveServedCatalogModelId(catalogModelId);
-  if (servedModelId === null) return [];
+  const target = await resolveServedCatalogModelId(catalogModelId);
+  if (!target || (!target.verified && !onUnavailable)) return [];
   const candidates = await Promise.all(
     providers.map(async provider => {
       if (!hasCatalogData(provider)) return [];
-      const model = getPrimaryCatalogModels(await provider.models()).get(servedModelId);
+      const { value: models, coldDefault } = await readCachedWithSource(provider.models);
+      if (coldDefault) {
+        onUnavailable?.(provider);
+        return [];
+      }
+      const model = getPrimaryCatalogModels(models).get(target.id);
+      if (model && !target.verified) {
+        onUnavailable?.(provider, model);
+        return [];
+      }
       return model ? [{ provider, model }] : [];
     })
   );
@@ -469,8 +486,8 @@ async function addLatestAliasModelIds(modelsByModelId: CatalogModeModels): Promi
   const storedModels = await getOpenRouterModelsMetadataFromDatabase();
   for (const modelId of Object.keys(storedModels)) {
     if (!modelId.startsWith('~')) continue;
-    const servedModelId = await resolveServedCatalogModelId(modelId);
-    const targetModels = servedModelId ? modelsByModelId.get(servedModelId) : undefined;
+    const target = await resolveServedCatalogModelId(modelId);
+    const targetModels = target?.verified ? modelsByModelId.get(target.id) : undefined;
     if (targetModels) modelsByModelId.set(modelId, targetModels);
   }
 }

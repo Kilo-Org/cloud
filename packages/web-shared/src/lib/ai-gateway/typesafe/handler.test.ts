@@ -2116,6 +2116,20 @@ describe('handleSystemOneRequest', () => {
     expect(deferredUsageCallbacks()).toHaveLength(0);
   });
 
+  it('passes an unknown alias pin to the BYOK check without blocking an ordinary request', async () => {
+    jest.mocked(resolveOpenRouterModelAlias).mockImplementationOnce(async (_id, unavailable) => {
+      unavailable?.();
+      return TYPESAFE_MODEL;
+    });
+    const response = await handleSystemOneRequest(
+      makeRequest({ ...requestBody, model: SYSTEM_ONE_ALIAS })
+    );
+    expect(resolveEmbeddingOrDecisionRoute).toHaveBeenCalledWith(
+      expect.objectContaining({ aliasUnavailable: true })
+    );
+    expect(response.status).toBe(200);
+  });
+
   it('prices an alias through its target model', async () => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
       ...pricedSystemOneModels,
@@ -2202,6 +2216,7 @@ describe('handleSystemOneRequest', () => {
 
       expect(resolveEmbeddingOrDecisionRoute).toHaveBeenCalledWith({
         requestedModel: TYPESAFE_MODEL,
+        aliasUnavailable: false,
         modelType: 'evaluation',
         user,
         organizationId: 'org-123',

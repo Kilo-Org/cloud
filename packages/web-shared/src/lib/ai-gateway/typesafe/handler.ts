@@ -208,7 +208,10 @@ export async function handleSystemOneRequest(request: NextRequest) {
     );
   }
   // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
-  const resolvedModel = await resolveOpenRouterModelAlias(requestedModel);
+  let aliasUnavailable = false;
+  const resolvedModel = await resolveOpenRouterModelAlias(requestedModel, () => {
+    aliasUnavailable = true;
+  });
   const isFree = await isFreeModel(resolvedModel);
   const feature = validateFeatureHeader(request.headers.get(FEATURE_HEADER) || '');
   if (isFree) {
@@ -268,6 +271,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   // organization's gateway settings route it there. Models only Vercel serves are not supported.
   const resolvedRoute = await resolveEmbeddingOrDecisionRoute({
     requestedModel: resolvedModel,
+    aliasUnavailable,
     modelType: 'evaluation',
     user,
     organizationId,

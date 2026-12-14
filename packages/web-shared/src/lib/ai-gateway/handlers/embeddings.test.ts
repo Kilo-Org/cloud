@@ -641,6 +641,24 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(mockedFetch).not.toHaveBeenCalled();
     });
 
+    it('returns a retryable response without inference or accounting when BYOK metadata is unavailable', async () => {
+      mockedGetEmbeddingProvider.mockResolvedValue({
+        kind: 'byok-kilo-credits-fallback-refused',
+        reasons: [{ route: 'byok-key', provider_id: 'openai', reason: 'metadata-unavailable' }],
+      });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      await expect(response.json()).resolves.toMatchObject({
+        error_type: ProxyErrorType.temporarily_unavailable,
+      });
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(countAndStoreEmbeddingUsage).not.toHaveBeenCalled();
+    });
+
     it('serves on Kilo’s route when the provider falls back', async () => {
       setUserAuth({ byok_kilo_credits_fallback: true });
       mockedGetEmbeddingProvider.mockResolvedValue({

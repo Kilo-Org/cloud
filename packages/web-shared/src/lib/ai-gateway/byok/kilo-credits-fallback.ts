@@ -8,17 +8,15 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
  * organization request (`organizations.settings.byok_kilo_credits_fallback`, changed by owners
  * and admins), the user for a personal request (`kilocode_users.byok_kilo_credits_fallback`).
  *
- * A request counts as a BYOK request, and the setting applies, only when one of the owner's
- * enabled BYOK routes was configured for it and could not serve it: a key for the model's provider
- * or gateway that is unreadable or unusable, or whose upstream failed; a ChatGPT connection or
- * Claude billing link that exists for the request but cannot serve it. A request with no such
- * route (no key for the model, every key and connection for it turned off, no Claude link) is an
- * ordinary Kilo-credits request and is unaffected. See `get-provider.ts` for the exact cases.
+ * The setting applies when an enabled, policy-allowed route (key, ChatGPT connection or Claude
+ * link) cannot serve the request, including an unsupported API. If a catalog outage prevents
+ * ruling out a configured route, try known owner routes first and treat switching to Kilo as
+ * fallback. Disabled routes and confirmed catalog misses do not count. See `get-provider.ts`.
  *
  * Off, such a request fails with an error that names the BYOK route and why it could not serve.
  * On, it continues on Kilo's own route, paid with Kilo credits under the normal balance checks.
- * Failover between the owner's own BYOK routes happens either way. An organization that never
- * stored a value is off.
+ * Failover between the owner's own BYOK routes happens either way. Auto models always allow
+ * fallback. An organization that never stored a value is off.
  */
 export type ByokKiloCreditsFallbackOwner =
   | {

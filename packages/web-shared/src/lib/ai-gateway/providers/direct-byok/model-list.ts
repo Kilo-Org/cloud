@@ -16,7 +16,8 @@ export function cachedDirectByokModelList(providerId: DirectByokProviderMetaId) 
         .from(direct_byok_model_lists)
         .where(eq(direct_byok_model_lists.provider_id, providerId))
         .limit(1);
-      return DirectByokModelArraySchema.parse(row ? row.models : []);
+      if (!row) throw new Error('No synced model list');
+      return DirectByokModelArraySchema.parse(row.models);
     },
     600_000,
     [],

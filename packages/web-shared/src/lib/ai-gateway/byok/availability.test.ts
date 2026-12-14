@@ -11,12 +11,17 @@ import {
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+  missingGatewayEndpoints: () => false,
   getVercelModelsMetadataFromDatabase: jest.fn(),
   getVercelLanguageModelIdsFromDatabase: jest.fn(),
   isValidOpenRouterModelId: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
   mapModelIdToVercel: jest.fn(),
+  resolveVercelModelId: async (id: string) => ({
+    vercelModelId: await mockedMapModelIdToVercel(id),
+    overridesUnavailable: false,
+  }),
 }));
 
 import {

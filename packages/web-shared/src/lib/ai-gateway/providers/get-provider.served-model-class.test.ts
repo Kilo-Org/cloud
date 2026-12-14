@@ -1,5 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
 import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { readOpenAiChatGptConnectionState } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import { onlyRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
 import type * as byokModule from '@kilocode/web-shared/lib/ai-gateway/byok';
@@ -19,6 +22,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => {
     getDirectByokPolicyProviderId: actual.getDirectByokPolicyProviderId,
     getDirectByokPolicyTarget: actual.getDirectByokPolicyTarget,
     getByokPrivateProviders: actual.getByokPrivateProviders,
+    directByokProviderForKey: actual.directByokProviderForKey,
     supportsCatalogMode: jest.fn(() => true),
   };
 });
@@ -46,6 +50,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   getOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue(null),
   readOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue(null),
+  readOpenAiChatGptConnectionState: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
   isOpenAiModelServed: jest.fn().mockResolvedValue(true),
@@ -80,6 +85,42 @@ function providerInput(requestedModel: string) {
 }
 
 describe('getProvider served model class', () => {
+  function missingPin() {
+    jest.mocked(resolveOpenRouterModelAlias).mockImplementationOnce(async (_id, unavailable) => {
+      unavailable?.();
+      return 'vendor/paid-model';
+    });
+  }
+
+  test('a missing alias pin does not block an owner with no BYOK routes', async () => {
+    missingPin();
+    const result = await getProvider(getProviderInput(providerInput('~vendor/paid-latest')));
+    expect(await onlyRoute(result)).toMatchObject({ isFree: false, userByok: null });
+  });
+
+  test('a missing alias pin cannot hide an enabled catalog-mode key', async () => {
+    missingPin();
+    const input = getProviderInput({
+      ...providerInput('~vendor/paid-latest'),
+      loadStoredByokKeys: async () => ({
+        keys: [{ providerId: 'synthetic', isEnabled: true, serveCatalogModels: true }],
+        decrypt: jest.fn(),
+      }),
+    });
+    await expect(getProvider(input)).resolves.toEqual({
+      kind: 'byok-kilo-credits-fallback-refused',
+      reasons: [{ route: 'byok-key', provider_id: 'synthetic', reason: 'metadata-unavailable' }],
+    });
+  });
+
+  test('does not bypass an enabled subscription when the alias pin is unknown', async () => {
+    missingPin();
+    jest.mocked(readOpenAiChatGptConnectionState).mockResolvedValueOnce('enabled');
+    await expect(
+      getProvider(getProviderInput(providerInput('~openai/paid-latest')))
+    ).rejects.toBeInstanceOf(GatewayRoutingConfigUnavailableError);
+  });
+
   test('classifies a latest alias by the free catalog model it serves', async () => {
     expect(
       await onlyRoute(await getProvider(getProviderInput(providerInput('~vendor/latest'))))

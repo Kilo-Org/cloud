@@ -73,8 +73,15 @@ import type {
   DirectByokModel,
   DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
-import { checkClaudeBilling } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
+import {
+  checkOpenAiChatGptByok,
+  openAiChatGptOwnerCandidates,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
+import { readOpenAiChatGptConnectionState } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import {
+  checkClaudeBilling,
+  claudeBillingLinkTakesRequests,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import * as z from 'zod';
@@ -720,7 +727,11 @@ export type GetProviderInput = {
 };
 
 /** The model a request is served and billed as, and that model's free class. */
-type ServedModel = { readonly id: string; readonly isFree: boolean };
+type ServedModel = {
+  readonly id: string;
+  readonly isFree: boolean;
+  readonly aliasUnavailable: boolean;
+};
 
 export async function getProvider(input: GetProviderInput): Promise<GetProviderResult> {
   const { user, organizationId } = input;
@@ -736,9 +747,13 @@ export async function getProvider(input: GetProviderInput): Promise<GetProviderR
         }),
   });
   // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
-  const servedModel = await resolveOpenRouterModelAlias(input.requestedModel);
+  let aliasUnavailable = false;
+  const servedModel = await resolveOpenRouterModelAlias(input.requestedModel, () => {
+    aliasUnavailable = true;
+  });
   const result = await selectProvider(input, decision, {
     id: servedModel,
+    aliasUnavailable,
     isFree: await isFreeModel(servedModel),
   });
   if (input.onDecision) {
@@ -952,6 +967,7 @@ async function selectProvider(
 
   const planInputs = {
     requestedModel,
+    aliasUnavailable: served.aliasUnavailable,
     apiKind: request.kind,
     loadKeys,
     isDirectByokProviderAllowed: input.isDirectByokProviderAllowed,
@@ -983,6 +999,7 @@ async function selectProvider(
 
   /** The key's route, or null when the KMS service did not open the key. */
   const resolveKey = async (step: KeyPlanStep): Promise<ProviderRoute | null> => {
+    if (step.decision !== 'serves') throw new Error('Cannot resolve a skipped BYOK key');
     const decryption = await decryptKey(step);
     if (decryption.kind === 'unreadable') return null;
     return step.route === 'direct-byok'
@@ -1140,6 +1157,19 @@ async function selectProvider(
   /** Kilo's own route, which the owner's setting may refuse when a BYOK route could not serve. */
   const takeKiloRoute = async (): Promise<GetProviderResult> => {
     recordNoKeyServed();
+    // A failed pin lookup can hide an owner's route on the pinned model. Check only before
+    // switching to paid routing, so a known owner route can still serve and no-key users proceed.
+    if (served.aliasUnavailable && !fallback.enabled && !isFree && !isAnonymousContext(user)) {
+      const owner = { userId: user.id, organizationId, botId };
+      if (
+        (requestedModel.startsWith('~openai/') &&
+          (await readOpenAiChatGptConnectionState(openAiChatGptOwnerCandidates(owner))) ===
+            'enabled') ||
+        (requestedModel.startsWith('~anthropic/') && (await claudeBillingLinkTakesRequests(owner)))
+      ) {
+        throw new GatewayRoutingConfigUnavailableError('latestAliasTargets');
+      }
+    }
     const refusal = fallback.atKiloRoute();
     if (refusal) return refusal;
     const { kiloIgnoredProviders = [], boundedSpending = false } = input;
@@ -1248,7 +1278,11 @@ async function selectProvider(
 function isUnservableKeyReason(
   reason: ByokCandidateSkipReason
 ): reason is Extract<ByokUnservableReason, { route: 'byok-key' }>['reason'] {
-  return reason === 'provider-settings' || reason === 'unsupported-api-kind';
+  return (
+    reason === 'provider-settings' ||
+    reason === 'unsupported-api-kind' ||
+    reason === 'metadata-unavailable'
+  );
 }
 
 /**
@@ -1263,7 +1297,13 @@ export const ByokRoutePreviewStepSchema = z.discriminatedUnion('route', [
     route: z.literal('direct-byok'),
     outcome: ByokRoutePreviewOutcomeSchema,
     providerId: UserByokProviderIdSchema,
-    reason: z.enum(['serves', 'unsupported-api-kind', 'disabled', 'not-catalog-mode']),
+    reason: z.enum([
+      'serves',
+      'unsupported-api-kind',
+      'disabled',
+      'not-catalog-mode',
+      'metadata-unavailable',
+    ]),
     supportedApiKinds: z.array(GatewayChatApiKindSchema),
   }),
   z.object({ route: z.literal('chatgpt'), outcome: ByokRoutePreviewOutcomeSchema }),
@@ -1271,13 +1311,19 @@ export const ByokRoutePreviewStepSchema = z.discriminatedUnion('route', [
     route: z.literal('vercel-byok'),
     outcome: ByokRoutePreviewOutcomeSchema,
     providerIds: z.array(UserByokProviderIdSchema),
-    reason: z.enum(['serves', 'disabled']),
+    reason: z.enum(['serves', 'disabled', 'metadata-unavailable']),
   }),
   z.object({
     route: z.literal('gateway-byok'),
     outcome: ByokRoutePreviewOutcomeSchema,
     providerId: GatewayUserByokProviderIdSchema,
-    reason: z.enum(['serves', 'disabled', 'model-unavailable', 'provider-settings']),
+    reason: z.enum([
+      'serves',
+      'disabled',
+      'model-unavailable',
+      'provider-settings',
+      'metadata-unavailable',
+    ]),
   }),
   z.object({
     route: z.literal('unsupported-api-kind'),
@@ -1345,7 +1391,10 @@ async function previewStep(
           outcome: step.decision === 'serves' ? 'used' : 'skipped',
           providerId: step.key.providerId,
           reason: step.decision,
-          supportedApiKinds: [...getDirectByokModelChatApis(step.provider, step.model)],
+          supportedApiKinds:
+            step.decision === 'metadata-unavailable'
+              ? []
+              : [...getDirectByokModelChatApis(step.provider, step.model)],
         },
       ];
     case 'vercel-byok':
@@ -1444,8 +1493,14 @@ export async function previewByokRouting({
     return { kind: 'not-catalog-model' };
   }
 
+  let aliasUnavailable = false;
+  if (requestedModel.startsWith('~'))
+    await resolveOpenRouterModelAlias(requestedModel, () => {
+      aliasUnavailable = true;
+    });
   const inputs = {
     requestedModel,
+    aliasUnavailable,
     apiKind,
     loadKeys,
     isDirectByokProviderAllowed: async () => true,

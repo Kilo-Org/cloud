@@ -11,7 +11,10 @@ import {
   type ByokKeysUnreadable,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { createByokRouteRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
-import { getAllowedGatewayRoutedByokProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
+import {
+  getAllowedGatewayRoutedByokProviders,
+  possibleVercelKeys,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
 import { isGatewayUserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getVercelModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -81,10 +84,10 @@ export type NonChatRouteResult =
   | NonChatKiloCreditsFallbackRefused;
 
 /**
- * Why Kilo's route may not take a request the owner's keys did not serve, or null when it may. A
- * key that would have served but could not makes it a BYOK request, which takes Kilo's route only
- * when the owner allows it. Off, keys that were all unreadable keep their own `unreadable` result,
- * and keys whose decryption all threw rethrow the first error.
+ * Why Kilo's route may not take a request the owner's keys did not serve, or null when it may.
+ * When a potential key is unusable or its availability cannot be verified, Kilo's route requires
+ * the owner's permission. Without it, keys that were all unreadable keep their own `unreadable`
+ * result, and keys whose decryption all threw rethrow the first error.
  */
 function byokRefusal(
   reasons: ByokUnservableReason[],
@@ -117,7 +120,8 @@ function byokRefusal(
  * does not apply to these endpoints; the gateway settings decide afterwards whether the route may
  * serve the request.
  *
- * An enabled key that would serve the model but cannot be decrypted yields to the owner's next key.
+ * An enabled key yields to the owner's next key if it cannot be decrypted or if Vercel's metadata
+ * is unavailable and the key might serve the model.
  * When none serves, Kilo's route is subject to the owner's Kilo-credits fallback setting: off, the
  * request is refused (keys that were all unreadable keep their own `unreadable` result); on, it
  * continues on Kilo's route. A disabled key does not count. These endpoints have no upstream
@@ -126,6 +130,7 @@ function byokRefusal(
 export async function resolveEmbeddingOrDecisionRoute(input: {
   requestedModel: string;
   modelType: NonChatVercelModelType;
+  aliasUnavailable?: boolean;
   user: User | AnonymousUserContext;
   organizationId: string | undefined;
   /** The OpenRouter provider slugs the organization policy allows, or undefined for any. */
@@ -142,20 +147,19 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
   let firstError: { error: unknown } | undefined;
 
   if (!isAnonymousContext(user)) {
-    const allowedProviderIds = await getAllowedGatewayRoutedByokProviders(requestedModel, {
+    const { allowed, unavailable } = await getAllowedGatewayRoutedByokProviders(requestedModel, {
       includeGatewayKeys: await isGatewayUserByokEligibleModel(requestedModel),
       getAllowedProviders: async () => input.allowedProviders,
     });
-    if (allowedProviderIds.length > 0) {
+    if (allowed.length > 0 || unavailable.length > 0) {
       const { keys, decrypt } = await loadKeysInRouteOrder(user, organizationId);
-      const candidates = keys.filter(key => allowedProviderIds.includes(key.providerId));
+      const enabledKeys = keys.filter(key => key.isEnabled);
+      const candidates = enabledKeys.filter(key => allowed.includes(key.providerId));
       let providerKeysTried = false;
       // A key that cannot serve yields to the owner's next key, whatever the fallback setting.
       for (const key of candidates) {
         // Only the OpenRouter key serves without Vercel; every other key needs Vercel's model.
         if (key.providerId !== 'openrouter' && !(await servesOnVercel())) continue;
-        // A key the owner turned off does not count as configured.
-        if (!key.isEnabled) continue;
         if (key.providerId === 'openrouter' || key.providerId === 'vercel-ai-gateway') {
           let decryption: ByokDecryption;
           try {
@@ -188,7 +192,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
         if (providerKeysTried) continue;
         providerKeysTried = true;
         const providerKeys = candidates.filter(
-          candidate => candidate.isEnabled && !isGatewayUserByokProviderId(candidate.providerId)
+          candidate => !isGatewayUserByokProviderId(candidate.providerId)
         );
         // One undecryptable key does not fail the request while another still decrypts.
         const results = await Promise.allSettled(providerKeys.map(decrypt));
@@ -206,6 +210,17 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
             reason: result.status === 'rejected' ? 'unusable-credential' : 'unreadable-credential',
           });
         }
+      }
+      const uncertain = input.aliasUnavailable
+        ? possibleVercelKeys(requestedModel, input.allowedProviders)
+        : unavailable;
+      for (const key of enabledKeys) {
+        if (!uncertain.includes(key.providerId)) continue;
+        reasons.push({
+          route: 'byok-key',
+          provider_id: key.providerId,
+          reason: 'metadata-unavailable',
+        });
       }
     }
   }

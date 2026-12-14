@@ -23,6 +23,7 @@ const ByokCandidateSkipReasonSchema = z.enum([
   'disabled',
   'not-catalog-mode',
   'model-unavailable',
+  'metadata-unavailable',
   'provider-settings',
   'ignored-by-request',
   /** The key could not be decrypted, or authenticating with its upstream failed. */
@@ -82,6 +83,7 @@ export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
      */
     reason: z.enum([
       'provider-settings',
+      'metadata-unavailable',
       'unsupported-api-kind',
       'unreadable-credential',
       'unusable-credential',

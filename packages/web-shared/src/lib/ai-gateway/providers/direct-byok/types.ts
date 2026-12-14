@@ -13,6 +13,7 @@ import type {
   OpenRouterProvider,
 } from '@kilocode/db/schema-types';
 import type { OpenRouterInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import type { CachedFetchGetter } from '@kilocode/web-shared/lib/cached-fetch';
 
 export {
   DirectByokModelFlagSchema,
@@ -78,7 +79,7 @@ export type DirectByokTransformRequestContext = TransformRequestContext & {
 type DirectByokProviderBase = {
   /** models.dev provider key; omitted for providers models.dev does not list. */
   models_dev_id?: string;
-  models: () => Promise<ReadonlyArray<DirectByokModel>>;
+  models: CachedFetchGetter<ReadonlyArray<DirectByokModel>>;
   transformRequest(context: DirectByokTransformRequestContext): void;
   /**
    * Builds the upstream for a request from the stored credential. Most providers

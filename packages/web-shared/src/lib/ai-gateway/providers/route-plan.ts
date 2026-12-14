@@ -2,6 +2,7 @@ import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gatew
 import { canRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
   GatewayUserByokProviderIdSchema,
+  VercelUserByokInferenceProviderIdSchema,
   getVercelProviderIdForUserByok,
   isGatewayUserByokProviderId,
   isVercelUserByokProviderAllowed,
@@ -9,6 +10,7 @@ import {
   type UserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
+import { isCodestralModel } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import {
   getModelGatewayUserByokProviders,
   getModelInferenceUserByokProviders,
@@ -97,15 +99,16 @@ type KeyPlanStepBase = {
   routeOrder: number;
 };
 
-export type DirectByokPlanStep = KeyPlanStepBase &
-  DirectByokCatalogModel & {
-    route: 'direct-byok';
-    decision: 'serves' | 'unsupported-api-kind' | 'disabled' | 'not-catalog-mode';
-  };
+export type DirectByokPlanStep = KeyPlanStepBase & { route: 'direct-byok' } & (
+    | (DirectByokCatalogModel & {
+        decision: 'serves' | 'unsupported-api-kind' | 'disabled' | 'not-catalog-mode';
+      })
+    | { decision: 'metadata-unavailable' }
+  );
 
 export type VercelByokPlanStep = KeyPlanStepBase & {
   route: 'vercel-byok';
-  decision: 'serves' | 'disabled';
+  decision: 'serves' | 'disabled' | 'metadata-unavailable';
   /**
    * The request's own `provider.ignore` names the key's provider. The key then yields to any later
    * route that serves, and serves from the `ignored-key-fallback` step when nothing else does, so the
@@ -132,12 +135,14 @@ export type RoutePlanStep =
   | { route: 'chatgpt' }
   | { route: 'ignored-key-fallback'; step: VercelByokPlanStep }
   /** No key serves, but a catalog-mode key serves the model over another API kind. */
-  | { route: 'unsupported-api-kind'; step: DirectByokPlanStep }
+  | { route: 'unsupported-api-kind'; step: DirectByokPlanStep & DirectByokCatalogModel }
   | { route: 'kilo' };
 
 /** The policy and request inputs mirror `GetProviderInput`. */
 export type RoutePlanInputs = {
   requestedModel: string;
+  /** A missing latest-alias pin may hide keys for a different target. */
+  aliasUnavailable?: boolean;
   apiKind: GatewayChatApiKind;
   /**
    * The owner's keys, in `getByokKeyStates` order, or null when the caller cannot own keys. Called
@@ -153,22 +158,17 @@ export type RoutePlanInputs = {
   onExcludedByPolicy?: (providerIds: string[]) => void;
 };
 
-/**
- * The providers whose stored key could serve a catalog model through a gateway, unlike direct
- * BYOK, where the model ID itself names the provider.
- */
-async function getGatewayRoutedByokCandidateProviders(
-  requestedModel: string,
-  { includeGatewayKeys }: { includeGatewayKeys: boolean }
-): Promise<UserByokProviderId[]> {
-  // Kilo pays for the auto small free model, so no user key may serve it.
-  if (isAutoSmallFreeModel(requestedModel)) return [];
-  return [
-    ...(await getModelInferenceUserByokProviders(requestedModel)),
-    ...(includeGatewayKeys && (await isGatewayUserByokEligibleModel(requestedModel))
-      ? GatewayUserByokProviderIdSchema.options
-      : []),
+/** The keys we can't rule out when the Vercel catalog or the requested target is unknown. */
+export function possibleVercelKeys(
+  modelId: string,
+  allowedProviders: ReadonlySet<string> | undefined
+) {
+  const ids: UserByokProviderId[] = [
+    'vercel-ai-gateway',
+    ...VercelUserByokInferenceProviderIdSchema.options,
   ];
+  if (isCodestralModel(modelId)) ids.push('codestral');
+  return ids.filter(id => isVercelUserByokProviderAllowed(id, allowedProviders));
 }
 
 /**
@@ -183,16 +183,30 @@ export async function getAllowedGatewayRoutedByokProviders(
     getAllowedProviders: () => Promise<ReadonlySet<string> | undefined>;
     onExcludedByPolicy?: (providerIds: UserByokProviderId[]) => void;
   }
-): Promise<UserByokProviderId[]> {
-  const allProviders = await getGatewayRoutedByokCandidateProviders(requestedModel, options);
-  if (allProviders.length === 0) return [];
+): Promise<{ allowed: UserByokProviderId[]; unavailable: UserByokProviderId[] }> {
+  if (isAutoSmallFreeModel(requestedModel)) return { allowed: [], unavailable: [] };
+  const inference = await getModelInferenceUserByokProviders(requestedModel);
+  const gatewayKeys =
+    options.includeGatewayKeys && (await isGatewayUserByokEligibleModel(requestedModel));
+  const allProviders = [
+    ...(inference ?? []),
+    ...(gatewayKeys ? GatewayUserByokProviderIdSchema.options : []),
+  ];
+  if (allProviders.length === 0) return { allowed: [], unavailable: [] };
   const allowedProviders = await options.getAllowedProviders();
-  const allowed = allProviders.filter(providerId =>
-    isVercelUserByokProviderAllowed(providerId, allowedProviders)
-  );
-  const excluded = allProviders.filter(providerId => !allowed.includes(providerId));
+  const permitted = (id: UserByokProviderId) =>
+    isVercelUserByokProviderAllowed(id, allowedProviders);
+  const excluded = allProviders.filter(id => !permitted(id));
   if (excluded.length > 0) options.onExcludedByPolicy?.(excluded);
-  return allowed;
+  // Without the Vercel catalog we cannot rule out any policy-allowed Vercel key. Only an
+  // enabled key the owner actually stored will count, and never for a Kilo-funded model.
+  if (inference === null && gatewayKeys) {
+    return {
+      allowed: ['openrouter'],
+      unavailable: possibleVercelKeys(requestedModel, allowedProviders),
+    };
+  }
+  return { allowed: allProviders.filter(permitted), unavailable: [] };
 }
 
 /** The catalog models among `catalogModels` whose provider the organization policy admits. */
@@ -228,7 +242,11 @@ function decideDirectByokKey(
     : 'unsupported-api-kind';
 }
 
-type GatewayKeyDecision = 'serves' | 'model-unavailable' | 'provider-settings';
+type GatewayKeyDecision =
+  | 'serves'
+  | 'model-unavailable'
+  | 'provider-settings'
+  | 'metadata-unavailable';
 
 /** Whether a whole-gateway key can serve the model, under the provider routing settings. */
 function createGatewayKeyDecider(
@@ -236,9 +254,14 @@ function createGatewayKeyDecider(
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>
 ) {
   let gatewayProviders: Promise<readonly string[]> | undefined;
+  const unavailable = new Set<GatewayUserByokProviderId>();
   return async (providerId: GatewayUserByokProviderId): Promise<GatewayKeyDecision> => {
-    gatewayProviders ??= getModelGatewayUserByokProviders(requestedModel);
-    if (!(await gatewayProviders).includes(providerId)) return 'model-unavailable';
+    gatewayProviders ??= getModelGatewayUserByokProviders(requestedModel, id =>
+      unavailable.add(id)
+    );
+    if (!(await gatewayProviders).includes(providerId)) {
+      return unavailable.has(providerId) ? 'metadata-unavailable' : 'model-unavailable';
+    }
     if (
       providerId === 'vercel-ai-gateway' &&
       !(await canRouteToVercel(requestedModel, await getRoutingProviderConfig()))
@@ -257,9 +280,15 @@ function createGatewayKeyDecider(
 async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
   if (!inputs.loadKeys) return [];
   const { requestedModel, apiKind } = inputs;
+  const unknownDirect = new Map<
+    UserByokProviderId,
+    { provider: DirectByokProvider; model?: DirectByokModel }
+  >();
+  const onUnavailable = (provider: DirectByokProvider, model?: DirectByokModel) =>
+    unknownDirect.set(provider.id, { provider, model });
   const staticCatalogModels = await getAllowedDirectByokCatalogModels(
     inputs,
-    await findDirectByokCatalogModels(requestedModel)
+    await findDirectByokCatalogModels(requestedModel, undefined, onUnavailable)
   );
   const gatewayRoutedProviders = await getAllowedGatewayRoutedByokProviders(requestedModel, {
     includeGatewayKeys: true,
@@ -269,13 +298,18 @@ async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
   // The owner's private providers are only known from its keys, which a servable catalog id may need.
   if (
     staticCatalogModels.length === 0 &&
-    gatewayRoutedProviders.length === 0 &&
+    gatewayRoutedProviders.allowed.length === 0 &&
     !(await isByokServableCatalogModelId(requestedModel))
   ) {
     return [];
   }
 
   const keys = await inputs.loadKeys();
+  const uncertainTarget =
+    inputs.aliasUnavailable && (await isGatewayUserByokEligibleModel(requestedModel));
+  const possibleKeys = uncertainTarget
+    ? possibleVercelKeys(requestedModel, await inputs.getAllowedProviders())
+    : [];
   const rank = createByokRouteRank(keys);
   const privateProviders = getByokPrivateProviders(keys);
   const catalogModels = [
@@ -283,7 +317,7 @@ async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
     ...(privateProviders.length > 0
       ? await getAllowedDirectByokCatalogModels(
           inputs,
-          await findDirectByokCatalogModels(requestedModel, privateProviders)
+          await findDirectByokCatalogModels(requestedModel, privateProviders, onUnavailable)
         )
       : []),
   ];
@@ -301,12 +335,44 @@ async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
   }
   const decideGatewayKey = createGatewayKeyDecider(requestedModel, inputs.getRoutingProviderConfig);
   for (const key of keys) {
-    if (!gatewayRoutedProviders.includes(key.providerId)) continue;
     const routeOrder = rank(key.providerId);
+    const missing = unknownDirect.get(key.providerId);
+    if (
+      key.isEnabled &&
+      (missing || uncertainTarget) &&
+      !catalogModels.some(entry => entry.provider.id === key.providerId)
+    ) {
+      const provider = missing?.provider ?? directByokProviderForKey(key);
+      if (provider) {
+        const catalogMode = missing?.model
+          ? servesModelInCatalogMode(key, provider, missing.model)
+          : (key.privateProvider?.models.some(
+              model => model.serve_catalog_models ?? key.serveCatalogModels
+            ) ?? key.serveCatalogModels);
+        if (
+          catalogMode &&
+          (await inputs.isDirectByokProviderAllowed(getDirectByokPolicyTarget(provider)))
+        ) {
+          steps.push({ route: 'direct-byok', key, routeOrder, decision: 'metadata-unavailable' });
+        }
+        continue;
+      }
+    }
+    const unknown =
+      gatewayRoutedProviders.unavailable.includes(key.providerId) ||
+      (possibleKeys.includes(key.providerId) &&
+        !gatewayRoutedProviders.allowed.includes(key.providerId));
+    if (!unknown && !gatewayRoutedProviders.allowed.includes(key.providerId)) continue;
+    if (unknown && !key.isEnabled) continue;
     if (isGatewayUserByokProviderId(key.providerId)) {
       // A gateway that does not offer the model never serves it, so whether the key is enabled is
       // moot; otherwise a disabled key is reported as disabled.
-      const gatewayDecision = await decideGatewayKey(key.providerId);
+      let gatewayDecision = unknown
+        ? 'metadata-unavailable'
+        : await decideGatewayKey(key.providerId);
+      if (uncertainTarget && gatewayDecision === 'model-unavailable') {
+        gatewayDecision = 'metadata-unavailable';
+      }
       steps.push({
         route: 'gateway-byok',
         key,
@@ -320,8 +386,9 @@ async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
         route: 'vercel-byok',
         key,
         routeOrder,
-        decision: key.isEnabled ? 'serves' : 'disabled',
+        decision: unknown ? 'metadata-unavailable' : key.isEnabled ? 'serves' : 'disabled',
         ignoredByRequest:
+          !unknown &&
           key.isEnabled &&
           inputs.requestIgnoredProviders.has(getVercelProviderIdForUserByok(key.providerId)),
       });
@@ -362,10 +429,13 @@ export async function planRoutes(inputs: RoutePlanInputs): Promise<RoutePlanStep
   );
   if (ignored) steps.push({ route: 'ignored-key-fallback', step: ignored });
 
-  const unsupported = keySteps.some(step => step.decision === 'serves')
+  // Unknown coverage may recover on retry. Don't turn that into a permanent API mismatch.
+  const unsupported = keySteps.some(
+    step => step.decision === 'serves' || step.decision === 'metadata-unavailable'
+  )
     ? undefined
     : keySteps.find(
-        (step): step is DirectByokPlanStep =>
+        (step): step is DirectByokPlanStep & DirectByokCatalogModel =>
           step.route === 'direct-byok' && step.decision === 'unsupported-api-kind'
       );
   if (unsupported) steps.push({ route: 'unsupported-api-kind', step: unsupported });

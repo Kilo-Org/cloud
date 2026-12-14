@@ -12,6 +12,12 @@ import { ai_gateway_config, ai_gateway_metadata_cache } from '@kilocode/db/schem
 import { eq } from 'drizzle-orm';
 import type * as CachedFetchModule from '@kilocode/web-shared/lib/cached-fetch';
 import { FAILURE_BACKOFF_MS } from '@kilocode/web-shared/lib/cached-fetch';
+import {
+  getModelGatewayUserByokProviders,
+  getModelInferenceUserByokProviders,
+} from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { getLatestAliasTargets } from './latest-alias-targets';
+import { getVercelModelIdOverrides } from './vercel/mapModelIdToVercel';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
 import { db, readDb, sql } from '@kilocode/web-shared/lib/drizzle';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
@@ -474,6 +480,9 @@ describe('gateway model metadata readers', () => {
 
     expect(models).not.toHaveProperty('~vendor/cold-latest');
     expect(models).not.toHaveProperty('vendor/cold-new');
+    const unavailable = jest.fn();
+    await coldCache.resolveOpenRouterModelAlias('~vendor/cold-latest', unavailable);
+    expect(unavailable).toHaveBeenCalled();
     expect(Object.keys(models)).toHaveLength(fillerModels.length);
   });
 
@@ -500,6 +509,51 @@ describe('gateway model metadata readers', () => {
     await expect(getVercelModelsMetadataFromDatabase()).resolves.toEqual(withFillerModels({}));
     await expect(getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual({});
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes missing endpoint rows on both gateways from a confirmed miss', async () => {
+    const id = 'vendor/awaiting-endpoints';
+    for (const [gateway, source] of [
+      [OPENROUTER, openRouterGatewayModelsSource],
+      [VERCEL_AI_GATEWAY, vercelGatewayModelsSource],
+    ] as const) {
+      await storeRows([
+        listRow(source.url, [textModel(id), ...fillerModels]),
+        ...endpointsRows(gateway, fillerModels),
+      ]);
+    }
+    const unavailable = jest.fn();
+    await expect(getModelInferenceUserByokProviders(id)).resolves.toBeNull();
+    await expect(getModelInferenceUserByokProviders('vendor/not-listed')).resolves.toEqual([]);
+    await getModelGatewayUserByokProviders(id, unavailable);
+    await getModelGatewayUserByokProviders('vendor/not-listed', unavailable);
+    expect(unavailable.mock.calls).toEqual([['openrouter']]);
+  });
+
+  it('does not trust a default mapping after a cold override failure', async () => {
+    await storeVercelModels([textModel('vendor/another-model')]);
+    jest
+      .spyOn(getVercelModelIdOverrides, 'getWithSource')
+      .mockResolvedValueOnce({ value: new Map(), coldDefault: true });
+    await expect(getModelInferenceUserByokProviders('vendor/model')).resolves.toBeNull();
+  });
+
+  it('does not treat a cold pin lookup as an intentional switch to the live alias target', async () => {
+    const alias = '~vendor/rolling-latest';
+    await storeOpenRouterModels([
+      { ...textModel(alias), alias_target: { slug: 'vendor/new' } },
+      textModel('vendor/new'),
+    ]);
+    const readPins = jest
+      .spyOn(getLatestAliasTargets, 'getWithSource')
+      .mockResolvedValue({ value: new Map(), coldDefault: true });
+    const unavailable = jest.fn();
+    await resolveOpenRouterModelAlias(alias, unavailable);
+    await resolveOpenRouterModelAlias('vendor/new', unavailable);
+    expect(unavailable).toHaveBeenCalledTimes(1);
+    readPins.mockRestore();
+    await expect(resolveOpenRouterModelAlias(alias, unavailable)).resolves.toBe('vendor/new');
+    expect(unavailable).toHaveBeenCalledTimes(1);
   });
 
   it('reads the database once per cache window', async () => {

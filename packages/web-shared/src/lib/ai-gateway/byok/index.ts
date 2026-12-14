@@ -23,7 +23,10 @@ import {
   type UserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { isCodestralModel } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
-import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import {
+  mapModelIdToVercel,
+  resolveVercelModelId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import {
   AI_SDK_PROVIDER_FOR_CHAT_API,
   getChatApiForAiSdkProvider,
@@ -34,6 +37,7 @@ import { toLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/
 import {
   getVercelLanguageModelIdsFromDatabase,
   getVercelModelsMetadataFromDatabase,
+  missingGatewayEndpoints,
   isValidOpenRouterModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
@@ -48,13 +52,14 @@ import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/cust
 type ByokOwnerColumn = typeof byok_api_keys.kilo_user_id | typeof byok_api_keys.organization_id;
 export type ByokSourceDb = typeof db | DrizzleTransaction;
 
-async function deriveModelInferenceUserByokProviders(
+function deriveModelInferenceUserByokProviders(
   modelId: string,
-  vercelModelMetadata: GatewayModelMap
-): Promise<UserByokProviderId[]> {
+  vercelModelMetadata: GatewayModelMap,
+  vercelModelId: string
+): UserByokProviderId[] {
   const providers: UserByokProviderId[] = [
     ...new Set(
-      vercelModelMetadata[await mapModelIdToVercel(modelId)]?.endpoints
+      vercelModelMetadata[vercelModelId]?.endpoints
         .map(ep => getVercelUserByokProviderIdForEndpoint(ep.provider_name ?? ep.tag))
         .filter(providerId => providerId !== undefined) ?? []
     ),
@@ -81,7 +86,8 @@ export async function isGatewayUserByokEligibleModel(modelId: string): Promise<b
 }
 
 export async function getModelGatewayUserByokProviders(
-  modelId: string
+  modelId: string,
+  onUnavailable?: (provider: GatewayUserByokProviderId) => void
 ): Promise<GatewayUserByokProviderId[]> {
   if (!(await isGatewayUserByokEligibleModel(modelId))) {
     return [];
@@ -89,7 +95,7 @@ export async function getModelGatewayUserByokProviders(
   const [vercelModels, vercelModelId, isOpenRouterModel] = await Promise.all([
     getVercelLanguageModelIdsFromDatabase(),
     mapModelIdToVercel(modelId),
-    isValidOpenRouterModelId(modelId),
+    isValidOpenRouterModelId(modelId, () => onUnavailable?.('openrouter')),
   ]);
   return GatewayUserByokProviderIdSchema.options.filter(providerId =>
     providerId === 'vercel-ai-gateway' ? vercelModels.has(vercelModelId) : isOpenRouterModel
@@ -110,28 +116,25 @@ async function lookupInferenceUserByokProviders(
   modelId: string,
   caller: string
 ): Promise<UserByokProviderId[] | null> {
-  const vercelModelMetadata = await getVercelModelMetadata(caller);
-  return vercelModelMetadata
-    ? deriveModelInferenceUserByokProviders(modelId, vercelModelMetadata)
-    : null;
+  const metadata = await getVercelModelMetadata(caller);
+  if (!metadata) return null;
+  const { vercelModelId, overridesUnavailable } = await resolveVercelModelId(modelId);
+  if (overridesUnavailable || missingGatewayEndpoints(metadata, vercelModelId)) return null;
+  return deriveModelInferenceUserByokProviders(modelId, metadata, vercelModelId);
 }
 
 /**
  * The inference providers routed through Vercel whose key can serve `modelId`.
- * This is the single-model lookup the routing path uses, so it keeps one record
- * per call; catalog passes aggregate their own counts instead.
+ * Null means Vercel coverage is unknown, not that the owner has no matching key.
  */
 export async function getModelInferenceUserByokProviders(
   modelId: string
-): Promise<UserByokProviderId[]> {
+): Promise<UserByokProviderId[] | null> {
   const providers = await lookupInferenceUserByokProviders(
     modelId,
     'getModelInferenceUserByokProviders'
   );
-  if (!providers) {
-    return [];
-  }
-  if (providers.length === 0) {
+  if (providers?.length === 0) {
     console.debug(`[getModelInferenceUserByokProviders] no user byok providers for ${modelId}`);
   }
   return providers;
@@ -162,7 +165,7 @@ export async function getModelUserByokProviders(
     !enabled || hasInferenceProviderKey(enabled) ? getModelInferenceUserByokProviders(modelId) : [],
     !enabled || hasGatewayKey(enabled) ? getModelGatewayUserByokProviders(modelId) : [],
   ]);
-  return [...inferenceProviders, ...gatewayProviders];
+  return [...(inferenceProviders ?? []), ...gatewayProviders];
 }
 
 export type ByokOwner = { type: 'user'; id: string } | { type: 'organization'; id: string };
@@ -472,7 +475,11 @@ export async function addUserByokAvailability(
         return { ...model, hasUserByokAvailable: false };
       }
       const inferenceProviders = vercelModelMetadata
-        ? await deriveModelInferenceUserByokProviders(model.id, vercelModelMetadata)
+        ? deriveModelInferenceUserByokProviders(
+            model.id,
+            vercelModelMetadata,
+            await mapModelIdToVercel(model.id)
+          )
         : [];
       if (vercelModelMetadata) {
         derived.examined += 1;

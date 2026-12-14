@@ -34,6 +34,15 @@ import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/typ
 
 const TTL_MS = 300_000;
 
+// Keep uncertainty with the exact snapshot. A listed model whose endpoint row hasn't arrived
+// yet is different from one the gateway doesn't offer. A retained last-good entry is usable.
+const missingEndpoints = new WeakMap<GatewayModelMap | ReadonlySet<string>, ReadonlySet<string>>();
+const missingAliasPins = new WeakSet<GatewayModelMap>();
+
+export function missingGatewayEndpoints(models: GatewayModelMap, modelId: string): boolean {
+  return missingEndpoints.get(models)?.has(modelId) ?? false;
+}
+
 /**
  * Unlike sync-providers, the request path never fetches upstream: a listed model whose endpoints
  * are not stored yet keeps its previous entry, or is left out until the refresh job stores them. A
@@ -43,7 +52,10 @@ function createGatewayModelsFetcher(
   gateway: Provider,
   source: GatewayModelsSource,
   name: string,
-  finalize: (models: GatewayModelMap) => Promise<GatewayModelMap> = async models => models
+  finalize: (
+    models: GatewayModelMap,
+    missing: Set<string>
+  ) => Promise<GatewayModelMap> = async models => models
 ) {
   let previous: GatewayModelMap = {};
   return createCachedFetch<GatewayModelMap>(
@@ -60,7 +72,17 @@ function createGatewayModelsFetcher(
         );
       }
       previous = retainPreviousEntries(joined, previous);
-      return finalize(previous);
+      const missing = new Set(
+        joined.withoutStoredEndpoints.filter(id => !Object.hasOwn(previous, id))
+      );
+      // An alias can also have been dropped because its target is missing endpoints.
+      for (const [id, entry] of Object.entries(joined.models)) {
+        const target = entry.alias_target?.slug;
+        if (target && missing.has(target) && !Object.hasOwn(previous, id)) missing.add(id);
+      }
+      const models = await finalize(previous, missing);
+      if (missing.size > 0) missingEndpoints.set(models, missing);
+      return models;
     },
     TTL_MS,
     {},
@@ -79,16 +101,42 @@ export const getOpenRouterModelsMetadataFromDatabase = createGatewayModelsFetche
   OPENROUTER,
   openRouterGatewayModelsSource,
   'OpenRouter',
-  async models => applyLatestAliasTargets(models, await getLatestAliasTargets())
+  async (models, missing) => {
+    const pins = await readCachedWithSource(getLatestAliasTargets);
+    if (pins.coldDefault) missingAliasPins.add(models);
+    for (const [alias, pin] of pins.value) {
+      if (missing.has(pin.target)) missing.add(alias);
+    }
+    return applyLatestAliasTargets(models, pins.value);
+  }
 );
 
-export async function resolveOpenRouterModelAlias(modelId: string): Promise<string> {
+export async function resolveOpenRouterModelAlias(
+  modelId: string,
+  onUnavailable?: () => void
+): Promise<string> {
   if (!isLatestAliasId(modelId)) {
     return modelId;
   }
 
   const models = await getOpenRouterModelsMetadataFromDatabase();
-  return getOpenRouterAliasTarget(models, modelId) ?? modelId;
+  const target = getOpenRouterAliasTarget(models, modelId);
+  if (target && missingAliasPins.has(models)) {
+    // Retry after the pins cache's own backoff, not the longer gateway catalog TTL.
+    const pins = await readCachedWithSource(getLatestAliasTargets);
+    if (pins.coldDefault) onUnavailable?.();
+    const pinned = pins.value.get(modelId)?.target;
+    if (pinned && Object.hasOwn(models, pinned)) return pinned;
+    if (pinned && missingGatewayEndpoints(models, pinned)) onUnavailable?.();
+  }
+  if (
+    onUnavailable &&
+    (missingGatewayEndpoints(models, modelId) ||
+      (!target && (Object.hasOwn(models, modelId) || Object.keys(models).length === 0)))
+  ) {
+    onUnavailable();
+  }
+  return target ?? modelId;
 }
 
 /** The ids of Vercel language models, including those with no endpoints. */
@@ -237,6 +285,8 @@ function createModelIdsFetcher(
     if (ids === undefined) {
       ids = new Set(selectModelIds(models));
       idsBySnapshot.set(models, ids);
+      const missing = missingEndpoints.get(models);
+      if (missing) missingEndpoints.set(ids, missing);
     }
     return { value: ids, coldDefault };
   }
@@ -265,7 +315,10 @@ export const getOpenRouterSystemOneModelIdsFromDatabase = createModelIdsFetcher(
 // empty snapshot reports an outage once per window instead of once per validated model id.
 let warnedMissingOpenRouterModelMetadataFor: ReadonlySet<string> | null = null;
 
-export async function isValidOpenRouterModelId(modelId: string): Promise<boolean> {
+export async function isValidOpenRouterModelId(
+  modelId: string,
+  onUnavailable?: () => void
+): Promise<boolean> {
   if (legacyOpenRouterAliases.has(modelId)) {
     return true;
   }
@@ -280,5 +333,6 @@ export async function isValidOpenRouterModelId(modelId: string): Promise<boolean
     return true;
   }
   warnedMissingOpenRouterModelMetadataFor = null;
+  if (onUnavailable && missingEndpoints.get(openRouterModelIds)?.has(modelId)) onUnavailable();
   return openRouterModelIds.has(modelId);
 }

@@ -1,5 +1,5 @@
 import { VercelModelIdOverridesConfigSchema } from '@kilocode/db/schema-types';
-import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
+import { createCachedFetch, readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
 import { readVercelModelIdOverridesConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/ai-gateway-config-row';
 import {
   AUTO_SMALL_FREE_MODEL_UPSTREAM_ID,
@@ -87,12 +87,18 @@ export async function mapModelIdToVercel(modelId: string): Promise<string> {
  * The Vercel model ID for a Kilo model ID, along with the admin overrides that produced it.
  * Routing callers need both: the ID to name the model and the overrides to reverse it.
  */
-export async function resolveVercelModelId(
-  modelId: string
-): Promise<{ vercelModelId: string; overrides: VercelModelIdOverrides }> {
-  const [resolvedModelId, overrides] = await Promise.all([
+export async function resolveVercelModelId(modelId: string): Promise<{
+  vercelModelId: string;
+  overrides: VercelModelIdOverrides;
+  overridesUnavailable: boolean;
+}> {
+  const [resolvedModelId, { value: overrides, coldDefault }] = await Promise.all([
     modelId.startsWith('~') ? resolveOpenRouterModelAlias(modelId) : modelId,
-    getVercelModelIdOverrides(),
+    readCachedWithSource(getVercelModelIdOverrides),
   ]);
-  return { vercelModelId: mapResolvedModelIdToVercel(resolvedModelId, overrides), overrides };
+  return {
+    vercelModelId: mapResolvedModelIdToVercel(resolvedModelId, overrides),
+    overrides,
+    overridesUnavailable: coldDefault,
+  };
 }

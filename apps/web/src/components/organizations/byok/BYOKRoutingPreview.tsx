@@ -103,6 +103,11 @@ function describeStepReason(
           };
         case 'disabled':
           return { title, detail: `Skipped: the ${holder} is disabled.` };
+        case 'metadata-unavailable':
+          return {
+            title,
+            detail: `Skipped: model availability could not be checked for this ${holder} right now.`,
+          };
         case 'not-catalog-mode':
           return {
             title,
@@ -129,6 +134,9 @@ function describeStepReason(
     case 'vercel-byok': {
       const title = `${byokKeyLabel(step.providerIds.map(getProviderName))} via Vercel AI Gateway`;
       if (step.reason === 'disabled') return { title, detail: 'Skipped: the key is disabled.' };
+      if (step.reason === 'metadata-unavailable') {
+        return { title, detail: 'Skipped: model availability could not be checked right now.' };
+      }
       return { title, detail: 'Serves this model with the key.' };
     }
     case 'gateway-byok': {
@@ -140,6 +148,8 @@ function describeStepReason(
           return { title, detail: 'Skipped: the key is disabled.' };
         case 'model-unavailable':
           return { title, detail: 'Skipped: this gateway does not offer the model.' };
+        case 'metadata-unavailable':
+          return { title, detail: 'Skipped: model availability could not be checked right now.' };
         case 'provider-settings':
           return { title, detail: 'Skipped: Vercel AI Gateway cannot serve this model.' };
       }

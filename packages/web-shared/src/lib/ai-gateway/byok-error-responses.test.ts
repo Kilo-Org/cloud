@@ -181,6 +181,10 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
     ['an undecryptable ChatGPT connection', { route: 'chatgpt', reason: 'unreadable-credential' }],
     ['a ChatGPT token refresh failure', { route: 'chatgpt', reason: 'refresh-failed' }],
     ['an unavailable ChatGPT model list', { route: 'chatgpt', reason: 'model-list-unavailable' }],
+    [
+      'an unavailable key catalog',
+      { route: 'byok-key', provider_id: 'openai', reason: 'metadata-unavailable' },
+    ],
   ])('answers %s with a retryable 503', async (_label, reason) => {
     const response = byokKiloCreditsFallbackRefusedResponse([reason], undefined);
 

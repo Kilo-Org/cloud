@@ -1098,7 +1098,7 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
     const now = Math.floor(Date.now() / 1000);
     const legacy = jwt.sign(
       {
-        version: 1,
+        version: 3,
         kiloUserId: current.id,
         apiTokenPepper: current.api_token_pepper,
         env: process.env.NODE_ENV,

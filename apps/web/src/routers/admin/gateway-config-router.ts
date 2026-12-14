@@ -110,7 +110,6 @@ export const adminGatewayConfigRouter = createTRPCRouter({
         input.org_permission_policy ?? (await readOrganizationFeatures(db)).org_permission_policy;
       const organization_features: OrganizationFeatures = {
         byok_private_providers: input.byok_private_providers,
-        gateway_settings: input.gateway_settings,
         org_permission_policy: orgPermissionPolicy,
       };
       await mergeIntoConfig({ organization_features });

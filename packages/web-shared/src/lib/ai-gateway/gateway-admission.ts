@@ -23,10 +23,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import type {
-  OrganizationPlan,
-  OrganizationSettings,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { EffectiveModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
   composeProviderPreferences,
@@ -80,18 +77,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getGatewaySettingsRefusal,
-  getOrganizationGatewaySettings,
-  NO_ORGANIZATION_GATEWAY_SETTINGS,
   type GatewayPolicyRoute,
   type OrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
-import {
-  OrganizationFeaturesUnavailableError,
-  getRuntimeOrganizationFeatures,
-  isOrganizationFeatureEnabled,
-  organizationFeaturesRefreshFailed,
-  organizationFeaturesServedColdDefault,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
 type GatewayAuthResult = Awaited<ReturnType<typeof getUserFromAuth>>;
 
@@ -222,35 +210,6 @@ export function gatewaySettingsRejection(
   return refusal.kind === 'inference-region'
     ? inferenceRegionRefusedResponse(refusal.region)
     : managedGatewayDisabledResponse(refusal.kind);
-}
-
-/**
- * The gateway settings that apply to a request: the organization's, when its plan and the
- * organization feature let them take effect, and none outside an organization.
- */
-export async function resolveOrganizationGatewaySettings(params: {
-  organizationId: string | undefined;
-  plan: OrganizationPlan | undefined;
-  settings: OrganizationSettings | undefined;
-}): Promise<OrganizationGatewaySettings> {
-  const { organizationId, plan, settings } = params;
-  if (!organizationId || !settings) return NO_ORGANIZATION_GATEWAY_SETTINGS;
-  const features = await getRuntimeOrganizationFeatures();
-  const restricted =
-    plan === 'enterprise' && Boolean(settings.disable_openrouter || settings.data_region);
-  if (
-    restricted &&
-    (organizationFeaturesServedColdDefault() ||
-      (organizationFeaturesRefreshFailed() &&
-        !isOrganizationFeatureEnabled(features, 'gateway_settings', organizationId)))
-  ) {
-    throw new OrganizationFeaturesUnavailableError();
-  }
-  return getOrganizationGatewaySettings(features, {
-    id: organizationId,
-    plan,
-    settings,
-  });
 }
 
 /**

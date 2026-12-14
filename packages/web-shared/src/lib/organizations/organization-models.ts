@@ -38,13 +38,6 @@ import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { Organization } from '@kilocode/db/schema';
 import { kiloRoutesExhaustedFor } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
 import { kiloRouteIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
-import {
-  getRuntimeOrganizationFeatures,
-  isOrganizationFeatureEnabled,
-  organizationFeaturesRefreshFailed,
-  organizationFeaturesServedColdDefault,
-  OrganizationFeaturesUnavailableError,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { getVercelLanguageModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -185,22 +178,7 @@ async function withoutModelsGatewaySettingsRefuse(
   policy: EffectiveOrganizationModelPolicy,
   models: OpenRouterCatalogModel[]
 ): Promise<OpenRouterCatalogModel[]> {
-  // Skips the feature lookup for the organizations the settings could never apply to.
-  if (
-    organization.plan !== 'enterprise' ||
-    !(organization.settings.disable_openrouter || organization.settings.data_region)
-  ) {
-    return models;
-  }
-  const features = await getRuntimeOrganizationFeatures();
-  if (
-    organizationFeaturesServedColdDefault() ||
-    (organizationFeaturesRefreshFailed() &&
-      !isOrganizationFeatureEnabled(features, 'gateway_settings', organization.id))
-  ) {
-    throw new OrganizationFeaturesUnavailableError();
-  }
-  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(features, organization);
+  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(organization);
   if (!openRouterDisabled) return models;
   // Without Vercel's catalog every model would look unservable; list them all rather than none.
   if ((await getVercelLanguageModelIdsFromDatabase()).size === 0) return models;

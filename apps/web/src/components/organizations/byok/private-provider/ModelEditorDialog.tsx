@@ -13,22 +13,17 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
-  ByokPrivateBedrockEndpointSchema,
-  ByokPrivateVertexModelFamilySchema,
-} from '@kilocode/db/schema-types';
-import {
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
   setPrivateModelFlag,
   type PrivateModelRow,
   type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
 import {
-  PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS,
-  PRIVATE_PROVIDER_VERTEX_FAMILY_LABELS,
+  PRIVATE_PROVIDER_ENDPOINT_LABELS,
+  PRIVATE_PROVIDER_ENDPOINTS,
   countModelOverrides,
-  getModelBedrockEndpoint,
+  getModelEndpoint,
   getModelFieldVisibility,
-  getModelVertexFamily,
 } from '@/lib/byok/private-provider-kind';
 import {
   AdvancedSection,
@@ -45,16 +40,6 @@ import {
   ReasoningOptionsField,
 } from './fields';
 import { REASONING_FORMAT_OPTIONS } from './ProviderAdvancedSettings';
-
-const BEDROCK_ENDPOINT_OPTIONS = ByokPrivateBedrockEndpointSchema.options.map(value => ({
-  value,
-  label: PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS[value],
-}));
-
-const VERTEX_FAMILY_OPTIONS = ByokPrivateVertexModelFamilySchema.options.map(value => ({
-  value,
-  label: PRIVATE_PROVIDER_VERTEX_FAMILY_LABELS[value],
-}));
 
 function RequestOverride({
   label,
@@ -275,7 +260,8 @@ export function ModelEditorDialog({
     setRow(current => ({ ...current, ...change }));
   const visible = getModelFieldVisibility(row, form);
   const idPrefix = `private-model-${row.rowKey}`;
-  // An empty upstream id saves as the model id, which also picks the suggested endpoint or family.
+  const endpoint = getModelEndpoint(row, form.type);
+  // An empty upstream id saves as the model id, which also picks the suggested endpoint.
   const savedRow = { ...row, internal_id: row.internal_id.trim() || row.id.trim() };
   const save = () => onSave(savedRow);
 
@@ -343,32 +329,28 @@ export function ModelEditorDialog({
                 className="tabular-nums"
               />
             </div>
-            {visible.endpoint ? (
-              <div className="space-y-2">
+            {endpoint ? (
+              <div className="space-y-2 sm:col-span-2">
                 <Label htmlFor={`${idPrefix}-endpoint`}>Endpoint</Label>
                 <OptionSelect
                   id={`${idPrefix}-endpoint`}
-                  value={getModelBedrockEndpoint(savedRow)}
-                  options={BEDROCK_ENDPOINT_OPTIONS}
+                  value={endpoint}
+                  options={PRIVATE_PROVIDER_ENDPOINTS[form.type].map(value => ({
+                    value,
+                    label: PRIVATE_PROVIDER_ENDPOINT_LABELS[value],
+                  }))}
                   onChange={endpoint => update({ endpoint })}
                 />
-                {row.endpoint === null ? (
-                  <FieldHint>Suggested from the upstream model ID.</FieldHint>
-                ) : null}
-              </div>
-            ) : null}
-            {visible.family ? (
-              <div className="space-y-2">
-                <Label htmlFor={`${idPrefix}-family`}>Model family</Label>
-                <OptionSelect
-                  id={`${idPrefix}-family`}
-                  value={getModelVertexFamily(savedRow)}
-                  options={VERTEX_FAMILY_OPTIONS}
-                  onChange={family => update({ family })}
-                />
-                {row.family === null ? (
-                  <FieldHint>Suggested from the upstream model ID.</FieldHint>
-                ) : null}
+                <FieldHint>
+                  {row.endpoint !== endpoint ? 'Suggested from the upstream model ID. ' : null}
+                  {endpoint === 'raw-predict-messages'
+                    ? 'Uses the anthropic publisher path.'
+                    : null}
+                  {endpoint === 'raw-predict-chat' ? 'Uses the mistralai publisher path.' : null}
+                  {endpoint === 'openapi-chat-and-generate-content'
+                    ? 'Uses the google publisher path for generateContent.'
+                    : null}
+                </FieldHint>
               </div>
             ) : null}
           </div>

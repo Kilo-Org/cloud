@@ -473,7 +473,7 @@ describe('gatewayUsageContextBase', () => {
       prior_microdollar_usage: 5,
       requestStartedAt: 42,
       custom_llm_pricing: null,
-      max_tokens: null,
+      promptInfo: { system_prompt_kind: null },
       reasoning_setting: null,
       inference_region: null,
       status_code: null,

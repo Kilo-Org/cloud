@@ -2,7 +2,7 @@ import type {
   ByokPrivateBedrockEndpoint,
   ByokPrivateProviderReasoningFormat,
   ByokPrivateProviderType,
-  ByokPrivateVertexModelFamily,
+  ByokPrivateVertexEndpoint,
   CustomLlmApiKind,
   DirectByokModelFlag,
   ReasoningEffort,
@@ -11,7 +11,8 @@ import type {
 
 // Apart from the form helpers, so `private-provider-kind.ts` can use them without a cycle.
 
-export type HeaderRow = { name: string; value: string };
+/** `custom` keeps the name input open while typing, even when it matches a preset. */
+export type HeaderRow = { name: string; value: string; custom?: boolean };
 
 /** An effort the upstream rejects and the effort sent instead; empty until chosen. */
 export type EffortMapRow = { from: ReasoningEffort | ''; to: ReasoningEffort | '' };
@@ -26,10 +27,8 @@ export type PrivateModelRow = {
   max_completion_tokens: string;
   /** Kept as stored, so flags the form does not edit, such as `recommended`, survive. */
   flags: DirectByokModelFlag[];
-  /** Amazon Bedrock only; null takes the one the upstream id suggests (`suggestBedrockEndpoint`). */
-  endpoint: ByokPrivateBedrockEndpoint | null;
-  /** Google Vertex AI only; null takes the one the upstream id suggests (`suggestVertexFamily`). */
-  family: ByokPrivateVertexModelFamily | null;
+  /** Amazon Bedrock or Vertex AI. Null uses the endpoint suggested by the upstream ID. */
+  endpoint: ByokPrivateBedrockEndpoint | ByokPrivateVertexEndpoint | null;
   /** Null follows the key's catalog mode. */
   serve_catalog_models: boolean | null;
   /** Standard providers only. Null follows the provider, including when it changes. */

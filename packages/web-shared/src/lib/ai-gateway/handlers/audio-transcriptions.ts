@@ -9,11 +9,9 @@ import { providerPreferencesSchema } from '@kilocode/web-shared/lib/ai-gateway/p
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   buildUpstreamBody,
-  extractTranscriptionPromptInfo,
   TranscriptionRequestSchema,
   type TranscriptionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/transcriptions/transcription-request';
-import type { PromptInfo } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
   accountAndRewriteUsageResponse,
@@ -21,10 +19,6 @@ import {
   type ParsedUsageRequest,
   type UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/usage-endpoint-pipeline';
-
-function extractMultipartPromptInfo(): PromptInfo {
-  return { system_prompt_length: 0, system_prompt_kind: null };
-}
 
 function extractMultipartLanguage(formData: FormData): string | null {
   const language = formData.get('language');
@@ -104,7 +98,6 @@ async function parseTranscriptionRequest(
       body: parsedRequest,
       model: parsedRequest.model,
       requestProvider: undefined,
-      promptInfo: extractMultipartPromptInfo(),
     };
   }
 
@@ -124,7 +117,6 @@ async function parseTranscriptionRequest(
     body: parsedRequest,
     model: parsedRequest.body.model.trim(),
     requestProvider: requestPrivacy.data,
-    promptInfo: extractTranscriptionPromptInfo(),
   };
 }
 

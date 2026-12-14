@@ -304,7 +304,6 @@ export function extractResponsesSystemPromptText(body: GatewayResponsesRequest):
 export function extractResponsesPromptInfo(body: GatewayResponsesRequest): PromptInfo {
   const systemPrompt = extractResponsesSystemPromptText(body);
   return {
-    system_prompt_length: systemPrompt.length,
     system_prompt_kind: classifySystemPrompt(systemPrompt),
   };
 }

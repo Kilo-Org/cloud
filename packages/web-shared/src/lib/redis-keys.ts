@@ -90,6 +90,13 @@ export const watchPrCiInboxRedisKey = (input: {
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
 
 /**
+ * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is
+ * its canonical ISO start. Expiring; see `buildScheduledAutoRoutingUsageHours`.
+ */
+export const autoRoutingUsageHourRetryRedisKey = (hour: string) =>
+  redisKey(`auto-routing-usage-rollup:retry:v1:${hour}`);
+
+/**
  * One admin's rapid repeated content view of one stored session; see
  * `recordSessionContentView` in `admin-router.ts`.
  */

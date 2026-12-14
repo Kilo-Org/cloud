@@ -35,7 +35,8 @@ export async function GET(request: Request) {
     })
   );
   if (result.locked) return Response.json({ skipped: 'locked' });
-  const { built, failed, overBudget, remaining, withoutTaskCoverage } = result.value;
+  const { built, failed, overBudget, deferred, remaining, mismatches, withoutTaskCoverage } =
+    result.value;
   const success = failed.length === 0 && overBudget.length === 0;
   return Response.json(
     {
@@ -43,7 +44,9 @@ export async function GET(request: Request) {
       built: built.length,
       failed,
       overBudget,
+      deferred: deferred.length,
       remaining,
+      mismatches: mismatches.length,
       hoursWithoutTaskCoverage: withoutTaskCoverage.length,
     },
     { status: success ? 200 : 500 }

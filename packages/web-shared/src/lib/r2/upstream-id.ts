@@ -49,6 +49,8 @@ export const KiloRequestFactsSchema = z.object({
    * saw the usage id instead. Absent when the response carried none.
    */
   upstream_id: z.string().optional(),
+  /** The client's output token limit, normalized across request formats. */
+  max_tokens: z.number().int().optional(),
   /** The `x-vercel-id` of the gateway request, which finds its function invocation in Vercel. */
   vercel_request_id: z.string().optional(),
   /** The region the gateway function ran in (`VERCEL_REGION`), such as `fra1` or `sfo1`. */
@@ -60,15 +62,26 @@ export type KiloRequestFacts = z.infer<typeof KiloRequestFactsSchema>;
 /** The `kilo` facts to archive, or undefined when there are none. */
 export function kiloRequestFacts(
   upstreamId: string | undefined,
-  vercelRequestId: string | null
+  vercelRequestId: string | null,
+  maxTokens: unknown
 ): KiloRequestFacts | undefined {
   const vercelRegion = process.env.VERCEL_REGION;
-  if (upstreamId === undefined && !vercelRequestId && !vercelRegion) return undefined;
+  // The gateway forwards unvalidated client limits. Never archive non-numeric data or round a limit.
+  const limit =
+    typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) ? maxTokens : undefined;
+  if (upstreamId === undefined && !vercelRequestId && !vercelRegion && limit === undefined) {
+    return undefined;
+  }
   return {
     ...(upstreamId !== undefined ? { upstream_id: upstreamId } : {}),
+    ...(limit !== undefined ? { max_tokens: limit } : {}),
     ...(vercelRequestId ? { vercel_request_id: vercelRequestId } : {}),
     ...(vercelRegion ? { vercel_region: vercelRegion } : {}),
   };
+}
+
+function hasStandaloneFacts(facts: KiloRequestFacts) {
+  return facts.upstream_id !== undefined || facts.max_tokens !== undefined;
 }
 
 /**
@@ -81,18 +94,18 @@ export const UpstreamIdRecordSchema = z.object({
   /** The `microdollar_usage` id of the request, which the gateway returned as the response id. */
   usage_id: z.uuid(),
   created_at: z.iso.datetime(),
-  kilo: KiloRequestFactsSchema.extend({ upstream_id: z.string() }),
+  kilo: KiloRequestFactsSchema.refine(hasStandaloneFacts),
 });
 
 export type UpstreamIdRecord = z.infer<typeof UpstreamIdRecordSchema>;
 
 /**
- * Archives the upstream id of one request after the response, or does nothing when the bucket is
- * not configured or no upstream id was captured by then. Failures never reach the request.
+ * Archives the upstream id and requested limit after the response. Without either, skip the upload.
  */
 export function createUpstreamIdArchive(
   usageId: string,
-  vercelRequestId: string | null
+  vercelRequestId: string | null,
+  maxTokens: number | null = null
 ): UpstreamIdCapture | undefined {
   const bucket = aiProviderMetadataBucketName(LOG_SOURCE);
   if (!bucket) return undefined;
@@ -110,14 +123,14 @@ export function createUpstreamIdArchive(
         const fallbackId = await fallback.read();
         upstreamId ??= fallbackId;
       }
-      return upstreamId === undefined
-        ? null
-        : JSON.stringify({
-            schema_version: 1,
-            usage_id: usageId,
-            created_at: createdAt,
-            kilo: { ...kiloRequestFacts(upstreamId, vercelRequestId), upstream_id: upstreamId },
-          } satisfies UpstreamIdRecord);
+      const kilo = kiloRequestFacts(upstreamId, vercelRequestId, maxTokens);
+      if (!kilo || !hasStandaloneFacts(kilo)) return null;
+      return JSON.stringify({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: createdAt,
+        kilo,
+      } satisfies UpstreamIdRecord);
     },
   });
   return {
@@ -136,7 +149,7 @@ function parseJson(body: string): unknown {
   }
 }
 
-/** Whether an AI provider metadata object holds only an upstream id, not a routing decision. */
+/** Whether an AI provider metadata object holds only Kilo request facts, not a routing decision. */
 export function isUpstreamIdRecord(body: string): boolean {
   return UpstreamIdRecordSchema.strict().safeParse(parseJson(body)).success;
 }

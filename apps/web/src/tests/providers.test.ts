@@ -1,5 +1,5 @@
 import { test, expect, describe } from '@jest/globals';
-import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import { extractSystemPromptText } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import type { OpenRouterChatCompletionRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 /**
@@ -11,7 +11,7 @@ import type { OpenRouterChatCompletionRequest } from '@kilocode/web-shared/lib/a
  * DeepSeek: Generally follows OpenAI-compatible format
  */
 
-describe('extractPromptInfo', () => {
+describe('extractSystemPromptText', () => {
   test('should extract system prompt info from standard message format', () => {
     const requestBody = {
       model: 'test-model',
@@ -29,12 +29,10 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_length).toBe(90);
+    expect(extractSystemPromptText(requestBody)).toBe(requestBody.messages[0].content);
   });
 
-  test('should measure the system prompt when the user message has a content array', () => {
+  test('should ignore a user message with a content array', () => {
     const requestBody = {
       model: 'test-model',
       stream: false,
@@ -54,9 +52,7 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_length).toBe(28);
+    expect(extractSystemPromptText(requestBody)).toBe('You are a helpful assistant.');
   });
 
   test('should handle missing system prompt', () => {
@@ -71,9 +67,7 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_length).toBe(0);
+    expect(extractSystemPromptText(requestBody)).toBe('');
   });
 
   test('should handle missing user prompt', () => {
@@ -88,9 +82,7 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_length).toBe(28);
+    expect(extractSystemPromptText(requestBody)).toBe('You are a helpful assistant.');
   });
 
   test('should handle OpenAI format with system message in messages array', () => {
@@ -109,12 +101,10 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_length).toBe(66);
+    expect(extractSystemPromptText(requestBody)).toBe(requestBody.messages[0].content);
   });
 
-  test('should measure the full length of long system prompts', () => {
+  test('should preserve long system prompts', () => {
     const longSystemPrompt = 'A'.repeat(200);
     const requestBody = {
       model: 'test-model',
@@ -131,8 +121,6 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_length).toBe(200);
+    expect(extractSystemPromptText(requestBody)).toBe(longSystemPrompt);
   });
 });

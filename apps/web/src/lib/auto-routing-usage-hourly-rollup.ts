@@ -1,4 +1,5 @@
 import { and, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
+import { z } from 'zod';
 
 import {
   auto_model,
@@ -8,7 +9,13 @@ import {
   usage_hourly_hours,
 } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
-import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
+import { autoRoutingUsageHourRetryRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  errorExceptInTest,
+  logExceptInTest,
+  warnExceptInTest,
+} from '@kilocode/web-shared/lib/utils.server';
 import {
   KILO_AUTO_BALANCED_MODEL,
   KILO_AUTO_EFFICIENT_MODEL,
@@ -507,47 +514,114 @@ async function inventoryRoutingHours({
   };
 }
 
+export type RoutingUsageMismatch = {
+  hour: string;
+  /** Routing minus comparable general Usage, or null when the comparison could not be read. */
+  requestCountDifference: number | null;
+  costMicrodollarsDifference: number | null;
+};
+
+// Diagnostic only, read after the hour has committed, so a failure here never undoes a build.
+async function generalUsageDifference(
+  db: DrizzleDatabase,
+  hour: string,
+  deadline: number
+): Promise<RoutingUsageMismatch> {
+  const scoped = isAutoRoutingUsageRollupRow(sql`auto_model_id`, sql`model_id`);
+  try {
+    const {
+      rows: [row],
+    } = await db.transaction(async tx => {
+      await setRoutingStatementBudget(tx, deadline);
+      return tx.execute<{ request_count: string; cost_microdollars: string }>(sql`
+        WITH routing AS (
+          SELECT COALESCE(sum(request_count), 0) AS request_count,
+            COALESCE(sum(cost_microdollars), 0) AS cost_microdollars
+          FROM ${auto_routing_usage_hourly} WHERE hour = ${hour}::timestamptz
+        ), general AS (
+          SELECT COALESCE(sum(request_count), 0) AS request_count,
+            COALESCE(sum(cost_microdollars), 0) AS cost_microdollars
+          FROM ${usage_hourly} WHERE hour = ${hour}::timestamptz AND ${scoped}
+        )
+        SELECT (routing.request_count - general.request_count)::text AS request_count,
+          (routing.cost_microdollars - general.cost_microdollars)::text AS cost_microdollars
+        FROM routing, general
+      `);
+    });
+    return {
+      hour,
+      requestCountDifference: Number(row.request_count),
+      costMicrodollarsDifference: Number(row.cost_microdollars),
+    };
+  } catch {
+    return { hour, requestCountDifference: null, costMicrodollarsDifference: null };
+  }
+}
+
 /** Builds `hours` in order until one would start without its minimum budget. */
 async function buildRoutingHours(
   db: DrizzleDatabase,
   hours: string[],
   deadline: number,
-  withoutTaskCoverage: Set<string>
+  withoutTaskCoverage: Set<string>,
+  { readDifferences }: { readDifferences: boolean }
 ) {
   const built: string[] = [];
   const failed: string[] = [];
   const overBudget: string[] = [];
+  /** When each failed or timed-out hour gave up, by `Date.now()`. */
+  const failedAt = new Map<string, number>();
+  const mismatches: RoutingUsageMismatch[] = [];
   let attempted = 0;
   for (const hour of hours) {
     if (deadline - Date.now() < MIN_HOUR_START_BUDGET_MS) break;
     attempted++;
+    const startedAt = Date.now();
+    let written: Awaited<ReturnType<typeof writeAutoRoutingUsageHour>>;
     try {
-      const startedAt = Date.now();
-      const { rows, taskCoverage } = await writeAutoRoutingUsageHour(hour, {
+      written = await writeAutoRoutingUsageHour(hour, {
         db,
         deadline: Math.min(deadline, startedAt + HOUR_BUDGET_MS),
       });
-      built.push(hour);
-      if (taskCoverage === 'compatible') withoutTaskCoverage.delete(hour);
-      else withoutTaskCoverage.add(hour);
-      logExceptInTest(
-        JSON.stringify({
-          type: 'routing_usage_rollup_hour',
-          hour,
-          rows,
-          taskCoverage,
-          durationMs: Date.now() - startedAt,
-        })
-      );
     } catch (error) {
       const timedOut = isTimedOut(error);
       (timedOut ? overBudget : failed).push(hour);
+      failedAt.set(hour, Date.now());
       errorExceptInTest(
-        JSON.stringify({ type: 'routing_usage_rollup_hour_failed', hour, timedOut })
+        JSON.stringify({
+          type: 'routing_usage_rollup_hour_failed',
+          hour,
+          timedOut,
+          durationMs: Date.now() - startedAt,
+        })
       );
+      continue;
     }
+    const { rows, taskCoverage } = written;
+    built.push(hour);
+    if (taskCoverage === 'compatible') withoutTaskCoverage.delete(hour);
+    else withoutTaskCoverage.add(hour);
+    const durationMs = Date.now() - startedAt;
+    const mismatch =
+      readDifferences && taskCoverage === 'mismatch'
+        ? await generalUsageDifference(db, hour, deadline)
+        : null;
+    if (mismatch) mismatches.push(mismatch);
+    logExceptInTest(
+      JSON.stringify({
+        type: 'routing_usage_rollup_hour',
+        hour,
+        rows,
+        taskCoverage,
+        durationMs,
+        ...(mismatch && {
+          requestCountDifference: mismatch.requestCountDifference,
+          costMicrodollarsDifference: mismatch.costMicrodollarsDifference,
+        }),
+      })
+    );
   }
-  return { built, failed, overBudget, attempted };
+  return { built, failed, overBudget, failedAt, mismatches, attempted };
 }
 
 /** Builds an explicit backfill range of at most 30 days, newest hour first. */
@@ -588,7 +662,8 @@ export async function buildAutoRoutingUsageHours({
     db,
     inventory.pending,
     deadline,
-    inventory.withoutTaskCoverage
+    inventory.withoutTaskCoverage,
+    { readDifferences: false }
   );
   const remaining = inventory.pending.slice(attempted);
   return {
@@ -608,6 +683,146 @@ export const AUTO_ROUTING_USAGE_CAPTURE_START = '2026-12-03T00:00:00.000Z';
 export const SCHEDULED_HISTORY_HOURS = 90 * 24;
 /** The most hours one scheduled run builds. */
 export const MAX_SCHEDULED_HOURS = 4;
+export const RETRY_BASE_DELAY_MS = 30 * 60 * 1000;
+export const RETRY_MAX_DELAY_MS = 24 * HOUR_MS;
+// A failure streak is forgotten this long after its retry fell due without another failure.
+export const RETRY_MEMORY_MS = 24 * HOUR_MS;
+const RETRY_READ_BATCH = 50;
+const MAX_LOGGED_GAPS = 20;
+
+const retryStateSchema = z.object({
+  failures: z.number().int().positive(),
+  retryAt: z.number(),
+});
+type RetryState = z.infer<typeof retryStateSchema>;
+
+function parseRetryState(value: unknown): RetryState | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const parsed = retryStateSchema.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 30 minutes after the first failure, doubling with each further failure up to 24 hours. */
+export function retryDelayMs(failures: number): number {
+  return Math.min(RETRY_BASE_DELAY_MS * 2 ** (failures - 1), RETRY_MAX_DELAY_MS);
+}
+
+// Retry state is advisory: on any Redis error the run logs it and continues without it.
+function retryUnavailable(stage: 'read' | 'write' | 'cleanup', hour?: string) {
+  warnExceptInTest(JSON.stringify({ type: 'routing_usage_rollup_retry_unavailable', stage, hour }));
+}
+
+/**
+ * Takes up to `MAX_SCHEDULED_HOURS` of `pending` in order, passing over hours whose retry is
+ * not yet due. Without readable retry state every remaining hour is eligible.
+ */
+async function selectScheduledHours(pending: string[], nowMs: number) {
+  const selected: string[] = [];
+  const deferred: string[] = [];
+  const retries = new Map<string, RetryState>();
+  let redis: RedisClient | null = null;
+  try {
+    redis = await getRedisClient();
+  } catch {
+    retryUnavailable('read');
+  }
+  let retryStateAvailable = redis !== null;
+  for (
+    let offset = 0;
+    offset < pending.length && selected.length < MAX_SCHEDULED_HOURS;
+    offset += RETRY_READ_BATCH
+  ) {
+    const batch = pending.slice(offset, offset + RETRY_READ_BATCH);
+    let values: unknown[] = [];
+    if (redis && retryStateAvailable) {
+      try {
+        values = await redis.mget<unknown[]>(...batch.map(autoRoutingUsageHourRetryRedisKey));
+      } catch {
+        retryStateAvailable = false;
+        retryUnavailable('read');
+      }
+    }
+    for (const [index, hour] of batch.entries()) {
+      if (selected.length >= MAX_SCHEDULED_HOURS) break;
+      const state = parseRetryState(values[index]);
+      if (state) retries.set(hour, state);
+      if (state && state.retryAt > nowMs) deferred.push(hour);
+      else selected.push(hour);
+    }
+  }
+  return { selected, deferred, retries, retryStateAvailable };
+}
+
+/**
+ * Records each failure with its retry time counted from when the hour failed, and clears the
+ * state of retried hours that built.
+ */
+async function recordRetries({
+  failedAt,
+  built,
+  retries,
+}: {
+  failedAt: Map<string, number>;
+  built: string[];
+  retries: Map<string, RetryState>;
+}) {
+  const cleared = built.filter(hour => retries.has(hour));
+  if (failedAt.size === 0 && cleared.length === 0) return;
+  let redis: RedisClient;
+  try {
+    redis = await getRedisClient();
+  } catch {
+    retryUnavailable('write');
+    return;
+  }
+  for (const [hour, failureTime] of failedAt) {
+    const failures = (retries.get(hour)?.failures ?? 0) + 1;
+    const delay = retryDelayMs(failures);
+    const retryAt = failureTime + delay;
+    try {
+      await redis.set(
+        autoRoutingUsageHourRetryRedisKey(hour),
+        JSON.stringify({ failures, retryAt }),
+        { px: delay + RETRY_MEMORY_MS }
+      );
+      warnExceptInTest(
+        JSON.stringify({
+          type: 'routing_usage_rollup_hour_retry',
+          hour,
+          failures,
+          retryAt: new Date(retryAt).toISOString(),
+        })
+      );
+    } catch {
+      retryUnavailable('write', hour);
+    }
+  }
+  for (const hour of cleared) {
+    try {
+      await redis.del(autoRoutingUsageHourRetryRedisKey(hour));
+    } catch {
+      retryUnavailable('cleanup', hour);
+    }
+  }
+}
+
+// Contiguous [start, end) ranges of `hours`, oldest first.
+function hourRanges(hours: string[]) {
+  const ranges: { start: string; end: string }[] = [];
+  for (const ms of hours.map(hour => Date.parse(hour)).sort((a, b) => a - b)) {
+    const last = ranges.at(-1);
+    if (last && Date.parse(last.end) === ms) {
+      last.end = new Date(ms + HOUR_MS).toISOString();
+    } else {
+      ranges.push({ start: new Date(ms).toISOString(), end: new Date(ms + HOUR_MS).toISOString() });
+    }
+  }
+  return ranges;
+}
 
 export type ScheduledRoutingUsageBuild = {
   window: { start: string; end: string };
@@ -618,14 +833,21 @@ export type ScheduledRoutingUsageBuild = {
   built: string[];
   failed: string[];
   overBudget: string[];
+  deferred: string[];
   remaining: number;
+  mismatches: RoutingUsageMismatch[];
   withoutTaskCoverage: string[];
+  retryStateAvailable: boolean;
+  durationMs: number;
 };
 
 /**
  * One scheduled pass over the rolling history window, from `SCHEDULED_HISTORY_HOURS` back
  * but never before routing capture began. Builds at most `MAX_SCHEDULED_HOURS` missing or
- * stale settled hours, newest first, within `deadline`.
+ * stale settled hours, newest first, within `deadline`. A failed or timed-out hour waits in
+ * an expiring Redis key before its next attempt, and older hours keep progressing meanwhile.
+ * Logs one `routing_usage_rollup_run` line with progress, coverage gaps, failures, runtime and
+ * the request count and spend differences of each mismatched hour.
  */
 export async function buildScheduledAutoRoutingUsageHours({
   db,
@@ -636,6 +858,7 @@ export async function buildScheduledAutoRoutingUsageHours({
   now: Date;
   deadline: number;
 }): Promise<ScheduledRoutingUsageBuild> {
+  const runStartedAt = Date.now();
   const end = settledEnd(now);
   const start = Math.max(
     end - SCHEDULED_HISTORY_HOURS * HOUR_MS,
@@ -653,14 +876,23 @@ export async function buildScheduledAutoRoutingUsageHours({
           retryUnmatched: false,
         })
       : { pending: [], missing: [], stale: [], withoutTaskCoverage: new Set<string>() };
-  const selected = inventory.pending.slice(0, MAX_SCHEDULED_HOURS);
-  const { built, failed, overBudget, attempted } = await buildRoutingHours(
+  const { selected, deferred, retries, retryStateAvailable } = await selectScheduledHours(
+    inventory.pending,
+    now.getTime()
+  );
+  const { built, failed, overBudget, failedAt, mismatches, attempted } = await buildRoutingHours(
     db,
     selected,
     deadline,
-    inventory.withoutTaskCoverage
+    inventory.withoutTaskCoverage,
+    { readDifferences: true }
   );
-  return {
+  // Retry times share the run's clock, `now`, advanced by the time elapsed until each failure.
+  const failureTimes = new Map(
+    [...failedAt].map(([hour, at]) => [hour, now.getTime() + (at - runStartedAt)])
+  );
+  await recordRetries({ failedAt: failureTimes, built, retries });
+  const summary: ScheduledRoutingUsageBuild = {
     window: {
       start: new Date(start).toISOString(),
       end: new Date(Math.max(start, end)).toISOString(),
@@ -672,7 +904,35 @@ export async function buildScheduledAutoRoutingUsageHours({
     built,
     failed,
     overBudget,
-    remaining: inventory.pending.length - attempted,
+    deferred,
+    remaining: inventory.pending.length - attempted - deferred.length,
+    mismatches,
     withoutTaskCoverage: [...inventory.withoutTaskCoverage].sort(),
+    retryStateAvailable,
+    durationMs: Date.now() - runStartedAt,
   };
+  const gaps = hourRanges(inventory.missing);
+  logExceptInTest(
+    JSON.stringify({
+      type: 'routing_usage_rollup_run',
+      windowStart: summary.window.start,
+      windowEnd: summary.window.end,
+      pendingHours: summary.pending,
+      missingHours: summary.missing.length,
+      staleHours: summary.stale.length,
+      coverageGaps: gaps.slice(0, MAX_LOGGED_GAPS),
+      coverageGapCount: gaps.length,
+      selected,
+      built,
+      failed,
+      overBudget,
+      deferred,
+      remainingHours: summary.remaining,
+      mismatches,
+      hoursWithoutTaskCoverage: summary.withoutTaskCoverage.length,
+      retryStateAvailable,
+      durationMs: summary.durationMs,
+    })
+  );
+  return summary;
 }

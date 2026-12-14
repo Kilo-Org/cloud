@@ -615,7 +615,9 @@ function stubFetch({
   dedicatedRoutes = [
     { id: 'route-dedicated-clean', pattern: 'other.dedicated.test/*', script: 'kilo' },
   ],
-  dnsRecords = [{ id: 'dns-sts', name: DEDICATED_HOSTNAME, proxied: true }],
+  dnsRecords = [{ id: 'dns-sts', name: DEDICATED_HOSTNAME, type: 'A', proxied: true }],
+  dnsPages = null,
+  dnsResultInfo = null,
   wafRules = [],
   domains = [{ id: 'dom-sts', hostname: 'sts.kiloapps.io', service: 'sts' }],
   domainPages = null,
@@ -666,7 +668,11 @@ function stubFetch({
     });
     if (url.includes('api.cloudflare.com')) {
       if (url.includes('/dns_records'))
-        return respond(integrityStatus.dns ?? 200, { success: true, result: dnsRecords });
+        return respond(integrityStatus.dns ?? 200, {
+          success: true,
+          result: dnsPages ? (dnsPages[pageOf(url) - 1] ?? []) : dnsRecords,
+          result_info: dnsResultInfo ?? { total_pages: dnsPages ? dnsPages.length : 1 },
+        });
       if (url.includes('/rulesets/phases/http_request_firewall_custom/entrypoint'))
         return respond(integrityStatus.waf ?? 200, {
           success: true,
@@ -1962,7 +1968,7 @@ test('routeInterceptsHostname matches the named hostname, not only the STS one',
 
 test('unset dedicated vars read no DNS or WAF surface and stay quiet as today', async () => {
   const stub = stubFetch({
-    dnsRecords: [{ id: 'dns-stray', name: 'stray.dedicated.test', proxied: false }],
+    dnsRecords: [{ id: 'dns-stray', name: 'stray.dedicated.test', type: 'A', proxied: false }],
     wafRules: [{ id: 'waf-skip', action: 'skip' }],
     dedicatedRoutes: [
       { id: 'r-dedicated-evil', pattern: `${DEDICATED_HOSTNAME}/*`, script: 'evil-worker' },
@@ -1982,7 +1988,7 @@ test('a clean dedicated zone stays quiet, an empty WAF entrypoint included', asy
     const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
     assert.equal(outputs.integrity, '0');
     assert.equal(outputs.payload, undefined);
-    assert.ok(stub.calls.some(url => url.includes('/dns_records?per_page=100')));
+    assert.ok(stub.calls.some(url => url.includes('/dns_records?page=1&per_page=100')));
     assert.ok(
       stub.calls.some(url =>
         url.includes('/rulesets/phases/http_request_firewall_custom/entrypoint')
@@ -2007,8 +2013,8 @@ test('an intercepting route in the dedicated zone pages through watch', async ()
 test('a stray or unproxied DNS record in the dedicated zone pages through watch', async () => {
   const stray = stubFetch({
     dnsRecords: [
-      { id: 'dns-sts', name: DEDICATED_HOSTNAME, proxied: true },
-      { id: 'dns-stray', name: 'stray.dedicated.test', proxied: true },
+      { id: 'dns-sts', name: DEDICATED_HOSTNAME, type: 'A', proxied: true },
+      { id: 'dns-stray', name: 'stray.dedicated.test', type: 'A', proxied: true },
     ],
   });
   const strayOut = await watch({ env: DEDICATED_ENV, fetch: stray.fetchImpl, now: NOW });
@@ -2016,11 +2022,57 @@ test('a stray or unproxied DNS record in the dedicated zone pages through watch'
   assert.match(strayOut.payload, /stray\.dedicated\.test/);
 
   const unproxied = stubFetch({
-    dnsRecords: [{ id: 'dns-sts', name: DEDICATED_HOSTNAME, proxied: false }],
+    dnsRecords: [{ id: 'dns-sts', name: DEDICATED_HOSTNAME, type: 'A', proxied: false }],
   });
   const unproxiedOut = await watch({ env: DEDICATED_ENV, fetch: unproxied.fetchImpl, now: NOW });
   assert.equal(unproxiedOut.integrity, '1');
   assert.match(unproxiedOut.payload, /is not proxied/);
+});
+
+test('apex NS and SOA records stay quiet beside a proxied watched hostname', async () => {
+  for (const type of ['A', 'AAAA', 'CNAME']) {
+    const stub = stubFetch({
+      dnsRecords: [
+        { id: 'dns-ns', name: 'dedicated.test', type: 'NS', proxied: false },
+        { id: 'dns-soa', name: 'dedicated.test', type: 'SOA', proxied: false },
+        { id: 'dns-sts', name: DEDICATED_HOSTNAME, type, proxied: true },
+      ],
+    });
+    const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '0', type);
+    assert.equal(outputs.payload, undefined);
+  }
+});
+
+test('an unproxied A, AAAA or CNAME record for the watched hostname pages through watch', async () => {
+  for (const type of ['A', 'AAAA', 'CNAME']) {
+    const stub = stubFetch({
+      dnsRecords: [{ id: 'dns-sts', name: DEDICATED_HOSTNAME, type, proxied: false }],
+    });
+    const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '1', type);
+    assert.match(outputs.payload, /is not proxied/);
+  }
+});
+
+test('DNS records are paged to the last page: a stray record only on page 2 is caught', async () => {
+  const stub = stubFetch({
+    dnsPages: [
+      [{ id: 'dns-sts', name: DEDICATED_HOSTNAME, type: 'A', proxied: true }],
+      [{ id: 'dns-stray', name: 'stray.dedicated.test', type: 'TXT', proxied: false }],
+    ],
+  });
+  const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /stray\.dedicated\.test/);
+  assert.ok(stub.calls.some(url => url.includes('/dns_records?') && url.includes('page=2')));
+});
+
+test('malformed or overflowing DNS result_info fails closed', async () => {
+  for (const dnsResultInfo of [{}, { total_pages: '2' }, { total_pages: 21 }]) {
+    const stub = stubFetch({ dnsResultInfo });
+    await assert.rejects(watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW }));
+  }
 });
 
 test('a WAF skip or allow rule in the dedicated zone pages through watch', async () => {

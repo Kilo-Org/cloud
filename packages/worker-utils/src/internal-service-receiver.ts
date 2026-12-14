@@ -2,7 +2,7 @@ import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
   StsEnvironmentSchema,
-  acceptedStsIssuers,
+  cleanOriginBeside,
   stsIssuerOf,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -220,9 +220,8 @@ function secondaryIssuers(
 ): readonly string[] | null {
   const configured = env.STS_ISSUER_SECONDARY;
   if (configured === undefined || configured === '') return [];
-  const accepted = acceptedStsIssuers(environment, undefined, configured);
-  const secondary = accepted?.[1];
-  if (secondary === undefined || secondary === issuer) return null;
+  const secondary = cleanOriginBeside(environment, issuer, configured);
+  if (secondary === null) return null;
   return [secondary];
 }
 

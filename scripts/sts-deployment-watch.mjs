@@ -430,11 +430,20 @@ export function integrityFindings({
   }
   if (dedicated !== null) {
     for (const record of dedicated.dnsRecords ?? []) {
+      // Cloudflare always lists the apex NS and SOA records; they can never be proxied and
+      // name the zone, not a stray hostname, so they are not findings.
+      if (record.type === 'NS' || record.type === 'SOA') continue;
       if (record.name !== dedicated.hostname)
         add(
           'dns-record',
           `${dedicated.hostname}-${record.id ?? record.name}`,
           `DNS record ${record.name} (id ${record.id ?? 'unknown'}) exists in the dedicated STS zone of ${dedicated.hostname}; only that hostname may`
+        );
+      else if (record.type !== 'A' && record.type !== 'AAAA' && record.type !== 'CNAME')
+        add(
+          'dns-record',
+          `${dedicated.hostname}-${record.id ?? record.name}`,
+          `DNS record ${dedicated.hostname} (id ${record.id ?? 'unknown'}) in the dedicated STS zone has unexpected type ${record.type ?? 'unknown'}; only A, AAAA or CNAME may`
         );
       else if (record.proxied !== true)
         add(
@@ -1060,13 +1069,21 @@ async function readIntegrityFindings(env, fetchImpl, now) {
       routesByZone[targetZoneId] = zoneRoutes;
     }
     if (dedicatedHostname !== '') {
-      const dnsRecords = await cfList(
-        `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(dedicatedZoneId)}/dns_records?per_page=100`,
-        'DNS records of the dedicated STS zone'
-      );
-      for (const record of dnsRecords)
-        if (typeof record?.name !== 'string')
+      const dnsRecords = [];
+      for (let page = 1; page <= 20; page += 1) {
+        const url = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(dedicatedZoneId)}/dns_records?page=${page}&per_page=100`;
+        const body = await getJson(fetchImpl, url, headers);
+        if (body?.success !== true || !Array.isArray(body.result))
           throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
+        for (const record of body.result)
+          if (typeof record?.name !== 'string' || typeof record?.type !== 'string')
+            throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
+        dnsRecords.push(...body.result);
+        const totalPages = totalPagesOf(body, 'DNS records of the dedicated STS zone');
+        if (page >= totalPages) break;
+        if (page === 20)
+          throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
+      }
       const wafBody = await getJson(
         fetchImpl,
         `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(dedicatedZoneId)}/rulesets/phases/http_request_firewall_custom/entrypoint`,

@@ -2497,19 +2497,27 @@ no step needs a maintenance window; rolling a step back is restoring its previou
 
 1. **Provision the dedicated zone (no traffic moves).** Create the zone and its one hostname as a
    Worker Custom Domain to the same `sts` Worker, with the hostname's DNS record proxied and no
-   other DNS record in the zone. Set both `vars.STS_WATCH_DEDICATED_HOSTNAME` and
+   other DNS record in the zone besides Cloudflare's own apex `NS`/`SOA` records. Set both
+   `vars.STS_WATCH_DEDICATED_HOSTNAME` and
    `vars.STS_WATCH_DEDICATED_ZONE_ID` (exactly one set fails the watch on purpose) and confirm a
-   scheduled watch run passes: it now refuses an intercepting route in either zone, a stray or
-   unproxied DNS record in the dedicated zone, and a WAF `skip`/`allow` rule there.
+   scheduled watch run passes: it now refuses an intercepting route in either zone, a stray DNS
+   record or an unproxied `A`/`AAAA`/`CNAME` record in the dedicated zone (the apex `NS`/`SOA`
+   records, which can never be proxied, are the one exception), and a WAF `skip`/`allow` rule there.
 2. **Dual-accept the new issuer (nothing mints under it yet).** Set `STS_ISSUER_SECONDARY` to the
    new origin on STS, so a provider token addressed to either origin verifies, and on every
    receiver (`STS_ISSUER_SECONDARY` for `@kilocode/worker-utils` receivers,
    `sts.additionalIssuers` from `acceptedStsIssuers` elsewhere), so a service token naming either
    `iss` verifies against the one published key set. Confirm the old origin still mints and
    verifies end to end.
-3. **Move the issuer.** Point client and provider audience configuration at the new origin, then
-   swap the pair on STS and every receiver: `STS_ISSUER` becomes the new origin and
-   `STS_ISSUER_SECONDARY` becomes the old origin. Wait past the longest token lifetime plus skew
+3. **Move the issuer.** First merge the code change that updates `STS_ISSUERS.production` in
+   `@kilocode/sts-contracts` (and the `STS_ISSUER` defaults the repo pins against it) to the new
+   origin: a receiver derives its primary through `stsIssuerOf`, which accepts only that canonical
+   entry, so no var-only swap can move a receiver's primary. Deploy that code, point client and
+   provider audience configuration at the new origin, then swap the pair on STS and every
+   receiver: `STS_ISSUER` becomes the new origin and `STS_ISSUER_SECONDARY` becomes the old
+   origin. STS and the receivers validate the secondary as a clean origin beside the actual
+   primary (`cleanOriginBeside`), so the old origin stays a valid secondary after the swap. Wait
+   past the longest token lifetime plus skew
    (service tokens live five minutes) so every token minted under the old `iss` has expired.
 4. **Retire the old hostname.** Clear `STS_ISSUER_SECONDARY` on STS and every receiver, then
    remove the old Custom Domain and its DNS from the shared zone. Keep the two dedicated watch

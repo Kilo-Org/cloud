@@ -2,7 +2,7 @@ import {
   MANAGER_AUTH_PATH,
   MANAGER_JWKS_PATH,
   StsEnvironmentSchema,
-  acceptedStsIssuers,
+  cleanOriginBeside,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
@@ -499,9 +499,12 @@ export function readConfig(env: Env): StsConfig {
   const vars = EnvVarsSchema.parse(env);
   let secondaryIssuer: string | null = null;
   if (vars.STS_ISSUER_SECONDARY !== '') {
-    const accepted = acceptedStsIssuers(vars.STS_ENVIRONMENT, undefined, vars.STS_ISSUER_SECONDARY);
-    const secondary = accepted?.[1];
-    if (secondary === undefined || secondary === vars.STS_ISSUER) {
+    const secondary = cleanOriginBeside(
+      vars.STS_ENVIRONMENT,
+      vars.STS_ISSUER,
+      vars.STS_ISSUER_SECONDARY
+    );
+    if (secondary === null) {
       throw new Error('STS_ISSUER_SECONDARY must be a clean origin beside STS_ISSUER');
     }
     secondaryIssuer = secondary;

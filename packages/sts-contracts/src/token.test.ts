@@ -95,6 +95,7 @@ import {
   MintResultSchema,
   STS_ISSUERS,
   acceptedStsIssuers,
+  cleanOriginBeside,
   stsIssuerOf,
   ScopeSchema,
   ServiceTokenClaimsSchema,
@@ -892,6 +893,24 @@ describe('issuers', () => {
       'http://localhost:8825',
       'http://127.0.0.1:8826',
     ]);
+  });
+
+  it('accepts the old canonical origin as secondary beside a swapped new primary (Step 3)', () => {
+    expect(
+      cleanOriginBeside('production', 'https://sts.kilo-sts.net', 'https://sts.kiloapps.io')
+    ).toBe('https://sts.kiloapps.io');
+    expect(
+      cleanOriginBeside('production', 'https://sts.kilo-sts.net/', 'https://sts.kiloapps.io/')
+    ).toBe('https://sts.kiloapps.io');
+    expect(
+      cleanOriginBeside('production', 'https://sts.kilo-sts.net', 'https://sts.kilo-sts.net')
+    ).toBeNull();
+    expect(
+      cleanOriginBeside('production', 'https://sts.kilo-sts.net/token', 'https://sts.kiloapps.io')
+    ).toBeNull();
+    expect(
+      cleanOriginBeside('production', 'http://sts.kilo-sts.net', 'https://sts.kiloapps.io')
+    ).toBeNull();
   });
 
   it.each([

@@ -500,6 +500,21 @@ describe('secondary issuer configuration', () => {
     expect(restored.acceptedIssuers).toEqual([restored.issuer]);
   });
 
+  it('accepts the Step-3 swap: new STS_ISSUER with the old origin as secondary', () => {
+    const swapped = readConfig({
+      ...env,
+      STS_ISSUER: 'https://sts.kilo-sts.net',
+      STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
+    });
+    expect(swapped.issuer).toBe('https://sts.kilo-sts.net');
+    expect(swapped.secondaryIssuer).toBe('https://sts.kiloapps.io');
+    expect(swapped.acceptedIssuers).toEqual([
+      'https://sts.kilo-sts.net',
+      'https://sts.kiloapps.io',
+    ]);
+    expect(readConfig(env).secondaryIssuer).toBeNull();
+  });
+
   it.each([
     ['the primary issuer itself', 'https://sts.sts-test.invalid'],
     ['an origin with a path', 'https://sts-secondary.sts-test.invalid/token'],

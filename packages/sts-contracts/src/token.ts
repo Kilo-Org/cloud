@@ -74,22 +74,12 @@ const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
 };
 
 /**
- * The `iss` values a verifier accepts during the dedicated-zone cutover: the primary issuer of
- * `stsIssuerOf`, plus an optional secondary origin while tokens minted under the new zone drain.
- * `null`: the primary is misconfigured, or a non-empty `secondary` is not a clean origin — an
- * `https:` origin, or a loopback `http:` origin in `development` only — with no path, query,
- * fragment or userinfo beyond the origin (one trailing slash run is stripped), or it repeats the
- * primary. An unset or empty `secondary` accepts the primary alone.
+ * A clean issuer origin for `environment` — an `https:` origin, or a loopback `http:` origin in
+ * `development` only — with no path, query, fragment or userinfo beyond the origin (one trailing
+ * slash run is stripped). `null`: `value` is not such an origin.
  */
-export function acceptedStsIssuers(
-  environment: StsEnvironment,
-  configured?: string,
-  secondary?: string
-): readonly string[] | null {
-  const primary = stsIssuerOf(environment, configured);
-  if (primary === null) return null;
-  if (secondary === undefined || secondary === '') return [primary];
-  const candidate = secondary.replace(/\/+$/, '');
+function cleanIssuerOrigin(environment: StsEnvironment, value: string): string | null {
+  const candidate = value.replace(/\/+$/, '');
   let url: URL;
   try {
     url = new URL(candidate);
@@ -101,7 +91,48 @@ export function acceptedStsIssuers(
     (url.protocol === 'http:' &&
       environment === 'development' &&
       Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
-  if (!allowed || url.origin !== candidate || candidate === primary) return null;
+  if (!allowed || url.origin !== candidate) return null;
+  return candidate;
+}
+
+/**
+ * The cleaned `secondary` origin beside a deployment's actual `primary`, or `null` when either
+ * value is not a clean issuer origin for `environment` or the two repeat each other. Unlike
+ * `stsIssuerOf`, this never derives `primary` from the canonical `STS_ISSUERS` table: the caller
+ * passes the primary it actually serves or already derived, so after the cutover swap the old
+ * canonical origin is a valid secondary beside the new primary. Callers handle an unset or empty
+ * secondary themselves; this validates a non-empty value only.
+ */
+export function cleanOriginBeside(
+  environment: StsEnvironment,
+  primary: string,
+  secondary: string
+): string | null {
+  const cleanPrimary = cleanIssuerOrigin(environment, primary);
+  if (cleanPrimary === null) return null;
+  const candidate = cleanIssuerOrigin(environment, secondary);
+  if (candidate === null || candidate === cleanPrimary) return null;
+  return candidate;
+}
+
+/**
+ * The `iss` values a verifier accepts during the dedicated-zone cutover: the primary issuer of
+ * `stsIssuerOf`, plus an optional secondary origin while tokens minted under the new zone drain.
+ * `null`: the primary is misconfigured, or a non-empty `secondary` is not a clean origin beside
+ * it. An unset or empty `secondary` accepts the primary alone. The primary stays canonical:
+ * after the issuer moves, `STS_ISSUERS` must name the new origin in code before a verifier can
+ * derive it as primary (the cutover runbook in `services/sts/README.md`).
+ */
+export function acceptedStsIssuers(
+  environment: StsEnvironment,
+  configured?: string,
+  secondary?: string
+): readonly string[] | null {
+  const primary = stsIssuerOf(environment, configured);
+  if (primary === null) return null;
+  if (secondary === undefined || secondary === '') return [primary];
+  const candidate = cleanOriginBeside(environment, primary, secondary);
+  if (candidate === null) return null;
   return [primary, candidate];
 }
 

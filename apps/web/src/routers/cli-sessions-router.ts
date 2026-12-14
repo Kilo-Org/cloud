@@ -111,7 +111,9 @@ type ParsedListCursor =
 function parseListCursor(cursor: string): ParsedListCursor | null {
   const separator = cursor.indexOf('|');
   if (separator === -1) {
-    return z.iso.datetime().safeParse(cursor).success ? { kind: 'timestamp', timestamp: cursor } : null;
+    return z.iso.datetime().safeParse(cursor).success
+      ? { kind: 'timestamp', timestamp: cursor }
+      : null;
   }
   const timestamp = cursor.slice(0, separator);
   const sessionId = cursor.slice(separator + 1);

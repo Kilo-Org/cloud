@@ -304,7 +304,9 @@ describe('cli-sessions-router', () => {
       const caller = await createCallerForUser(regularUser.id);
 
       await expect(
-        caller.cliSessions.list({ cursor: '2026-02-31T00:00:00Z|00000000-0000-4000-8000-000000000001' })
+        caller.cliSessions.list({
+          cursor: '2026-02-31T00:00:00Z|00000000-0000-4000-8000-000000000001',
+        })
       ).rejects.toThrow();
       await expect(
         caller.cliSessions.list({ cursor: '2026-06-01T12:00:00Z|not-a-uuid' })

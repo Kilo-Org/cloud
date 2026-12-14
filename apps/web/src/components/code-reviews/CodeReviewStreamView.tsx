@@ -253,6 +253,7 @@ export function CodeReviewStreamView({
         const manager = createWebSocketManager({
           url: url.toString(),
           ticket: result.ticket,
+          singleUseTicket: true,
           onEvent: event => {
             if (!cancelled) handleEvent(event);
           },

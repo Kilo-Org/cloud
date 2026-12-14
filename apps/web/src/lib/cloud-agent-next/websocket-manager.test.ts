@@ -349,6 +349,23 @@ describe('cloud-agent-next websocket-manager', () => {
     expect(reconnected.searchParams.get('fromId')).toBe('2269');
   });
 
+  it('mints a fresh single-use ticket after the server asks for revalidation with 1013', async () => {
+    const onRefreshTicket = jest.fn().mockResolvedValue('replacement-1');
+    const manager = createWebSocketManager(
+      createConfig({ singleUseTicket: true, onRefreshTicket })
+    );
+
+    manager.connect();
+    socketAt(0).simulateMessage(eventMessage(912));
+    socketAt(0).simulateClose(1013, 'Session check unavailable');
+    await jest.advanceTimersByTimeAsync(1000);
+
+    expect(onRefreshTicket).toHaveBeenCalledTimes(1);
+    const reconnected = new URL(socketAt(1).url);
+    expect(reconnected.searchParams.get('ticket')).toBe('replacement-1');
+    expect(reconnected.searchParams.get('fromId')).toBe('912');
+  });
+
   it('stops at the attempt cap when every single-use handshake is refused', async () => {
     let minted = 0;
     const onRefreshTicket = jest.fn(async () => `replacement-${++minted}`);

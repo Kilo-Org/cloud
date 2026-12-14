@@ -560,6 +560,20 @@ describe('CodeReviewStreamView', () => {
     }
   );
 
+  it('declares a one-use stream ticket so every reconnection mints a fresh one', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ organizationId: undefined }));
+    mockFetchStreamTicket
+      .mockResolvedValueOnce({ ticket: 'first-ticket', expiresAt: 123456 })
+      .mockResolvedValueOnce({ ticket: 'second-ticket', expiresAt: 123456 });
+    await renderView();
+    const live = socket();
+
+    expect(live.config.singleUseTicket).toBe(true);
+    await expect(live.config.onRefreshTicket?.()).resolves.toBe('second-ticket');
+    expect(mockFetchStreamTicket).toHaveBeenCalledTimes(2);
+    expect(mockFetchStreamTicket).toHaveBeenLastCalledWith(runtimeId, undefined);
+  });
+
   it('shows running metadata and transcript errors, then hides revoked data and stops polling', async () => {
     mockGetMessages.mockResolvedValue(transcript('Organization-only transcript.'));
     await renderView();

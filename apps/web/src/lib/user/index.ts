@@ -194,6 +194,7 @@ import {
   agent_briefing_preferences,
   cli_sessions_v2,
   cli_session_retirements,
+  web_session_revoked_sessions,
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
@@ -2090,6 +2091,10 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(web_session_signout_attempts)
     .where(eq(web_session_signout_attempts.kilo_user_id, userId));
+
+  await tx
+    .delete(web_session_revoked_sessions)
+    .where(eq(web_session_revoked_sessions.kilo_user_id, userId));
 
   await tx
     .delete(cli_session_retirements)

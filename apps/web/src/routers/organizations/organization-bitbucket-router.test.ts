@@ -14,6 +14,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type { CancelReviewTerminalReason } from '@kilocode/app-shared/code-review';
 import { eq, isNotNull } from 'drizzle-orm';
 import type {
   BitbucketWorkspaceAccessTokenMutationResult,
@@ -115,7 +116,15 @@ function realDisconnect(input: DisconnectBitbucketWorkspaceAccessTokenInput) {
     .disconnectBitbucketWorkspaceAccessToken(input);
 }
 
-const mockCancelReview = jest.fn<(reviewId: string, reason: string, attemptId?: string) => void>();
+const mockCancelReview =
+  jest.fn<
+    (
+      reviewId: string,
+      reason: string,
+      attemptId?: string,
+      terminalReason?: CancelReviewTerminalReason
+    ) => void
+  >();
 
 jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
   codeReviewWorkerClient: {
@@ -571,7 +580,8 @@ describe('organization Bitbucket router', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       reviewId,
       'Bitbucket Code Reviewer disabled',
-      attemptId
+      attemptId,
+      'user_cancelled'
     );
     expect(mockDeleteBitbucketWorkspaceWebhooksFromTokenService).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -678,7 +688,8 @@ describe('organization Bitbucket router', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       reviewId,
       'Bitbucket Code Reviewer disabled',
-      attemptId
+      attemptId,
+      'user_cancelled'
     );
     expect(mockDeleteBitbucketWorkspaceWebhooksFromTokenService).toHaveBeenCalledTimes(1);
     await expect(

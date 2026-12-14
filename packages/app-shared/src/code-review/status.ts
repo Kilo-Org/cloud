@@ -62,3 +62,16 @@ export function canRetriggerReview(review: {
 export function hasInFlightReview(reviews: readonly { status: string }[]): boolean {
   return reviews.some(review => isInFlightReviewStatus(review.status));
 }
+
+/**
+ * The terminal reasons a cancellation request may carry. This matches the type
+ * the code review database layer uses when it cancels a review row: a user
+ * cancel, a supersede, or a pull request that closed. Every other terminal
+ * reason describes a failure or an exclusion, so the cancel endpoint rejects it.
+ */
+export const CANCEL_REVIEW_TERMINAL_REASONS = [
+  'user_cancelled',
+  'superseded',
+  'pull_request_closed',
+] as const;
+export type CancelReviewTerminalReason = (typeof CANCEL_REVIEW_TERMINAL_REASONS)[number];

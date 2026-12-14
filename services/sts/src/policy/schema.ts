@@ -25,6 +25,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
+  ACCOUNT_WIDE_SCRIPTS_WORKLOADS,
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
   type CloudflareDeployPins,
@@ -1184,12 +1185,17 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
 }
 
 /**
- * o11y's Basin Pipelines upload fails with Cloudflare 10164 under Individual Workers Editor.
- * The bench workflow deploys both Workers with one token; only dashboard has a script tag until
- * the first ingest deploy creates its Worker. Remove each exception when its blocker is gone.
+ * The sole account-wide Scripts Write exceptions (`ACCOUNT_WIDE_SCRIPTS_WORKLOADS`, shared with
+ * the deploy-token object's defence in depth): o11y's Basin Pipelines upload fails with
+ * Cloudflare 10164 under Individual Workers Editor (T6-A1), and the bench workflow deploys both
+ * Workers with one token while only dashboard has a script tag until the first ingest deploy
+ * creates its Worker (T6-A2). Until T6-A1/A2 tags their Workers, these two tokens stay
+ * account-wide and can still in principle replace a reserved Worker; every other grant with
+ * Workers Scripts Write must declare `scriptTags`. Remove each exception when its blocker is gone.
  */
 function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant): boolean {
   const { identity } = policy;
+  if (!ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(policy.workload)) return false;
   if (
     identity.kind !== 'github-oidc' ||
     identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
@@ -1295,12 +1301,28 @@ function cloudflareDeployProblems(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: allowAllScripts requires scriptTags for at least two Workers`
     );
   }
+  if (Object.keys(pins.reservedScriptTags).length === 0) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no reserved script tags`
+    );
+  }
   const { scriptTags } = entry;
   if (scriptTags !== undefined) {
-    for (const script of Object.keys(scriptTags)) {
+    for (const [script, tag] of Object.entries(scriptTags)) {
       if (!entry.intendedScripts.includes(script)) {
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
+        );
+      }
+      const reserved = Object.hasOwn(pins.reservedScriptTags, tag)
+        ? pins.reservedScriptTags[tag]
+        : undefined;
+      if (
+        reserved !== undefined &&
+        (policy.workload !== reserved.ownerWorkload || script !== reserved.script)
+      ) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script} to the script tag of ${reserved.script}, which is reserved for ${reserved.ownerWorkload}`
         );
       }
     }

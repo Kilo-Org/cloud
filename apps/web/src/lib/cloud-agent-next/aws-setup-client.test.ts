@@ -110,3 +110,47 @@ describe('AWS setup sender', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+describe('AWS setup retry marker', () => {
+  const workerOutage = () =>
+    Response.json({ error: 'byoc_aws_setup_unavailable' }, { status: 422 });
+
+  it('marks the Worker outage only for the caller that asks for a retryable check', async () => {
+    const { fetch, awsSetupRequest } = harness();
+    fetch.mockResolvedValue(workerOutage());
+
+    const marked = await awsSetupRequest(input, responseSchema, {
+      markRetryableOutage: true,
+    }).catch(error => error);
+    expect(marked).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect((marked as { cause?: { upstreamCode?: string } }).cause?.upstreamCode).toBe(
+      'byoc_aws_setup_unavailable'
+    );
+
+    // Another setup action keeps the base status and carries no retry marker.
+    fetch.mockResolvedValue(workerOutage());
+    const plain = await awsSetupRequest(input, responseSchema).catch(error => error);
+    expect(plain).toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect((plain as { cause?: unknown }).cause).toBeUndefined();
+
+    // A different Worker code stays terminal even when the caller asked for a retryable check.
+    fetch.mockResolvedValue(Response.json({ error: 'byoc_aws_stack_failed' }, { status: 422 }));
+    const terminal = await awsSetupRequest(input, responseSchema, {
+      markRetryableOutage: true,
+    }).catch(error => error);
+    expect(terminal).toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect((terminal as { cause?: unknown }).cause).toBeUndefined();
+  });
+
+  it('does not mark a transport failure even for a retryable check', async () => {
+    const { fetch, awsSetupRequest } = harness();
+    fetch.mockRejectedValue(new Error('network down'));
+
+    const failure = await awsSetupRequest(input, responseSchema, {
+      markRetryableOutage: true,
+    }).catch(error => error);
+
+    expect(failure).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect((failure as { cause?: unknown }).cause).toBeUndefined();
+  });
+});

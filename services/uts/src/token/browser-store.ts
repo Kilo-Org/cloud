@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   STS_SECRET_CRUD_APPROVE_SCOPE,
   isPersonalRuntimeControlScope,
+  type UtsDecisionBinding,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import { and, eq, exists, gt, sql } from 'drizzle-orm';
@@ -111,13 +112,17 @@ export async function mintBrowserToken(
       .for('share');
     if (!current) return { outcome: 'invalid_session' };
   }
+  // The session row is locked above, but that re-read checks only id/handle/status. Run the
+  // subject-wide prepared-hold fence for personal mints too (the org path runs the same fence
+  // with its answer below): a hold that commits after the snapshot must not still mint.
+  if (orgId === null) await lockSelectedOrgAuthority(tx, live.accountId);
   let orgRole: UtsOrgRole | null = null;
   if (inheritedMembership !== undefined && orgId === null) return { outcome: 'org_denied' };
   if (orgId !== null) {
     // Web's live answer already carries inherited memberships, so an asserted inherited role
     // proves nothing on its own: the live membership, its SSO proof and its role decide.
     authorityForBoundRow(orgId, authority);
-    await lockSelectedOrgAuthority(tx, live.accountId);
+    await lockSelectedOrgAuthority(tx, live.accountId, authority);
     if (!orgAuthorityIsMember(authority) || !browserSessionSatisfiesOrgSso(authority, live))
       return { outcome: 'org_denied' };
     orgRole = orgAuthorityRole(authority);
@@ -127,9 +132,7 @@ export async function mintBrowserToken(
   if (!connectionLive) return { outcome: 'invalid_session' };
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };
-  let decisionBinding:
-    | { action: 'secret_crud_approve' | 'secret_crud_reject'; request_id: string; nonce: string }
-    | undefined;
+  let decisionBinding: UtsDecisionBinding | undefined;
   /** The token's proof: the session handle's, or for an approval its confirmation's own. */
   let authTime = live.handleAuthTime;
   let amr = live.handleAmr;

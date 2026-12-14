@@ -29,7 +29,6 @@ import {
   type ModelAccessRequest,
   readCurrentModelCatalog,
   readModelCatalogUnderLock,
-  withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -629,7 +628,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
             previousSettings = organization.settings;
             const currentSettings = organization.settings || {};
-            let settingsUpdate: OrganizationSettings = { ...currentSettings };
+            const settingsUpdate: OrganizationSettings = { ...currentSettings };
             if (provider_allow_list !== undefined) {
               settingsUpdate.provider_allow_list =
                 normalizeInferenceProviderIds(provider_allow_list);
@@ -648,10 +647,10 @@ export const organizationsSettingsRouter = createTRPCRouter({
                   request: modelRequest,
                 });
                 settingsUpdate.model_deny_list = lists.modelDenyList;
-                settingsUpdate = withModelAllowList(settingsUpdate, lists.modelAllowList);
+                settingsUpdate.model_allow_list = lists.modelAllowList;
               } else if (modelDenyListWithoutCatalog) {
                 settingsUpdate.model_deny_list = modelDenyListWithoutCatalog;
-                settingsUpdate = withModelAllowList(settingsUpdate, undefined);
+                delete settingsUpdate.model_allow_list;
               } else {
                 throw new TRPCError({
                   code: 'PRECONDITION_FAILED',

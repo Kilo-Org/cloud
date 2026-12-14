@@ -17,7 +17,13 @@ import {
   SECRET_CRUD_CHALLENGE_DEADLINE_MS,
 } from './constants';
 import { errorName } from './dos/common';
-import { getBundleStub, getSecretCrudStub } from './dos/stubs';
+import { mintDoCapability } from './dos/capability-auth';
+import {
+  bundleObjectName,
+  getBundleStub,
+  getSecretCrudStub,
+  secretCrudObjectName,
+} from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
@@ -133,13 +139,21 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     const parsedOptions = SecretCrudChallengeOptionsSchema.safeParse(options ?? {});
     const includeContext = parsedOptions.success && parsedOptions.data.includeContext === true;
     const outcome = await callWithDeadline(
-      () =>
-        getSecretCrudStub(this.env, config).challengeView({
-          requestId: parsed.data.requestId,
-          nonceHash: parsed.data.nonceHash,
-          now: Date.now(),
-          includeContext,
-        }),
+      async () =>
+        await getSecretCrudStub(this.env, config).challengeView(
+          {
+            requestId: parsed.data.requestId,
+            nonceHash: parsed.data.nonceHash,
+            now: Date.now(),
+            includeContext,
+          },
+          await mintDoCapability(
+            this.env,
+            'SecretCrudDO',
+            'challengeView',
+            secretCrudObjectName(config)
+          )
+        ),
       SECRET_CRUD_CHALLENGE_DEADLINE_MS
     );
     return outcome.status === 'answered' ? outcome.value : null;
@@ -271,7 +285,13 @@ export async function serveBundle(
         config.environment,
         request,
         options.run ?? null,
-        identityDigest
+        identityDigest,
+        await mintDoCapability(
+          env,
+          'BundleDO',
+          'getBundle',
+          bundleObjectName(config.environment, workload)
+        )
       ),
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );

@@ -86,6 +86,13 @@ const AUTOMATIC_RETRY_TERMINAL_REASON_LIST = [
   // unattributed refusal alike, and the attempt cap bounds how many runs a
   // refusal that keeps repeating can spend.
   'assistant_unauthorized',
+  // A Kilo v2 turn that cannot load the model catalog fails on a transient
+  // `network` fault on the sandbox's path to the facade; the runtime already
+  // marks that detail retryable, and a new attempt loads the catalog afresh.
+  // The reason also covers a bounded `HTTP <status>`, schema and credential
+  // detail, so the attempt cap bounds a run that keeps repeating. Code review
+  // is the cohort: it has no other unattended retry.
+  'model_catalog_unavailable',
 ] as const satisfies readonly CodeReviewTerminalReason[];
 
 /**

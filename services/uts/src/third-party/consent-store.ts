@@ -21,6 +21,7 @@ import {
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import {
+  assertAuthorityFence,
   browserSessionSatisfiesOrgSso,
   orgAuthorityUnavailable,
   selectedOrgSsoFromBrowser,
@@ -83,6 +84,9 @@ export async function grantConsent(
     .where(and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active')));
   if (!client) return { outcome: 'unknown_client' };
   await lockAccount(tx, session.accountId, 'no key update');
+  // The prepared-hold half of the fence is subject-wide: run it for personal consent too, where
+  // the version half is a no-op without an organization answer.
+  await assertAuthorityFence(tx, session.accountId, authority);
   if (
     orgId !== null &&
     (authority === null || !browserSessionSatisfiesOrgSso(authority, session))

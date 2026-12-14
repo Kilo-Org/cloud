@@ -54,14 +54,14 @@ export type OrgAuthority =
 
 /** One organization the account acts in, as the consent picker offers it. */
 export type OrgsList =
-  | { kind: 'ok'; organizations: readonly UtsOrgsListItem[] }
+  | { kind: 'ok'; organizations: readonly UtsOrgsListItem[]; authorityVersion?: number }
   | { kind: 'absent' }
   | { kind: 'unavailable' };
 
 /** The one membership a single-organization check needs, asked for by its id. */
 export type OrgMembership =
-  | { kind: 'ok'; organization: UtsOrgsListItem }
-  | { kind: 'absent' }
+  | { kind: 'ok'; organization: UtsOrgsListItem; authorityVersion?: number }
+  | { kind: 'absent'; authorityVersion?: number }
   | { kind: 'unavailable' };
 
 /** The ports one authority read needs: Web's organization list and its SSO resolution. */
@@ -81,8 +81,13 @@ export type OrgSsoAuthority = OrgAuthority | { kind: 'not_checked' };
  * authority-gated action refuses and retries, never fails open.
  */
 export type OrgAuthorityAnswer =
-  | { kind: 'member'; organization: UtsOrgsListItem; sso: OrgSsoAuthority }
-  | { kind: 'not_member' }
+  | {
+      kind: 'member';
+      organization: UtsOrgsListItem;
+      sso: OrgSsoAuthority;
+      authorityVersion?: number;
+    }
+  | { kind: 'not_member'; authorityVersion?: number }
   | { kind: 'unavailable' };
 
 /**
@@ -116,7 +121,13 @@ export function orgAuthorityOf(response: UtsSsoResolveResponse): OrgAuthority {
 export function orgsListOf(response: UtsOrgsListResponse): OrgsList {
   switch (response.outcome) {
     case 'ok':
-      return { kind: 'ok', organizations: response.organizations };
+      return {
+        kind: 'ok',
+        organizations: response.organizations,
+        ...(response.authority_version === undefined
+          ? {}
+          : { authorityVersion: response.authority_version }),
+      };
     case 'not_found':
       return { kind: 'absent' };
     case 'retry':
@@ -140,7 +151,11 @@ export async function orgMembershipOf(
   const organization = listed.organizations.find(
     item => item.id.toLowerCase() === orgId.toLowerCase()
   );
-  return organization === undefined ? { kind: 'absent' } : { kind: 'ok', organization };
+  const version =
+    listed.authorityVersion === undefined ? {} : { authorityVersion: listed.authorityVersion };
+  return organization === undefined
+    ? { kind: 'absent', ...version }
+    : { kind: 'ok', organization, ...version };
 }
 
 /** The authority of the organization policy that holds `domain`, as Web answers it. */
@@ -198,17 +213,21 @@ export async function resolveOrgAuthority(
       ])
     : [await orgMembershipOf(ports.orgs, accountId, orgId), null];
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
-  if (membership.kind === 'absent') return { kind: 'not_member' };
+  const version =
+    membership.authorityVersion === undefined
+      ? {}
+      : { authorityVersion: membership.authorityVersion };
+  if (membership.kind === 'absent') return { kind: 'not_member', ...version };
   const { organization } = membership;
   const required = organization.ssoEnforcement === 'required';
   if (!required && !requireSsoAuthority) {
-    return { kind: 'member', organization, sso: { kind: 'not_checked' } };
+    return { kind: 'member', organization, sso: { kind: 'not_checked' }, ...version };
   }
   const sso = requiredAuthority ?? (await ssoAuthorityForOrganization(ports.sso, orgId));
   // A policy that requires SSO, or a scope that requires its evidence, cannot be decided without
   // a live authority: a failed read is a retryable refusal, never a terminal denial.
   if (sso.kind === 'unavailable') return { kind: 'unavailable' };
-  return { kind: 'member', organization, sso };
+  return { kind: 'member', organization, sso, ...version };
 }
 
 /** The same read for a request that may name no organization, which needs no answer. */

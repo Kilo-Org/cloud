@@ -502,6 +502,12 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
   },
+  'services/sts/src/dos/capability-auth.ts': {
+    reason:
+      'STS internal Durable Object RPC capability: STS verifies an HMAC token it mints itself for its own same-Worker object calls, keyed by its own Worker secret; not an inbound Kilo API credential accepted by a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: ['crypto.subtle.timingSafeEqual(expected, presentedBytes)'],
+  },
   'services/sts/src/dos/TokenKeySetDO.ts': {
     reason:
       'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',

@@ -24,6 +24,7 @@ import {
   checkProductionWriteTarget,
   checkZeroPolicyRefs,
 } from '../secret-crud/gates';
+import { doCapabilityRefused } from './capability-auth';
 import { errorName } from './common';
 import {
   applyApproval,
@@ -261,6 +262,17 @@ export class SecretCrudDO extends DurableObject<Env> {
     });
   }
 
+  /** True when this RPC call's capability token must refuse it before any state is touched. */
+  async #capabilityRefused(method: string, capability: unknown): Promise<boolean> {
+    return await doCapabilityRefused(
+      this.env,
+      'SecretCrudDO',
+      method,
+      `secret-crud:${this.#config.environment}`,
+      capability
+    );
+  }
+
   #get(id: string): StoredChangeRow | null {
     const rows = this.ctx.storage.sql
       .exec<StoredRow>('SELECT * FROM secret_change_requests WHERE id = ?', id)
@@ -380,8 +392,13 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   async recordAudit(
     record: SecretCrudAuditRecord,
-    reportRefusal?: true
+    reportRefusal?: true,
+    capability?: string
   ): Promise<void | { reason: 'not_configured' | 'not_staff' }> {
+    if (await this.#capabilityRefused('recordAudit', capability)) {
+      if (reportRefusal) return { reason: 'not_configured' };
+      throw new Error('sts do capability refused');
+    }
     if (
       !Object.hasOwn(WORKER_AUDIT_ACTIONS, record.action) ||
       record.actorKind === 'system' ||
@@ -474,10 +491,16 @@ export class SecretCrudDO extends DurableObject<Env> {
    * is enforced by the web BFF's `adminProcedure`). `dev_write` additionally enforces STS's own
    * staff/super-admin allowlist.
    */
-  async authorizeDev(params: {
-    staffSub: string;
-    access?: 'dev_read' | 'dev_write';
-  }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
+  async authorizeDev(
+    params: {
+      staffSub: string;
+      access?: 'dev_read' | 'dev_write';
+    },
+    capability?: string
+  ): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
+    if (await this.#capabilityRefused('authorizeDev', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     if (params.access === 'dev_read') {
       return this.#devCrudDisabled() ? { ok: false, reason: 'not_configured' } : { ok: true };
     }
@@ -514,16 +537,22 @@ export class SecretCrudDO extends DurableObject<Env> {
     return current;
   }
 
-  async submit(params: {
-    id: string;
-    operation: SecretChangeOperation;
-    folder: string;
-    key: string;
-    reasonCode: SecretChangeReasonCode;
-    ticketRef: string;
-    requesterSub: string;
-    now: number;
-  }): Promise<CrudDoResult> {
+  async submit(
+    params: {
+      id: string;
+      operation: SecretChangeOperation;
+      folder: string;
+      key: string;
+      reasonCode: SecretChangeReasonCode;
+      ticketRef: string;
+      requesterSub: string;
+      now: number;
+    },
+    capability?: string
+  ): Promise<CrudDoResult> {
+    if (await this.#capabilityRefused('submit', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     const reason = this.#staffRefusal(params.requesterSub);
     if (reason !== null) return { ok: false, reason };
     const pending = this.ctx.storage.sql
@@ -594,13 +623,16 @@ export class SecretCrudDO extends DurableObject<Env> {
    * spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
    * remain past this page instead of dropping them silently.
    */
-  async list(params: {
-    staffSub: string;
-    now: number;
-    limit: number;
-    activeCursor?: string;
-    includeRejectedBy?: boolean;
-  }): Promise<
+  async list(
+    params: {
+      staffSub: string;
+      now: number;
+      limit: number;
+      activeCursor?: string;
+      includeRejectedBy?: boolean;
+    },
+    capability?: string
+  ): Promise<
     | {
         requests: SecretChangeRequestView[];
         activeHasMore: boolean;
@@ -608,6 +640,9 @@ export class SecretCrudDO extends DurableObject<Env> {
       }
     | { reason: 'not_configured' | 'not_staff' }
   > {
+    if (await this.#capabilityRefused('list', capability)) {
+      return { reason: 'not_configured' };
+    }
     // The old Worker treats every fulfilled list RPC as success. Fail closed rather
     // than return a refusal it would report as an empty 200 during a rolling update.
     if (params.staffSub === undefined) throw new Error('secret-crud list requires a staff subject');
@@ -705,13 +740,19 @@ export class SecretCrudDO extends DurableObject<Env> {
    * must present back on approve/reject, so one approval action can never be replayed onto
    * another request. Only its hash is stored; re-issuing invalidates the previous nonce.
    */
-  async issueChallenge(params: {
-    requestId: string;
-    approverSub: string;
-    decision: 'approve' | 'reject';
-    nonceHash: string;
-    now: number;
-  }): Promise<CrudDoResult> {
+  async issueChallenge(
+    params: {
+      requestId: string;
+      approverSub: string;
+      decision: 'approve' | 'reject';
+      nonceHash: string;
+      now: number;
+    },
+    capability?: string
+  ): Promise<CrudDoResult> {
+    if (await this.#capabilityRefused('issueChallenge', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
     if (!this.#superAdmins().includes(params.approverSub)) {
       return { ok: false, reason: 'not_super_admin' };
@@ -750,13 +791,17 @@ export class SecretCrudDO extends DurableObject<Env> {
    * page (via the broker, caller `uts` only). The nonce hash identifies the challenge and
    * its approver; every other field comes from this ledger, never from the caller.
    */
-  async challengeView(params: {
-    requestId: string;
-    nonceHash: string;
-    now: number;
-    /** Opt-in: include requester/reason/ticket. Absent keeps the legacy six-field view. */
-    includeContext?: boolean;
-  }): Promise<SecretCrudChallengeLookupResult> {
+  async challengeView(
+    params: {
+      requestId: string;
+      nonceHash: string;
+      now: number;
+      /** Opt-in: include requester/reason/ticket. Absent keeps the legacy six-field view. */
+      includeContext?: boolean;
+    },
+    capability?: string
+  ): Promise<SecretCrudChallengeLookupResult> {
+    if (await this.#capabilityRefused('challengeView', capability)) return null;
     if (this.#crudDisabled()) return null;
     const challenges = this.ctx.storage.sql
       .exec<ChallengeRow>(
@@ -854,13 +899,19 @@ export class SecretCrudDO extends DurableObject<Env> {
     );
   }
 
-  async approve(params: {
-    requestId: string;
-    approverSub: string;
-    nonceHash: string;
-    staffJti: string;
-    now: number;
-  }): Promise<CrudDoResult> {
+  async approve(
+    params: {
+      requestId: string;
+      approverSub: string;
+      nonceHash: string;
+      staffJti: string;
+      now: number;
+    },
+    capability?: string
+  ): Promise<CrudDoResult> {
+    if (await this.#capabilityRefused('approve', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
     const superAdmins = this.#superAdmins();
     if (!superAdmins.includes(params.approverSub)) return { ok: false, reason: 'not_super_admin' };
@@ -884,14 +935,20 @@ export class SecretCrudDO extends DurableObject<Env> {
     return { ok: true, request: toView(result.row), fullyApproved: result.fullyApproved };
   }
 
-  async reject(params: {
-    requestId: string;
-    approverSub: string;
-    nonceHash: string;
-    staffJti: string;
-    now: number;
-    includeRejectedBy?: boolean;
-  }): Promise<CrudDoResult> {
+  async reject(
+    params: {
+      requestId: string;
+      approverSub: string;
+      nonceHash: string;
+      staffJti: string;
+      now: number;
+      includeRejectedBy?: boolean;
+    },
+    capability?: string
+  ): Promise<CrudDoResult> {
+    if (await this.#capabilityRefused('reject', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
     // A removed super-admin cannot reject through a stale HTTP isolate's cached allowlist.
     if (!this.#superAdmins().includes(params.approverSub)) {
@@ -919,12 +976,18 @@ export class SecretCrudDO extends DurableObject<Env> {
     };
   }
 
-  async openSlot(params: {
-    requestId: string;
-    requesterSub: string;
-    slotTokenHash: string;
-    now: number;
-  }): Promise<CrudDoResult> {
+  async openSlot(
+    params: {
+      requestId: string;
+      requesterSub: string;
+      slotTokenHash: string;
+      now: number;
+    },
+    capability?: string
+  ): Promise<CrudDoResult> {
+    if (await this.#capabilityRefused('openSlot', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     const reason = this.#staffRefusal(params.requesterSub);
     if (reason !== null) return { ok: false, reason };
     // The later of the caller's clock and this object's own: a stale caller clock can never
@@ -943,13 +1006,19 @@ export class SecretCrudDO extends DurableObject<Env> {
     return { ok: true, request: toView(result.row) };
   }
 
-  async consumeSlot(params: {
-    requestId: string;
-    requesterSub: string;
-    slotTokenHash?: string;
-    protocolVersion?: 2;
-    now: number;
-  }): Promise<CrudDoResult> {
+  async consumeSlot(
+    params: {
+      requestId: string;
+      requesterSub: string;
+      slotTokenHash?: string;
+      protocolVersion?: 2;
+      now: number;
+    },
+    capability?: string
+  ): Promise<CrudDoResult> {
+    if (await this.#capabilityRefused('consumeSlot', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     const reason = this.#staffRefusal(params.requesterSub);
     if (reason !== null) return { ok: false, reason };
     // Same authoritative clock as `openSlot`: the slot's expiry is judged on the later of
@@ -984,14 +1053,20 @@ export class SecretCrudDO extends DurableObject<Env> {
     return { ok: true, request: toView(result.row) };
   }
 
-  async claimDelete(params: {
-    requestId: string;
-    requesterSub: string;
-    attemptId: string;
-    protocolVersion?: 2;
-    deadlineMs: number;
-    now: number;
-  }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
+  async claimDelete(
+    params: {
+      requestId: string;
+      requesterSub: string;
+      attemptId: string;
+      protocolVersion?: 2;
+      deadlineMs: number;
+      now: number;
+    },
+    capability?: string
+  ): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
+    if (await this.#capabilityRefused('claimDelete', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     const reason = this.#staffRefusal(params.requesterSub);
     if (reason !== null) return { ok: false, reason };
     // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry
@@ -1029,11 +1104,17 @@ export class SecretCrudDO extends DurableObject<Env> {
    * locked until the executing grace runs out. The CRUD freeze refuses without a write: no
    * ledger mutation lands while it holds.
    */
-  async stillEntitled(params: {
-    requestId: string;
-    requesterSub: string;
-    now: number;
-  }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
+  async stillEntitled(
+    params: {
+      requestId: string;
+      requesterSub: string;
+      now: number;
+    },
+    capability?: string
+  ): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
+    if (await this.#capabilityRefused('stillEntitled', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
     // The later of the caller's clock and this object's own, as at the claim.
     const now = Math.max(params.now, Date.now());
@@ -1071,12 +1152,18 @@ export class SecretCrudDO extends DurableObject<Env> {
    * Releases a delete claim whose execution never started (its claim call timed out
    * after this object committed `executing`): only the owning attempt may release it.
    */
-  async releaseDeleteClaim(params: {
-    requestId: string;
-    requesterSub: string;
-    attemptId: string;
-    now: number;
-  }): Promise<void | { ok: false; reason: SecretCrudRefusalReason }> {
+  async releaseDeleteClaim(
+    params: {
+      requestId: string;
+      requesterSub: string;
+      attemptId: string;
+      now: number;
+    },
+    capability?: string
+  ): Promise<void | { ok: false; reason: SecretCrudRefusalReason }> {
+    if (await this.#capabilityRefused('releaseDeleteClaim', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     const row = await this.#settlementRow(params);
     if ('reason' in row) return { ok: false, reason: row.reason };
     if (row.operation !== 'delete') return;
@@ -1095,11 +1182,17 @@ export class SecretCrudDO extends DurableObject<Env> {
     );
   }
 
-  async releaseExecution(params: {
-    requestId: string;
-    requesterSub: string;
-    now: number;
-  }): Promise<CrudDoResult> {
+  async releaseExecution(
+    params: {
+      requestId: string;
+      requesterSub: string;
+      now: number;
+    },
+    capability?: string
+  ): Promise<CrudDoResult> {
+    if (await this.#capabilityRefused('releaseExecution', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     const row = await this.#settlementRow(params);
     if ('reason' in row) return { ok: false, reason: row.reason };
     const result = applyReleaseExecution(row, params.now);
@@ -1119,11 +1212,17 @@ export class SecretCrudDO extends DurableObject<Env> {
   }
 
   /** The target of a request, for preview and settlement readback. */
-  async target(params: {
-    requestId: string;
-    staffSub: string;
-    now: number;
-  }): Promise<SecretChangeRow | null | { reason: SecretCrudRefusalReason }> {
+  async target(
+    params: {
+      requestId: string;
+      staffSub: string;
+      now: number;
+    },
+    capability?: string
+  ): Promise<SecretChangeRow | null | { reason: SecretCrudRefusalReason }> {
+    if (await this.#capabilityRefused('target', capability)) {
+      return { reason: 'not_configured' };
+    }
     const reason = params.staffSub === undefined ? null : this.#staffRefusal(params.staffSub);
     if (reason !== null) return { reason };
     const row = this.#get(params.requestId);
@@ -1142,12 +1241,18 @@ export class SecretCrudDO extends DurableObject<Env> {
       : current;
   }
 
-  async markExecuted(params: {
-    requestId: string;
-    requesterSub: string;
-    infisicalVersion: number | null;
-    now: number;
-  }): Promise<CrudDoResult> {
+  async markExecuted(
+    params: {
+      requestId: string;
+      requesterSub: string;
+      infisicalVersion: number | null;
+      now: number;
+    },
+    capability?: string
+  ): Promise<CrudDoResult> {
+    if (await this.#capabilityRefused('markExecuted', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     // The manager already applied the mutation; access changes must not erase its audit.
     if (params.requesterSub === undefined && this.#crudDisabled()) {
       return { ok: false, reason: 'not_configured' };
@@ -1171,12 +1276,18 @@ export class SecretCrudDO extends DurableObject<Env> {
     return { ok: true, request: toView(next) };
   }
 
-  async markFailed(params: {
-    requestId: string;
-    requesterSub: string;
-    failureCode: string;
-    now: number;
-  }): Promise<CrudDoResult> {
+  async markFailed(
+    params: {
+      requestId: string;
+      requesterSub: string;
+      failureCode: string;
+      now: number;
+    },
+    capability?: string
+  ): Promise<CrudDoResult> {
+    if (await this.#capabilityRefused('markFailed', capability)) {
+      return { ok: false, reason: 'not_configured' };
+    }
     const row = await this.#settlementRow(params);
     if ('reason' in row) return { ok: false, reason: row.reason };
     // A terminal row is never overwritten: a lost reply from a committed execution makes the

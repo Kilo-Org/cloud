@@ -37,6 +37,7 @@ import {
   type ReturnedTokenPolicy,
 } from '../cloudflare/client';
 import {
+  ACCOUNT_WIDE_SCRIPTS_WORKLOADS,
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_MINTING_TOKEN_SECRET,
   DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
@@ -87,6 +88,7 @@ import {
   retryAfterSeconds,
   runKey,
 } from './common';
+import { doCapabilityRefused } from './capability-auth';
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
@@ -409,6 +411,48 @@ function selectedTagsForRow(
 }
 
 /**
+ * The script name a selected tag maps under, when it is reserved for another workload or name,
+ * or `*` when the grant would mint account-wide Workers Scripts Write outside the sole
+ * exceptions: `deployTokenPolicies` puts `scriptsWriteGroupId` on resource `*` exactly when no
+ * tags are selected, which can deploy every reserved Worker. That path is allowed only for
+ * `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` (`ci-deploy-o11y` and `ci-deploy-kilo-bench`, until T6-A1/A2
+ * tags their Workers) with no `scriptTags` at all; with `scriptTags` declared but none selected
+ * it fails closed for every workload. A grant without that group cannot write scripts
+ * account-wide, so an unscoped mint of its other groups is no reserved-tag violation.
+ */
+function reservedScriptTagViolation(
+  pins: CloudflareDeployPins,
+  workload: string,
+  grant: Pick<CloudflareDeployGrant, 'permissionGroups' | 'scriptTags'>,
+  selectedTags: readonly string[] | undefined
+): string | undefined {
+  const { scriptTags } = grant;
+  const hasAccountWideScripts = grant.permissionGroups.some(
+    group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
+  );
+  if (hasAccountWideScripts && selectedTags === undefined) {
+    if (scriptTags === undefined && ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(workload)) {
+      return undefined;
+    }
+    return '*';
+  }
+  if (scriptTags === undefined || selectedTags === undefined) return undefined;
+  for (const [name, tag] of Object.entries(scriptTags)) {
+    if (!selectedTags.includes(tag)) continue;
+    const reserved = Object.hasOwn(pins.reservedScriptTags, tag)
+      ? pins.reservedScriptTags[tag]
+      : undefined;
+    if (
+      reserved !== undefined &&
+      (reserved.ownerWorkload !== workload || name !== reserved.script)
+    ) {
+      return name;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Canonical source of a minted token's full privilege fingerprint: the grant coverage above plus
  * the account, the resolved script-tag selection and the canonical `deployTokenPolicies` output
  * for that scope (which carries the pinned `perWorkerScriptsGroup` id and the
@@ -581,7 +625,18 @@ export class DeployTokenDO extends DurableObject<Env> {
    * a fresh slot while the failed slot stays recorded as `outcomeUnknown` (counted against limits
    * and swept); unreadable 200 and 3xx answers are never retried.
    */
-  async mint(raw: DeployTokenMintRequest): Promise<DeployTokenMintResult> {
+  async mint(raw: DeployTokenMintRequest, capability?: string): Promise<DeployTokenMintResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DeployTokenDO',
+        'mint',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = DeployTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     const accountId = this.#config.cloudflareDeployAccountId;
@@ -590,10 +645,14 @@ export class DeployTokenDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
     const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
-    if (pins.forbiddenGroupIds.length === 0 || pins.allowedGroups.length === 0) {
+    if (
+      pins.forbiddenGroupIds.length === 0 ||
+      pins.allowedGroups.length === 0 ||
+      Object.keys(pins.reservedScriptTags).length === 0
+    ) {
       // Setup step 5 set the account before step 3 pinned the groups.
       console.error(
-        'sts: deploy token refused: CF_DEPLOY_ACCOUNT_ID is set but CLOUDFLARE_DEPLOY_PINS has no forbidden or allowed groups'
+        'sts: deploy token refused: CF_DEPLOY_ACCOUNT_ID is set but CLOUDFLARE_DEPLOY_PINS has no forbidden or allowed groups, or no reserved script tags'
       );
       return { status: 'refused', reason: 'not_configured' };
     }
@@ -640,6 +699,23 @@ export class DeployTokenDO extends DurableObject<Env> {
         return { status: 'refused', reason: 'script_not_allowed' };
       }
       selectedTags = Object.values(scriptTags);
+    }
+    // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
+    // workload under its own script name, and account-wide Scripts Write only by the sole
+    // allowlisted exceptions, whatever a (stale or direct) grant maps. This runs before any
+    // manager or Cloudflare call.
+    const reservedViolation = reservedScriptTagViolation(
+      pins,
+      caller.workload,
+      grant,
+      selectedTags
+    );
+    if (reservedViolation !== undefined) {
+      console.error('sts: deploy token refused: a reserved script tag outside its owner', {
+        workload: caller.workload,
+        script: reservedViolation,
+      });
+      return { status: 'refused', reason: 'script_not_allowed' };
     }
     const callStartedAt = Date.now();
     // A Worker clock ahead of this one must not lengthen the budget.
@@ -1033,7 +1109,21 @@ export class DeployTokenDO extends DurableObject<Env> {
    * by the caller as by the alarm: until then the caller hears `unavailable` with the time left,
    * and no call is made.
    */
-  async revoke(raw: DeployTokenRevokeRequest): Promise<DeployTokenRevokeOutcome> {
+  async revoke(
+    raw: DeployTokenRevokeRequest,
+    capability?: string
+  ): Promise<DeployTokenRevokeOutcome> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DeployTokenDO',
+        'revoke',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = DeployTokenRevokeRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     let row = this.#rowFor(input.tokenId);
@@ -1204,7 +1294,28 @@ export class DeployTokenDO extends DurableObject<Env> {
         const coverageOnly = await sha256Base64Url(deployGrantCoverageSource(live.grant));
         fingerprintMatches = stored === fingerprint || stored === coverageOnly;
       }
-      if (live.permissionSet === row.permissionSet && fingerprintMatches) {
+      // A live token minted before a tag was reserved (or under a grant the loader would now
+      // refuse) is withdrawn, not left to run to expiry.
+      let reservedViolation: string | undefined;
+      if (
+        live.grant !== undefined &&
+        live.permissionSet === row.permissionSet &&
+        fingerprintMatches
+      ) {
+        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
+        const rowScripts = intended.success ? intended.data : [];
+        reservedViolation = reservedScriptTagViolation(
+          pins,
+          row.workload,
+          live.grant,
+          selectedTagsForRow(live.grant, rowScripts)
+        );
+      }
+      if (
+        live.permissionSet === row.permissionSet &&
+        fingerprintMatches &&
+        reservedViolation === undefined
+      ) {
         continue;
       }
       console.warn('sts: deploy token owed for deletion; its grant was withdrawn or narrowed', {

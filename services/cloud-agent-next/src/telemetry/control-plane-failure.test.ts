@@ -258,6 +258,39 @@ describe('classifyControlPlaneFailure', () => {
       failureReason: 'admission_billing_unavailable',
     });
   });
+
+  it('attributes an organization IP allow-list grant denial to the user', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'github_ip_allow_list',
+        dispatchState: 'pre_dispatch',
+        status: 'failed',
+      })
+    ).toEqual({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      reportStatus: 'failed',
+      responsibility: 'user',
+      failureReason: 'source_control_configuration',
+    });
+  });
+
+  it('keeps an unconfirmed GitHub credential rejection unknown', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'github_installation_token_rejected',
+        dispatchState: 'pre_dispatch',
+        status: 'failed',
+      })
+    ).toEqual({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      reportStatus: 'failed',
+      responsibility: 'unknown',
+      failureReason: 'workspace_unknown',
+    });
+  });
+
   it.each(cases)(
     'maps %s at %s for %s to %s/%s',
     (reason, dispatchState, status, failureStage, failureCode) => {

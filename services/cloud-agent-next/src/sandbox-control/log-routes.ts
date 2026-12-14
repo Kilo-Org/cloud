@@ -8,6 +8,7 @@ import {
   controlLogBatchSchema,
   controlLogWrapperIdSchema,
   isAgentBoardStartupDiagnostic,
+  isQuietDrainInventoryDiagnostic,
   isUnreapedOwnedProcessDiagnostic,
   OWNED_PROCESS_CLEANUP_UNREAPED,
   type ControlLogBatch,
@@ -70,6 +71,50 @@ function reportAgentBoardStartup(identity: ControlLogIdentity, batch: ControlLog
     });
     const level = boardRead === 'startup_retry' || boardRead === 'recovered' ? 'info' : 'warn';
     log[level]('Agent board startup read');
+  }
+}
+
+/**
+ * One bounded background inventory per expired quiet drain, projected to the
+ * Axiom log push so a monitor can count the failure by background kind.
+ */
+function reportQuietDrainInventory(identity: ControlLogIdentity, batch: ControlLogBatch): void {
+  for (const record of batch.records) {
+    if (record.event !== 'session.execution' || !isQuietDrainInventoryDiagnostic(record)) continue;
+    const {
+      attemptId,
+      atLimit,
+      errorKind,
+      kiloSessionId,
+      messageId,
+      observation,
+      runningJobs,
+      sessionId,
+      sessionsInTree,
+      shellJobs,
+      status,
+      subagentJobs,
+      waits,
+    } = record.fields;
+    logger
+      .withFields({
+        logTag: 'quiet_drain_inventory',
+        sessionId,
+        kiloSessionId,
+        messageId,
+        status,
+        ...(attemptId === undefined ? {} : { attemptId }),
+        ...(errorKind === undefined ? {} : { errorKind }),
+        ...(observation === undefined ? {} : { observation }),
+        ...(runningJobs === undefined ? {} : { runningJobs }),
+        ...(shellJobs === undefined ? {} : { shellJobs }),
+        ...(subagentJobs === undefined ? {} : { subagentJobs }),
+        ...(sessionsInTree === undefined ? {} : { sessionsInTree }),
+        ...(waits === undefined ? {} : { waits }),
+        ...(atLimit === undefined ? {} : { atLimit }),
+        sandboxId: identity.sandboxId,
+      })
+      .warn('Quiet drain background inventory');
   }
 }
 
@@ -166,6 +211,7 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     if (stored) {
       reportUnreapedOwnedProcessCleanup(authorized.identity, batch.data);
       reportAgentBoardStartup(authorized.identity, batch.data);
+      reportQuietDrainInventory(authorized.identity, batch.data);
       reportTerminalFailures(batch.data);
     }
     return c.body(null, 204);

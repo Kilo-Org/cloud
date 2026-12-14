@@ -33,6 +33,10 @@ import { recordAcceptedUtsAccountImport } from '@/lib/auth/uts-account-import';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { randomBytes } from 'node:crypto';
 import {
+  browserSessionPepperBinding,
+  isBrowserSessionBindingCurrent,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
   consumeBrowserContinuation,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
@@ -176,13 +180,21 @@ async function scopedPasskeyRequest(
           body.response,
           setup.appOrigin
         );
+        // The account's current pepper binding travels with the receipt too: continue
+        // compares it against a fresh primary read, so a rotation between verify and
+        // continue refuses instead of publishing under the old generation.
+        const ownerUser = await findUserById(owner, db);
         const receipt = randomBytes(32).toString('base64url');
         await storeBrowserContinuation(receipt, authority, {
           kind: 'legacy_sign_in',
           user_id: owner,
           // The credential that verified travels with the parked proof: the
           // finish below refuses when it no longer belongs to the owner.
-          facts: { kind: 'passkey_reauth', credentialId },
+          facts: {
+            kind: 'passkey_reauth',
+            credentialId,
+            pepperBinding: browserSessionPepperBinding(ownerUser?.web_session_pepper ?? null),
+          },
         });
         return bff.browserSessionResponse({
           status: 200,
@@ -223,6 +235,23 @@ async function scopedPasskeyRequest(
       if (!(await consumeBrowserContinuation(body.receipt, authority, 'legacy_sign_in', 'issue'))) {
         return refuse('browser_session_ended');
       }
+      // Compare the pepper binding captured at verify time against a fresh primary
+      // read, after the receipt is consumed and before anything publishes. A
+      // rotation in between, or a receipt carrying no binding, refuses and
+      // releases the authority.
+      const pepperBinding = z.object({ pepperBinding: z.string().min(1) }).safeParse(proof.facts);
+      const freshUser = pepperBinding.success ? await findUserById(proof.user_id, db) : null;
+      if (
+        !pepperBinding.success ||
+        !freshUser ||
+        !isBrowserSessionBindingCurrent(
+          pepperBinding.data.pepperBinding,
+          freshUser.web_session_pepper ?? null
+        )
+      ) {
+        await releaseBrowserAuthority(authority, body.receipt);
+        return refuse('browser_session_refused');
+      }
       if (!(await passkeyCredentialExists(user.id, reauthFacts.data.credentialId))) {
         await releaseBrowserAuthority(authority, body.receipt);
         return refuse('browser_session_refused');
@@ -233,7 +262,7 @@ async function scopedPasskeyRequest(
           request,
           authority,
           body.receipt,
-          { user, method: 'passkey', isNewUser: false },
+          { user: freshUser, method: 'passkey', isNewUser: false },
           secure
         );
         published = response.ok;

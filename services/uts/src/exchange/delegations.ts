@@ -25,6 +25,7 @@ import {
 } from '../sso-authority/ports';
 import type { UtsSecrets } from '../secrets';
 import { lockSubjectShared } from '../subjects/authority-locks';
+import { assertAuthorityFence } from '../subjects/selected-sso';
 import { exchangeDelegated } from '../token/delegated-store';
 
 import { lockRuntimePepper } from './bot-runtime-authority';
@@ -111,6 +112,7 @@ export function runtimeDelegations(
           // removal takes (exclusive subject, then grant rows), so creation serializes
           // against a removal instead of deadlocking or minting through one.
           await lockSubjectShared(tx, input.accountId);
+          await assertAuthorityFence(tx, input.accountId, authority);
           if ((await lockRuntimePepper(tx, input.environment)) !== input.pepper.generation) {
             return { outcome: 'pepper_unavailable' };
           }
@@ -177,6 +179,7 @@ export function runtimeDelegations(
           // lock-order cycle. Holding the shared subject lock while waiting for nothing
           // else makes the two serialize.
           await lockSubjectShared(tx, binding.accountId);
+          await assertAuthorityFence(tx, binding.accountId, authority);
           const generation = await lockRuntimePepper(tx, environment);
           if (generation === null) return null;
           const issued = issuedAt.toISOString();

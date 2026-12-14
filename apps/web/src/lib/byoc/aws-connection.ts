@@ -220,7 +220,9 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
     if (!updated[0]) changed();
     return awsStatusFromRow(updated[0]);
   }
-  const result = await awsSetupRequest({ action: 'validate', ...input }, awsSetupValidationSchema);
+  const result = await awsSetupRequest({ action: 'validate', ...input }, awsSetupValidationSchema, {
+    markRetryableOutage: true,
+  });
   if (result.state === 'waiting') return { state: 'waiting' as const, reason: result.reason };
   const configuration = awsEc2ByocConfigurationSchema.parse(result.configuration);
   const purpose = awsEc2ConfigurationEnvelope(owner, row.id);

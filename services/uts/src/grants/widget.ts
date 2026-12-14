@@ -10,6 +10,7 @@ import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
 import {
+  assertAuthorityFence,
   authorityForBoundRow,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
@@ -51,6 +52,10 @@ export async function exchangeWidget(
   )
     return { outcome: 'invalid_grant' };
   await lockAccount(tx, located.accountId, 'key share');
+  // Fence whenever an organization answer is consumed: the parent grant's org, or — for a
+  // personal parent — the requested org the cross-org widget grant is bound to.
+  if ((located.orgId ?? input.orgId) !== null)
+    await assertAuthorityFence(tx, located.accountId, authority);
   const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, 'update');
   if (
     !parent ||

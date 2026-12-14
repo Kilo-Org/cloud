@@ -7,10 +7,10 @@ import {
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import {
+  assertAuthorityFence,
   orgAuthorityUnavailable,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
-  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
 import { byteaParameter, subjectNotRevoked } from './session-queries';
 
@@ -81,7 +81,7 @@ export async function readIssuerBrowserSession(
       .from(browserSessions)
       .where(match);
     if (!candidate) return null;
-    if (await subjectAuthorityHeld(tx, candidate.subject)) orgAuthorityUnavailable();
+    await assertAuthorityFence(tx, candidate.subject, authority);
   }
   const [live] = await tx
     .select({

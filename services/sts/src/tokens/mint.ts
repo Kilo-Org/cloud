@@ -16,7 +16,8 @@ import {
   TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   TOKEN_SIGNER_SLOW_MS,
 } from '../constants';
-import { getTokenSignerStub, pickTokenSignerShard } from '../dos/stubs';
+import { mintDoCapability } from '../dos/capability-auth';
+import { getTokenSignerStub, pickTokenSignerShard, tokenSignerObjectName } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
@@ -175,14 +176,17 @@ export async function serveMint(
     const identityDigest = await policyIdentityDigest(policy);
     const outcome = await callWithDeadline(
       async () =>
-        await getTokenSignerStub(env, config, shard).mint({
-          environment: config.environment,
-          workload: caller.workload,
-          identity: caller.identity,
-          attestationExp: caller.attestationExp,
-          request: { tokens: allowed.map(({ audience, scope }) => ({ audience, scope })) },
-          policyIdentityDigest: identityDigest,
-        }),
+        await getTokenSignerStub(env, config, shard).mint(
+          {
+            environment: config.environment,
+            workload: caller.workload,
+            identity: caller.identity,
+            attestationExp: caller.attestationExp,
+            request: { tokens: allowed.map(({ audience, scope }) => ({ audience, scope })) },
+            policyIdentityDigest: identityDigest,
+          },
+          await mintDoCapability(env, 'TokenSignerDO', 'mint', tokenSignerObjectName(config, shard))
+        ),
       TOKEN_SIGNER_DEADLINE_MS
     );
     signerElapsedMs = Math.round(performance.now() - started);

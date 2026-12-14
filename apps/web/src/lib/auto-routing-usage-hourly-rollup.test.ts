@@ -1960,7 +1960,14 @@ describe('scheduled build diagnostics', () => {
     await insertUsage({ created_at: hour, model: 'auto-routing/classifier', cost: 16 });
   }
 
+  const redis = jest.requireMock<{
+    store: Map<string, { value: string; expiresAt: number }>;
+    clock: { now: number };
+  }>('@kilocode/web-shared/lib/redis');
+
   beforeEach(() => {
+    redis.store.clear();
+    redis.clock.now = 0;
     jest.mocked(logExceptInTest).mockClear();
   });
 
@@ -2025,6 +2032,7 @@ describe('scheduled build diagnostics', () => {
         failed: [H08],
         overBudget: [],
         deferred: [],
+        deferredCount: 0,
         remainingHours: 0,
         mismatches,
         hoursWithoutTaskCoverage: summary.withoutTaskCoverage.length,
@@ -2074,6 +2082,59 @@ describe('scheduled build diagnostics', () => {
     expect((run.coverageGaps as unknown[])[0]).toEqual({
       start: hourAt(H10, -40),
       end: hourAt(H10, -39),
+    });
+  });
+
+  test('a failing per-hour log line keeps building, records retries and logs the run', async () => {
+    await seedCurrentMarkers();
+    await removeMarkers(H10, H09, H08);
+    await db.execute(
+      sql.raw(`
+      CREATE FUNCTION fail_routing_marker() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN
+        IF NEW.hour = '${H08}'::timestamptz THEN RAISE EXCEPTION 'fixture rejects hour'; END IF;
+        RETURN NEW;
+      END; $$;
+    `)
+    );
+    await db.execute(sql`
+      CREATE TRIGGER fail_routing_marker BEFORE INSERT ON auto_routing_usage_hourly_hours
+      FOR EACH ROW EXECUTE FUNCTION fail_routing_marker()
+    `);
+    jest.mocked(logExceptInTest).mockImplementation(line => {
+      if (String(line).includes('"routing_usage_rollup_hour"')) throw new Error('logger failed');
+    });
+
+    const summary = await runAt(SCHEDULED_NOW).finally(() =>
+      jest.mocked(logExceptInTest).mockImplementation(() => undefined)
+    );
+
+    expect(summary).toMatchObject({ built: [H10, H09], failed: [H08] });
+    expect(logged('routing_usage_rollup_hour').map(entry => entry.hour)).toEqual([H10, H09]);
+    expect(redis.store.has(autoRoutingUsageHourRetryRedisKey(H08))).toBe(true);
+    expect(logged('routing_usage_rollup_run')).toEqual([
+      expect.objectContaining({ built: [H10, H09], failed: [H08] }),
+    ]);
+  });
+
+  test('the run line logs at most 20 deferred hours and counts all of them', async () => {
+    await seedCurrentMarkers();
+    const deferred = Array.from({ length: 21 }, (_, index) => hourAt(H10, -index));
+    await removeMarkers(...deferred, hourAt(H10, -21));
+    for (const hour of deferred) {
+      redis.store.set(autoRoutingUsageHourRetryRedisKey(hour), {
+        value: JSON.stringify({ failures: 1, retryAt: Number.MAX_SAFE_INTEGER }),
+        expiresAt: Number.MAX_SAFE_INTEGER,
+      });
+    }
+
+    const summary = await runAt(SCHEDULED_NOW);
+    expect(summary.deferred).toEqual(deferred);
+    const [run] = logged('routing_usage_rollup_run');
+    expect(run).toMatchObject({
+      built: [hourAt(H10, -21)],
+      deferred: deferred.slice(0, 20),
+      deferredCount: 21,
     });
   });
 

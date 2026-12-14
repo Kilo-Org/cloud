@@ -86,7 +86,7 @@ export async function inspectPreviewEntry(
     .from(tickets)
     .where(eq(tickets.ticketHash, hash));
   if (!bound) return null;
-  if (bound.orgId !== null) await lockSelectedOrgAuthority(db, bound.accountId);
+  if (bound.orgId !== null) await lockSelectedOrgAuthority(db, bound.accountId, authority);
   const [owner] = await db
     .select({ ...parentAuthority })
     .from(tickets)
@@ -131,7 +131,7 @@ export async function issuePreviewSession(
     .where(and(match, gt(tickets.expiresAt, sql`statement_timestamp()`)))
     .for('update');
   if (!locked) return null;
-  if (locked.orgId !== null) await lockSelectedOrgAuthority(tx, locked.accountId);
+  if (locked.orgId !== null) await lockSelectedOrgAuthority(tx, locked.accountId, authority);
   const deadline = sql`date_trunc('second', least(${parentDeadline}, ${locked.requestTime}::timestamptz + interval '1 hour'))`;
   const [parent] = await tx
     .select({
@@ -189,7 +189,7 @@ export async function verifyPreviewSession(
   sessionSso?: OrgAuthority | null
 ) {
   if (binding === null) return null;
-  if (binding.orgId !== null) await lockSelectedOrgAuthority(db, binding.accountId);
+  if (binding.orgId !== null) await lockSelectedOrgAuthority(db, binding.accountId, authority);
   const [row] = await db
     .select({
       binding: previewSessions.binding,

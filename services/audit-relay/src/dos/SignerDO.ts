@@ -2,6 +2,7 @@ import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import type { Env } from '../env';
+import { auditSignerNs } from '../env';
 
 const PublicKey = z.strictObject({
   kty: z.literal('OKP'),
@@ -28,6 +29,8 @@ export class SignerDO extends DurableObject<Env> {
   }
 }
 
-export function getSignerDOStub(env: Pick<Env, 'AUDIT_SIGNER'>): DurableObjectStub<SignerDO> {
-  return env.AUDIT_SIGNER.getByName('checkpoint-signer');
+export function getSignerDOStub(
+  env: Pick<Env, 'AUDIT_SIGNER' | 'AUDIT_DO_JURISDICTION'>
+): DurableObjectStub<SignerDO> {
+  return auditSignerNs(env).getByName('checkpoint-signer');
 }

@@ -868,13 +868,18 @@ describe('sharded heads', () => {
     expect(third.list.revokedSids.has('grant-4')).toBe(true);
   });
 
-  it('refuses a tampered shard body and keeps the held list', async () => {
+  it('refuses a tampered shard body and keeps the held list when whole-list fallback also fails', async () => {
     const { feed, revocation } = await shardFeed();
     feed.sharded = true;
     feed.rev = 1;
     feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
     expect(await revocation.read(newCallScope(), true)).toMatchObject({ status: 'ok' });
+    const originalList = feed.source.list.bind(feed.source);
     feed.tamperShard = true;
+    feed.source.list = async (hash, signal) => {
+      if (hash === feed.wholeHash) throw new Error('whole list unavailable');
+      return await originalList(hash, signal);
+    };
     feed.rev = 2;
     feed.list = { ...emptyList(), revokedSids: new Set(['grant-1', 'grant-3']) };
     advance(2_000);
@@ -937,13 +942,12 @@ describe('sharded heads', () => {
     const completed: string[] = [];
     let failHash: string | null = null;
     let calls = 0;
-    let failuresLeft = 1;
+    let failAttempt = true;
     feed.source.list = async (hash, signal) => {
       attempts.push(hash);
       calls += 1;
       if (calls === 3) failHash = hash;
-      if (hash === failHash && failuresLeft > 0) {
-        failuresLeft -= 1;
+      if (failAttempt && (hash === failHash || hash === feed.wholeHash)) {
         throw new Error('transient shard failure');
       }
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -959,11 +963,33 @@ describe('sharded heads', () => {
     expect(failHash).not.toBeNull();
 
     // The retry fetches only the shard that failed, reusing every retained shard by hash.
+    failAttempt = false;
     attempts.length = 0;
     advance(FEED_RETRY_MS + 1_000);
     const retried = await revocation.read(newCallScope(), true);
     if (retried.status !== 'ok') throw new Error(retried.status);
     expect(attempts).toEqual([failHash]);
+  });
+
+  it('falls back to the hash-verified whole list when a shard fetch fails', async () => {
+    const { feed, revocation } = await shardFeed();
+    feed.sharded = true;
+    feed.rev = 1;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1', 'grant-2']) };
+    const originalList = feed.source.list.bind(feed.source);
+    let failedShard = false;
+    feed.source.list = async (hash, signal) => {
+      if (hash !== feed.wholeHash && !failedShard) {
+        failedShard = true;
+        throw new Error('shard 404');
+      }
+      return await originalList(hash, signal);
+    };
+    const answer = await revocation.read(newCallScope(), true);
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    expect(failedShard).toBe(true);
+    expect(answer.list.revokedSids.has('grant-1')).toBe(true);
+    expect(answer.list.revokedSids.has('grant-2')).toBe(true);
   });
 
   it('uses the whole-list path for a head without shards, before and after a sharded head', async () => {

@@ -397,28 +397,37 @@ export function createRevocationFeed(
             }
             const headShards = head.shards;
             const distinct = [...new Set(headShards)];
-            shards = await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, async signal => {
-              await Promise.all(
-                distinct.map(async shardHash => {
-                  if (shardCache.has(shardHash)) return;
-                  const parsed = await parseRevocationList(
-                    shardHash,
-                    await source.list(shardHash, signal)
-                  );
-                  cacheShard(shardHash, parsed);
-                })
-              );
-              return headShards.map(shardHash => {
-                const parsed = shardCache.get(shardHash);
-                if (parsed === undefined) throw new Error('signed head names a missing shard');
-                return parsed;
+            try {
+              shards = await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, async signal => {
+                await Promise.all(
+                  distinct.map(async shardHash => {
+                    if (shardCache.has(shardHash)) return;
+                    const parsed = await parseRevocationList(
+                      shardHash,
+                      await source.list(shardHash, signal)
+                    );
+                    cacheShard(shardHash, parsed);
+                  })
+                );
+                return headShards.map(shardHash => {
+                  const parsed = shardCache.get(shardHash);
+                  if (parsed === undefined) throw new Error('signed head names a missing shard');
+                  return parsed;
+                });
               });
-            });
-            list = unionLists(shards);
+              list = unionLists(shards);
+            } catch {
+              // Fall through to the dual-served whole-list stage below (hash-verified against
+              // head.listHash); if that also fails, the outer catch keeps the held copy fail-closed.
+              shards = undefined;
+              list = null;
+            }
           }
         } else if (held !== null && held.head.listHash === head.listHash) {
           list = held.list;
-        } else if (
+        }
+        if (
+          list === null &&
           inlineList !== undefined &&
           inlineList.byteLength <= FEED_INLINE_LIST_MAX_BYTES
         ) {

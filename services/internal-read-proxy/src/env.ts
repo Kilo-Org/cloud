@@ -10,6 +10,9 @@ export interface Env {
   DO_JURISDICTION?: string;
   STS_ISSUER: string;
   WEB_ORIGIN: string;
+  /** Direct-binding fallback for the DO RPC HMAC key; the STS bundle is the production source. */
+  IRP_DO_RPC_HMAC_KEY?: string;
+  IRP_DO_RPC_HMAC_KEY_PREVIOUS?: string;
   DB_REPLICA?: Hyperdrive;
   /** One `SecretsBroker` binding: STS token minting and the workload's secret bundle. */
   STS?: StsBinding;

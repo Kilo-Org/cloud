@@ -30,6 +30,7 @@ import {
   AUDIT_RELAY_RETRY_MS,
   AuditOutbox,
 } from './audit-outbox';
+import { verifyDoRpcAuth, type DoRpcAuthResult } from './do-rpc-auth';
 import { readConfig, type Env, type ProxyConfig } from './env';
 import * as schema from './token-ledger/sqlite-schema';
 
@@ -278,6 +279,15 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
   }
 
+  async #authorizeRpc(method: string, auth?: string): Promise<DoRpcAuthResult> {
+    return await verifyDoRpcAuth(this.env, {
+      className: 'TokenLedgerDO',
+      method,
+      objectIdentity: this.ctx.id.toString(),
+      ...(auth === undefined ? {} : { auth }),
+    });
+  }
+
   #transactionSync<T>(write: () => T): T {
     try {
       return this.ctx.storage.transactionSync(write);
@@ -294,7 +304,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
     );
   }
 
-  async mint(input: MintLedgerInput): Promise<InternalReadProxyManageResult> {
+  async mint(input: MintLedgerInput, auth?: string): Promise<InternalReadProxyManageResult> {
+    const authz = await this.#authorizeRpc('mint', auth);
+    if (authz.mode === 'refused') return { status: 'forbidden', reason: 'do_rpc_auth_refused' };
+    if (authz.mode === 'unavailable') return { status: 'unavailable', retryAfterSeconds: 10 };
     const bucketsBinding = InternalReadProxyR2AllowedBucketsSchema.optional().safeParse(
       input.allowedBuckets
     );
@@ -454,11 +467,17 @@ export class TokenLedgerDO extends DurableObject<Env> {
     };
   }
 
-  async list(input: {
-    subject: string;
-    service?: InternalReadProxyKnownService;
-    limit?: number;
-  }): Promise<InternalReadProxyManageResult> {
+  async list(
+    input: {
+      subject: string;
+      service?: InternalReadProxyKnownService;
+      limit?: number;
+    },
+    auth?: string
+  ): Promise<InternalReadProxyManageResult> {
+    const authz = await this.#authorizeRpc('list', auth);
+    if (authz.mode === 'refused') return { status: 'forbidden', reason: 'do_rpc_auth_refused' };
+    if (authz.mode === 'unavailable') return { status: 'unavailable', retryAfterSeconds: 10 };
     const limit = Math.min(
       Math.max(1, Math.floor(input.limit ?? INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY)),
       INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY
@@ -519,12 +538,18 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return { status: 'listed', tokens };
   }
 
-  async revoke(input: {
-    subject: string;
-    tokenId: string;
-    service: InternalReadProxyKnownService;
-    nowMs?: number;
-  }): Promise<InternalReadProxyManageResult> {
+  async revoke(
+    input: {
+      subject: string;
+      tokenId: string;
+      service: InternalReadProxyKnownService;
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<InternalReadProxyManageResult> {
+    const authz = await this.#authorizeRpc('revoke', auth);
+    if (authz.mode === 'refused') return { status: 'forbidden', reason: 'do_rpc_auth_refused' };
+    if (authz.mode === 'unavailable') return { status: 'unavailable', retryAfterSeconds: 10 };
     const now = input.nowMs ?? Date.now();
     const outcome = this.#transactionSync(
       (): { kind: 'revoked' } | { kind: 'already' } | { kind: 'not_found' } => {
@@ -581,8 +606,12 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
   async revokeSubject(
     service: InternalReadProxyKnownService,
-    input: RevokeSubjectLedgerInput
+    input: RevokeSubjectLedgerInput,
+    auth?: string
   ): Promise<InternalReadProxyManageResult> {
+    const authz = await this.#authorizeRpc('revokeSubject', auth);
+    if (authz.mode === 'refused') return { status: 'forbidden', reason: 'do_rpc_auth_refused' };
+    if (authz.mode === 'unavailable') return { status: 'unavailable', retryAfterSeconds: 10 };
     const now = input.nowMs ?? Date.now();
 
     // Perform idempotency check, binding validation, floor raise, revocation, AND audit insert
@@ -684,12 +713,18 @@ export class TokenLedgerDO extends DurableObject<Env> {
    * Durably records a refused mint (`ai.kilo.internal_read_proxy.token.denied`) on this service's
    * ledger audit stream and returns the matching `forbidden` management result.
    */
-  async denyMint(input: {
-    subject: string;
-    service: InternalReadProxyKnownService;
-    reason: string;
-    nowMs?: number;
-  }): Promise<InternalReadProxyManageResult> {
+  async denyMint(
+    input: {
+      subject: string;
+      service: InternalReadProxyKnownService;
+      reason: string;
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<InternalReadProxyManageResult> {
+    const authz = await this.#authorizeRpc('denyMint', auth);
+    if (authz.mode === 'refused') return { status: 'forbidden', reason: 'do_rpc_auth_refused' };
+    if (authz.mode === 'unavailable') return { status: 'unavailable', retryAfterSeconds: 10 };
     const now = input.nowMs ?? Date.now();
     this.#transactionSync(() => {
       this.#appendDeniedMintSync(input.subject, input.service, input.reason, now);
@@ -698,7 +733,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return { status: 'forbidden', reason: input.reason };
   }
 
-  async listActiveTokensForRevocationSweep(input: { nowMs?: number } = {}): Promise<
+  async listActiveTokensForRevocationSweep(
+    input: { nowMs?: number } = {},
+    auth?: string
+  ): Promise<
     Array<{
       tokenId: string;
       subject: string;
@@ -706,6 +744,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       createdAt: number;
     }>
   > {
+    const authz = await this.#authorizeRpc('listActiveTokensForRevocationSweep', auth);
+    if (authz.mode === 'refused') throw new Error('do_rpc_auth_refused');
+    if (authz.mode === 'unavailable') throw new Error('do_rpc_auth_unavailable');
     const now = input.nowMs ?? Date.now();
     // Recover any pending outbox rows whose initial post-commit alarm scheduling failed (including
     // on otherwise idle ledgers) on the 5-minute cron sweep.
@@ -767,13 +808,18 @@ export class TokenLedgerDO extends DurableObject<Env> {
     this.#outbox.appendSync(event);
   }
 
-  async revokeTokenFromFeed(input: {
-    tokenId: string;
-    service: InternalReadProxyKnownService;
-    reason: 'revoked_session';
-    nowMs?: number;
-    deniedEvent?: AuditEvent;
-  }): Promise<{ revoked: boolean; deniedRecorded?: true }> {
+  async revokeTokenFromFeed(
+    input: {
+      tokenId: string;
+      service: InternalReadProxyKnownService;
+      reason: 'revoked_session';
+      nowMs?: number;
+      deniedEvent?: AuditEvent;
+    },
+    auth?: string
+  ): Promise<{ revoked: boolean; deniedRecorded?: true }> {
+    const authz = await this.#authorizeRpc('revokeTokenFromFeed', auth);
+    if (authz.mode === 'refused' || authz.mode === 'unavailable') return { revoked: false };
     const now = input.nowMs ?? Date.now();
     let deniedRecorded = false;
     const revoked = this.#transactionSync((): boolean => {
@@ -812,11 +858,16 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }
 
   /** Applies a service's feed checks together; isolates individual records only on rollback. */
-  async applyFeedSweepBatch(input: {
-    service: InternalReadProxyKnownService;
-    checks: readonly FeedSweepCheckItem[];
-    nowMs?: number;
-  }): Promise<{ revoked: number }> {
+  async applyFeedSweepBatch(
+    input: {
+      service: InternalReadProxyKnownService;
+      checks: readonly FeedSweepCheckItem[];
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<{ revoked: number }> {
+    const authz = await this.#authorizeRpc('applyFeedSweepBatch', auth);
+    if (authz.mode === 'refused' || authz.mode === 'unavailable') return { revoked: 0 };
     if (input.checks.length === 0) return { revoked: 0 };
     const { service, checks } = input;
     const now = input.nowMs ?? Date.now();
@@ -936,15 +987,21 @@ export class TokenLedgerDO extends DurableObject<Env> {
    * concurrency lease, and (when supplied) appends the `query.admitted` audit event in ONE
    * synchronous transaction.
    */
-  async admitExecution(input: {
-    tokenId: string;
-    subject: string;
-    service: InternalReadProxyKnownService;
-    verifiedPermissionGeneration: number;
-    verifiedAtMs?: number;
-    nowMs?: number;
-    admittedEvent?: AuditEvent;
-  }): Promise<AdmitExecutionOutcome> {
+  async admitExecution(
+    input: {
+      tokenId: string;
+      subject: string;
+      service: InternalReadProxyKnownService;
+      verifiedPermissionGeneration: number;
+      verifiedAtMs?: number;
+      nowMs?: number;
+      admittedEvent?: AuditEvent;
+    },
+    auth?: string
+  ): Promise<AdmitExecutionOutcome> {
+    const authz = await this.#authorizeRpc('admitExecution', auth);
+    if (authz.mode === 'refused') return { status: 'unauthorized' };
+    if (authz.mode === 'unavailable') throw new Error('do_rpc_auth_unavailable');
     const now = input.nowMs ?? Date.now();
     const verifiedAt = input.verifiedAtMs ?? now;
     let needsAlarm = false;
@@ -980,17 +1037,23 @@ export class TokenLedgerDO extends DurableObject<Env> {
    * feed watermark, acquires the per-subject concurrency lease, and commits `admittedEvent` in
    * ONE synchronous transaction (collapsing 3 serial DO RPCs into 1).
    */
-  async authenticateAdmitAndConfirm(input: {
-    tokenHash: string;
-    service: InternalReadProxyKnownService;
-    expectedTokenId: string;
-    expectedSubject: string;
-    expectedPermissionGeneration: number;
-    verifiedPermissionGeneration: number;
-    verifiedAtMs?: number;
-    nowMs?: number;
-    admittedEvent?: AuditEvent;
-  }): Promise<AuthenticateAdmitOutcome> {
+  async authenticateAdmitAndConfirm(
+    input: {
+      tokenHash: string;
+      service: InternalReadProxyKnownService;
+      expectedTokenId: string;
+      expectedSubject: string;
+      expectedPermissionGeneration: number;
+      verifiedPermissionGeneration: number;
+      verifiedAtMs?: number;
+      nowMs?: number;
+      admittedEvent?: AuditEvent;
+    },
+    auth?: string
+  ): Promise<AuthenticateAdmitOutcome> {
+    const authz = await this.#authorizeRpc('authenticateAdmitAndConfirm', auth);
+    if (authz.mode === 'refused') return { status: 'unauthorized' };
+    if (authz.mode === 'unavailable') throw new Error('do_rpc_auth_unavailable');
     const now = input.nowMs ?? Date.now();
     const verifiedAt = input.verifiedAtMs ?? now;
     let needsAlarm = false;
@@ -1058,11 +1121,17 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return outcome;
   }
 
-  async authenticateAndConsumeRate(input: {
-    tokenHash: string;
-    service: InternalReadProxyKnownService;
-    nowMs?: number;
-  }): Promise<AuthenticateTokenOutcome> {
+  async authenticateAndConsumeRate(
+    input: {
+      tokenHash: string;
+      service: InternalReadProxyKnownService;
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<AuthenticateTokenOutcome> {
+    const authz = await this.#authorizeRpc('authenticateAndConsumeRate', auth);
+    if (authz.mode === 'refused') return { status: 'unauthorized' };
+    if (authz.mode === 'unavailable') throw new Error('do_rpc_auth_unavailable');
     const now = input.nowMs ?? Date.now();
     let revokedForGap = false;
     const outcome = this.#transactionSync((): AuthenticateTokenOutcome => {
@@ -1113,18 +1182,25 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return outcome;
   }
 
-  async releaseConcurrencyLease(input: {
-    subject: string;
-    leaseId: string;
-    service?: InternalReadProxyKnownService;
-    outcomeEvent?: AuditEvent;
-    // Optional delivery fence (backward-compatible: omitting it keeps the legacy answer):
-    // when supplied, completion re-checks live token/generation state and the caller must
-    // refuse the output unless `live` is true.
-    tokenId?: string;
-    permissionGeneration?: number;
-    nowMs?: number;
-  }): Promise<{ outcomeRecorded: boolean; live?: boolean }> {
+  async releaseConcurrencyLease(
+    input: {
+      subject: string;
+      leaseId: string;
+      service?: InternalReadProxyKnownService;
+      outcomeEvent?: AuditEvent;
+      // Optional delivery fence (backward-compatible: omitting it keeps the legacy answer):
+      // when supplied, completion re-checks live token/generation state and the caller must
+      // refuse the output unless `live` is true.
+      tokenId?: string;
+      permissionGeneration?: number;
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<{ outcomeRecorded: boolean; live?: boolean }> {
+    const authz = await this.#authorizeRpc('releaseConcurrencyLease', auth);
+    if (authz.mode === 'refused' || authz.mode === 'unavailable') {
+      return { outcomeRecorded: false };
+    }
     const { service, outcomeEvent, leaseId } = input;
     const kvKey = `inflight:${input.subject}`;
     const isLive = (): boolean | undefined => {
@@ -1167,11 +1243,17 @@ export class TokenLedgerDO extends DurableObject<Env> {
    * Records a pre-admission denied query audit event directly on this service ledger (avoiding a
    * cold AuditDO shard wake-up on authority denials).
    */
-  async recordQueryAudit(input: {
-    service: InternalReadProxyKnownService;
-    event: AuditEvent;
-    nowMs?: number;
-  }): Promise<{ ok: true }> {
+  async recordQueryAudit(
+    input: {
+      service: InternalReadProxyKnownService;
+      event: AuditEvent;
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<{ ok: true }> {
+    const authz = await this.#authorizeRpc('recordQueryAudit', auth);
+    if (authz.mode === 'refused') throw new Error('do_rpc_auth_refused');
+    if (authz.mode === 'unavailable') throw new Error('do_rpc_auth_unavailable');
     const now = input.nowMs ?? Date.now();
     this.#transactionSync(() => {
       this.#bindStream(input.service);

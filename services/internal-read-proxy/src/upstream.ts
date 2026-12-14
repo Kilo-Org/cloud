@@ -8,6 +8,7 @@ import {
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
+import { z } from 'zod';
 import type { Env } from './env';
 
 /** Read-only upstream credentials the STS policy grants this Worker. */
@@ -16,7 +17,9 @@ export type InternalReadProxySecretName =
   | 'IRP_SENTRY_READ_TOKEN'
   | 'IRP_R2_ACCESS_KEY_ID'
   | 'IRP_R2_SECRET_ACCESS_KEY'
-  | 'IRP_CF_AE_READ_TOKEN';
+  | 'IRP_CF_AE_READ_TOKEN'
+  | 'IRP_DO_RPC_HMAC_KEY'
+  | 'IRP_DO_RPC_HMAC_KEY_PREVIOUS';
 
 /**
  * Resolves one upstream credential from the STS bundle. `null` means the Worker holds no usable
@@ -41,6 +44,45 @@ async function readProxySecret(
     }
     throw error;
   }
+}
+
+/** Provisioned DO RPC HMAC keys; either field is absent while that key is not yet provisioned. */
+export type DoRpcHmacSecrets = { current?: string; previous?: string };
+
+const DoRpcHmacKeySchema = z.string().min(16).max(512);
+
+function doRpcHmacKey(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  const parsed = DoRpcHmacKeySchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Reads the optional DO RPC HMAC keys. A direct env binding wins per key; otherwise the STS
+ * bundle answers. Missing, ungranted, empty, or malformed values are absent keys (the DO RPC
+ * auth layer falls back to legacy mode). Bundle transport failures throw, so callers classify
+ * the call `unavailable` instead of silently accepting it.
+ */
+export async function readDoRpcHmacSecrets(
+  env: Env,
+  ctx?: SecretsExecutionContext
+): Promise<DoRpcHmacSecrets> {
+  const directCurrent = doRpcHmacKey(env.IRP_DO_RPC_HMAC_KEY);
+  const directPrevious = doRpcHmacKey(env.IRP_DO_RPC_HMAC_KEY_PREVIOUS);
+  const needed: InternalReadProxySecretName[] = [
+    ...(directCurrent === undefined ? (['IRP_DO_RPC_HMAC_KEY'] as const) : []),
+    ...(directPrevious === undefined ? (['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] as const) : []),
+  ];
+  let bundled: Readonly<Partial<Record<string, string>>> = {};
+  if (needed.length > 0 && env.STS !== undefined) {
+    bundled = (await workerSecretsFor(env.STS).getMany(needed, ctx)).values;
+  }
+  const current = directCurrent ?? doRpcHmacKey(bundled.IRP_DO_RPC_HMAC_KEY);
+  const previous = directPrevious ?? doRpcHmacKey(bundled.IRP_DO_RPC_HMAC_KEY_PREVIOUS);
+  return {
+    ...(current === undefined ? {} : { current }),
+    ...(previous === undefined ? {} : { previous }),
+  };
 }
 
 /** The retryable refusal every upstream-backed route answers when a credential read fails. */

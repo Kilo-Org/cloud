@@ -11,6 +11,7 @@ import {
   AuditOutbox,
 } from './audit-outbox';
 import * as schema from './audit/sqlite-schema';
+import { verifyDoRpcAuth } from './do-rpc-auth';
 import { readConfig, type Env, type ProxyConfig } from './env';
 
 const SHARD_KEY = 'audit-shard';
@@ -34,7 +35,15 @@ export class AuditDO extends DurableObject<Env> {
     }
   }
 
-  async record(shard: 0 | 1 | 2 | 3, rawEvent: AuditEvent): Promise<{ ok: true }> {
+  async record(shard: 0 | 1 | 2 | 3, rawEvent: AuditEvent, auth?: string): Promise<{ ok: true }> {
+    const authz = await verifyDoRpcAuth(this.env, {
+      className: 'AuditDO',
+      method: 'record',
+      objectIdentity: this.ctx.id.toString(),
+      ...(auth === undefined ? {} : { auth }),
+    });
+    if (authz.mode === 'refused') throw new Error('do_rpc_auth_refused');
+    if (authz.mode === 'unavailable') throw new Error('do_rpc_auth_unavailable');
     // Check-and-pin shard synchronously via SQLite KV (zero await gap between read and write).
     const existingShard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
     if (existingShard !== undefined && existingShard !== shard) {

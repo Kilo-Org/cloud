@@ -128,7 +128,7 @@ describe('gateway interactive organization SSO', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: { kind: 'none' },
+      proof: { kind: 'interactive', amr: undefined, tokenOrganizationId: ORG },
     });
   });
 
@@ -155,7 +155,7 @@ describe('gateway interactive organization SSO', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: { kind: 'interactive_sso', organizationId: ORG },
+      proof: { kind: 'interactive', amr: ['sso'], tokenOrganizationId: ORG },
     });
   });
 
@@ -410,7 +410,7 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: { kind: 'interactive_sso', organizationId: ORG },
+      proof: { kind: 'interactive', amr: ['sso'], tokenOrganizationId: ORG },
     });
   });
 
@@ -418,7 +418,9 @@ describe('gateway payer pinning', () => {
     // A first-party client's own SSO sign-in proves the method the policy asks for: the token
     // binds no organization, so the organization it names decides from its live policy.
     access.mockImplementation(async (_db, params) =>
-      params.proof.kind === 'interactive_sso' ? 'admitted' : 'sso_required'
+      params.proof.kind === 'interactive' && params.proof.amr?.includes('sso') === true
+        ? 'admitted'
+        : 'sso_required'
     );
 
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
@@ -432,13 +434,13 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: { kind: 'interactive_sso', organizationId: null },
+      proof: { kind: 'interactive', amr: ['sso'] },
     });
   });
 
   test('carries the token WorkOS provenance into the policy decision', async () => {
     access.mockImplementation(async (_db, params) =>
-      params.proof.kind === 'interactive_sso' && params.proof.workosOrganizationId === 'org_target'
+      params.proof.kind === 'interactive' && params.proof.workosOrganizationId === 'org_target'
         ? 'admitted'
         : 'sso_required'
     );
@@ -454,8 +456,8 @@ describe('gateway payer pinning', () => {
       kiloUserId: SUBJECT,
       organizationId: ORG,
       proof: {
-        kind: 'interactive_sso',
-        organizationId: null,
+        kind: 'interactive',
+        amr: ['sso'],
         workosOrganizationId: 'org_target',
       },
     });
@@ -463,7 +465,7 @@ describe('gateway payer pinning', () => {
 
   test('refuses a token whose provenance names another WorkOS organization', async () => {
     access.mockImplementation(async (_db, params) =>
-      params.proof.kind === 'interactive_sso' && params.proof.workosOrganizationId === 'org_target'
+      params.proof.kind === 'interactive' && params.proof.workosOrganizationId === 'org_target'
         ? 'admitted'
         : 'sso_required'
     );
@@ -480,8 +482,8 @@ describe('gateway payer pinning', () => {
       kiloUserId: SUBJECT,
       organizationId: ORG,
       proof: {
-        kind: 'interactive_sso',
-        organizationId: null,
+        kind: 'interactive',
+        amr: ['sso'],
         workosOrganizationId: 'org_other',
       },
     });
@@ -489,8 +491,8 @@ describe('gateway payer pinning', () => {
 
   test('admits an organization-bound PAT with matching WorkOS SSO provenance', async () => {
     access.mockImplementation(async (_db, params) =>
-      params.proof.kind === 'pat_sso' &&
-      params.proof.organizationId === ORG &&
+      params.proof.kind === 'pat' &&
+      params.proof.tokenOrganizationId === ORG &&
       params.proof.workosOrganizationId === 'org_target'
         ? 'admitted'
         : 'sso_required'
@@ -513,8 +515,8 @@ describe('gateway payer pinning', () => {
       kiloUserId: SUBJECT,
       organizationId: ORG,
       proof: {
-        kind: 'pat_sso',
-        organizationId: ORG,
+        kind: 'pat',
+        tokenOrganizationId: ORG,
         workosOrganizationId: 'org_target',
       },
     });
@@ -542,7 +544,7 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      proof: { kind: 'none' },
+      proof: { kind: 'pat', tokenOrganizationId: ORG },
     });
   });
 

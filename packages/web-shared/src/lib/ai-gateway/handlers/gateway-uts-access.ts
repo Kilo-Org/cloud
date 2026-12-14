@@ -237,6 +237,39 @@ export async function decideGatewayUtsAccess(
     }
     return { kind: 'uts-org-bot', organizationId } as const;
   }
+  if (result.credential === 'pat') {
+    if (result.caller.kind !== 'pat') {
+      return {
+        kind: 'refused',
+        status: 401,
+        error: 'invalid_token',
+        reason: 'caller_kind',
+      } as const;
+    }
+    if (scope !== SCOPE) return insufficientScope('pat_scope', scope);
+    const boundOrg = result.caller.org === null ? null : canonicalUuid(result.caller.org);
+    if (result.caller.org !== null && boundOrg === null) {
+      return {
+        kind: 'refused',
+        status: 401,
+        error: 'invalid_token',
+        reason: 'pat_org',
+      } as const;
+    }
+    return {
+      kind: 'uts',
+      subject: result.caller.subject,
+      // Unified PAT context rule: a personal PAT (`org === null`) acts only on personal scope
+      // (refusing any organization header); an org-bound PAT acts only on its bound organization
+      // (defaulting the payer when the header is omitted) and answers to live SSO via `ssoOrg`.
+      boundOrganizationId: boundOrg,
+      interactiveSso: {
+        kind: 'pat' as const,
+        tokenOrganizationId: boundOrg,
+        ssoOrganizationId: result.caller.ssoOrg ?? null,
+      },
+    };
+  }
   if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
     return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
   }

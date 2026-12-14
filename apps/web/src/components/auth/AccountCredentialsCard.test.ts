@@ -420,8 +420,8 @@ describe('AccountCredentialsCard create panel', () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
     const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });
     try {
-      select(mounted.container, 'Account or organization', orgs[1].id);
-      toggleScope(mounted.container, 'Sandboxes: use');
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
       expect(button(mounted.container, 'Create token').disabled).toBe(false);
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
@@ -442,11 +442,11 @@ describe('AccountCredentialsCard create panel', () => {
     try {
       // Uncheck default inference, check sandbox use while personal is selected.
       toggleScope(mounted.container, 'Inference');
-      toggleScope(mounted.container, 'Sandboxes: use');
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
       expect(mounted.container.textContent).toContain('First organization');
       expect(mounted.container.textContent).toContain('Second organization');
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
-      select(mounted.container, 'Account or organization', orgs[1].id);
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
       expect(button(mounted.container, 'Create token').disabled).toBe(false);
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
@@ -476,7 +476,7 @@ describe('AccountCredentialsCard create panel', () => {
     try {
       expect(mounted.container.textContent).toContain('Organization: First organization');
       expect(mounted.container.textContent).toContain('Inference');
-      expect(mounted.container.textContent).toContain('Sandboxes: read');
+      expect(mounted.container.textContent).toContain('Sandboxes: read-only');
     } finally {
       mounted.cleanup();
     }
@@ -487,7 +487,7 @@ describe('AccountCredentialsCard create panel', () => {
     const mounted = mountCard({ sandboxAccess: { personal: true, organizations: orgs } });
     try {
       toggleScope(mounted.container, 'Inference');
-      toggleScope(mounted.container, 'Sandboxes: read');
+      toggleScope(mounted.container, 'Sandboxes: read-only');
       expect(mounted.container.textContent).toContain('Personal account');
       await submit(mounted.container);
       let request = mockFetch.mock.calls[0][1] as { body: string };
@@ -498,7 +498,7 @@ describe('AccountCredentialsCard create panel', () => {
       });
       act(() => button(mounted.container, 'Done').click());
       act(() => button(mounted.container, 'New token').click());
-      select(mounted.container, 'Account or organization', orgs[1].id);
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
       await submit(mounted.container);
       request = mockFetch.mock.calls[1][1] as { body: string };
       expect(JSON.parse(request.body)).toEqual({
@@ -520,7 +520,7 @@ describe('AccountCredentialsCard create panel', () => {
     });
     const mounted = mountCard({ sandboxAccess: { personal: false, organizations: [orgs[0]] } });
     try {
-      select(mounted.container, 'Account or organization', orgs[0].id);
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       await submit(mounted.container);
       expect(mounted.container.textContent).toContain('Sign in with SSO to continue');
       expect(mounted.container.textContent).toContain('requires organization SSO');
@@ -534,8 +534,8 @@ describe('AccountCredentialsCard create panel', () => {
     const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });
     try {
       toggleScope(mounted.container, 'Inference');
-      toggleScope(mounted.container, 'Sandboxes: use');
-      select(mounted.container, 'Account or organization', orgs[0].id);
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       act(() =>
         mounted.root.render(
           createElement(AccountCredentialsCard, {
@@ -547,7 +547,7 @@ describe('AccountCredentialsCard create panel', () => {
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();
-      select(mounted.container, 'Account or organization', orgs[1].id);
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
       expect(button(mounted.container, 'Create token').disabled).toBe(false);
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
@@ -565,7 +565,7 @@ describe('AccountCredentialsCard create panel', () => {
     const mounted = mountCard({ sandboxAccess: { personal: true, organizations: [orgs[0]] } });
     try {
       toggleScope(mounted.container, 'Inference');
-      toggleScope(mounted.container, 'Sandboxes: read');
+      toggleScope(mounted.container, 'Sandboxes: read-only');
       act(() =>
         mounted.root.render(
           createElement(AccountCredentialsCard, {
@@ -577,7 +577,7 @@ describe('AccountCredentialsCard create panel', () => {
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();
-      select(mounted.container, 'Account or organization', orgs[0].id);
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
       expect(JSON.parse(request.body)).toMatchObject({
@@ -594,8 +594,8 @@ describe('AccountCredentialsCard create panel', () => {
     const mounted = mountCard({ sandboxAccess: { personal: true, organizations: [orgs[0]] } });
     try {
       toggleScope(mounted.container, 'Inference');
-      toggleScope(mounted.container, 'Sandboxes: use');
-      select(mounted.container, 'Account or organization', orgs[0].id);
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       act(() =>
         mounted.root.render(
           createElement(AccountCredentialsCard, {
@@ -607,7 +607,7 @@ describe('AccountCredentialsCard create panel', () => {
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();
-      select(mounted.container, 'Account or organization', 'personal');
+      select(mounted.container, 'Context (personal or organization)', 'personal');
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
       expect(JSON.parse(request.body)).toEqual({
@@ -625,8 +625,8 @@ describe('AccountCredentialsCard create panel', () => {
     const mounted = mountCard({ sandboxAccess: { personal: false, organizations: [orgs[0]] } });
     try {
       toggleScope(mounted.container, 'Inference');
-      toggleScope(mounted.container, 'Sandboxes: use');
-      select(mounted.container, 'Account or organization', orgs[0].id);
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       act(() =>
         mounted.root.render(
           createElement(AccountCredentialsCard, {
@@ -641,7 +641,7 @@ describe('AccountCredentialsCard create panel', () => {
       expect(mockFetch).not.toHaveBeenCalled();
       toggleScope(mounted.container, 'Inference');
       // Unselect unavailable sandbox scope via clearing/changing to personal + inference
-      select(mounted.container, 'Account or organization', 'personal');
+      select(mounted.container, 'Context (personal or organization)', 'personal');
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();
     } finally {
@@ -656,10 +656,10 @@ describe('AccountCredentialsCard create panel', () => {
     });
     try {
       expect(mounted.container.textContent).toContain(
-        'Organization access is unavailable. Reload the page to try again.'
+        'Organization sandbox access is unavailable. Reload the page to try again.'
       );
       toggleScope(mounted.container, 'Inference');
-      toggleScope(mounted.container, 'Sandboxes: use');
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
       expect(JSON.parse(request.body)).toEqual({

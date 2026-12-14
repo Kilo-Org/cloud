@@ -117,34 +117,7 @@ export async function verifyGatewayUtsBearer(
     { waitUntil, clientAddress },
     inspection ?? undefined
   );
-  // A PAT is a long-lived credential the user manages: it carries no actor, no session and no
-  // lifetime claim, so the client allow-list and lifetime bound describe only a signed grant. The
-  // same rule holds for it: this scope adds no organization, and the account check
-  // that follows admits one only through the app's current effective membership.
-  if (result.ok && result.credential === 'pat') {
-    if (result.caller.kind !== 'pat') {
-      return {
-        kind: 'refused',
-        status: 401,
-        error: 'invalid_token',
-        reason: 'caller_kind',
-      } as const;
-    }
-    return {
-      kind: 'uts',
-      subject: result.caller.subject,
-      // Unified PAT context rule: a personal PAT (`org === null`) acts only on personal scope
-      // (refusing any organization header); an org-bound PAT acts only on its bound organization
-      // (defaulting the payer when the header is omitted) and answers to live SSO via `ssoOrg`.
-      boundOrganizationId: result.caller.org,
-      interactiveSso: {
-        kind: 'pat' as const,
-        tokenOrganizationId: result.caller.org,
-        ssoOrganizationId: result.caller.ssoOrg,
-      },
-    } as const;
-  }
-  // Every other credential is the access policy's: one verifier call, one decision.
+  // Every credential (PAT, org bot key, access token) flows through one access policy decision.
   return decideGatewayUtsAccess(
     result,
     scope,

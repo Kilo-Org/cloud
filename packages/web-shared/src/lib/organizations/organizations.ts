@@ -518,10 +518,16 @@ export async function hasPendingWorkosRestorationInvite(
     )
     .limit(1);
 
-  const candidates = await executor
+  const targetNormalized = [
+    ...new Set([
+      normalizeEmail(user.email),
+      ...(user.normalizedEmail ? [user.normalizedEmail] : []),
+    ]),
+  ];
+  const isGmail = userDomain === 'gmail.com' || userDomain === 'googlemail.com';
+  const query = executor
     .select({ email: organization_invitations.email })
     .from(organization_invitations)
-
     .where(
       and(
         eq(organization_invitations.organization_id, organizationId),
@@ -529,9 +535,18 @@ export async function hasPendingWorkosRestorationInvite(
         eq(organization_invitations.sso_source_organization_id, organizationId),
         isNull(organization_invitations.accepted_at),
         gt(organization_invitations.expires_at, sql`NOW()`),
-        ...(removal ? [gt(organization_invitations.created_at, removal.removedAt)] : [])
+        ...(removal ? [gt(organization_invitations.created_at, removal.removedAt)] : []),
+        ...(isGmail
+          ? []
+          : [
+              inArray(
+                sql`regexp_replace(btrim(lower(${organization_invitations.email})), '\\+[^@]*(@[^@]+)$', '\\1')`,
+                targetNormalized
+              ),
+            ])
       )
     );
+  const candidates = isGmail ? await query : await query.limit(1);
 
   return candidates.some(candidate =>
     invitationAddressesAccount(candidate.email, {
@@ -539,6 +554,7 @@ export async function hasPendingWorkosRestorationInvite(
       normalizedEmail: user.normalizedEmail,
     })
   );
+
 }
 
 export async function lockOrganizationMembershipMutation(

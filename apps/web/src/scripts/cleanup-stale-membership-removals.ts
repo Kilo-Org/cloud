@@ -124,6 +124,9 @@ async function main() {
         AND r.removed_at < ${removedBeforeIso}::timestamptz
     `);
     const remaining = await countStaleRemovals(tx, removedBeforeIso);
+    if (remaining.rows > 0) {
+      throw new Error(`Cleanup incomplete: ${remaining.rows} stale tombstones remain`);
+    }
     return {
       before,
       deletedCount: deleted.rowCount ?? 0,
@@ -138,9 +141,6 @@ async function main() {
   }
   console.log(`Deleted: ${outcome.deletedCount}`);
   console.log(`Stale removal tombstones remaining before cutoff: ${outcome.remainingCount}`);
-  if (outcome.remainingCount > 0) {
-    throw new Error(`Cleanup incomplete: ${outcome.remainingCount} stale tombstones remain`);
-  }
 }
 
 main()

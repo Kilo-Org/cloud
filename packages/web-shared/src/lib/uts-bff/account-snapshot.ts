@@ -29,7 +29,11 @@ import {
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
-import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
@@ -482,8 +486,9 @@ async function readSnapshot(
 async function applyPendingRestorationInviteRoles(
   rows: Map<string, SnapshotRows>,
   userIds: readonly string[],
-  tx?: Parameters<typeof hasPendingWorkosRestorationInvite>[2]
+  tx?: DrizzleTransaction
 ): Promise<void> {
+
   for (const userId of userIds) {
     const entry = rowsFor(rows, userId);
     if (

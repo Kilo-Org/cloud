@@ -1325,17 +1325,17 @@ describe('multi-scope PATs and WorkOS SSO provenance', () => {
   it('persists scopes and verified WorkOS SSO provenance, isolates lookup targets per workload, and never leaks SSO onto non-SSO org PATs', async () => {
     const ssoOrgId = randomUUID();
     const nonSsoOrgId = randomUUID();
-    const ssoAuthority = {
-      workosOrganizationId: 'org_workos_pat_1',
-      connections: ['conn_workos_pat_1'],
-      domains: ['pat-sso.example'],
-    };
     const holder = await webSession({
       amr: ['sso'],
       sso: { connection: 'conn_workos_pat_1', organization: 'org_workos_pat_1' },
     });
     authorityFixture.member(holder.accountId, ssoOrgId, 'member');
-    authorityFixture.policy(ssoOrgId, 'required', ssoAuthority);
+    authorityFixture.policy(ssoOrgId, 'required');
+    authorityFixture.connection(ssoOrgId, {
+      workosConnectionId: 'conn_workos_pat_1',
+      workosOrganizationId: 'org_workos_pat_1',
+    });
+    authorityFixture.domain(ssoOrgId, 'pat-sso.example');
     authorityFixture.member(holder.accountId, nonSsoOrgId, 'member');
 
     // 1. Multi-scope PAT bound to an SSO-required organization stamps SSO provenance.

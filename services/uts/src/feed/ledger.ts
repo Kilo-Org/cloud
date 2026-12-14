@@ -57,7 +57,10 @@ export const FEED_EXPIRY_INTERVAL_MS = 60 * 1000;
 /** The key a head is signed with: the feed object's current key. */
 export type HeadSigner = { kid: string; signingKey: CryptoKey };
 
-export type SignedHead = { compact: string; listHash: string; issuedAt: number };
+export type SignedHead = { compact: string; listHash: string; issuedAt: number; rev: number };
+
+/** One good backfill: its entries and the sequence `rev` read with them (`0` when none yet issued). */
+export type BackfillResult = { entries: readonly FeedEntry[]; rev: number };
 
 /** `refused`: the object holds no fresh backfill, or more entries than the cap. */
 export type HeadAnswer = { status: 'signed'; head: SignedHead } | { status: 'refused' };
@@ -73,7 +76,7 @@ type OldList = { list: SerializedList; replacedAt: number };
  * refused until a later date. A list that changes under a claimed date waits for the next good
  * backfill that starts in a later second.
  */
-type Claim = { issuedAt: number; list: SerializedList };
+type Claim = { issuedAt: number; list: SerializedList; rev: number };
 
 /**
  * One feed object's entries, lists and head, as plain data (design 5.6). The object holds no entry
@@ -98,6 +101,8 @@ export class FeedLedger {
   #backfill: Backfill = { status: 'idle' };
   /** When the last good backfill started; null until one succeeds. */
   #lastGoodBackfillAt: number | null = null;
+  /** The highest feed revision a good backfill has read; never regresses. */
+  #rev = 0;
   #lastExpiryAt = 0;
 
   /** Adds live entries; returns whether the list changed. */
@@ -155,9 +160,10 @@ export class FeedLedger {
    * expire, so a read that ends late merges harmlessly. A stalled read that ends after its
    * successor started leaves the successor's claim in place.
    */
-  endBackfill(startedAt: number, entries: readonly FeedEntry[] | null, now: number): void {
-    if (entries !== null) {
-      this.take(entries, now);
+  endBackfill(startedAt: number, result: BackfillResult | null, now: number): void {
+    if (result !== null) {
+      this.take(result.entries, now);
+      if (result.rev > this.#rev) this.#rev = result.rev;
       if (this.#lastGoodBackfillAt === null || startedAt > this.#lastGoodBackfillAt) {
         this.#lastGoodBackfillAt = startedAt;
       }
@@ -176,7 +182,9 @@ export class FeedLedger {
    */
   backfillWantedAt(now: number): number | null {
     const claim = this.#claim;
-    if (claim === null || claim.list.hash === this.#list.hash) return null;
+    if (claim === null || (claim.list.hash === this.#list.hash && claim.rev === this.#rev)) {
+      return null;
+    }
     return Math.max(now, (claim.issuedAt + 1) * 1000);
   }
 
@@ -206,18 +214,24 @@ export class FeedLedger {
     if (!this.vouches(now) || this.#lastGoodBackfillAt === null) return { status: 'refused' };
     const issuedAt = Math.floor(this.#lastGoodBackfillAt / 1000);
     if (this.#claim === null || this.#claim.issuedAt < issuedAt) {
-      this.#claim = { issuedAt, list: this.#list };
+      this.#claim = { issuedAt, list: this.#list, rev: this.#rev };
     }
-    const { list } = this.#claim;
+    const { list, rev } = this.#claim;
     const held = this.#head;
-    if (held !== null && held.listHash === list.hash && held.issuedAt === issuedAt) {
+    if (
+      held !== null &&
+      held.listHash === list.hash &&
+      held.issuedAt === issuedAt &&
+      held.rev === rev
+    ) {
       return { status: 'signed', head: held };
     }
     const compact = await signFeedHead(signer.signingKey, signer.kid, {
       iat: issuedAt,
       list_hash: list.hash,
+      rev,
     });
-    const signed: SignedHead = { compact, listHash: list.hash, issuedAt };
+    const signed: SignedHead = { compact, listHash: list.hash, issuedAt, rev };
     const latest = this.#head;
     if (latest === null || latest.issuedAt <= issuedAt) this.#head = signed;
     return { status: 'signed', head: signed };

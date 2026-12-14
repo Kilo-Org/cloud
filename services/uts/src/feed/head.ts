@@ -3,7 +3,7 @@ import { SignJWT } from 'jose';
 
 /**
  * A signed feed head (design 5.6): a compact JWS with header `alg: EdDSA`,
- * `typ: kilo-feed-head+jwt` and the feed key's `kid`, over `{ iat, list_hash }`. `iat` is the
+ * `typ: kilo-feed-head+jwt` and the feed key's `kid`, over `{ iat, list_hash, rev }`. `iat` is the
  * signing time in whole seconds, rounded down.
  */
 export async function signFeedHead(

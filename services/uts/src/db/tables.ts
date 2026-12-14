@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   date,
@@ -1220,8 +1221,10 @@ export const revocations = uts.table(
       .notNull()
       .defaultNow(),
     feedExpiresAt: timestamp('feed_expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    feedSeq: bigint('feed_seq', { mode: 'number' }),
   },
   table => [
+    index('revocations_feed_seq_idx').using('btree', table.feedSeq),
     index('revocations_feed_expires_idx').using('btree', table.feedExpiresAt),
     index('revocations_revoked_at_idx').using('btree', table.revokedAt),
     unique('revocations_kind_subject_key').on(table.kind, table.subjectId),
@@ -1240,6 +1243,19 @@ CASE kind
 END`
     ),
   ]
+);
+
+/**
+ * The transactional counter behind the revocation feed revision: the one row the stamp trigger
+ * increments inside the revoking transaction, so `rev` commits or rolls back with its entry.
+ */
+export const revocationFeedMeta = uts.table(
+  'revocation_feed_meta',
+  {
+    id: smallint('id').primaryKey().notNull().default(1),
+    rev: bigint('rev', { mode: 'number' }).notNull().default(0),
+  },
+  () => [check('revocation_feed_meta_singleton', sql`(id = 1)`)]
 );
 
 export const auditRelayWatermarks = uts.table(

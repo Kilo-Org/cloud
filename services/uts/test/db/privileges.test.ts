@@ -45,6 +45,7 @@ const APP_SELECT_TABLES = [
   'third_party_refresh_tokens',
   'third_party_rotated_tokens',
   'revocations',
+  'revocation_feed_meta',
   'dpop_proofs',
   'personal_access_tokens',
   'org_bot_keys',
@@ -229,6 +230,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   third_party_refresh_tokens: 'token_hash',
   third_party_rotated_tokens: 'family_id',
   revocations: 'kind',
+  revocation_feed_meta: 'rev',
   dpop_proofs: 'jti',
   gate_passes: 'account_id',
   personal_access_tokens: 'account_id',
@@ -1549,6 +1551,86 @@ describe('relation privileges', () => {
       { column_name: 'status', privilege: 'UPDATE' },
     ]);
   });
+
+  it('grants SELECT on the revocation feed meta table to the app role only, and keeps no feed sequence', async () => {
+    const admin = await db.connect();
+    const result = await admin.query<{ grantee: string; privilege: string }>(
+      `SELECT grantee.rolname::text AS grantee, acl.privilege_type::text AS privilege
+       FROM pg_class AS class
+       JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
+       CROSS JOIN LATERAL aclexplode(coalesce(class.relacl, acldefault('r', class.relowner))) AS acl
+       JOIN pg_roles AS grantee ON grantee.oid = acl.grantee
+       WHERE namespace.nspname = 'uts'
+         AND class.relname = 'revocation_feed_meta'
+         AND acl.grantee <> class.relowner
+       ORDER BY grantee, privilege`
+    );
+    expect(result.rows).toEqual([{ grantee: 'uts_app', privilege: 'SELECT' }]);
+    const sequences = await admin.query(
+      `SELECT 1 FROM pg_class AS class
+       JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
+       WHERE namespace.nspname = 'uts' AND class.relname = 'revocation_feed_seq'`
+    );
+    expect(sequences.rows).toEqual([]);
+    const definer = await admin.query<{ prosecdef: boolean }>(
+      `SELECT p.prosecdef AS prosecdef
+       FROM pg_proc AS p
+       WHERE p.pronamespace = 'uts'::regnamespace AND p.proname = 'stamp_revocation_feed_seq'`
+    );
+    expect(definer.rows).toEqual([{ prosecdef: true }]);
+  });
+
+  it('lets the app and import roles read the feed meta counter but never write it', async () => {
+    for (const login of ['uts_app_a', 'uts_import'] as const) {
+      const client = await db.connect(login);
+      const locked = await sqlStateOf(() =>
+        client.query('UPDATE uts.revocation_feed_meta SET rev = rev + 1 WHERE id = 1')
+      );
+      expect(locked).toBe(INSUFFICIENT_PRIVILEGE);
+      for (const statement of [
+        'INSERT INTO uts.revocation_feed_meta (id, rev) VALUES (1, 0)',
+        'DELETE FROM uts.revocation_feed_meta WHERE id = 1',
+      ]) {
+        expect(await sqlStateOf(() => client.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
+      }
+    }
+    const app = await db.connect('uts_app_a');
+    const read = await app.query<{ rev: string }>(
+      'SELECT rev::text AS rev FROM uts.revocation_feed_meta WHERE id = 1'
+    );
+    expect(Number(read.rows[0]?.rev)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('lets the import role insert a revocation stamped by the definer trigger', async () => {
+    const owner = await db.connectAsOwner();
+    const before = Number(
+      (
+        await owner.query<{ rev: string }>(
+          'SELECT rev::text AS rev FROM uts.revocation_feed_meta WHERE id = 1'
+        )
+      ).rows[0]?.rev
+    );
+    const id = randomUUID();
+    const importer = await db.connect('uts_import');
+    await importer.query(
+      `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+       VALUES ('grant', $1, now() + interval '20 minutes')`,
+      [id]
+    );
+    const after = Number(
+      (
+        await owner.query<{ rev: string }>(
+          'SELECT rev::text AS rev FROM uts.revocation_feed_meta WHERE id = 1'
+        )
+      ).rows[0]?.rev
+    );
+    expect(after).toBe(before + 1);
+    const stamped = await owner.query<{ feed_seq: string }>(
+      'SELECT feed_seq::text AS feed_seq FROM uts.revocations WHERE subject_id = $1',
+      [id]
+    );
+    expect(Number(stamped.rows[0]?.feed_seq)).toBe(before + 1);
+  });
 });
 
 describe('functions', () => {
@@ -1726,6 +1808,7 @@ describe('functions', () => {
       'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)',
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',
+      'uts.stamp_revocation_feed_seq()',
       'uts.tier_b_checks(text,uuid,uuid)',
     ]);
   });

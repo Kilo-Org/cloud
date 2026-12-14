@@ -126,6 +126,90 @@ describe('the stamp trigger', () => {
   });
 });
 
+describe('feed_seq revision', () => {
+  it('assigns a rising feed_seq on insert and update, read back as rev', async () => {
+    const id = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+       VALUES ('grant', $1, now() + interval '20 minutes')`,
+      [id]
+    );
+    const seqOf = async () =>
+      Number(
+        (
+          await owner.query<{ feed_seq: string }>(
+            'SELECT feed_seq::text AS feed_seq FROM uts.revocations WHERE subject_id = $1',
+            [id]
+          )
+        ).rows[0]?.feed_seq
+      );
+    const first = await seqOf();
+    expect(first).toBeGreaterThan(0);
+    const firstRead = await readFeedEntries(store, { kind: 'all' });
+    if (firstRead.status !== 'read') throw new Error(firstRead.status);
+    expect(firstRead.rev).toBe(first);
+    await owner.query(
+      `UPDATE uts.revocations SET feed_expires_at = now() + interval '30 minutes'
+       WHERE subject_id = $1`,
+      [id]
+    );
+    const second = await seqOf();
+    expect(second).toBeGreaterThan(first);
+    const secondRead = await readFeedEntries(store, { kind: 'all' });
+    if (secondRead.status !== 'read') throw new Error(secondRead.status);
+    expect(secondRead.rev).toBe(second);
+  });
+
+  it('never signs an uncommitted revocation: rev stays at the snapshot until its transaction commits', async () => {
+    const baseline = await readFeedEntries(store, { kind: 'all' });
+    if (baseline.status !== 'read') throw new Error(baseline.status);
+    const rev0 = baseline.rev;
+    const id = randomUUID();
+    // A second, raw app connection holds its revocation (and the trigger's meta bump) uncommitted
+    // while the store reads on its own connection, so the two snapshots race deterministically.
+    const writer = await db.connect('uts_app_a');
+    try {
+      await writer.query('BEGIN');
+      await writer.query(
+        `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+         VALUES ('grant', $1, now() + interval '20 minutes')`,
+        [id]
+      );
+      const during = await readFeedEntries(store, { kind: 'all' });
+      if (during.status !== 'read') throw new Error(during.status);
+      expect(during.rev).toBe(rev0);
+      expect(during.entries.some(entry => entry.id === id)).toBe(false);
+      await writer.query('COMMIT');
+    } finally {
+      await writer.query('ROLLBACK').catch(() => undefined);
+      await writer.end();
+    }
+    const after = await readFeedEntries(store, { kind: 'all' });
+    if (after.status !== 'read') throw new Error(after.status);
+    expect(after.rev).toBe(rev0 + 1);
+    expect(after.entries.some(entry => entry.id === id)).toBe(true);
+  });
+
+  it('never regresses rev when maintenance purge deletes the row holding the highest feed_seq', async () => {
+    const id = randomUUID();
+    // An already-expired entry: the exact shape grants maintenance purges
+    // (`DELETE ... WHERE feed_expires_at < now()`), past the delete guard.
+    await insertEntry('grant', id, '25 minutes', '20 minutes');
+    const before = await readFeedEntries(store, { kind: 'all' });
+    if (before.status !== 'read') throw new Error(before.status);
+    expect(before.rev).toBeGreaterThan(0);
+    await owner.query(
+      `DELETE FROM uts.revocations WHERE subject_id = $1 AND feed_expires_at < now()`,
+      [id]
+    );
+    const after = await readFeedEntries(store, { kind: 'all' });
+    if (after.status !== 'read') throw new Error(after.status);
+    // Singleton-backed `rev` survives the purge; `max(feed_seq)` over the remaining rows regresses.
+    expect(after.rev).toBe(before.rev);
+    expect(after.entries.some(entry => entry.id === id)).toBe(false);
+  });
+});
+
 describe('backfill reads', () => {
   const ids = {
     subject: randomUUID(),

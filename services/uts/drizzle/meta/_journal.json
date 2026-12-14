@@ -561,6 +561,13 @@
       "when": 1797248308902,
       "tag": "0079_uts_import_email_codes_and_kept_flag",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797269552099,
+      "tag": "0080_revocation_feed_seq",
+      "breakpoints": true
     }
   ]
 }

@@ -142,6 +142,29 @@ const BEGIN_BOUNDED = `BEGIN;
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
 
+export type IdentityStoreTransactionOptions = {
+  isolationLevel?: 'read committed' | 'repeatable read' | 'serializable';
+  accessMode?: 'read only' | 'read write';
+};
+
+function beginBounded(options: IdentityStoreTransactionOptions): string {
+  if (options.isolationLevel === undefined && options.accessMode === undefined) {
+    return BEGIN_BOUNDED;
+  }
+  const isolation =
+    options.isolationLevel === 'repeatable read'
+      ? 'REPEATABLE READ'
+      : options.isolationLevel === 'serializable'
+        ? 'SERIALIZABLE'
+        : 'READ COMMITTED';
+  const access = options.accessMode === 'read only' ? 'READ ONLY' : 'READ WRITE';
+  return `BEGIN TRANSACTION ISOLATION LEVEL ${isolation} ${access};
+  SET LOCAL statement_timeout = '5s';
+  SET LOCAL lock_timeout = '1s';
+  SET LOCAL idle_in_transaction_session_timeout = '10s';
+  SET LOCAL transaction_timeout = '10s'`;
+}
+
 export class IdentityStore {
   readonly #client: pg.Client;
   #db: UtsDb | undefined;
@@ -174,7 +197,10 @@ export class IdentityStore {
   }
 
   /** Run only awaited database work here. Returned refusals commit; throws roll back. */
-  async transaction<Result>(work: (tx: UtsDb) => PromiseLike<Result>): Promise<Result> {
+  async transaction<Result>(
+    work: (tx: UtsDb) => PromiseLike<Result>,
+    options: IdentityStoreTransactionOptions = {}
+  ): Promise<Result> {
     this.#assertAvailable();
     if (this.#activeQueries > 0) {
       throw new Error('Await outstanding identity-store queries before starting a transaction');
@@ -182,7 +208,7 @@ export class IdentityStore {
     this.#inTransaction = true;
     try {
       try {
-        await this.#client.query(BEGIN_BOUNDED);
+        await this.#client.query(beginBounded(options));
       } catch (error) {
         // A failure in the BEGIN batch can leave the backend in an aborted transaction.
         this.#unusable = true;

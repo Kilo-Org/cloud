@@ -233,8 +233,8 @@ export class UtsFeedDO extends DurableObject<Env> {
     }
     const read = this.#ledger.startBackfill(now);
     if (read === null) return;
-    const run = this.#readEntries(binding.connectionString, read).then(entries =>
-      this.#ledger.endBackfill(now, entries, Date.now())
+    const run = this.#readEntries(binding.connectionString, read).then(result =>
+      this.#ledger.endBackfill(now, result, Date.now())
     );
     this.ctx.waitUntil(run);
     // A clearable timer, not `scheduler.wait`: when the read lands first the timer is
@@ -251,8 +251,11 @@ export class UtsFeedDO extends DurableObject<Env> {
     }
   }
 
-  /** The entries of one backfill read, or null when it failed or found more than the cap. */
-  async #readEntries(connectionString: string, read: FeedEntriesRead): Promise<FeedEntry[] | null> {
+  /** The entries and `rev` of one backfill read, or null when it failed or found more than the cap. */
+  async #readEntries(
+    connectionString: string,
+    read: FeedEntriesRead
+  ): Promise<{ entries: FeedEntry[]; rev: number } | null> {
     try {
       const result = await withIdentityStore(
         connectionString,
@@ -260,7 +263,7 @@ export class UtsFeedDO extends DurableObject<Env> {
         store => readFeedEntries(store, read),
         { connectionTimeoutMillis: FEED_BACKFILL_CONNECT_TIMEOUT_MS }
       );
-      if (result.status === 'read') return result.entries;
+      if (result.status === 'read') return { entries: result.entries, rev: result.rev };
       console.error(JSON.stringify({ event: 'uts.feed.too_many_entries', limit: result.limit }));
     } catch (error) {
       // An `IdentityStoreError` names the SQLSTATE or system code only, never a row value.

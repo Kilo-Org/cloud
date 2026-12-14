@@ -20,7 +20,8 @@ const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const NON_PROD_FILE =
   /(?:^|\/)(?:test|tests|__tests__|__mocks__|fixtures|stories)\/|\.(?:test|spec|stories|d)\.[^/]+$/;
 const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
-const DIRECT_FIREWALL_IMPORT = /from\s+['"]@vercel\/firewall['"]|require\(\s*['"]@vercel\/firewall['"]\s*\)/;
+const DIRECT_FIREWALL_IMPORT =
+  /from\s+['"]@vercel\/firewall['"]|require\(\s*['"]@vercel\/firewall['"]\s*\)/;
 const DIRECT_CHECK_CALL = /\bcheckRateLimit\s*\(/;
 
 export function listTrackedProductionFiles(repoRoot) {

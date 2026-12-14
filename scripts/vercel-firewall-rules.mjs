@@ -43,7 +43,11 @@ export function evaluateProjectFirewallRules(manifestRules, activeConfig, { stri
   const warnings = [];
 
   if (!activeConfig || typeof activeConfig !== 'object') {
-    return { ok: false, errors: ['Active firewall config payload is missing or invalid'], warnings };
+    return {
+      ok: false,
+      errors: ['Active firewall config payload is missing or invalid'],
+      warnings,
+    };
   }
   if (activeConfig.firewallEnabled === false) {
     errors.push('Vercel Firewall is disabled (firewallEnabled === false)');
@@ -132,7 +136,9 @@ async function fetchActiveFirewallConfig({ projectId, orgId, token }) {
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) {
-    throw new Error(`Vercel Firewall API returned HTTP ${response.status} for project ${projectId}`);
+    throw new Error(
+      `Vercel Firewall API returned HTTP ${response.status} for project ${projectId}`
+    );
   }
   return response.json();
 }
@@ -217,7 +223,13 @@ function runSync(flags) {
   const projectId = JSON.parse(projectJson).id;
   const activeJson = execFileSync(
     'vercel',
-    ['api', `/v1/security/firewall/config/active?projectId=${projectId}`, '--scope', scope, '--raw'],
+    [
+      'api',
+      `/v1/security/firewall/config/active?projectId=${projectId}`,
+      '--scope',
+      scope,
+      '--raw',
+    ],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
   );
   const activeConfig = JSON.parse(activeJson);
@@ -242,9 +254,13 @@ function runSync(flags) {
 
   const workDir = mkdtempSync(join(tmpdir(), 'vfw-sync-'));
   try {
-    execFileSync('vercel', ['link', '--yes', '--project', project, '--scope', scope, '--cwd', workDir], {
-      stdio: 'inherit',
-    });
+    execFileSync(
+      'vercel',
+      ['link', '--yes', '--project', project, '--scope', scope, '--cwd', workDir],
+      {
+        stdio: 'inherit',
+      }
+    );
     const diffOut = execFileSync('vercel', ['firewall', 'diff', '--json', '--cwd', workDir], {
       encoding: 'utf8',
     });

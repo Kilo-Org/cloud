@@ -28,7 +28,11 @@ describe('isFirewallRateLimited', () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: true });
 
     await expect(
-      isFirewallRateLimited(request, { id: 'gateway-inference', key: 'ip:192.0.2.1', sentrySource: 'a' })
+      isFirewallRateLimited(request, {
+        id: 'gateway-inference',
+        key: 'ip:192.0.2.1',
+        sentrySource: 'a',
+      })
     ).resolves.toBe(true);
 
     expect(mockCheckRateLimit).toHaveBeenCalledWith('gateway-inference', {
@@ -44,9 +48,21 @@ describe('isFirewallRateLimited', () => {
   it('throttles missing-rule reports per rule, so one missing rule cannot hide another', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false, error: 'not-found' });
 
-    await isFirewallRateLimited(request, { id: 'free-model-inference', key: 'k1', sentrySource: 'b' });
-    await isFirewallRateLimited(request, { id: 'free-model-inference', key: 'k2', sentrySource: 'b' });
-    await isFirewallRateLimited(request, { id: 'free-model-inference-user', key: 'k1', sentrySource: 'c' });
+    await isFirewallRateLimited(request, {
+      id: 'free-model-inference',
+      key: 'k1',
+      sentrySource: 'b',
+    });
+    await isFirewallRateLimited(request, {
+      id: 'free-model-inference',
+      key: 'k2',
+      sentrySource: 'b',
+    });
+    await isFirewallRateLimited(request, {
+      id: 'free-model-inference-user',
+      key: 'k1',
+      sentrySource: 'c',
+    });
 
     expect(mockCaptureMessage).toHaveBeenCalledTimes(2);
     expect(mockCaptureMessage).toHaveBeenCalledWith(

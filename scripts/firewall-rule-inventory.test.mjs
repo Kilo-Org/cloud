@@ -35,8 +35,16 @@ test('vercel-firewall-rules.json and firewall-rate-limit-manifest.ts stay in exa
   for (const [projectName, project] of Object.entries(manifest.projects)) {
     for (const rule of project.rules) {
       assert.equal(typeof rule.id, 'string', `${projectName}: rule.id must be string`);
-      assert.equal(rule.action, 'rate_limit', `${projectName}/${rule.id}: action must be rate_limit`);
-      assert.equal(rule.algo, 'fixed_window', `${projectName}/${rule.id}: algo must be fixed_window`);
+      assert.equal(
+        rule.action,
+        'rate_limit',
+        `${projectName}/${rule.id}: action must be rate_limit`
+      );
+      assert.equal(
+        rule.algo,
+        'fixed_window',
+        `${projectName}/${rule.id}: algo must be fixed_window`
+      );
       assert.ok(
         Array.isArray(rule.keys) && rule.keys.includes('header:x-vercel-rate-limit-key'),
         `${projectName}/${rule.id}: keys must include header:x-vercel-rate-limit-key`

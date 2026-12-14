@@ -33,7 +33,7 @@ export type PrivateModelRow = {
   /** Null follows the key's catalog mode. */
   serve_catalog_models: boolean | null;
   /** Standard providers only. Null follows the provider, including when it changes. */
-  client_api: CustomLlmApiKind | null;
+  api_kinds: CustomLlmApiKind[] | null;
   reasoning_format: ByokPrivateProviderReasoningFormat | null;
   send_prompt_cache_key: boolean | null;
   send_max_completion_tokens: boolean | null;
@@ -62,7 +62,6 @@ export type PrivateProviderForm = {
   project: string;
   location: string;
   api_kinds: CustomLlmApiKind[];
-  client_api: CustomLlmApiKind;
   reasoning_format: ByokPrivateProviderReasoningFormat;
   send_prompt_cache_key: boolean;
   send_max_completion_tokens: boolean;

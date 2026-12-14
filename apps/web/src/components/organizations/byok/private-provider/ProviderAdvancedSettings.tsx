@@ -8,8 +8,7 @@ import {
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
   type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
-import { getClientApiKinds, type ProviderFieldVisibility } from '@/lib/byok/private-provider-kind';
-import { API_KIND_LABELS } from '@/lib/api-kind-labels';
+import type { ProviderFieldVisibility } from '@/lib/byok/private-provider-kind';
 import {
   AdvancedSection,
   CodeTextarea,
@@ -69,38 +68,19 @@ export function ProviderAdvancedSettings({
       setCount={setCount}
       description="These defaults apply to all models. Edit a model to override individual settings."
     >
-      {visible.clientApi || visible.reasoningFormat ? (
-        <div className="grid gap-4 sm:grid-cols-2">
-          {visible.clientApi ? (
-            <div className="space-y-2">
-              <Label htmlFor="private-provider-client-api">Preferred client API</Label>
-              <OptionSelect
-                id="private-provider-client-api"
-                value={form.client_api}
-                options={getClientApiKinds(form.api_kinds).map(value => ({
-                  value,
-                  label: API_KIND_LABELS[value],
-                }))}
-                onChange={client_api => onChange({ client_api })}
-              />
-              <FieldHint>The API Kilo clients call these models with.</FieldHint>
-            </div>
-          ) : null}
-          {visible.reasoningFormat ? (
-            <div className="space-y-2">
-              <Label htmlFor="private-provider-reasoning-format">Reasoning format</Label>
-              <OptionSelect
-                id="private-provider-reasoning-format"
-                value={form.reasoning_format}
-                options={REASONING_FORMAT_OPTIONS}
-                onChange={reasoning_format => onChange({ reasoning_format })}
-              />
-              <FieldHint>
-                How Chat Completions responses carry reasoning. Mistral thinking chunks only apply
-                to models marked as reasoning.
-              </FieldHint>
-            </div>
-          ) : null}
+      {visible.reasoningFormat ? (
+        <div className="space-y-2">
+          <Label htmlFor="private-provider-reasoning-format">Reasoning format</Label>
+          <OptionSelect
+            id="private-provider-reasoning-format"
+            value={form.reasoning_format}
+            options={REASONING_FORMAT_OPTIONS}
+            onChange={reasoning_format => onChange({ reasoning_format })}
+          />
+          <FieldHint>
+            How Chat Completions responses carry reasoning. Mistral thinking chunks only apply to
+            models marked as reasoning.
+          </FieldHint>
         </div>
       ) : null}
       {visible.promptCacheKey ? (

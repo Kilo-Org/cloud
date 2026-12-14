@@ -20,7 +20,6 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import {
   DEFAULT_REASONING_OPTIONS,
-  PRIVATE_PROVIDER_API_KINDS,
   PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   PRIVATE_PROVIDER_REASONING_EFFORTS,
   getReasoningOptionEfforts,
@@ -144,25 +143,31 @@ export function ApiKindCheckboxes({
   onChange: (kinds: CustomLlmApiKind[]) => void;
 }) {
   const toggle = (kind: CustomLlmApiKind, checked: boolean) => {
-    const next = checked ? [...value, kind] : value.filter(k => k !== kind);
-    onChange(PRIVATE_PROVIDER_API_KINDS.filter(k => next.includes(k)));
+    onChange(checked ? [...value, kind] : value.filter(k => k !== kind));
   };
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-2">
-      {options.map(kind => (
-        <label
-          key={kind}
-          htmlFor={`${idPrefix}-${kind}`}
-          className="flex items-center gap-2 text-sm"
-        >
-          <Checkbox
-            id={`${idPrefix}-${kind}`}
-            checked={value.includes(kind)}
-            onCheckedChange={checked => toggle(kind, checked)}
-          />
-          {API_KIND_LABELS[kind]}
-        </label>
-      ))}
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-x-4 gap-y-2">
+        {options.map(kind => (
+          <label
+            key={kind}
+            htmlFor={`${idPrefix}-${kind}`}
+            className="flex items-center gap-2 text-sm"
+          >
+            <Checkbox
+              id={`${idPrefix}-${kind}`}
+              checked={value.includes(kind)}
+              onCheckedChange={checked => toggle(kind, checked)}
+            />
+            {API_KIND_LABELS[kind]}
+          </label>
+        ))}
+      </div>
+      {value.length === 0 ? (
+        <FieldWarning>Select at least one API.</FieldWarning>
+      ) : value.length > 1 ? (
+        <FieldHint>The first API selected is the default: {API_KIND_LABELS[value[0]]}.</FieldHint>
+      ) : null}
     </div>
   );
 }

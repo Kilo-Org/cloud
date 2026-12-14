@@ -5289,15 +5289,6 @@
                     ]
                   }
                 },
-                "client_api": {
-                  "type": "string",
-                  "enum": [
-                    "chat_completions",
-                    "messages",
-                    "responses",
-                    "generate_content"
-                  ]
-                },
                 "disable_url_suffix": {
                   "type": "boolean"
                 },
@@ -5538,13 +5529,18 @@
                           ]
                         }
                       },
-                      "client_api": {
-                        "type": "string",
-                        "enum": [
-                          "chat_completions",
-                          "messages",
-                          "responses"
-                        ]
+                      "api_kinds": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "chat_completions",
+                            "messages",
+                            "responses",
+                            "generate_content"
+                          ]
+                        }
                       },
                       "reasoning_format": {
                         "type": "string",
@@ -5577,7 +5573,6 @@
                 "credentials_type",
                 "base_url",
                 "api_kinds",
-                "client_api",
                 "disable_url_suffix",
                 "reasoning_format",
                 "send_prompt_cache_key",
@@ -6424,15 +6419,6 @@
                     ]
                   }
                 },
-                "client_api": {
-                  "type": "string",
-                  "enum": [
-                    "chat_completions",
-                    "messages",
-                    "responses",
-                    "generate_content"
-                  ]
-                },
                 "disable_url_suffix": {
                   "type": "boolean"
                 },
@@ -6458,7 +6444,6 @@
                 "credentials_type",
                 "base_url",
                 "api_kinds",
-                "client_api",
                 "disable_url_suffix",
                 "reasoning_format",
                 "send_prompt_cache_key",
@@ -7060,15 +7045,6 @@
                     ]
                   }
                 },
-                "client_api": {
-                  "type": "string",
-                  "enum": [
-                    "chat_completions",
-                    "messages",
-                    "responses",
-                    "generate_content"
-                  ]
-                },
                 "disable_url_suffix": {
                   "type": "boolean"
                 },
@@ -7309,13 +7285,18 @@
                           ]
                         }
                       },
-                      "client_api": {
-                        "type": "string",
-                        "enum": [
-                          "chat_completions",
-                          "messages",
-                          "responses"
-                        ]
+                      "api_kinds": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "chat_completions",
+                            "messages",
+                            "responses",
+                            "generate_content"
+                          ]
+                        }
                       },
                       "reasoning_format": {
                         "type": "string",
@@ -7348,7 +7329,6 @@
                 "credentials_type",
                 "base_url",
                 "api_kinds",
-                "client_api",
                 "disable_url_suffix",
                 "reasoning_format",
                 "send_prompt_cache_key",

@@ -1,7 +1,6 @@
 import {
   BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
-  CustomLlmApiKindSchema,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderCredentialsSchema,
   ByokPrivateProviderDefinitionSchema,
@@ -34,7 +33,6 @@ import type {
 import {
   DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
   countModelOverrides,
-  getClientApiKinds,
   getModelBedrockEndpoint,
   getModelVertexFamily,
   sendsPromptCacheKeyOver,
@@ -42,8 +40,6 @@ import {
 } from '@/lib/byok/private-provider-kind';
 
 export type { ByokPrivateProviderCredentialsType };
-
-export const PRIVATE_PROVIDER_API_KINDS = CustomLlmApiKindSchema.options;
 
 export const PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES;
 
@@ -158,7 +154,7 @@ export function toPrivateModelRow(
     endpoint: (model && 'endpoint' in model && model.endpoint) || null,
     family: (model && 'family' in model && model.family) || null,
     serve_catalog_models: model?.serve_catalog_models ?? null,
-    client_api: standard?.client_api ?? null,
+    api_kinds: standard?.api_kinds ?? null,
     reasoning_format: standard?.reasoning_format ?? null,
     send_prompt_cache_key: standard?.send_prompt_cache_key ?? null,
     send_max_completion_tokens: standard?.send_max_completion_tokens ?? null,
@@ -181,7 +177,6 @@ export function toPrivateProviderForm(
     project: '',
     location: 'global',
     api_kinds: ['chat_completions'],
-    client_api: 'chat_completions',
     // Most upstreams speak `reasoning_content` and reject OpenRouter's `reasoning` object, which
     // `reasoning-details` sends as is.
     reasoning_format: DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
@@ -201,7 +196,6 @@ export function toPrivateProviderForm(
     ...(definition.type === 'standard' && {
       base_url: definition.base_url,
       api_kinds: [...definition.api_kinds],
-      client_api: definition.client_api,
       reasoning_format: definition.reasoning_format,
       send_prompt_cache_key: definition.send_prompt_cache_key,
       send_max_completion_tokens: definition.send_max_completion_tokens,
@@ -412,7 +406,6 @@ const FIELD_LABELS: Record<string, string> = {
   project: 'Google Cloud project',
   location: 'Vertex AI location',
   api_kinds: 'Supported APIs',
-  client_api: 'Preferred client API',
   reasoning_format: 'Reasoning format',
   send_prompt_cache_key: 'Send prompt cache key',
   send_max_completion_tokens: 'Send max_completion_tokens instead of max_tokens',
@@ -464,6 +457,9 @@ function describeIssue(issue: z.core.$ZodIssue, form: PrivateProviderForm): stri
   const [first, index, field, ...rest] = issue.path;
   if (first === 'models' && typeof index === 'number') {
     const model = describeModel(form, index);
+    if (field === 'api_kinds' && issue.code === 'too_small') {
+      return `${model}: select at least one supported API or use the provider defaults`;
+    }
     if (typeof field !== 'string') return `${model}: ${issue.message}`;
     const removeFromBody = form.models[index]?.remove_from_body ?? '';
     return `${model}, ${describeField(field, rest, issue.message, removeFromBody)}: ${issue.message}`;
@@ -491,13 +487,10 @@ function toConnection(
     case 'standard': {
       const apiKinds = form.api_kinds;
       const chatCompletions = apiKinds.includes('chat_completions');
-      const clientApiKinds = getClientApiKinds(apiKinds);
       return {
         ...common,
         base_url: form.base_url.trim(),
         api_kinds: apiKinds,
-        // The client API only shows when there is a choice.
-        client_api: clientApiKinds.length === 1 ? clientApiKinds[0] : form.client_api,
         disable_url_suffix: form.disable_url_suffix,
         reasoning_format: chatCompletions
           ? form.reasoning_format
@@ -855,7 +848,6 @@ export function applyModelsDevProposal(
     case 'standard':
       next.base_url = filled(definition.base_url, form.base_url);
       next.api_kinds = [...definition.api_kinds];
-      next.client_api = definition.client_api;
       next.reasoning_format = definition.reasoning_format;
       next.send_max_completion_tokens = definition.send_max_completion_tokens;
       // A proposed base URL is an API root; a kept URL keeps its mode.

@@ -3497,10 +3497,7 @@ export const ReasoningDetailsTransformSchema = z.enum(ReasoningDetailsTransform)
 
 export type ReasoningDetailsTransform = z.infer<typeof ReasoningDetailsTransformSchema>;
 
-/**
- * Every gateway API. Kilo clients do not call Gemini's `generate_content`, so it is never the API
- * clients use, only one more an upstream serves.
- */
+/** Every gateway chat API. */
 export const CustomLlmApiKindSchema = z.enum([
   'chat_completions',
   'messages',
@@ -3866,8 +3863,8 @@ export const ByokPrivateProviderBaseUrlSchema = z
  * How a private provider's requests are built. The type follows the upstream's protocol, not its
  * vendor: vendor differences are explicit settings.
  * - `standard`: a base URL that serves OpenAI's Chat Completions or Responses API or Anthropic's
- *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway, and
- *   optionally Gemini's `generateContent` API.
+ *   Messages API, or Gemini's `generateContent` API, such as an OpenAI, Anthropic, Gemini, Mistral,
+ *   Azure OpenAI v1, or gateway endpoint.
  * - `bedrock`: Amazon Bedrock in one region; each model picks the Bedrock endpoint it is served by.
  * - `vertex`: Google Vertex AI in one project and location; each model picks its model family.
  */
@@ -3896,7 +3893,7 @@ export type ByokPrivateBedrockEndpoint = z.infer<typeof ByokPrivateBedrockEndpoi
 /**
  * The family of a Google Vertex AI model, which decides its URL, API and response handling:
  * - `gemini`: Gemini over the OpenAI-compatible Chat Completions endpoint, with Gemini thought
- *   signatures.
+ *   signatures, and over Gemini's `generateContent` API.
  * - `claude`: Claude over Anthropic Messages on its `rawPredict` URL.
  * - `mistral`: Mistral over Mistral's Chat Completions on its `rawPredict` URL. Vertex AI serves
  *   Mistral only in some regions, not in `global`.
@@ -4003,6 +4000,11 @@ const ByokPrivateProviderCommonFields = {
   reasoning_effort_map: ReasoningEffortMapSchema.optional(),
 };
 
+const ByokPrivateApiKindsSchema = z
+  .array(CustomLlmApiKindSchema)
+  .min(1)
+  .refine(apiKinds => new Set(apiKinds).size === apiKinds.length, 'Duplicate supported API');
+
 /**
  * Where a private provider sends requests and how it authenticates, without its models and request
  * options. `credentials_type` is the type of the encrypted credentials, stored in the clear so
@@ -4020,10 +4022,8 @@ export const ByokPrivateProviderConnectionSchemas = {
     type: z.literal('standard'),
     credentials_type: z.enum(['api_key', 'x-api-key', 'service_account']),
     base_url: ByokPrivateProviderBaseUrlSchema,
-    /** The APIs the upstream serves. */
-    api_kinds: z.array(CustomLlmApiKindSchema).min(1),
-    /** The API clients use; one of `api_kinds`. */
-    client_api: CustomLlmApiKindSchema,
+    /** The APIs the upstream serves, with the default client API first. */
+    api_kinds: ByokPrivateApiKindsSchema,
     /**
      * Sends requests to the base URL itself instead of appending the API path, for full request
      * URLs. The provider then supports one API.
@@ -4064,8 +4064,8 @@ const standardProviderFields = connections.standard.shape;
 
 /** Standard models may override request behavior without changing the provider's connection. */
 export const ByokPrivateStandardModelSchema = ByokPrivateModelBaseSchema.extend({
-  /** The API clients use for this model; one of the provider's `api_kinds`. */
-  client_api: standardProviderFields.client_api.exclude(['generate_content']).optional(),
+  /** Replaces the provider's API list with a subset in the model's preferred order. */
+  api_kinds: ByokPrivateApiKindsSchema.optional(),
   reasoning_format: standardProviderFields.reasoning_format.optional(),
   send_prompt_cache_key: standardProviderFields.send_prompt_cache_key.optional(),
   send_max_completion_tokens: standardProviderFields.send_max_completion_tokens.optional(),
@@ -4123,17 +4123,17 @@ export const ByokPrivateProviderDefinitionSchema =
       }
       seen.add(model.id);
       if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
-      if (
-        definition.type === 'standard' &&
-        'client_api' in model &&
-        model.client_api !== undefined &&
-        !definition.api_kinds.includes(model.client_api)
-      ) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['models', index, 'client_api'],
-          message: `The supported APIs must include ${model.client_api}, the API clients use for this model`,
-        });
+      if (definition.type === 'standard' && 'api_kinds' in model) {
+        const unsupportedApi = model.api_kinds?.find(
+          apiKind => !definition.api_kinds.includes(apiKind)
+        );
+        if (unsupportedApi !== undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['models', index, 'api_kinds'],
+            message: `The provider does not support ${unsupportedApi}`,
+          });
+        }
       }
       if (model.reasoning_options && !model.flags?.includes('reasoning')) {
         ctx.addIssue({
@@ -4156,39 +4156,12 @@ export const ByokPrivateProviderDefinitionSchema =
       }
     }
     if (definition.type === 'standard') {
-      const apiKinds: readonly CustomLlmApiKind[] = definition.api_kinds;
-      if (new Set(apiKinds).size !== apiKinds.length) {
-        ctx.addIssue({ code: 'custom', path: ['api_kinds'], message: 'Duplicate supported API' });
-      }
-      if (apiKinds.every(apiKind => apiKind === 'generate_content')) {
+      const apiKinds = definition.api_kinds;
+      if (apiKinds.includes('generate_content') && definition.base_url.includes('?')) {
         ctx.addIssue({
           code: 'custom',
-          path: ['api_kinds'],
-          message:
-            'Kilo clients do not call Gemini generateContent; select another supported API too',
-        });
-      } else if (definition.client_api === 'generate_content') {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['client_api'],
-          message: 'Kilo clients do not call Gemini generateContent; choose another client API',
-        });
-      }
-      if (apiKinds.includes('generate_content')) {
-        // The gateway sends generateContent requests without a query, and its path names the model.
-        if (definition.base_url.includes('?')) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['base_url'],
-            message: 'Gemini generateContent needs a base URL without a query',
-          });
-        }
-      }
-      if (!apiKinds.includes(definition.client_api)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['client_api'],
-          message: `The supported APIs must include ${definition.client_api}, the API clients use`,
+          path: ['base_url'],
+          message: 'Gemini generateContent needs a base URL without a query',
         });
       }
       if (definition.disable_url_suffix && apiKinds.length !== 1) {

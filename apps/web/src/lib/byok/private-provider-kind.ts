@@ -26,7 +26,7 @@ function credentialsTypes(type: ByokPrivateProviderType) {
 
 export const PRIVATE_PROVIDER_TYPE_SPECS = {
   standard: {
-    label: 'OpenAI- or Anthropic-compatible API',
+    label: 'Standard (OpenAI, Anthropic, Gemini)',
     credentialsTypes: credentialsTypes('standard'),
   },
   bedrock: { label: 'Amazon Bedrock', credentialsTypes: credentialsTypes('bedrock') },
@@ -96,21 +96,6 @@ export function credentialsTypeForType(
   return types.includes(current) ? current : types[0];
 }
 
-/** The supported APIs Kilo clients can call; they do not call Gemini `generateContent`. */
-export function getClientApiKinds(apiKinds: readonly CustomLlmApiKind[]): CustomLlmApiKind[] {
-  return apiKinds.filter(apiKind => apiKind !== 'generate_content');
-}
-
-/** Sets the supported APIs, keeping the client API one of them. */
-export function withApiKinds(
-  form: PrivateProviderForm,
-  apiKinds: CustomLlmApiKind[]
-): PrivateProviderForm {
-  const clientApiKinds = getClientApiKinds(apiKinds);
-  const clientApi = clientApiKinds.includes(form.client_api) ? form.client_api : clientApiKinds[0];
-  return { ...form, api_kinds: apiKinds, client_api: clientApi ?? form.client_api };
-}
-
 /**
  * Whether the provider can list its models, as `getByokPrivateProviderModelsUrl` decides for a
  * complete connection: Vertex AI has no such list, and a full request URL is no API root.
@@ -137,7 +122,6 @@ export type ProviderFieldVisibility = {
   apiKinds: readonly CustomLlmApiKind[] | null;
   /** The credentials types to choose from, when there is a choice. */
   credentialsTypes: readonly ByokPrivateProviderCredentialsType[] | null;
-  clientApi: boolean;
   reasoningFormat: boolean;
   promptCacheKey: boolean;
   maxCompletionTokens: boolean;
@@ -146,13 +130,12 @@ export type ProviderFieldVisibility = {
   reasoningEffortMap: boolean;
 };
 
-function standardSettings(form: PrivateProviderForm) {
+function standardSettings(form: PrivateProviderForm, apiKinds = form.api_kinds) {
   const standard = form.type === 'standard';
-  const chatCompletions = standard && form.api_kinds.includes('chat_completions');
+  const chatCompletions = standard && apiKinds.includes('chat_completions');
   return {
-    clientApi: standard && getClientApiKinds(form.api_kinds).length > 1,
     reasoningFormat: chatCompletions,
-    promptCacheKey: standard && sendsPromptCacheKeyOver(form.api_kinds),
+    promptCacheKey: standard && sendsPromptCacheKeyOver(apiKinds),
     maxCompletionTokens: chatCompletions,
   };
 }
@@ -191,7 +174,6 @@ export const DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT = 'reasoning-content';
 export function countAdvancedProviderSettings(form: PrivateProviderForm): number {
   const visible = getProviderFieldVisibility(form);
   return [
-    visible.clientApi && form.client_api !== getClientApiKinds(form.api_kinds)[0],
     visible.reasoningFormat && form.reasoning_format !== DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
     visible.promptCacheKey && form.send_prompt_cache_key,
     visible.maxCompletionTokens && form.send_max_completion_tokens,
@@ -204,6 +186,7 @@ export function countAdvancedProviderSettings(form: PrivateProviderForm): number
 }
 
 export type ModelFieldVisibility = ReturnType<typeof standardSettings> & {
+  apiKinds: CustomLlmApiKind[] | null;
   endpoint: boolean;
   family: boolean;
   reasoningOptions: boolean;
@@ -216,8 +199,13 @@ export function getModelFieldVisibility(
   form: PrivateProviderForm
 ): ModelFieldVisibility {
   const reasoning = row.flags.includes('reasoning');
+  const apiKinds =
+    form.type === 'standard'
+      ? (row.api_kinds?.filter(kind => form.api_kinds.includes(kind)) ?? null)
+      : null;
   return {
-    ...standardSettings(form),
+    ...standardSettings(form, apiKinds ?? form.api_kinds),
+    apiKinds,
     endpoint: form.type === 'bedrock',
     family: form.type === 'vertex',
     reasoningOptions: reasoning,
@@ -226,13 +214,11 @@ export function getModelFieldVisibility(
   };
 }
 
-/** Keep inactive options in the draft when switching APIs, but don't save or count them. */
+/** Keep an empty API override invalid rather than silently enabling all provider APIs. */
 export function standardModelOverrides(row: PrivateModelRow, form: PrivateProviderForm) {
-  const visible = standardSettings(form);
+  const visible = getModelFieldVisibility(row, form);
   return {
-    ...(visible.clientApi &&
-      row.client_api &&
-      getClientApiKinds(form.api_kinds).includes(row.client_api) && { client_api: row.client_api }),
+    ...(visible.apiKinds && { api_kinds: visible.apiKinds }),
     ...(visible.reasoningFormat &&
       row.reasoning_format && { reasoning_format: row.reasoning_format }),
     ...(visible.promptCacheKey &&
@@ -249,7 +235,7 @@ export function countModelOverrides(row: PrivateModelRow, form?: PrivateProvider
   const standard = form ? standardModelOverrides(row, form) : row;
   return [
     row.serve_catalog_models !== null,
-    standard.client_api != null,
+    standard.api_kinds != null,
     standard.reasoning_format != null,
     standard.send_prompt_cache_key != null,
     standard.send_max_completion_tokens != null,

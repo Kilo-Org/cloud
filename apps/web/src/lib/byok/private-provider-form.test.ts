@@ -45,7 +45,6 @@ const STANDARD = {
   name: 'Gateway',
   base_url: 'https://api.example.com/v1',
   api_kinds: ['chat_completions'],
-  client_api: 'chat_completions',
   disable_url_suffix: false,
   reasoning_format: 'reasoning-content',
   send_prompt_cache_key: false,
@@ -71,7 +70,6 @@ function filledForm(): PrivateProviderForm {
     project: 'my-project',
     location: 'us-central1',
     api_kinds: ['chat_completions', 'responses'],
-    client_api: 'responses',
     reasoning_format: 'reasoning',
     send_prompt_cache_key: true,
     send_max_completion_tokens: true,
@@ -85,7 +83,6 @@ describe('toPrivateProviderForm', () => {
     expect(toPrivateProviderForm(null)).toMatchObject({
       type: 'standard',
       api_kinds: ['chat_completions'],
-      client_api: 'chat_completions',
       reasoning_format: 'reasoning-content',
       send_prompt_cache_key: false,
       send_max_completion_tokens: false,
@@ -98,7 +95,6 @@ describe('toPrivateProviderForm', () => {
       {
         ...STANDARD,
         api_kinds: ['chat_completions', 'responses'],
-        client_api: 'responses',
       },
       {
         ...STANDARD,
@@ -111,14 +107,12 @@ describe('toPrivateProviderForm', () => {
         ...STANDARD,
         credentials_type: 'service_account',
         api_kinds: ['messages'],
-        client_api: 'messages',
         disable_url_suffix: true,
       },
       {
         ...STANDARD,
         credentials_type: 'x-api-key',
         api_kinds: ['messages', 'responses'],
-        client_api: 'messages',
         send_prompt_cache_key: true,
       },
       {
@@ -178,7 +172,6 @@ describe('buildPrivateProviderDefinition', () => {
         standard: [
           'base_url',
           'api_kinds',
-          'client_api',
           'disable_url_suffix',
           'reasoning_format',
           'send_prompt_cache_key',
@@ -201,12 +194,9 @@ describe('buildPrivateProviderDefinition', () => {
     const responsesOnly = build({
       ...filledForm(),
       api_kinds: ['responses'],
-      client_api: 'chat_completions',
     });
     expect(responsesOnly.success && responsesOnly.data).toMatchObject({
       api_kinds: ['responses'],
-      // The client API only shows when there is a choice.
-      client_api: 'responses',
       reasoning_format: 'reasoning-content',
       send_prompt_cache_key: true,
       send_max_completion_tokens: false,
@@ -215,7 +205,6 @@ describe('buildPrivateProviderDefinition', () => {
     const messagesOnly = build({
       ...filledForm(),
       api_kinds: ['messages'],
-      client_api: 'messages',
     });
     expect(messagesOnly.success && messagesOnly.data).toMatchObject({
       reasoning_format: 'reasoning-content',
@@ -225,58 +214,21 @@ describe('buildPrivateProviderDefinition', () => {
 
     const chatCompletions = build({ ...filledForm(), api_kinds: ['chat_completions'] });
     expect(chatCompletions.success && chatCompletions.data).toMatchObject({
-      client_api: 'chat_completions',
       reasoning_format: 'reasoning',
       send_prompt_cache_key: true,
       send_max_completion_tokens: true,
     });
   });
 
-  test('saves the only API clients call as the client API next to Gemini generateContent', () => {
-    for (const [api_kinds, client_api] of [
-      [['chat_completions', 'generate_content'], 'chat_completions'],
-      [['generate_content', 'messages'], 'messages'],
-      [['responses', 'generate_content'], 'responses'],
-    ] as const) {
-      const definition = build({
-        ...filledForm(),
-        api_kinds: [...api_kinds],
-        client_api: 'messages',
-      });
-      expect(definition.success && definition.data).toMatchObject({
-        api_kinds,
-        client_api,
-      });
-    }
-
-    const choice = build({
-      ...filledForm(),
-      api_kinds: ['chat_completions', 'responses', 'generate_content'],
-      client_api: 'responses',
-    });
-    expect(choice.success && choice.data).toMatchObject({
-      client_api: 'responses',
-    });
-  });
-
-  test('ignores a draft generateContent model override even when the provider supports it', () => {
-    const form = filledForm();
-    form.api_kinds.push('generate_content');
-    form.models[0].client_api = 'generate_content';
-
-    const result = build(form);
-    if (!result.success) throw new Error(result.errors.join('\n'));
-    expect(result.data.models[0]).not.toHaveProperty('client_api');
-  });
-
-  test('refuses Gemini generateContent alone', () => {
-    const definition = build({
-      ...filledForm(),
-      api_kinds: ['generate_content'],
-      client_api: 'chat_completions',
-    });
-
-    expect(definition.success).toBe(false);
+  test('accepts Gemini alone and preserves the selected API order when a model overrides it', () => {
+    const definition: ByokPrivateProviderDefinition = {
+      ...STANDARD,
+      api_kinds: ['generate_content', 'messages'],
+      models: [{ ...MODEL, api_kinds: ['messages', 'generate_content'] }],
+    };
+    expect(build(toPrivateProviderForm(definition))).toEqual({ success: true, data: definition });
+    const gemini = { ...STANDARD, api_kinds: ['generate_content' as const] };
+    expect(build(toPrivateProviderForm(gemini))).toEqual({ success: true, data: gemini });
   });
 
   test('saves the endpoint or family the upstream id suggests when the model has none', () => {
@@ -435,7 +387,7 @@ describe('request options', () => {
         {
           ...MODEL,
           id: 'custom',
-          client_api: 'responses',
+          api_kinds: ['responses', 'chat_completions'],
           reasoning_format: 'reasoning',
           send_prompt_cache_key: false,
           send_max_completion_tokens: false,
@@ -444,9 +396,15 @@ describe('request options', () => {
     };
     const form = toPrivateProviderForm(definition);
     expect(build(form)).toEqual({ success: true, data: definition });
-    const changed = build({ ...form, api_kinds: ['messages'] });
+    const changed = build({ ...form, api_kinds: ['responses'] });
     if (!changed.success) throw new Error(changed.errors.join('\n'));
-    expect(changed.data.models[1]).toEqual({ ...MODEL, id: 'custom' });
+    expect(changed.data.models[1]).toEqual({
+      ...MODEL,
+      id: 'custom',
+      api_kinds: ['responses'],
+      send_prompt_cache_key: false,
+    });
+    expect(build({ ...form, api_kinds: ['messages'] }).success).toBe(false);
   });
 
   test('round-trips provider-level request options', () => {
@@ -1110,7 +1068,6 @@ describe('applyModelsDevProposal', () => {
     name: 'OpenRouter',
     base_url: 'https://openrouter.ai/api/v1',
     api_kinds: ['chat_completions' as const],
-    client_api: 'chat_completions' as const,
     reasoning_format: 'reasoning-details' as const,
     send_max_completion_tokens: false,
   };
@@ -1175,7 +1132,6 @@ describe('applyModelsDevProposal', () => {
       type: 'standard',
       base_url: 'https://openrouter.ai/api/v1',
       api_kinds: ['chat_completions'],
-      client_api: 'chat_completions',
       reasoning_format: 'reasoning-details',
       send_max_completion_tokens: false,
       // A proposed base URL is an API root.
@@ -1189,14 +1145,12 @@ describe('applyModelsDevProposal', () => {
         {
           ...openRouter,
           api_kinds: ['responses', 'chat_completions'],
-          client_api: 'responses',
           send_max_completion_tokens: true,
         },
         []
       )
     ).toMatchObject({
       api_kinds: ['responses', 'chat_completions'],
-      client_api: 'responses',
       send_max_completion_tokens: true,
     });
   });

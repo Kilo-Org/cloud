@@ -12,7 +12,6 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import {
   ByokPrivateBedrockEndpointSchema,
   ByokPrivateVertexModelFamilySchema,
@@ -27,13 +26,13 @@ import {
   PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS,
   PRIVATE_PROVIDER_VERTEX_FAMILY_LABELS,
   countModelOverrides,
-  getClientApiKinds,
   getModelBedrockEndpoint,
   getModelFieldVisibility,
   getModelVertexFamily,
 } from '@/lib/byok/private-provider-kind';
 import {
   AdvancedSection,
+  ApiKindCheckboxes,
   BooleanOverrideSelect,
   CodeTextarea,
   EffortMapEditor,
@@ -97,7 +96,6 @@ function ModelOverrides({
   const showCatalogMode = canChangeCatalogMode || row.serve_catalog_models !== null;
   const catalogMode = row.serve_catalog_models ?? keyCatalogMode;
   const catalogLabel = (on: boolean) => (on ? 'Kilo catalog ID' : 'Private model ID');
-  const clientApis = getClientApiKinds(form.api_kinds);
 
   return (
     <AdvancedSection
@@ -105,6 +103,20 @@ function ModelOverrides({
       setCount={countModelOverrides(row, form)}
       description="This model follows the provider defaults unless you choose a different value."
     >
+      {form.type === 'standard' && (form.api_kinds.length > 1 || row.api_kinds !== null) ? (
+        <RequestOverride
+          label="supported APIs"
+          overridden={row.api_kinds !== null}
+          onToggle={enabled => onChange({ api_kinds: enabled ? form.api_kinds : null })}
+        >
+          <ApiKindCheckboxes
+            idPrefix={`${idPrefix}-api-kind`}
+            options={form.api_kinds}
+            value={visible.apiKinds ?? form.api_kinds}
+            onChange={api_kinds => onChange({ api_kinds })}
+          />
+        </RequestOverride>
+      ) : null}
       <div className="grid gap-4 sm:grid-cols-2">
         {showCatalogMode ? (
           <div className="space-y-2">
@@ -128,23 +140,6 @@ function ModelOverrides({
               {catalogMode
                 ? 'Use the Kilo catalog ID. Model access rules apply.'
                 : 'Use private-…/ followed by the model ID.'}
-            </FieldHint>
-          </div>
-        ) : null}
-        {visible.clientApi ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-client-api`}>Preferred client API</Label>
-            <OverrideSelect
-              id={`${idPrefix}-client-api`}
-              value={row.client_api && clientApis.includes(row.client_api) ? row.client_api : null}
-              inheritedLabel={API_KIND_LABELS[form.client_api]}
-              options={clientApis.map(value => ({ value, label: API_KIND_LABELS[value] }))}
-              onChange={client_api => onChange({ client_api })}
-            />
-            <FieldHint>
-              {catalogMode
-                ? 'Catalog models keep their default API when available.'
-                : 'The API Kilo clients use for this model.'}
             </FieldHint>
           </div>
         ) : null}
@@ -416,7 +411,7 @@ export function ModelEditorDialog({
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={save} disabled={row.id.trim() === ''}>
+          <Button onClick={save} disabled={row.id.trim() === '' || visible.apiKinds?.length === 0}>
             {isNew ? 'Add model' : 'Done'}
           </Button>
         </DialogFooter>

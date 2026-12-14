@@ -26,6 +26,7 @@ import {
   countModelOverrides,
   formatTokenCount,
   getModelBedrockEndpoint,
+  getModelFieldVisibility,
   getModelVertexFamily,
 } from '@/lib/byok/private-provider-kind';
 import type { PrivateProviderCatalogModelIds } from '../usePrivateProviderCatalogModelIds';
@@ -134,6 +135,11 @@ function ModelRow({
         {catalogWarning ? (
           <p className="text-status-warning text-xs">
             Not a Kilo catalog model ID, so it is not served in catalog mode
+          </p>
+        ) : null}
+        {getModelFieldVisibility(row, form).apiKinds?.length === 0 ? (
+          <p className="text-status-warning text-xs">
+            No selected API is available. Edit this model or enable its API on the provider.
           </p>
         ) : null}
       </div>

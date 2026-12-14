@@ -23,7 +23,7 @@ import type {
  * How requests reach the upstream.
  * - `standard`: the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
  *   upstream model id as `model` in the body, or plus the model's `generateContent` path.
- * - `full-url`: the base URL itself, for a provider that serves one API there.
+ * - `full-url`: a full request URL, for a provider that serves one API there.
  * - `vertex-anthropic`, `vertex-mistral`: Vertex AI's `rawPredict` URLs of Claude and Mistral
  *   models, `<base URL>/publishers/<anthropic|mistralai>/models/<upstream model id>:rawPredict`,
  *   in Anthropic Messages or Mistral Chat Completions format.
@@ -39,13 +39,12 @@ export type ByokPrivateModelRoute = {
   /** The API root; the saved credentials are sent to its origin. */
   baseUrl: string;
   requestFormat: ByokPrivateRequestFormat;
+  /** The APIs the model serves, default first. */
   apiKinds: GatewayChatApiKind[];
-  /** The API clients use. */
-  clientApiKind: CustomLlmApiKind;
   upstreamModelId: string;
   /**
-   * Where Gemini `generateContent` requests go, when the model is served over it: the API root,
-   * and the model's resource path under it.
+   * The API root and model's resource path for Gemini `generateContent`, when the gateway builds
+   * the path instead of using a full URL.
    */
   generateContent: { baseUrl: string; model: string } | null;
   responseTransforms: ProviderResponseTransforms | null;
@@ -69,7 +68,6 @@ type RouteConnection = Pick<
   | 'baseUrl'
   | 'requestFormat'
   | 'apiKinds'
-  | 'clientApiKind'
   | 'upstreamModelId'
   | 'generateContent'
   | 'responseTransforms'
@@ -112,7 +110,6 @@ function getRouteConnection(
 ): RouteConnection {
   const fixed = (apiKind: CustomLlmApiKind) => ({
     apiKinds: [apiKind],
-    clientApiKind: apiKind,
     sendPromptCacheKey: false,
     renameMaxTokens: false,
     dropsReasoning: false,
@@ -122,6 +119,7 @@ function getRouteConnection(
   switch (definition.type) {
     case 'standard': {
       const standardModel: ByokPrivateStandardModel = model;
+      const apiKinds = standardModel.api_kinds ?? definition.api_kinds;
       const reasoningFormat = standardModel.reasoning_format ?? definition.reasoning_format;
       const enablesReasoning =
         BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS.has(reasoningFormat);
@@ -129,8 +127,7 @@ function getRouteConnection(
       return {
         baseUrl: definition.base_url,
         requestFormat: definition.disable_url_suffix ? 'full-url' : 'standard',
-        apiKinds: definition.api_kinds,
-        clientApiKind: standardModel.client_api ?? definition.client_api,
+        apiKinds,
         upstreamModelId: model.internal_id,
         // Models without reasoning get the common `reasoning_content` handling instead.
         responseTransforms: skipsReasoning
@@ -140,9 +137,10 @@ function getRouteConnection(
         renameMaxTokens:
           standardModel.send_max_completion_tokens ?? definition.send_max_completion_tokens,
         dropsReasoning: skipsReasoning,
-        generateContent: definition.api_kinds.includes('generate_content')
-          ? { baseUrl: definition.base_url, model: model.internal_id }
-          : null,
+        generateContent:
+          !definition.disable_url_suffix && apiKinds.includes('generate_content')
+            ? { baseUrl: definition.base_url, model: model.internal_id }
+            : null,
       };
     }
     case 'bedrock': {
@@ -163,7 +161,6 @@ function getRouteConnection(
         case 'gemini':
           return {
             ...fixed('chat_completions'),
-            // Gemini's own API, for clients that speak it; Kilo clients use Chat Completions.
             apiKinds: ['chat_completions', 'generate_content'],
             baseUrl: openApi,
             requestFormat: 'standard',

@@ -314,7 +314,6 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
     api_kinds: ['chat_completions'],
-    client_api: 'chat_completions',
     disable_url_suffix: false,
     reasoning_format: 'reasoning-details',
     send_prompt_cache_key: false,
@@ -385,10 +384,6 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
           models: [model()],
         },
       ],
-      [
-        'a definition with client_provider instead of client_api',
-        definition({ client_api: undefined, client_provider: 'openrouter' }),
-      ],
       ['a definition without credentials_type', definition({ credentials_type: undefined })],
       [
         'a definition without send_prompt_cache_key',
@@ -428,74 +423,34 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       }
     );
 
-    it('rejects a client API outside the supported APIs', () => {
-      const result = ByokPrivateProviderDefinitionSchema.safeParse(
-        definition({ client_api: 'responses' })
-      );
-
-      expect(result.error?.issues).toContainEqual(
-        expect.objectContaining({ path: ['client_api'] })
-      );
-    });
-
     it.each([
-      ['Anthropic Messages', ['messages'], 'messages'],
-      ['Chat Completions and Messages', ['chat_completions', 'messages'], 'messages'],
-      ['all three APIs', ['chat_completions', 'messages', 'responses'], 'responses'],
-    ])('accepts %s in one standard provider', (_name, api_kinds, client_api) => {
-      const result = ByokPrivateProviderDefinitionSchema.safeParse(
-        definition({ api_kinds, client_api })
-      );
+      ['Anthropic Messages', ['messages']],
+      ['Chat Completions and Messages', ['messages', 'chat_completions']],
+      ['Gemini generateContent alone', ['generate_content']],
+      [
+        'Gemini generateContent first',
+        ['generate_content', 'responses', 'chat_completions', 'messages'],
+      ],
+    ])('preserves the API order for %s', (_name, api_kinds) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(definition({ api_kinds }));
 
       expect(result.error).toBeUndefined();
-      expect(result.data).toMatchObject({ api_kinds, client_api });
+      expect(result.data).toMatchObject({ api_kinds });
     });
 
     describe('Gemini generateContent', () => {
-      it('accepts it next to an API Kilo clients call', () => {
+      it('accepts a full request URL serving only generateContent', () => {
+        const base_url = 'https://llm.acme.example/v1beta/models/gemini:generateContent';
         const result = ByokPrivateProviderDefinitionSchema.safeParse(
           definition({
-            api_kinds: ['chat_completions', 'generate_content'],
-            client_api: 'chat_completions',
+            base_url,
+            api_kinds: ['generate_content'],
+            disable_url_suffix: true,
           })
         );
 
         expect(result.error).toBeUndefined();
-        expect(result.data).toMatchObject({
-          api_kinds: ['chat_completions', 'generate_content'],
-          client_api: 'chat_completions',
-        });
-      });
-
-      it('rejects it as the only supported API', () => {
-        const result = ByokPrivateProviderDefinitionSchema.safeParse(
-          definition({
-            api_kinds: ['generate_content'],
-            client_api: 'chat_completions',
-          })
-        );
-
-        expect(result.error?.issues).toContainEqual(
-          expect.objectContaining({
-            path: ['api_kinds'],
-            message:
-              'Kilo clients do not call Gemini generateContent; select another supported API too',
-          })
-        );
-      });
-
-      it('rejects it as the client API', () => {
-        const result = ByokPrivateProviderDefinitionSchema.safeParse(
-          definition({
-            api_kinds: ['chat_completions', 'generate_content'],
-            client_api: 'generate_content',
-          })
-        );
-
-        expect(result.success).toBe(false);
-        expect(result.error?.issues).toContainEqual(
-          expect.objectContaining({ path: ['client_api'] })
-        );
+        expect(result.data).toMatchObject({ base_url, api_kinds: ['generate_content'] });
       });
 
       it('rejects a base URL with a query', () => {
@@ -585,7 +540,7 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
 
   describe('standard model overrides', () => {
     const overrides = {
-      client_api: 'responses',
+      api_kinds: ['generate_content', 'responses'],
       reasoning_format: 'reasoning-content',
       send_prompt_cache_key: false,
       send_max_completion_tokens: false,
@@ -594,7 +549,7 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
     it('keeps valid overrides, including false, without changing the provider settings', () => {
       const saved = ByokPrivateProviderDefinitionSchema.parse(
         definition({
-          api_kinds: ['chat_completions', 'responses'],
+          api_kinds: ['chat_completions', 'responses', 'generate_content'],
           send_prompt_cache_key: true,
           send_max_completion_tokens: true,
           models: [model(overrides)],
@@ -602,7 +557,7 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       );
 
       expect(saved).toMatchObject({
-        client_api: 'chat_completions',
+        api_kinds: ['chat_completions', 'responses', 'generate_content'],
         reasoning_format: 'reasoning-details',
         send_prompt_cache_key: true,
         send_max_completion_tokens: true,
@@ -611,8 +566,9 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
     });
 
     it.each([
-      ['client_api', 'responses'],
-      ['client_api', 'generate_content'],
+      ['api_kinds', []],
+      ['api_kinds', ['responses']],
+      ['api_kinds', ['generate_content', 'generate_content']],
       ['reasoning_format', 'other'],
       ['send_prompt_cache_key', 'false'],
       ['send_max_completion_tokens', 'false'],
@@ -633,7 +589,6 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       const saved = ByokPrivateProviderDefinitionSchema.parse(
         withModel({
           base_url: 'https://other.acme.example/v1',
-          api_kinds: ['responses'],
           credentials_type: 'x-api-key',
         })
       );

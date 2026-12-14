@@ -109,7 +109,6 @@ function privateProvider(
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
     api_kinds: ['chat_completions'],
-    client_api: 'chat_completions',
     disable_url_suffix: false,
     reasoning_format: 'reasoning-details',
     send_prompt_cache_key: false,
@@ -947,12 +946,18 @@ describe('getProvider for a catalog id a private provider serves in catalog mode
     expect(decision.result).toMatchObject({ byok_provider_ids: ['openrouter'] });
   });
 
-  test('fails with the private provider over another API kind instead of falling back to Kilo', async () => {
+  test('routes catalog requests only over the ordered APIs of the private model', async () => {
     const user = await insertTestUser();
+    const privateProvider = serviceAccountProvider({
+      api_kinds: ['chat_completions', 'messages', 'generate_content'],
+    });
+    const model = privateProvider.models.find(model => model.id === CATALOG_MODEL);
+    if (!model) throw new Error('expected a catalog model');
+    model.api_kinds = ['generate_content', 'chat_completions'];
     const organizationId = await organizationWithKeys(user, [
       {
         providerId: PRIVATE_PROVIDER_ID,
-        privateProvider: serviceAccountProvider(),
+        privateProvider,
         catalogMode: true,
         secret: SERVICE_ACCOUNT_CREDENTIALS,
       },
@@ -970,7 +975,7 @@ describe('getProvider for a catalog id a private provider serves in catalog mode
       kind: 'direct-byok-unsupported-api-kind',
       providerId: PRIVATE_PROVIDER_ID,
       keyLabel: 'Acme private provider',
-      supportedApiKinds: ['chat_completions'],
+      supportedApiKinds: ['generate_content', 'chat_completions'],
     });
     expect(decision.result).toMatchObject({
       route: 'unsupported-api-kind',
@@ -981,7 +986,20 @@ describe('getProvider for a catalog id a private provider serves in catalog mode
       step: 'unsupported-api-kind',
       outcome: 'selected',
       provider_id: PRIVATE_PROVIDER_ID,
-      supported_api_kinds: ['chat_completions'],
+      supported_api_kinds: ['generate_content', 'chat_completions'],
+    });
+
+    jest.mocked(getGoogleServiceAccountAccessToken).mockResolvedValueOnce('access-token');
+    const allowed = await route(user, organizationId, CATALOG_MODEL, {
+      apiKind: 'generate_content',
+    });
+    expect(await onlyRoute(allowed.result)).toMatchObject({
+      provider: {
+        type: 'direct-byok',
+        inferenceProviderId: PRIVATE_PROVIDER_ID,
+        apiUrlOverrides: { generate_content: privateProvider.base_url },
+        supportedChatApis: ['generate_content', 'chat_completions'],
+      },
     });
   });
 

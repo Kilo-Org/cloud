@@ -1,3 +1,9 @@
+import {
+  INTERNAL_READ_PROXY_AUDIENCE as STS_READ_PROXY_AUDIENCE,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE as STS_READ_PROXY_STAFF_MANAGE_SCOPE,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+} from '@kilocode/sts-contracts/service-names';
 import type { UtsEnvironment } from './environment';
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
 import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
@@ -532,8 +538,8 @@ export function isSandboxV1Scope(scope: string): scope is SandboxV1Scope {
 }
 
 /** Audience and staff scope for `services/internal-read-proxy` token management. */
-export const INTERNAL_READ_PROXY_AUDIENCE = 'internal-read-proxy';
-export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = 'internal-read-proxy:staff.manage';
+export const INTERNAL_READ_PROXY_AUDIENCE = STS_READ_PROXY_AUDIENCE;
+export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = STS_READ_PROXY_STAFF_MANAGE_SCOPE;
 
 /** The parsed `SANDBOX_V1_ENABLED_IDS` list: every principal, or exact user and organization ids. */
 export type SandboxV1Allowlist = {
@@ -600,14 +606,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // Self-serve secret CRUD (Step 14): the web BFF mints this from a staff browser session and
   // forwards it to STS, which verifies the staff member (and, for approvals, super-admin
   // allowlist membership and fresh `auth_time`) itself. Session-bound, five minutes.
-  'sts:secret-crud': firstPartyScope('sts', [BFF], {
+  [STS_SECRET_CRUD.scope]: firstPartyScope('sts', [BFF], {
     requiresSession: true,
     lifetimeSeconds: 300,
   }),
   // The approval half of the same surface: UTS refuses this mint without a fresh passkey
   // step-up on the staff session, so an approval decision always rides a token the issuer
   // itself gated on the ceremony. Privileged so every mint is a high-severity audit event.
-  'sts:secret-crud.approve': {
+  [STS_SECRET_CRUD_APPROVE.scope]: {
     ...firstPartyScope('sts', [BFF], { requiresSession: true, lifetimeSeconds: 300 }),
     stepUp: true,
     privileged: true,

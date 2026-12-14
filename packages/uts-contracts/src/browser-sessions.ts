@@ -1,3 +1,4 @@
+import { STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
 import { IssuedTokenSchema } from './oauth';
@@ -59,7 +60,7 @@ export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembersh
  * decision and the STS-issued single-use nonce.
  */
 export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
-export const STS_SECRET_CRUD_APPROVE_SCOPE = 'sts:secret-crud.approve';
+export const STS_SECRET_CRUD_APPROVE_SCOPE = STS_SECRET_CRUD_APPROVE.scope;
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 

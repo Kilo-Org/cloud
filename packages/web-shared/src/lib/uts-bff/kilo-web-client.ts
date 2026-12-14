@@ -1,4 +1,5 @@
 import 'server-only';
+import { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import {
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   BrowserSessionEndAllSchema,
@@ -27,6 +28,7 @@ import {
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
@@ -199,10 +201,10 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'git-token-service:github-user-authorizations.disconnect',
   'git-token-service:bitbucket.repositories.read',
   // Staff secret CRUD: forwarded to STS, which verifies the staff member itself (Step 14).
-  'sts:secret-crud',
-  'sts:secret-crud.approve',
+  STS_SECRET_CRUD.scope,
+  STS_SECRET_CRUD_APPROVE.scope,
   // Self-serve internal read-proxy token management: issuer-enforced passkey step-up.
-  'internal-read-proxy:staff.manage',
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
 ]);
 
 /**

@@ -55,6 +55,7 @@ import {
   STS_WEB_WORK_GRANT_LINK_VALIDATE,
   USAGE_INGEST_CANARY_TOKEN,
   WEB_CANARY_TOKEN,
+  stsScope,
 } from './service-names';
 
 export {
@@ -111,17 +112,6 @@ export {
  * a verifier accepts, an STS token only for a scope listed under its own audience here.
  */
 export type StsScopeRegistry = Readonly<Record<string, { readonly scopes: readonly string[] }>>;
-
-/**
- * One STS scope with its audience: the scope is always `<audience>:<name>`, so a constant cannot
- * name a scope of another audience.
- */
-function stsScope<A extends string, S extends string>(
-  audience: A,
-  name: S
-): { readonly audience: A; readonly scope: `${A}:${S}` } {
-  return { audience, scope: `${audience}:${name}` };
-}
 
 /**
  * The STS canary's denied probe: a scope no policy can ever grant. The web app's canary route asks

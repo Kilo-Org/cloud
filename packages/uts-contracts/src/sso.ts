@@ -1,3 +1,4 @@
+import { STS_WEB_UTS_SSO_RESOLVE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { WorkosConnectionIdSchema } from './signin';
 import { SsoDomainSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from './subjects';
@@ -8,7 +9,7 @@ import { SsoDomainSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from
  * UTS holds no SSO mirror, so it asks here on a cold login, a grant binding or a consent pick.
  */
 
-export const UTS_SSO_RESOLVE_SCOPE = 'web:uts-sso.resolve';
+export const UTS_SSO_RESOLVE_SCOPE = STS_WEB_UTS_SSO_RESOLVE.scope;
 export const UTS_SSO_RESOLVE_PATH = '/api/internal/uts/sso/resolve';
 
 /** The provider facts one answer carries: a WorkOS organization's connections, and its domains. */

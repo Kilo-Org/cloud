@@ -21,7 +21,7 @@ afterEach(() => {
 describe('turnstileCheck', () => {
   it('sends the siteverify request with redirect manual and passes a valid answer', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const redirects: (RequestRedirect | undefined)[] = [];
+    const redirects: (string | undefined)[] = [];
     const fetcher: typeof fetch = async (_input, init) => {
       redirects.push(init?.redirect);
       return Response.json({
@@ -38,7 +38,7 @@ describe('turnstileCheck', () => {
 
   it('refuses a 3xx siteverify answer without following the redirect', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const redirects: (RequestRedirect | undefined)[] = [];
+    const redirects: (string | undefined)[] = [];
     const urls: string[] = [];
     const fetcher: typeof fetch = async (input, init) => {
       redirects.push(init?.redirect);

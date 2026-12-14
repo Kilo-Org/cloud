@@ -12,14 +12,22 @@ import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
 import { callerOf } from '../callers';
-import { UTS_FEED_DO_CLASS, doRpcAuthParam, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
+import {
+  UTS_FEED_DO_CLASS,
+  doRpcAuthParam,
+  feedRpcIdentity,
+  mintDoRpcAuth,
+  type DoRpcMintResult,
+} from '../dos/rpc-auth';
 import { getFeedStub } from '../dos/stubs';
 import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from '../env';
 import type { UtsFeedDO } from './UtsFeedDO';
 
 /**
- * Each call to a feed object, retries included, ends by this deadline: before the feed Worker
- * gives the object up after 1 second (design 5.6), so a failed call reaches it as an answer.
+ * Each call to a feed object, retries included, ends by this deadline, measured from the moment
+ * the feed call arrives: the caller-auth mint runs inside it, so a cold bundle read (up to the
+ * 500 ms auth cap) cannot push the answer past the 1 second the feed Worker gives the object
+ * (design 5.6), and a failed call reaches it as an answer.
  */
 export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
@@ -29,9 +37,10 @@ type Refused = { status: 'refused' };
  * Runs one call on feed object `feed` for the binding whose props are `props`. Only the feed
  * Worker of this environment is answered; a feed index outside the two is the caller's deploy
  * error. The result is validated against its contract and copied out of the RPC result, which is
- * then disposed. A call that fails until its deadline is `unavailable`.
+ * then disposed. A call that fails until its deadline is `unavailable`. `mint` is the caller-auth
+ * read, injectable so a test can make it slow.
  */
-async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
+export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
   env: Env,
   config: UtsConfig,
   ctx: ExecutionContext,
@@ -40,7 +49,8 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
   schema: Schema,
   name: string,
   method: 'head' | 'list',
-  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string | undefined) => Promise<unknown>
+  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string | undefined) => Promise<unknown>,
+  mint?: () => Promise<DoRpcMintResult>
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
   const caller = callerOf(props);
   if (caller !== FEED_DEPLOYMENTS[config.environment]) {
@@ -49,18 +59,22 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
   }
   const index = UtsFeedIndexSchema.safeParse(feed);
   if (!index.success) return { status: 'misconfigured' };
+  const startedAt = Date.now();
   try {
-    // Mint before the 800 ms object-call deadline starts: a cold bundle read (up to the
-    // 500 ms auth cap) must not starve the feed read it authenticates.
-    const auth = doRpcAuthParam(
-      await mintDoRpcAuth(env, config, ctx, {
-        class: UTS_FEED_DO_CLASS,
-        method,
-        object: feedRpcIdentity(config, index.data),
-      })
-    );
+    // The mint and the object call share one deadline measured from the call's arrival: the
+    // feed Worker gives the object up after 1 second, and a mint that used its whole auth cap
+    // must still leave the object time to answer inside that window.
+    const minted =
+      mint === undefined
+        ? await mintDoRpcAuth(env, config, ctx, {
+            class: UTS_FEED_DO_CLASS,
+            method,
+            object: feedRpcIdentity(config, index.data),
+          })
+        : await mint();
+    const auth = doRpcAuthParam(minted);
     if (auth === 'unavailable') return { status: 'unavailable' };
-    const deadlineAt = Date.now() + FEED_OBJECT_CALL_DEADLINE_MS;
+    const deadlineAt = startedAt + FEED_OBJECT_CALL_DEADLINE_MS;
     return await withCallScope({ deadlineAt }, async () => {
       const stub = getFeedStub(env, config, index.data, {
         retry: stubRetryForDeadline(deadlineAt),

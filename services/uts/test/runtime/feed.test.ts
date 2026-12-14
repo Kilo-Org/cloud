@@ -11,8 +11,10 @@ import {
   feedOfFeedKid,
 } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DoRpcMintResult } from '../../src/dos/rpc-auth';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
 import { FeedLedger } from '../../src/feed/ledger';
+import { FEED_OBJECT_CALL_DEADLINE_MS, feedCall } from '../../src/feed/reads';
 import {
   FEED_ALARM_INTERVAL_MS,
   FEED_BACKFILL_DEADLINE_MS,
@@ -324,5 +326,66 @@ describe('FeedReads entrypoint', () => {
   it('refuses every other caller without a call to a feed object', async () => {
     expect(await env.OTHER_READS.head(0)).toEqual({ status: 'refused' });
     expect(await env.OTHER_READS.list(0, 'A'.repeat(43))).toEqual({ status: 'refused' });
+  });
+});
+
+/**
+ * The feed Worker gives each object read 1 second (`FEED_OBJECT_TIMEOUT_MS` in `uts-feed`), so
+ * the whole call — the caller-auth mint and the object read — must answer inside the shorter
+ * `FEED_OBJECT_CALL_DEADLINE_MS` budget. The mint is faked here: a cold bundle read can use its
+ * whole auth cap, and the deadline must still run from the call's arrival.
+ */
+describe('FeedReads call budget', () => {
+  const headCall = (
+    ctx: ExecutionContext,
+    call: () => Promise<unknown>,
+    mint: () => Promise<DoRpcMintResult>
+  ) =>
+    feedCall(
+      env,
+      config,
+      ctx,
+      { caller: 'uts-feed-local' },
+      0,
+      FeedReadsHeadSchema,
+      'uts.feed_reads.head',
+      'head',
+      call,
+      mint
+    );
+
+  it('stops the object call at the call deadline when the caller-auth mint is slow', async () => {
+    const ctx = createExecutionContext();
+    const startedAt = Date.now();
+    const answer = await headCall(
+      ctx,
+      () => new Promise<never>(() => undefined),
+      async () => {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        return { status: 'absent' };
+      }
+    );
+    const elapsed = Date.now() - startedAt;
+    await waitOnExecutionContext(ctx);
+    expect(answer).toEqual({ status: 'unavailable' });
+    // A deadline that started after the mint would have let the object run another 800 ms.
+    expect(elapsed).toBeLessThan(FEED_OBJECT_CALL_DEADLINE_MS + 200);
+  });
+
+  it('answers a fast object call after a mint that used its auth cap', async () => {
+    const ctx = createExecutionContext();
+    const startedAt = Date.now();
+    const answer = await headCall(
+      ctx,
+      async () => ({ status: 'unavailable' }),
+      async () => {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        return { status: 'absent' };
+      }
+    );
+    const elapsed = Date.now() - startedAt;
+    await waitOnExecutionContext(ctx);
+    expect(answer).toEqual({ status: 'unavailable' });
+    expect(elapsed).toBeLessThan(FEED_OBJECT_CALL_DEADLINE_MS);
   });
 });

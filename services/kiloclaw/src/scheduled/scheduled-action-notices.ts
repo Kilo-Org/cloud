@@ -45,6 +45,8 @@ import {
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KiloClawEnv } from '../types';
+import { STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE } from '@kilocode/sts-contracts';
+import { hasWebInternalCredential, webInternalHeaders } from '../web-internal-auth';
 
 // Cap how many notifications we dispatch per tick. Bounds the worst
 // case time of a single sweep (each dispatch is one HTTP round-trip)
@@ -255,8 +257,8 @@ export async function runScheduledActionNoticesSweep(env: KiloClawEnv): Promise<
     console.warn('[notices-sweep] HYPERDRIVE not bound; skipping');
     return { processed: 0, sent: 0, failed: 0, recovered: 0, voidedStale: 0 };
   }
-  if (!env.BACKEND_API_URL || !env.INTERNAL_API_SECRET) {
-    console.warn('[notices-sweep] BACKEND_API_URL or internal secret missing; skipping');
+  if (!env.BACKEND_API_URL || !hasWebInternalCredential(env)) {
+    console.warn('[notices-sweep] BACKEND_API_URL or web internal credential missing; skipping');
     return { processed: 0, sent: 0, failed: 0, recovered: 0, voidedStale: 0 };
   }
 
@@ -435,45 +437,51 @@ async function dispatchEmail(
   // silently send an empty 'X-Internal-Secret' header (which the
   // backend would 401, marking every row failed with an opaque
   // 'dispatcher 401' instead of skipping the sweep loudly).
-  if (!env.BACKEND_API_URL || !env.INTERNAL_API_SECRET) {
-    return { ok: false, error: 'BACKEND_API_URL or internal secret not bound' };
+  if (!env.BACKEND_API_URL || !hasWebInternalCredential(env)) {
+    return { ok: false, error: 'BACKEND_API_URL or web internal credential not bound' };
   }
   try {
-    const res = await fetch(
-      `${env.BACKEND_API_URL}/api/internal/kiloclaw/scheduled-action-side-effects`,
-      {
-        method: 'POST',
-        signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Internal-Secret': env.INTERNAL_API_SECRET,
-        },
-        body: JSON.stringify({
-          notificationId: row.notification_id,
-          kind: row.notification_kind,
-          channel: row.notification_channel,
-          targetId: row.target_id,
-          scheduledActionId: row.scheduled_action_id,
-          actionType: row.action_type,
-          userId: row.user_id,
-          userEmail: row.user_email,
-          userName: row.user_name,
-          instanceId: row.instance_id,
-          instanceSandboxId: row.instance_sandbox_id,
-          instanceName: row.instance_name,
-          sourceImageTag: row.source_image_tag,
-          sourceOpenclawVersion: row.source_openclaw_version,
-          targetImageTag: row.target_image_tag,
-          targetOpenclawVersion: row.target_openclaw_version,
-          overridePins: row.override_pins,
-          scheduledAt: row.scheduled_at,
-          noticeLeadHours: row.notice_lead_hours,
-          noticeSubject: row.notice_subject,
-          noticeBody: row.notice_body,
-          reason: row.reason,
-        }),
-      }
+    const url = `${env.BACKEND_API_URL}/api/internal/kiloclaw/scheduled-action-side-effects`;
+    const authHeaders = await webInternalHeaders(
+      env,
+      STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE,
+      url
     );
+    if (!authHeaders) {
+      return { ok: false, error: 'web internal credential unavailable' };
+    }
+    const res = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify({
+        notificationId: row.notification_id,
+        kind: row.notification_kind,
+        channel: row.notification_channel,
+        targetId: row.target_id,
+        scheduledActionId: row.scheduled_action_id,
+        actionType: row.action_type,
+        userId: row.user_id,
+        userEmail: row.user_email,
+        userName: row.user_name,
+        instanceId: row.instance_id,
+        instanceSandboxId: row.instance_sandbox_id,
+        instanceName: row.instance_name,
+        sourceImageTag: row.source_image_tag,
+        sourceOpenclawVersion: row.source_openclaw_version,
+        targetImageTag: row.target_image_tag,
+        targetOpenclawVersion: row.target_openclaw_version,
+        overridePins: row.override_pins,
+        scheduledAt: row.scheduled_at,
+        noticeLeadHours: row.notice_lead_hours,
+        noticeSubject: row.notice_subject,
+        noticeBody: row.notice_body,
+        reason: row.reason,
+      }),
+    });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       return { ok: false, error: `dispatcher ${res.status}: ${body.slice(0, 200)}` };

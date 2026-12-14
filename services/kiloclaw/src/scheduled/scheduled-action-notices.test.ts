@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { dispatchOne, runSweepWithIO, type SweepIO } from './scheduled-action-notices';
 import type { KiloClawEnv } from '../types';
 
@@ -339,5 +339,79 @@ describe('dispatchOne orphan-user guard', () => {
     // No notification binding is bound: a push attempt would throw.
     const result = await dispatchOne(fakeEnv, row);
     expect(result).toEqual({ ok: true });
+  });
+});
+
+describe('dispatchOne email web internal auth', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function mintStub() {
+    return vi.fn(async (request: { tokens: { audience: string; scope: string }[] }) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'fixture-sts-token',
+        jti: 'fixture-jti',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+  }
+
+  it('sends an STS bearer and no internal secret when WEB_INTERNAL_AUTH is sts', async () => {
+    const mintTokens = mintStub();
+    const env = {
+      BACKEND_API_URL: 'https://app.kilo.ai',
+      WEB_INTERNAL_AUTH: 'sts',
+      STS: { mintTokens },
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toEqual({ ok: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [
+      string,
+      { headers: Record<string, string> },
+    ];
+    expect(url).toBe('https://app.kilo.ai/api/internal/kiloclaw/scheduled-action-side-effects');
+    expect(init.headers).toEqual({
+      'Content-Type': 'application/json',
+      authorization: 'Bearer fixture-sts-token',
+    });
+    expect(mintTokens).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tokens: [{ audience: 'web', scope: 'web:kiloclaw.scheduled-actions.write' }],
+      })
+    );
+  });
+
+  it('sends the legacy internal secret while WEB_INTERNAL_AUTH is unset', async () => {
+    const env = {
+      BACKEND_API_URL: 'https://kilo.test',
+      INTERNAL_API_SECRET: 'internal-secret',
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toEqual({ ok: true });
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [
+      string,
+      { headers: Record<string, string> },
+    ];
+    expect(url).toBe('https://kilo.test/api/internal/kiloclaw/scheduled-action-side-effects');
+    expect(init.headers).toEqual({
+      'Content-Type': 'application/json',
+      'X-Internal-Secret': 'internal-secret',
+    });
   });
 });

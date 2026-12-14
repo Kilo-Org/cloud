@@ -60,6 +60,11 @@ function makeEnv(options?: {
   workerEnv?: string;
   tryMarkInstanceReady?: Mock;
   internalApiSecret?: string;
+  webInternalAuth?: string;
+  sts?: {
+    mintTokens: (request: { tokens: { audience: string; scope: string }[] }) => Promise<unknown>;
+  };
+  backendApiUrl?: string;
   googleWorkspaceOauthClientId?: string;
   googleWorkspaceOauthClientSecret?: string;
   googleWorkspaceRefreshTokenEncryptionKey?: string;
@@ -95,7 +100,9 @@ function makeEnv(options?: {
           writeDataPoint: options.writeDataPoint,
         }
       : undefined,
-    BACKEND_API_URL: 'https://kilo.test',
+    BACKEND_API_URL: options?.backendApiUrl ?? 'https://kilo.test',
+    WEB_INTERNAL_AUTH: options?.webInternalAuth,
+    STS: options?.sts,
     NEXT_PUBLIC_POSTHOG_KEY: options?.posthogKey,
     HYPERDRIVE: options?.hyperdriveConnectionString
       ? { connectionString: options.hyperdriveConnectionString }
@@ -601,6 +608,9 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalled();
+    });
     expect(fetchSpy).toHaveBeenCalledWith(
       'https://kilo.test/api/internal/kiloclaw/instance-ready',
       {
@@ -638,6 +648,9 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalled();
+    });
     expect(fetchSpy).toHaveBeenCalledWith(
       'https://kilo.test/api/internal/kiloclaw/instance-ready',
       {
@@ -652,6 +665,70 @@ describe('POST /checkin', () => {
           shouldNotify: false,
         }),
       }
+    );
+  });
+});
+
+describe('instance-ready web internal auth', () => {
+  it('sends an STS bearer and no internal secret when WEB_INTERNAL_AUTH is sts', async () => {
+    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const mintTokens = vi.fn(
+      async (request: { tokens: { audience: string; scope: string }[] }) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'fixture-sts-token',
+          jti: 'fixture-jti',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      })
+    );
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      webInternalAuth: 'sts',
+      sts: { mintTokens },
+      backendApiUrl: 'https://app.kilo.ai',
+    });
+    const headers = await makeAuthHeaders();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalled();
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://app.kilo.ai/api/internal/kiloclaw/instance-ready',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          authorization: 'Bearer fixture-sts-token',
+        },
+        body: JSON.stringify({
+          userId: 'user-1',
+          sandboxId,
+          shouldNotify: true,
+        }),
+      }
+    );
+    expect(mintTokens).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tokens: [{ audience: 'web', scope: 'web:kiloclaw.instance-ready.write' }],
+      })
     );
   });
 });

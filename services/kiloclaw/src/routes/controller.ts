@@ -24,6 +24,9 @@ import {
   updateGoogleOAuthConnectionTokenData,
 } from '../db';
 import { capturePostHogEvent } from '../lib/posthog';
+import { STS_WEB_KILOCLAW_INSTANCE_READY_WRITE } from '@kilocode/sts-contracts';
+import { webInternalHeaders } from '../web-internal-auth';
+import type { KiloClawEnv } from '../types';
 
 const ProductTelemetrySchema = z.object({
   openclawVersion: z.string().nullable(),
@@ -165,17 +168,23 @@ function backendApiOrigin(backendApiUrl: string | undefined): string {
  */
 async function notifyInstanceReady(
   backendOrigin: string,
-  internalSecret: string,
+  env: KiloClawEnv,
   userId: string,
   sandboxId: string,
   instanceId?: string,
   shouldNotify?: boolean
 ): Promise<void> {
-  const res = await fetch(`${backendOrigin}/api/internal/kiloclaw/instance-ready`, {
+  const url = `${backendOrigin}/api/internal/kiloclaw/instance-ready`;
+  const authHeaders = await webInternalHeaders(env, STS_WEB_KILOCLAW_INSTANCE_READY_WRITE, url);
+  if (!authHeaders) {
+    console.error('[controller] instance-ready: no web internal credential available');
+    return;
+  }
+  const res = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Internal-Secret': internalSecret,
+      ...authHeaders,
     },
     body: JSON.stringify({ userId, sandboxId, instanceId, shouldNotify }),
   });
@@ -450,20 +459,18 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
       const apiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
       const { shouldNotify } = await stub.tryMarkInstanceReady();
 
-      if (c.env.INTERNAL_API_SECRET) {
-        waitUntil(
-          notifyInstanceReady(
-            apiOrigin,
-            c.env.INTERNAL_API_SECRET,
-            userId,
-            data.sandboxId,
-            isInstanceKeyedSandboxId(data.sandboxId) ? doKey : undefined,
-            shouldNotify
-          ).catch(err => {
-            console.error('[controller] instance-ready notification error:', err);
-          })
-        );
-      }
+      waitUntil(
+        notifyInstanceReady(
+          apiOrigin,
+          c.env,
+          userId,
+          data.sandboxId,
+          isInstanceKeyedSandboxId(data.sandboxId) ? doKey : undefined,
+          shouldNotify
+        ).catch(err => {
+          console.error('[controller] instance-ready notification error:', err);
+        })
+      );
     } catch (err) {
       // Best-effort: never fail checkin on readiness notification errors
       console.error('[controller] instance-ready: tryMarkInstanceReady failed:', err);

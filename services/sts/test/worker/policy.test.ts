@@ -2374,6 +2374,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'kiloclaw:platform.inbound-email.deliver': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'kiloclaw:platform.lifecycle.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'web:kiloclaw.billing-side-effects.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'web:kiloclaw.instance-ready.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'web:kiloclaw.scheduled-actions.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {

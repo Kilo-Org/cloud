@@ -1106,6 +1106,77 @@ describe('kiloclaw billing side effects dual-accept (expand phase)', () => {
   });
 });
 
+describe('kiloclaw web routes dual-accept (expand phase)', () => {
+  const edges = [
+    {
+      edge: 'kiloclaw_instance_ready',
+      scope: 'web:kiloclaw.instance-ready.write',
+      otherScope: 'web:kiloclaw.scheduled-actions.write',
+    },
+    {
+      edge: 'kiloclaw_scheduled_action_side_effects',
+      scope: 'web:kiloclaw.scheduled-actions.write',
+      otherScope: 'web:kiloclaw.instance-ready.write',
+    },
+  ] as const;
+
+  beforeEach(() => {
+    // Production reads these dual-phase edges as `dual`, whatever the switch says.
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mockStsConfig.STS_URL = STS_ISSUERS.production;
+  });
+
+  for (const { edge, scope, otherScope } of edges) {
+    const grant = {
+      workload: 'kiloclaw',
+      scope,
+      env: 'production',
+      issuer: STS_ISSUERS.production,
+    };
+
+    it(`${edge}: admits a scoped STS token from kiloclaw without the legacy check`, async () => {
+      const outcome = await authorize(edge, await bearer(grant), edge);
+      expect(outcome).toEqual({
+        result: { credential: 'sts', scope },
+        legacyCalls: 0,
+      });
+      expect(observations()).toEqual([
+        expect.objectContaining({ route: edge, auth: 'sts', caller: 'kiloclaw' }),
+      ]);
+    });
+
+    it(`${edge}: still admits the legacy shared secret alone`, async () => {
+      const outcome = await authorize(edge, secret, edge);
+      expect(outcome).toEqual({ result: { credential: 'legacy' }, legacyCalls: 1 });
+      expect(observations()).toEqual([
+        expect.objectContaining({ route: edge, auth: 'legacy_shared_secret' }),
+      ]);
+    });
+
+    it(`${edge}: refuses a scoped token from the wrong workload with 403`, async () => {
+      const outcome = await authorize(
+        edge,
+        await bearer({ ...grant, workload: 'kiloclaw-billing' }),
+        edge
+      );
+      await expectRefused(outcome, 403, { error: 'insufficient_scope' });
+      expect(outcome.legacyCalls).toBe(0);
+    });
+
+    it(`${edge}: refuses a kiloclaw token with the sibling route scope with 403`, async () => {
+      const outcome = await authorize(edge, await bearer({ ...grant, scope: otherScope }), edge);
+      await expectRefused(outcome, 403, { error: 'insufficient_scope' });
+      expect(outcome.legacyCalls).toBe(0);
+    });
+
+    it(`${edge}: refuses a request with neither credential with 401`, async () => {
+      const outcome = await authorize(edge, {}, edge);
+      await expectRefused(outcome, 401);
+    });
+  }
+});
+
 describe('one verifier for every edge', () => {
   it('fetches the STS key set once across edges and the usage record routes', async () => {
     process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';

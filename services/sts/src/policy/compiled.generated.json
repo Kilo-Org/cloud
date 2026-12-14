@@ -2576,6 +2576,20 @@
       "kiloclaw:platform.inbound-email.deliver"
     ]
   },
+  "kiloclaw.yaml": {
+    "workload": "kiloclaw",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "worker-binding"
+    },
+    "secrets": [],
+    "scopes": [
+      "web:kiloclaw.instance-ready.write",
+      "web:kiloclaw.scheduled-actions.write"
+    ]
+  },
   "kilocode-landing.yaml": {
     "workload": "kilocode-landing",
     "environments": [

@@ -10,7 +10,7 @@ import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/provid
 import type { ProviderSelection } from './util';
 
 interface CondensedProviderAndModelsListProps {
-  selections: ProviderSelection[] | null;
+  selections: ProviderSelection[];
   defaultModel?: string;
   onDefaultModelClick: () => void;
   readonly?: boolean;
@@ -40,8 +40,6 @@ export function CondensedProviderAndModelsList({
 
   // Filter selections to only include providers with selected models
   const providersWithSelections = useMemo(() => {
-    if (!selections) return [];
-
     return selections
       .filter(selection => selection.models.length > 0)
       .map(selection => ({

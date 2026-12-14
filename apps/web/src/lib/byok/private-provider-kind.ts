@@ -232,7 +232,7 @@ export function standardModelOverrides(row: PrivateModelRow, form: PrivateProvid
   return {
     ...(visible.clientApi &&
       row.client_api &&
-      form.api_kinds.includes(row.client_api) && { client_api: row.client_api }),
+      getClientApiKinds(form.api_kinds).includes(row.client_api) && { client_api: row.client_api }),
     ...(visible.reasoningFormat &&
       row.reasoning_format && { reasoning_format: row.reasoning_format }),
     ...(visible.promptCacheKey &&

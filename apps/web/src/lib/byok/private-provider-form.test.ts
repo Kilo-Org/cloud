@@ -259,6 +259,16 @@ describe('buildPrivateProviderDefinition', () => {
     });
   });
 
+  test('ignores a draft generateContent model override even when the provider supports it', () => {
+    const form = filledForm();
+    form.api_kinds.push('generate_content');
+    form.models[0].client_api = 'generate_content';
+
+    const result = build(form);
+    if (!result.success) throw new Error(result.errors.join('\n'));
+    expect(result.data.models[0]).not.toHaveProperty('client_api');
+  });
+
   test('refuses Gemini generateContent alone', () => {
     const definition = build({
       ...filledForm(),

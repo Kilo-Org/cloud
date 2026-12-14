@@ -68,6 +68,8 @@ export const STS_WEB_UTS_SIGN_IN_CREATE = stsScope('web', 'uts-sign-in.create');
 export const STS_WEB_UTS_SSO_RESOLVE = stsScope('web', 'uts-sso.resolve');
 export const STS_WEB_UTS_ORGS_LIST = stsScope('web', 'uts-orgs.list');
 export const STS_UTS_FEED_REVOCATION_READ = stsScope('uts-feed', 'revocation.read');
+/** FeedReader.widgetRevocations; workload grants are separate from registration. */
+export const STS_UTS_FEED_WIDGET_READ = stsScope('uts-feed', 'widget-revocations.read');
 
 export const STS_GITHUB_EGRESS_REST_AUDIENCE = 'github-egress-rest' as const;
 export const STS_GITHUB_EGRESS_GIT_AUDIENCE = 'github-egress-git' as const;

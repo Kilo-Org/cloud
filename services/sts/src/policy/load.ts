@@ -41,8 +41,10 @@ export type PolicySnapshotEntry = {
    * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
    * with each group's id, scope and name sorted by id, then the sorted zone ids, then the sorted
    * `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
-   * grant sets it and `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
-   * `scriptTags`. Every field that changes what the policy grants or reviews moves the hash.
+   * grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
+   * `scriptTags`, and `:groupsByScript:<json>` (`[worker, group-id]` pairs sorted by worker,
+   * each list sorted) when it narrows groups per script. Every field that changes what the
+   * policy grants or reviews moves the hash.
    * Absent when the policy has none, so the snapshot and its hash stay what a reader without
    * leases expects (a rollback to it then parses the stored snapshot).
    */
@@ -93,7 +95,15 @@ function dynamicKey(entry: DynamicGrant): string {
             .sort(([left], [right]) => left.localeCompare(right))
             .map(([script, patterns]) => [script, [...patterns].sort()])
         )}`;
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}${routesByScript}`;
+  const groupsByScript =
+    entry.permissionGroupsByScript === undefined
+      ? ''
+      : `:groupsByScript:${JSON.stringify(
+          Object.entries(entry.permissionGroupsByScript)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([script, groupIds]) => [script, [...groupIds].sort()])
+        )}`;
+  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}${routesByScript}${groupsByScript}`;
 }
 
 /**

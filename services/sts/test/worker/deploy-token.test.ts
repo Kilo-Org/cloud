@@ -40,11 +40,13 @@ import {
   MINTING_FOLDER,
   type CloudflareDeployPins,
 } from '../../src/constants';
+import type { CloudflareTokenPolicy } from '../../src/cloudflare/client';
 import { serveDeployToken } from '../../src/deploy-tokens/serve';
 import {
   DeployTokenDO,
   coalescedRowPruneAt,
   deployGrantCoverageSource,
+  deployGrantFingerprintSource,
   deployTokenPolicies,
   returnedGrantProblem,
   type DeployTokenMintRequest,
@@ -81,6 +83,8 @@ const CONTAINERS_GROUP = 'b'.repeat(32);
 const ROUTES_GROUP = 'c'.repeat(32);
 const PER_WORKER_GROUP = 'e'.repeat(32);
 const PER_WORKER_NAME = 'Individual Workers Editor';
+/** Queues Write's pinned id (constants.ts); the pure per-script narrowing test grants it. */
+const QUEUES_GROUP = '366f57075ffc42689627bcf8242a1b6d';
 const SCRIPT_TAG = '3'.repeat(32);
 const OTHER_SCRIPT_TAG = '4'.repeat(32);
 const PAIRED_TAG = '5'.repeat(32);
@@ -2511,6 +2515,141 @@ describe('reaper', () => {
         intendedRoutes: [...base.intendedRoutes].reverse(),
       })
     ).toBe(source);
+  });
+
+  it('omits a base group a script does not list in permissionGroupsByScript, and keeps base otherwise', () => {
+    const grant: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      permissionGroups: [
+        { id: QUEUES_GROUP, scope: 'account', name: 'Queues Write' },
+        { id: D1_GROUP, scope: 'account', name: 'D1 Write' },
+      ],
+      zones: [],
+      permissionGroupsByScript: { bouncer: [D1_GROUP] },
+    };
+    const idsOf = (policies: CloudflareTokenPolicy[]) =>
+      policies.flatMap(policy => policy.permission_groups.map(group => group.id));
+    // The named script lists no Queues Write: its token omits the group entirely.
+    expect(
+      idsOf(deployTokenPolicies(ACCOUNT_ID, grant, { pins: TEST_PINS, script: 'bouncer' }))
+    ).toEqual([D1_GROUP]);
+    // An unlisted script, and a mint naming no script, keep the base set unchanged.
+    expect(
+      idsOf(deployTokenPolicies(ACCOUNT_ID, grant, { pins: TEST_PINS, script: 'bouncer-watch' }))
+    ).toEqual(expect.arrayContaining([QUEUES_GROUP, D1_GROUP]));
+    expect(idsOf(deployTokenPolicies(ACCOUNT_ID, grant, { pins: TEST_PINS }))).toEqual(
+      expect.arrayContaining([QUEUES_GROUP, D1_GROUP])
+    );
+  });
+
+  it('fingerprints permissionGroupsByScript into the grant coverage and fingerprint', () => {
+    const base = bouncerGrant();
+    const one: CloudflareDeployGrant = {
+      ...base,
+      permissionGroupsByScript: { bouncer: [D1_GROUP] },
+    };
+    const two: CloudflareDeployGrant = {
+      ...base,
+      permissionGroupsByScript: { bouncer: [CONTAINERS_GROUP] },
+    };
+    expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(base));
+    expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(two));
+    expect(deployGrantFingerprintSource(one, ACCOUNT_ID, TEST_PINS, undefined)).not.toBe(
+      deployGrantFingerprintSource(two, ACCOUNT_ID, TEST_PINS, undefined)
+    );
+    // A scoped fingerprint carries the minted script's narrowed policies.
+    expect(
+      deployGrantFingerprintSource(one, ACCOUNT_ID, TEST_PINS, [SCRIPT_TAG], 'bouncer')
+    ).not.toBe(deployGrantFingerprintSource(one, ACCOUNT_ID, TEST_PINS, [SCRIPT_TAG]));
+  });
+
+  it('mints a named script without the base groups permissionGroupsByScript omits for it', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const grant = authority.policies.get('development', 'ci-deploy-scripted')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const narrowed: CloudflareDeployGrant = {
+      ...grant,
+      permissionGroups: [
+        ...grant.permissionGroups,
+        { id: D1_GROUP, scope: 'account', name: 'D1 Write' },
+      ],
+      permissionGroupsByScript: { bouncer: [D1_GROUP] },
+    };
+    const scripted = authority.policies.get('development', 'ci-deploy-scripted');
+    if (scripted === null) throw new Error('no scripted policy');
+    DeployTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (environment, workload) =>
+        workload === 'ci-deploy-scripted' && environment === 'development'
+          ? { ...scripted, dynamic: [narrowed] }
+          : authority.policies.get(environment, workload),
+    };
+    try {
+      const minted = await getDeployTokenStub(env, config).mint({
+        environment: 'development',
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          'development',
+          'ci-deploy-scripted'
+        ),
+        caller: {
+          workload: 'ci-deploy-scripted',
+          identity: 'github',
+          channel: 'http',
+          run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+        },
+        grant: narrowed,
+        script: 'bouncer',
+        requestedAt: Date.now(),
+      });
+      if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+      const [create] = cloudflare.creates();
+      const body = create.body as { policies: CloudflareTokenPolicy[] };
+      const sentIds = body.policies.flatMap(policy =>
+        policy.permission_groups.map(group => group.id)
+      );
+      // Only D1 survives the narrowing: Containers, Workers Routes and the account-wide
+      // Workers Scripts Write group are all absent; the per-Worker editor still applies.
+      expect(sentIds).toEqual(expect.arrayContaining([D1_GROUP, PER_WORKER_GROUP]));
+      expect(sentIds).not.toContain(CONTAINERS_GROUP);
+      expect(sentIds).not.toContain(ROUTES_GROUP);
+      expect(sentIds).not.toContain(SCRIPTS_GROUP);
+      // The unchanged narrowed grant revokes nothing on the next alarm: the stored
+      // fingerprint recomputes with the row's script and matches.
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+      expect(cloudflare.tokens.has(minted.tokenId)).toBe(true);
+      const deleteCauses = await runInDurableObject(
+        getDeployTokenStub(env, config),
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ delete_cause: string | null }>('SELECT delete_cause FROM deploy_token')
+            .toArray()
+            .map(row => row.delete_cause)
+      );
+      expect(deleteCauses).toEqual([null]);
+      // Changing that script's narrowed group list moves the fingerprint: the next alarm
+      // marks the token grant_withdrawn and deletes it.
+      const changed: CloudflareDeployGrant = {
+        ...narrowed,
+        permissionGroupsByScript: { bouncer: [CONTAINERS_GROUP] },
+      };
+      DeployTokenDO.policyIndexOverride = {
+        ...authority.policies,
+        get: (environment, workload) =>
+          workload === 'ci-deploy-scripted' && environment === 'development'
+            ? { ...scripted, dynamic: [changed] }
+            : authority.policies.get(environment, workload),
+      };
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+      expect(cloudflare.tokens.has(minted.tokenId)).toBe(false);
+      const revoked = (await tokenEvents()).filter(
+        event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+      );
+      expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
   });
 
   it('deletes a scoped token when the per-worker pin narrows, and not before', async () => {

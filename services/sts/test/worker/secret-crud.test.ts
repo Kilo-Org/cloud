@@ -2750,6 +2750,61 @@ describe('secret-crud serve flow', () => {
     ).resolves.toBeNull();
   });
 
+  it('broker challenge lookup emits requester context only with the opt-in', async () => {
+    const d = deps([]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'BROKER_KEY',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#12',
+      },
+      staff('requester-replay'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('broker submit failed');
+    }
+    const requestId = submitted.request.id;
+    const challenge = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId, decision: 'approve' },
+      staff('admin-1'),
+      d
+    );
+    if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+      throw new Error('broker challenge failed');
+    }
+    const nonceHash = await sha256Hex(challenge.approvalNonce);
+    const broker = () => new SecretsBroker(bindingContext('uts'), env);
+    const legacy = {
+      decision: 'approve',
+      operation: 'update',
+      environment: 'production',
+      folder: '/workloads/fly-app',
+      key: 'BROKER_KEY',
+      approverSub: 'admin-1',
+    };
+    // Without the opt-in (and with a malformed one) the answer stays on the legacy
+    // six-field shape an older UTS strict-object schema accepts.
+    await expect(broker().secretCrudChallenge({ requestId, nonceHash })).resolves.toEqual(legacy);
+    await expect(
+      broker().secretCrudChallenge({ requestId, nonceHash }, { includeContext: 'yes' })
+    ).resolves.toEqual(legacy);
+    // With the opt-in the canonical requester, reason and ticket ride along end-to-end.
+    await expect(
+      broker().secretCrudChallenge({ requestId, nonceHash }, { includeContext: true })
+    ).resolves.toEqual({
+      ...legacy,
+      requesterSub: 'requester-replay',
+      reasonCode: 'key_rotation',
+      ticketRef: 'PR#12',
+    });
+  });
+
   it('a super-admin revokes an approved request before its claim, releasing its key at once', async () => {
     const d = deps([]);
     d.superAdmins = ['admin-1', 'admin-2', 'requester-serve'];

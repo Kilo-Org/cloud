@@ -55,7 +55,7 @@ set -euo pipefail
 case " $* " in
   *" repos/fixture/repo/actions/workflows/ci.yml/runs "*)
     [[ " $* " == *" branch=main "* && " $* " == *" event=push "* &&
-       " $* " == *" status=success "* && " $* " == *" head_sha=$FIXTURE_SHA "* ]]
+       " $* " == *" head_sha=$FIXTURE_SHA "* && " $* " != *" status="* ]]
     response=$RUNS
     ;;
   *" repos/fixture/repo/actions/runs/12/attempts/2/jobs?per_page=100 "*)
@@ -74,9 +74,15 @@ jq -r "$2" <<< "$response"
       head_sha: sha,
       head_branch: 'main',
       event: 'push',
+      status: 'completed',
       conclusion: 'success',
     };
-    const migration = { name: 'uts-migrations / migrate', conclusion: 'success', head_sha: sha };
+    const migration = {
+      name: 'uts-migrations / migrate',
+      status: 'completed',
+      conclusion: 'success',
+      head_sha: sha,
+    };
 
     for (const [jobName, worker] of [['deploy-manual-sts', 'services/uts-feed']]) {
       const { steps, permissions } = workers.jobs[jobName];
@@ -107,9 +113,11 @@ jq -r "$2" <<< "$response"
         [[], [migration]],
         [[{ ...run, event: 'workflow_dispatch' }], [migration]],
         [[{ ...run, head_branch: 'other' }], [migration]],
+        [[{ ...run, status: 'in_progress' }], [migration]],
         [[{ ...run, conclusion: 'failure' }], [migration]],
         [[{ ...run, head_sha: '0'.repeat(40) }], [migration]],
         [[run], []],
+        [[run], [{ ...migration, status: 'in_progress' }]],
         [[run], [{ ...migration, conclusion: 'skipped' }]],
         [[run], [{ ...migration, head_sha: '0'.repeat(40) }]],
         [[run], [{ ...migration, name: 'other / migrate' }]],

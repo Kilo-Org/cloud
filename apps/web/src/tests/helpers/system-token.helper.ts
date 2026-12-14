@@ -38,7 +38,13 @@ export async function expectNonExchangeableSystemToken(
   if (typeof claims.exp !== 'number' || typeof claims.iat !== 'number') {
     throw new Error('Expected numeric issued-at and expiration claims');
   }
-  expect(claims.exp - claims.iat).toBe(30 * 24 * 60 * 60);
+  // Delegated tokens clamp their expiry to the caller authority token's remaining
+  // lifetime, so crossing a wall-clock second boundary during a test legitimately
+  // shortens `exp - iat` by the elapsed seconds while never exceeding 30 days.
+  const thirtyDaysSeconds = 30 * 24 * 60 * 60;
+  const lifetimeSeconds = claims.exp - claims.iat;
+  expect(lifetimeSeconds).toBeLessThanOrEqual(thirtyDaysSeconds);
+  expect(lifetimeSeconds).toBeGreaterThanOrEqual(thirtyDaysSeconds - 60);
   expect(Object.keys(claims).sort()).toEqual(
     ['apiTokenPepper', 'env', 'exp', 'iat', 'kiloUserId', 'tokenSource', 'version'].sort()
   );

@@ -65,6 +65,8 @@ import {
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
+import { expireAllocation, restart, setEnv } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 const SANDBOX_ID = 'sbx__control_v2_credentials';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
@@ -347,9 +349,8 @@ async function setup(
       KILO_SESSION_INGEST_URL: 'https://ingest.kilosessions.ai',
       ...extraEnv,
     });
+    installFakeProvider(instance, provider.adapter);
     Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
       sessionPeerFor: (_ownerId: string, sessionId: string) => sessionPeer(sessionId),
     });
   });
@@ -491,7 +492,8 @@ async function reconstructPreB(
   provider: FakeProvider,
   check: (
     instance: SandboxControlV2,
-    updates: Array<{ sessionId: string; update: ControlPlaneRouteUpdate }>
+    updates: Array<{ sessionId: string; update: ControlPlaneRouteUpdate }>,
+    state: DurableObjectState
   ) => Promise<void>
 ): Promise<void> {
   await runInDurableObject(stub, async (instance, state) => {
@@ -559,9 +561,8 @@ async function reconstructPreB(
     }
     const updates: Array<{ sessionId: string; update: ControlPlaneRouteUpdate }> = [];
     const reconstructed = new SandboxControlV2(state, instance.env);
+    installFakeProvider(reconstructed, provider.adapter);
     Object.assign(reconstructed, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
       // A reconstructed instance keeps the fixture membership reader, so these
       // route tests run against a current member.
       organizationMembershipFor: async () => true,
@@ -575,7 +576,7 @@ async function reconstructPreB(
         issueRuntimeCredentialProxyGrant: async () => null,
       }),
     });
-    await check(reconstructed, updates);
+    await check(reconstructed, updates, state);
   });
 }
 
@@ -1109,9 +1110,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
         .where(eq(allocationTable.id, 'current'))
         .run();
       const reconstructed = new SandboxControlV2(state, instance.env);
+      installFakeProvider(reconstructed, provider.adapter);
       Object.assign(reconstructed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         organizationMembershipFor: async () => true,
         sessionPeerFor: () => ({
           onRoute: async () => {},
@@ -1170,7 +1170,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     if (prepareFrame?.type !== 'session.prepare') throw new Error('missing old preparation');
     await stub.prepare(input(SESSION_NEXT));
     expect((await wrapper.next())?.type).toBe('session.prepare');
-    await reconstructPreB(stub, provider, async (reconstructed, updates) => {
+    await reconstructPreB(stub, provider, async (reconstructed, updates, state) => {
       expect(
         await reconstructed.deliver({
           sessionId: SESSION,
@@ -1183,7 +1183,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(stopCalls).toBe(0);
       const retiredState = await reconstructed.getAllocationState();
       expect(retiredState).toMatchObject({ stopAttempt: 1, stopPending: true });
-      const db = drizzle(reconstructed.ctx.storage);
+      const db = drizzle(state.storage);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(
         db
@@ -1192,11 +1192,9 @@ describe('SandboxControlV2 credentials (B3)', () => {
           .all()
           .every(route => route.grant === null && route.state === 'failed')
       ).toBe(true);
-      const resumed = new SandboxControlV2(reconstructed.ctx, reconstructed.env);
-      Object.assign(resumed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      const resumed = await restart(reconstructed, state, fresh =>
+        installFakeProvider(fresh, provider.adapter)
+      );
       expect(await resumed.getAllocationState()).toEqual(retiredState);
       await waitFor(() =>
         expect(updates.map(entry => [entry.sessionId, entry.update.state])).toEqual([
@@ -1306,10 +1304,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       if (row?.grant == null) throw new Error('missing route reference');
       db.delete(scopeGrants).where(eq(scopeGrants.id, row.grant)).run();
       const reconstructed = new SandboxControlV2(state, instance.env);
-      Object.assign(reconstructed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(reconstructed, provider.adapter);
       expect((await reconstructed.status({ sessionId: SESSION })).view.state).toBe('failed');
       expect(
         await reconstructed.deliver({
@@ -1340,10 +1335,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
         })
         .run();
       const reconstructed = new SandboxControlV2(state, instance.env);
-      Object.assign(reconstructed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(reconstructed, provider.adapter);
       expect((await reconstructed.status({ sessionId: SESSION })).view.state).toBe('ready');
       expect((await reconstructed.getAllocationState()).kind).toBe('connected');
       expect(db.select().from(scopeGrants).all()).toHaveLength(1);
@@ -1547,7 +1539,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
         .run();
     });
     const before = await readRouteRow(stub, SESSION);
-    await stub.reportProviderGone();
+    first.wrapper.close();
+    await expireAllocation(stub);
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
     expect(
       await stub.resolveCredential({
@@ -1930,12 +1923,12 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const stub = await setup(provider, broker);
 
     // A pin whose allocation name differs from the sandbox id (cutover/explicit
-    // ensure), then a provider-gone leaves the DO stopped with that pin.
+    // ensure), then a stop leaves the DO stopped with that pin.
     await runInDurableObject(stub, instance =>
       instance.ensureAllocation({ allocationName: 'custom_alloc' })
     );
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-    await stub.reportProviderGone();
+    await expireAllocation(stub);
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
 
     const view = await stub.prepare(prepareInput(SESSION));
@@ -2001,10 +1994,12 @@ describe('SandboxControlV2 credentials (B3)', () => {
       const broker = createFakeCredentialBroker(appType);
       const stub = await setup(provider, broker);
       await runInDurableObject(stub, instance => {
-        instance.env.GITHUB_APP_SLUG = 'review';
-        instance.env.GITHUB_APP_BOT_USER_ID = '123';
-        instance.env.GITHUB_LITE_APP_SLUG = 'review-lite';
-        instance.env.GITHUB_LITE_APP_BOT_USER_ID = '456';
+        setEnv(instance, {
+          GITHUB_APP_SLUG: 'review',
+          GITHUB_APP_BOT_USER_ID: '123',
+          GITHUB_LITE_APP_SLUG: 'review-lite',
+          GITHUB_LITE_APP_BOT_USER_ID: '456',
+        });
       });
       const input = prepareInput(SESSION, {
         ...credentialsSource(SESSION, {
@@ -2419,7 +2414,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       try {
         await runInDurableObject(stub, instance => {
           instance.cloudAgentMcpGrantFor = issueMcpGrant;
-          Object.assign(instance, { grantIssueTimeoutMs: () => 100 });
+          setTimers(instance, { grantIssueMs: 100 });
         });
         await setGrantExpiry(stub, SESSION, Date.now() - 1);
         expect(await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] })).toBe(
@@ -2527,10 +2522,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const provider = createFakeProvider();
     const override = 'https://mcp.example.com/mcp';
     const stub = await setup(provider);
-    const previous = await runInDurableObject(stub, instance => {
-      const value = instance.env.CLOUD_AGENT_MCP_URL_OVERRIDE;
-      instance.env.CLOUD_AGENT_MCP_URL_OVERRIDE = override;
-      return value;
+    await runInDurableObject(stub, instance => {
+      setEnv(instance, { CLOUD_AGENT_MCP_URL_OVERRIDE: override });
     });
     const issueMcpGrant = vi.fn(async () => undefined);
     const logged: Record<string, unknown>[] = [];
@@ -2551,9 +2544,6 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(frameTypes).not.toContain('session.prepare');
     } finally {
       fields.mockRestore();
-      await runInDurableObject(stub, instance => {
-        instance.env.CLOUD_AGENT_MCP_URL_OVERRIDE = previous;
-      });
     }
     expect(issueMcpGrant).not.toHaveBeenCalled();
     expect(logged).toContainEqual(
@@ -3198,7 +3188,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const stub = await setup(provider, broker);
     // Production uses the 30 s provider-stop bound; shorten it for the test.
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, { grantIssueTimeoutMs: () => 200 });
+      setTimers(instance, { grantIssueMs: 200 });
     });
 
     const started = Date.now();
@@ -3760,7 +3750,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
     await installGrantBroker(stub, broker.service);
     // Production uses the provider-stop bound; shorten it for the test.
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, { grantIssueTimeoutMs: () => 200 });
+      setTimers(instance, { grantIssueMs: 200 });
     });
 
     let hanging = true;
@@ -4530,7 +4520,7 @@ describe('SandboxControlV2 environment repository credentials', () => {
     const stub = await setup(provider, broker);
     let gitlabIssued = 0;
     await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, {
+      setEnv(instance, {
         GIT_TOKEN_SERVICE: {
           ...broker,
           async issueGitLabSessionCapability() {
@@ -4625,7 +4615,7 @@ describe('SandboxControlV2 environment repository credentials', () => {
     const issued: Array<Record<string, unknown>> = [];
     const authorized: Array<Record<string, unknown>> = [];
     await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, {
+      setEnv(instance, {
         GIT_TOKEN_SERVICE: {
           ...broker,
           async issueGitHubSessionCapability(params: Record<string, unknown>) {
@@ -4831,7 +4821,7 @@ describe('SandboxControlV2 environment repository credentials', () => {
     const broker = createFakeCredentialBroker();
     const stub = await setup(provider, broker);
     await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, {
+      setEnv(instance, {
         GIT_TOKEN_SERVICE: {
           ...broker,
           async issueGitLabSessionCapability() {

@@ -231,42 +231,6 @@ export function adoptWorkspaceSpec(
   return record;
 }
 
-/** The workspace a legacy chat route implies, written once on its first prepare. */
-export function adoptLegacyWorkspaceSpec(
-  db: WorkspaceSpecDatabase,
-  input: {
-    workspaceId: string;
-    origin: string | null;
-    directory: string;
-    owner: { userId: string; orgId: string | null };
-    payer: { type: 'user' | 'org'; id: string };
-    provider: 'aws-ec2' | 'vercel' | 'kilo-managed';
-  }
-): WorkspaceSpecRecord {
-  return adoptWorkspaceSpec(db, {
-    workspaceId: input.workspaceId,
-    contract: 'legacy_chat_workspace',
-    origin: input.origin,
-    spec: {
-      mode: 'repository',
-      directory: input.directory,
-      owner: input.owner,
-      provider: input.provider,
-      providerBinding: null,
-      allocation: 'legacy',
-      payer: input.payer,
-      placement: {},
-      repositories: [],
-      environment: null,
-      environmentSetupCommandCount: 0,
-      environmentId: null,
-      profileId: null,
-      label: null,
-      idleTimeoutMs: null,
-    },
-  });
-}
-
 function update(
   db: WorkspaceSpecDatabase,
   set: Partial<WorkspaceSpecRow>

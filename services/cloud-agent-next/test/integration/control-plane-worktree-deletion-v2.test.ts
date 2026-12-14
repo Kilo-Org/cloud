@@ -35,6 +35,7 @@ import {
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -163,10 +164,7 @@ async function injectProvider(
       KILO_SESSION_INGEST_URL: 'https://control.test',
     });
     installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
+    installFakeProvider(instance, provider.adapter);
   });
   return stub;
 }

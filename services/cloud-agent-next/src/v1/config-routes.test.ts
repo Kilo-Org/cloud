@@ -45,7 +45,6 @@ vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: cap
 vi.mock('./config-support.js', async importOriginal => ({
   ...(await importOriginal<typeof ConfigSupportModule>()),
   agentPublicKeyForWrite: publicKey,
-  configDb: () => db,
 }));
 vi.mock('./idempotency.js', async importOriginal => ({
   ...(await importOriginal<typeof IdempotencyModule>()),

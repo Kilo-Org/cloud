@@ -100,7 +100,7 @@ const sandbox = z.object({
 });
 const lifecycle = z.object({
   operationId: z.uuid(),
-  generation: z.string(),
+  generation: z.string().optional(),
   status: z.string(),
 });
 const previewInput = z.object({

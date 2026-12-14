@@ -1,16 +1,9 @@
 import { createPublicKey } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import type { WorkerDb } from '@kilocode/db/client';
-import { getPgDb } from '../db/pg.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import type { Env } from '../types.js';
 import { V1Failure } from './errors.js';
-
-/** One Postgres client per request; the pool has `max: 1`, so handlers share it. */
-export function configDb(env: Env): WorkerDb {
-  return getPgDb(env);
-}
 
 /**
  * The public-key form the environment and profile writers accept: base64 of the SPKI PEM,

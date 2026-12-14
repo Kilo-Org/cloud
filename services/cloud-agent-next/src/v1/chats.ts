@@ -39,7 +39,14 @@ import {
   assertSandboxV1Enabled,
   assertWorkspaceEntitled,
 } from './admission.js';
-import { V1Failure, forbidden, invalid, notFound, unavailable } from './errors.js';
+import {
+  V1Failure,
+  authenticationUnavailable,
+  forbidden,
+  invalid,
+  notFound,
+  unavailable,
+} from './errors.js';
 import type { ChatInfo } from './schemas.js';
 import type { V1Auth } from './auth.js';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
@@ -313,8 +320,7 @@ export async function createChat(
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', executionCtx).catch(
     () => null
   );
-  if (secret === null)
-    throw unavailable('authentication_unavailable', 'Authentication unavailable', 2);
+  if (secret === null) throw authenticationUnavailable();
   const ownership = await env.SESSION_INGEST.createSessionForCloudAgent({
     sessionId: kiloSessionId,
     kiloUserId: auth.principal.userId,
@@ -671,24 +677,11 @@ export async function interruptChat(chat: ChatHandle): Promise<{ interrupted: bo
   return await chat.stub.interrupt();
 }
 
-/**
- * Cancels this chat's own open messages without cancelling a sibling workspace preparation:
- * queued turns are dropped one by one, and the executing turn is interrupted.
- */
+/** Cancels this chat's open messages, queued and executing, without stopping the workspace. */
 export async function stopChat(
   chat: ChatHandle
 ): Promise<{ dropped: number; interrupted: boolean }> {
-  const snapshot = await chat.stub.getSession();
-  let dropped = 0;
-  if (snapshot.type === 'found') {
-    for (const message of snapshot.messages) {
-      if (message.state !== 'queued') continue;
-      const result = await chat.stub.cancelQueuedMessage(message.messageId);
-      if (result.dropped) dropped += 1;
-    }
-  }
-  const interrupted = (await chat.stub.interrupt()).interrupted;
-  return { dropped, interrupted };
+  return await chat.stub.stopMessages();
 }
 
 /** Queues one more user turn on an existing chat. */

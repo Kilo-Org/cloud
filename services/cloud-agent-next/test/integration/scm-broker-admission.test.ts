@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject, SELF } from 'cloudflare:test';
+import { env, evictDurableObject, reset, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
 import jwt from 'jsonwebtoken';
@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { StoredProviderPin } from '../../src/control-plane/sandbox/provider-adapters.js';
 import { allocation } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { setEnv } from './helpers/sandbox-control.js';
 import { createVercelJwksCache } from '../../src/scm-broker/vercel-jwks.js';
 import { authenticateVercelForwardToken } from '../../src/scm-broker/vercel-identity.js';
 import type { ControlPlaneScmForwardAdmission } from '../../src/shared/control-plane-protocol.js';
@@ -44,10 +45,6 @@ async function seedVercelAllocation(
         runtime: 'node24',
       },
     };
-    Object.assign(instance, {
-      providerPin: pin,
-      env: { ...instance.env, WORKER_URL: 'https://worker.test' },
-    });
     const db = drizzle(state.storage);
     const current = {
       state: kind,
@@ -64,6 +61,12 @@ async function seedVercelAllocation(
       .values({ id: 'current', ...current })
       .onConflictDoUpdate({ target: allocation.id, set: current })
       .run();
+  });
+  // The DO reads the pin back when it starts again.
+  await evictDurableObject(stub);
+  await runInDurableObject(stub, async instance => {
+    await instance.getAllocationState();
+    setEnv(instance, { WORKER_URL: 'https://worker.test' });
   });
 }
 

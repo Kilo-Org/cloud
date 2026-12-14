@@ -23,6 +23,7 @@ import {
   writeWorkspaceSnapshotAllocation,
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import type { SnapshotCaptureResult } from '../../src/sandbox-control/snapshots.js';
+import { sandboxDb } from './helpers/sandbox-control.js';
 
 const IDENTITY = {
   sandboxId: `sbx-${'d'.repeat(48)}`,
@@ -92,9 +93,9 @@ async function withDatabase(operation: (db: RouteDatabase) => Promise<void> | vo
   ).SANDBOX_CONTROL;
   await runInDurableObject(
     namespace.getByName(`sbx-${crypto.randomUUID().replaceAll('-', '')}${'d'.repeat(16)}`),
-    async instance => {
+    async (instance, ctx) => {
       await instance.getAllocationState();
-      await operation(instance['db']);
+      await operation(sandboxDb(ctx));
     }
   );
 }

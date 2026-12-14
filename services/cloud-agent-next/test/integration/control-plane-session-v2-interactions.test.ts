@@ -30,6 +30,7 @@ import {
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -139,7 +140,7 @@ async function installSandbox(
       KILO_SESSION_INGEST_URL: 'https://control.test',
     });
     installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, { createProviderAdapter: () => provider, provider });
+    installFakeProvider(instance, provider);
   });
   return sandboxStub;
 }

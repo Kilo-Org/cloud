@@ -1,3 +1,4 @@
+import { getPgDb } from '../db/pg.js';
 import { loadEnvironmentBuildInput } from '@kilocode/cloud-agent-profile';
 import type { EnvironmentBuildRequestResult } from '../shared/environment-build-status.js';
 import {
@@ -10,7 +11,7 @@ import {
 import { resolveEnvironmentBuildTarget } from '../environment-build/target.js';
 import { requestContext } from '../request-context.js';
 import { admitEnvironmentBuildTarget, assertBillableBalance } from './admission.js';
-import { configDb, isUuid, mapConfigServiceFailure } from './config-support.js';
+import { isUuid, mapConfigServiceFailure } from './config-support.js';
 import {
   requestEnvironmentBuildBodySchema,
   environmentBuildLogsQuerySchema,
@@ -94,7 +95,7 @@ export const environmentBuildHandlers = {
         });
       }
       await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
-      const database = configDb(c.env);
+      const database = getPgDb(c.env);
       const input = await loadEnvironmentBuildInput(database, environmentId).catch(
         mapConfigServiceFailure
       );

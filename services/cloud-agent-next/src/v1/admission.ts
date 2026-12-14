@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
   getSandboxAllocationInstance,
@@ -397,7 +397,10 @@ export const sandboxWorkspaceFields = {
   updatedAt: cloud_agent_worktrees.updated_at,
 };
 
-export type V1WorkspaceRow = NonNullable<Awaited<ReturnType<typeof loadWorkspaceForOwner>>>;
+export type V1WorkspaceRow = Omit<
+  NonNullable<Awaited<ReturnType<typeof loadWorkspaceForOwner>>>,
+  keyof typeof uncachedRead
+>;
 
 export function sandboxOwnerScope(principal: V1Principal) {
   return and(
@@ -409,10 +412,18 @@ export function sandboxOwnerScope(principal: V1Principal) {
   );
 }
 
+/**
+ * Spread into the select of an ownership read. Hyperdrive caches a read for about a minute but never
+ * one that selects NOW(), and these reads follow their own writes: a create reads back the row it
+ * registered a moment earlier with the same query that found none, so a cached miss answers 404 for
+ * a sandbox that exists, and a list or chat lookup misses what was just made.
+ */
+export const uncachedRead = { readAt: sql<string>`NOW()` };
+
 /** Loads a workspace-first row for the exact owner and tenant. */
 export async function loadWorkspaceForOwner(env: Env, principal: V1Principal, worktreeId: string) {
   const [row] = await getPgDb(env)
-    .select(sandboxWorkspaceFields)
+    .select({ ...sandboxWorkspaceFields, ...uncachedRead })
     .from(cloud_agent_worktrees)
     .where(and(sandboxOwnerScope(principal), eq(cloud_agent_worktrees.worktree_id, worktreeId)))
     .limit(1);

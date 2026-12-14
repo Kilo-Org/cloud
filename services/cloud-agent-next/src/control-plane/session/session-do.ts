@@ -4008,25 +4008,47 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.initialized;
     return this.enqueue('interrupt', async () => {
       if (this.registration === null) return { interrupted: false };
-      const accepted = this.messages
-        .filter(message => message.state === 'accepted')
-        .map(message => message.messageId);
-      if (accepted.length === 0) return { interrupted: false };
-      this.worktreeChanges.markInterrupted();
-      await this.settleMessages(accepted, 'cancelled', 'interrupted');
-      const peer = this.sandboxPeer();
-      if (peer !== null) {
-        try {
-          const pass = this.transportPass();
-          await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
-            (this.sandboxPeer(pass.deadlineAt) ?? peer).abort({ sessionId: this.sessionId })
-          );
-        } catch {
-          // Abort is best effort; the cancelled message and the wrapper's own turn close stand.
-        }
-      }
-      return { interrupted: true };
+      return { interrupted: await this.interruptAccepted() };
     });
+  }
+
+  /**
+   * Cancels every open message of this chat without touching the workspace it shares: queued
+   * messages are dropped and the executing turn is aborted. It runs as one queued operation, so a
+   * message sent meanwhile is either dropped with the rest or queued after the stop.
+   */
+  async stopMessages(): Promise<{ dropped: number; interrupted: boolean }> {
+    await this.initialized;
+    return this.enqueue('stopMessages', async () => {
+      if (this.registration === null) return { dropped: 0, interrupted: false };
+      const queued = this.messages
+        .filter(message => message.state === 'queued')
+        .map(message => message.messageId);
+      if (queued.length > 0) await this.settleMessages(queued, 'cancelled', 'interrupted');
+      return { dropped: queued.length, interrupted: await this.interruptAccepted() };
+    });
+  }
+
+  /** Cancels the executing turn and aborts it on the wrapper; false when nothing was executing. */
+  private async interruptAccepted(): Promise<boolean> {
+    const accepted = this.messages
+      .filter(message => message.state === 'accepted')
+      .map(message => message.messageId);
+    if (accepted.length === 0) return false;
+    this.worktreeChanges.markInterrupted();
+    await this.settleMessages(accepted, 'cancelled', 'interrupted');
+    const peer = this.sandboxPeer();
+    if (peer !== null) {
+      try {
+        const pass = this.transportPass();
+        await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
+          (this.sandboxPeer(pass.deadlineAt) ?? peer).abort({ sessionId: this.sessionId })
+        );
+      } catch {
+        // Abort is best effort; the cancelled message and the wrapper's own turn close stand.
+      }
+    }
+    return true;
   }
 
   private async stopBotRuntime(): Promise<

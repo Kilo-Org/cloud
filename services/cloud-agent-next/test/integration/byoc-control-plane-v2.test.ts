@@ -123,7 +123,11 @@ describe('BYOC snapshot validator on the current control plane', () => {
       });
       expect(mismatchedCleanup).toContain('allocation changed');
       await stub.confirmSnapshotValidatorStopped(providerRef);
+      // The provider's word that the sandbox is gone stops it at once, with nothing left to retry.
       expect((await stub.getAllocationState()).kind).toBe('stopped');
+      expect(
+        await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())
+      ).toBeNull();
       const restart = await runInDurableObject(stub, async instance => {
         try {
           await instance.initializeSnapshotValidator(input);

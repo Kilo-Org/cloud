@@ -24,6 +24,7 @@ import {
   workspaceArtifactReservationKey,
 } from '../../src/control-plane/sandbox/workspace-artifacts.js';
 import { waitFor } from './wait-for.js';
+import { alarmAt, sandboxDb } from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
@@ -767,18 +768,17 @@ describe('workspace artifact index', () => {
     ).toEqual({ status: 'quota_exceeded' });
     expect((await rows(stub)).orphans).toHaveLength(WORKSPACE_ARTIFACT_MAX_FILES);
 
-    await runInDurableObject(stub, async (instance, state) => {
-      const db = drizzle(state.storage, { logger: false });
-      const sweeper = instance as unknown as {
-        sweepWorkspaceArtifactOrphans(): Promise<void>;
-      };
-      for (let index = 0; index < 20; index += 1) {
-        await sweeper.sweepWorkspaceArtifactOrphans();
-        const remaining =
-          db.select({ value: count() }).from(workspaceArtifactOrphans).get()?.value ?? 0;
-        if (remaining === 0) break;
-      }
-    });
+    // Each alarm sweeps one bounded batch of orphans.
+    for (let index = 0; index < 20; index += 1) {
+      await alarmAt(stub);
+      const remaining = await runInDurableObject(
+        stub,
+        (_instance, state) =>
+          sandboxDb(state).select({ value: count() }).from(workspaceArtifactOrphans).get()?.value ??
+          0
+      );
+      if (remaining === 0) break;
+    }
     expect((await rows(stub)).orphans).toEqual([]);
     expect(
       await stub.reserveWorkspaceArtifactUpload(who, {

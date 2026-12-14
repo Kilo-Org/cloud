@@ -204,25 +204,21 @@ export const previewSchema = z
   })
   .describe('Open a browser preview of one listening port');
 
-export const createChatSchema = z
-  .strictObject({
-    prompt: z.string().min(1).max(200_000),
-    agent: z.string().min(1).max(100).optional(),
-    model: z.string().min(1).max(200).optional(),
-    effort: z.string().max(50).optional(),
-    unattendedMode: z.enum(['pause', 'fail']).optional(),
-  })
-  .describe('Create a chat and queue its first turn');
+/**
+ * One user turn, for a new chat or an existing one. `model` is optional here so a missing one is
+ * refused as `model_required` rather than a generic schema error.
+ */
+const userTurnSchema = z.strictObject({
+  prompt: z.string().min(1).max(200_000),
+  agent: z.string().min(1).max(100).optional(),
+  model: z.string().min(1).max(200).optional(),
+  effort: z.string().max(50).optional(),
+  unattendedMode: z.enum(['pause', 'fail']).optional(),
+});
 
-export const sendMessageSchema = z
-  .strictObject({
-    prompt: z.string().min(1).max(200_000),
-    agent: z.string().min(1).max(100).optional(),
-    model: z.string().min(1).max(200).optional(),
-    effort: z.string().max(50).optional(),
-    unattendedMode: z.enum(['pause', 'fail']).optional(),
-  })
-  .describe('Queue one user turn on a chat');
+export const createChatSchema = userTurnSchema.describe('Create a chat and queue its first turn');
+
+export const sendMessageSchema = userTurnSchema.describe('Queue one user turn on a chat');
 
 export const replyInteractionSchema = z
   .strictObject({
@@ -236,6 +232,27 @@ export const replyInteractionSchema = z
 export const rejectInteractionSchema = z.strictObject({}).describe('Reject one pending question');
 
 const nullableTime = z.iso.datetime({ offset: true }).nullable();
+
+/**
+ * Why a sandbox failed or cannot run, from the reason its Sandbox DO stored. The stored value can
+ * come from a customer-hosted wrapper, so only these codes are published; any other reads as
+ * `prepare_failed`.
+ */
+export const SANDBOX_ERROR_CODES = [
+  'quota_exceeded',
+  'prepare_timeout',
+  'prepare_superseded',
+  'sandbox_start_timeout',
+  'sandbox_runtime_outdated',
+  'provider_admission_failed',
+  'credential_expired',
+  'workspace_credential_expired',
+  'workspace_setup_failed',
+  'connection_changed',
+  'invalid_prepare_result',
+  'prepare_failed',
+] as const;
+export type SandboxErrorCode = (typeof SANDBOX_ERROR_CODES)[number];
 
 export const sandboxInfoSchema = z
   .strictObject({
@@ -255,7 +272,7 @@ export const sandboxInfoSchema = z
     createdAt: nullableTime,
     updatedAt: nullableTime,
     deletionState: z.enum(['active', 'deleting', 'deleted']),
-    errorCode: z.literal('quota_exceeded').nullable(),
+    errorCode: z.enum(SANDBOX_ERROR_CODES).nullable(),
   })
   .describe('The public sandbox record');
 

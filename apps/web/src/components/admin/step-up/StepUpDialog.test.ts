@@ -572,6 +572,39 @@ describe('StepUpDialog', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
+  it('offers a UTS passkey fallback on ordinary admin pages after local WebAuthn fails', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ challengeId: 'c', options: { challenge: 'c' } }),
+    });
+    const cancelled = new Error('cancelled');
+    cancelled.name = 'NotAllowedError';
+    mockStartAuthentication.mockRejectedValueOnce(cancelled);
+    mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/users', search: '', assign },
+    });
+
+    expect(button('Verify with UTS passkey')).toBeUndefined();
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(assign).not.toHaveBeenCalled();
+    expect(button('Verify with UTS passkey')).toBeDefined();
+
+    act(() => button('Verify with UTS passkey')?.click());
+    await flush();
+
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fusers&session_id=${sessionId}`
+    );
+  });
+
   it('still redirects to UTS when an unenrolled admin clicks Verify with existing passkey on an ordinary admin page', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
     mockStatus.enrolled = false;

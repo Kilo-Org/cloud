@@ -155,12 +155,18 @@ export function HistoricalUserIdsForm({
                     {resultLabel(result)}
                   </span>
                   {'requestId' in result && result.requestId ? (
-                    <Link
-                      href={`/admin/deletion-queue/${encodeURIComponent(result.requestId)}`}
-                      className="text-link hover:text-link-hover text-xs underline"
-                    >
-                      View request
-                    </Link>
+                    submit.isPending ? (
+                      <span aria-disabled="true" className="text-muted-foreground text-xs">
+                        View request
+                      </span>
+                    ) : (
+                      <Link
+                        href={`/admin/deletion-queue/${encodeURIComponent(result.requestId)}`}
+                        className="text-link hover:text-link-hover text-xs underline"
+                      >
+                        View request
+                      </Link>
+                    )
                   ) : null}
                 </li>
               ))}

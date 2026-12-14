@@ -559,4 +559,41 @@ describe('HistoricalUserIdsForm', () => {
     expect(mockSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmitted).toHaveBeenCalledTimes(1);
   });
+
+  it('disables View request navigation while historical cleanup is submitting', async () => {
+    const existingId = '11111111-1111-4111-8111-111111111111';
+    const enqueuedId = '22222222-2222-4222-8222-222222222222';
+    mockPreview.mockResolvedValue([
+      {
+        userId: 'existing-user',
+        status: 'existing',
+        requestId: existingId,
+        requestStatus: 'pending',
+      },
+      { userId: 'eligible-user', status: 'eligible' },
+    ]);
+    const submission = Promise.withResolvers<HistoricalResults>();
+    mockSubmit.mockReturnValue(submission.promise);
+
+    editText('existing-user\neligible-user');
+    await advanceTime(400);
+
+    const beforeLink = dom.container.querySelector('a');
+    expect(beforeLink?.getAttribute('href')).toBe(`/admin/deletion-queue/${existingId}`);
+    expect(beforeLink?.getAttribute('target')).toBeNull();
+
+    await settle(() => button('Confirm ID-only cleanup').click());
+    expect(dom.container.querySelector('a')).toBeNull();
+    expect(dom.container.querySelector('[aria-disabled="true"]')?.textContent).toBe('View request');
+
+    await settle(() =>
+      submission.resolve([{ userId: 'eligible-user', status: 'enqueued', requestId: enqueuedId }])
+    );
+    const links = Array.from(dom.container.querySelectorAll('a'));
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      `/admin/deletion-queue/${existingId}`,
+      `/admin/deletion-queue/${enqueuedId}`,
+    ]);
+    expect(links.every(link => link.getAttribute('target') === null)).toBe(true);
+  });
 });

@@ -348,13 +348,20 @@ export function StepUpCeremonyContent({
             <StepUpSignInAgainButton size="default" revokeAllBrowsers={sessionUnbound} />
           ) : (
             <>
-              {utsStepUp !== null && !enrolled && statusKnown && !unavailable ? (
+              {utsStepUp !== null &&
+              statusKnown &&
+              !unavailable &&
+              (!enrolled ||
+                (error !== null &&
+                  !isUtsStepUpAdminPath(
+                    typeof window !== 'undefined' ? (window.location?.pathname ?? '') : ''
+                  ))) ? (
                 <Button
                   variant="outline"
                   onClick={() => void runCeremony({ preferUts: true })}
                   disabled={actionDisabled}
                 >
-                  Verify with existing passkey
+                  {enrolled ? 'Verify with UTS passkey' : 'Verify with existing passkey'}
                 </Button>
               ) : null}
               <Button

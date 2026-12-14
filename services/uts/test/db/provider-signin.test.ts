@@ -1536,13 +1536,11 @@ describe('WorkOS SSO', () => {
         provider: 'workos',
         stateHash: sha256(state),
         binderHash: sha256(binder),
-        pkceVerifier: 'verifier',
         returnTo: '/authorize?client_id=kilo-web',
         intent: { kind: 'sign_in' },
         ssoDomain: importedDomain,
         ssoConnectionId: null,
-        confirmedConnection: null,
-        network,
+        ssoConfirmed: null,
       });
       expect(started.outcome).toBe('started');
       const sessionToken = token();

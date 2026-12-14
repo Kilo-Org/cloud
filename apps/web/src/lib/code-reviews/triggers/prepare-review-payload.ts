@@ -517,26 +517,6 @@ export async function prepareReviewPayload(
             : await generateGitHubInstallationToken(installationId, appType, integration.id);
         const installationToken = tokenData.token;
         githubToken = installationToken;
-        // A delegated review stores a token restricted to the reviewed repository, so the
-        // server-side guideline import read mints its own installation token. The import
-        // may read an approved guideline repository of the same installation, which the
-        // session token cannot reach. This token is never stored in the session.
-        const guidelineImportToken =
-          integration.github_connection_role === 'agent_only' &&
-          reviewRepositoryId !== undefined &&
-          shouldUseReviewMd &&
-          guidelineSources.length > 0
-            ? (
-                await generateGitHubInstallationToken(
-                  installationId,
-                  appType,
-                  integration.id,
-                  'code_review',
-                  undefined,
-                  reviewRepositoryId
-                )
-              ).token
-            : undefined;
         const egress = await gitHubEgressFetchForInstallation(installationId);
         const [repoOwner, repoName] = review.repo_full_name.split('/');
 
@@ -569,7 +549,6 @@ export async function prepareReviewPayload(
                 baseRef: review.base_ref,
                 allowedRepositories: guidelineSources,
                 githubToken: installationToken,
-                guidelineImportToken,
                 githubEgress: egress,
                 fetchInstructions: () =>
                   fetchGitHubRootTextFileAtRef({
@@ -1263,11 +1242,6 @@ async function fetchRepositoryReviewInstructions(params: {
   fetchInstructions: () => Promise<string | null>;
   allowedRepositories?: readonly string[];
   githubToken?: string;
-  /**
-   * Reads imported guideline repositories, which the review token cannot reach when it is
-   * restricted to the reviewed repository. Server-side only; never stored in the session.
-   */
-  guidelineImportToken?: string;
   /** Sends imported guideline reads through the shared egress; absent keeps the direct path. */
   githubEgress?: GitHubEgressFetch | null;
 }): Promise<RepositoryReviewInstructionsLookup> {
@@ -1279,7 +1253,7 @@ async function fetchRepositoryReviewInstructions(params: {
       repository: params.repoFullName,
       baseRef: params.baseRef,
       allowedRepositories: params.allowedRepositories ?? [],
-      githubToken: params.guidelineImportToken ?? params.githubToken,
+      githubToken: params.githubToken,
       ...(params.githubEgress === undefined ? {} : { githubFetch: params.githubEgress }),
     });
 

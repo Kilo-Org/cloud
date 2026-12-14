@@ -619,6 +619,22 @@ export async function exchangeGitLabOAuthCode(
   return tokens;
 }
 
+/**
+ * A GitLab API refusal during the bounded review-note observation. `operation`
+ * names the endpoint class and `status` is the HTTP status. The response body
+ * and the credential never take part, so a log built from this error cannot
+ * carry either.
+ */
+export class GitLabNotesObservationError extends Error {
+  constructor(
+    readonly operation: 'user' | 'notes',
+    readonly status: number
+  ) {
+    super(`GitLab ${operation === 'user' ? 'user fetch' : 'MR notes fetch'} failed: ${status}`);
+    this.name = 'GitLabNotesObservationError';
+  }
+}
+
 export async function fetchGitLabUser(
   accessToken: string,
   instanceUrl: string = DEFAULT_GITLAB_URL
@@ -631,7 +647,7 @@ export async function fetchGitLabUser(
 
   if (!response.ok) {
     logExceptInTest('GitLab user fetch failed:', { status: response.status });
-    throw new Error(`GitLab user fetch failed: ${response.status}`);
+    throw new GitLabNotesObservationError('user', response.status);
   }
 
   return readGitLabObject<GitLabUser>(response, 'user fetch');
@@ -1667,7 +1683,7 @@ async function scanKiloReviewNotes(
 
       if (!response.ok) {
         logExceptInTest('GitLab MR notes fetch failed:', { status: response.status });
-        throw new Error(`GitLab MR notes fetch failed: ${response.status}`);
+        throw new GitLabNotesObservationError('notes', response.status);
       }
 
       const data = await readGitLabList<GitLabNote>(response, 'MR notes fetch');

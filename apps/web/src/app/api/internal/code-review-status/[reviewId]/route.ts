@@ -63,8 +63,15 @@ import {
   updateKiloReviewNote,
   setCommitStatus,
   GitLabCommitStatusPermissionError,
+  GitLabListingTimeoutError,
+  GitLabNotesObservationError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCommitStatusState } from '@/lib/integrations/platforms/gitlab/adapter';
+import {
+  GitLabCredentialResolutionError,
+  type GitLabCredentialBrokerStatus,
+} from '@/lib/integrations/platforms/gitlab/credential-errors';
+import { sanitizeGitLabErrorName } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
   resolveReviewProviderIntegration,
@@ -73,6 +80,7 @@ import {
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
+import { readCallbackDeliveryAttempt } from '@kilocode/worker-utils/callback-delivery-attempt';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { appendPreviousReviewSummaryHistory } from '@/lib/code-reviews/summary/history';
@@ -1225,6 +1233,47 @@ function resolveStaleGitLabCompletionMessage(params: {
 }
 
 /**
+ * Which step of the completion-time GitLab observation ran when it failed:
+ * the instance resolution, the credential broker, or the note observation.
+ * A thrown step is reported on its own so the failing call is provable from
+ * one bounded log line.
+ */
+type GitLabSummaryLookupStep = 'instance' | 'credential' | 'observation';
+
+/**
+ * The bounded failure of one completion-time GitLab observation. The fields
+ * are what the log line emits: the provider's HTTP status, the credential
+ * broker's typed answer, or an error category. A token, a note body and the
+ * instance URL never take part.
+ */
+type GitLabSummaryLookupFailure = {
+  gitlabCall: GitLabSummaryLookupStep | 'user' | 'notes';
+  gitlabStatus?: number;
+  credentialStatus?: GitLabCredentialBrokerStatus;
+  errorCategory?: 'timeout' | 'network' | 'other';
+  errorName?: string;
+};
+
+function describeGitLabSummaryLookupFailure(
+  step: GitLabSummaryLookupStep,
+  error: unknown
+): GitLabSummaryLookupFailure {
+  if (error instanceof GitLabNotesObservationError) {
+    return { gitlabCall: error.operation, gitlabStatus: error.status };
+  }
+  if (error instanceof GitLabCredentialResolutionError) {
+    return { gitlabCall: 'credential', credentialStatus: error.brokerStatus };
+  }
+  if (error instanceof GitLabListingTimeoutError) {
+    return { gitlabCall: step, errorCategory: 'timeout' };
+  }
+  if (error instanceof TypeError) {
+    return { gitlabCall: step, errorCategory: 'network' };
+  }
+  return { gitlabCall: step, errorCategory: 'other', errorName: sanitizeGitLabErrorName(error) };
+}
+
+/**
  * Observe a GitLab MR's notes once and decide whether this completion
  * published a summary. The caller resolves the access token once and maps a
  * thrown lookup to an unknown `lookup_error`, so this never reads a failure as
@@ -1575,49 +1624,68 @@ export async function POST(
       // Resolve the access token once and reuse it for the observation and every
       // later provider effect. A token or lookup failure is an unknown
       // `lookup_error`, never a confirmed missing publication.
-      let verification: GitLabReviewSummaryVerification;
+      const callbackDelivery = readCallbackDeliveryAttempt(req.headers);
+      let verification: GitLabReviewSummaryVerification | null = null;
+      let lookupFailure: GitLabSummaryLookupFailure | null = null;
+      let lookupStep: GitLabSummaryLookupStep = 'instance';
       try {
         const instanceUrl = await ensureGitLabReviewInstance(integration, providerReview);
-        if (!instanceUrl)
-          throw new Error('GitLab review instance is unknown or no longer connected');
-        if (!providerReview.gitlab_instance_url)
-          providerReview = { ...providerReview, gitlab_instance_url: instanceUrl };
-        gitlabPublicationAccessToken = await resolveGitLabAccessToken(
-          integration,
-          review.platform_project_id,
-          instanceUrl
-        );
-        verification = await verifyGitLabSummaryForCompletion({
-          review,
-          integration,
-          accessToken: gitlabPublicationAccessToken,
-          attempt: latestAttempt,
-        });
-      } catch {
-        verification = { kind: 'unknown', reason: 'lookup_error' };
+        if (!instanceUrl) {
+          lookupFailure = { gitlabCall: 'instance' };
+        } else {
+          if (!providerReview.gitlab_instance_url)
+            providerReview = { ...providerReview, gitlab_instance_url: instanceUrl };
+          lookupStep = 'credential';
+          gitlabPublicationAccessToken = await resolveGitLabAccessToken(
+            integration,
+            review.platform_project_id,
+            instanceUrl
+          );
+          lookupStep = 'observation';
+          verification = await verifyGitLabSummaryForCompletion({
+            review,
+            integration,
+            accessToken: gitlabPublicationAccessToken,
+            attempt: latestAttempt,
+          });
+        }
+      } catch (error) {
+        lookupFailure = describeGitLabSummaryLookupFailure(lookupStep, error);
       }
+      if (verification === null) verification = { kind: 'unknown', reason: 'lookup_error' };
 
       if (verification.kind === 'unknown') {
         // A lookup error, changed author identity, or incomplete scan is not a
-        // missing publication. Answer retryable without claiming or writing a
-        // write-once outcome, so a later delivery can still resolve it.
+        // missing publication. It stays retryable while the sender has attempts
+        // left, so a transient failure or a note that lands late can still
+        // resolve. The sender's last attempt must not leave the review running,
+        // so it claims completion with the outcome recorded as unknown below.
         logExceptInTest('[code-review-status] code_review_gitlab_summary_unverified', {
           reviewId,
           attemptId,
           sessionId,
           cliSessionId,
           reason: verification.reason,
+          ...(lookupFailure ?? {}),
+          ...(callbackDelivery
+            ? {
+                deliveryAttempt: callbackDelivery.attempt,
+                deliveryAttemptLimit: callbackDelivery.limit,
+              }
+            : {}),
+          finalDelivery: callbackDelivery?.last ?? false,
         });
-        return NextResponse.json(
-          {
-            error: 'GitLab review summary could not be verified',
-            reason: 'code_review_gitlab_summary_unverified',
-          },
-          { status: 500 }
-        );
-      }
-
-      if (verification.kind === 'verified') {
+        if (!callbackDelivery?.last) {
+          return NextResponse.json(
+            {
+              error: 'GitLab review summary could not be verified',
+              reason: 'code_review_gitlab_summary_unverified',
+            },
+            { status: 500 }
+          );
+        }
+        verifiedNoteStatus = CodeReviewPublicationStatus.Unknown;
+      } else if (verification.kind === 'verified') {
         gitlabVerifiedNote = { noteId: verification.noteId, body: verification.body };
         verifiedNoteStatus = verification.status;
       } else {

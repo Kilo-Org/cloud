@@ -173,7 +173,7 @@ export function partnerInferenceProviderOf(
  * End users never see the word partner; the request log calls it a direct provider. */
 export function partnerName(partnerInferenceProvider: string | undefined): string {
   return partnerInferenceProvider
-    ? inferenceProviderNames([partnerInferenceProvider])
+    ? normalizePublicInferenceProvider(partnerInferenceProvider).name
     : 'the direct provider';
 }
 
@@ -341,7 +341,7 @@ const PARTNER_SKIP_REASON_LABELS: Record<string, string> = {
 function describePartnerSkip(step: RequestLogRoutingStep): string {
   const reason = step.reason ? lookup(PARTNER_SKIP_REASON_LABELS, step.reason) : '';
   if (!step.partner_inference_provider) return reason;
-  const partner = inferenceProviderNames([step.partner_inference_provider]);
+  const partner = partnerName(step.partner_inference_provider);
   const lowered = reason.charAt(0).toLowerCase() + reason.slice(1);
   return `${partner} was skipped: ${lowered}`;
 }
@@ -349,7 +349,7 @@ function describePartnerSkip(step: RequestLogRoutingStep): string {
 function describeKilo(step: RequestLogRoutingStep): string {
   const gateway = (step.gateway ? gatewayName(step.gateway) : null) ?? 'a Kilo gateway';
   if (step.partner_inference_provider) {
-    const partner = inferenceProviderNames([step.partner_inference_provider]);
+    const partner = partnerName(step.partner_inference_provider);
     return `Paid with Kilo credits, with ${partner} as the direct provider and ${gateway} as the fallback.`;
   }
   return `Paid with Kilo credits and routed through ${gateway}.`;
@@ -559,10 +559,6 @@ function failedFirstRouteDetail(route: string, next: NextRouteAfterFailure): str
 /** A partner route failed over to Kilo's gateway route, which Kilo also pays for. */
 export function isPartnerFailover(attempts: readonly { provider_type?: string }[]): boolean {
   return attempts[0]?.provider_type === 'partner';
-}
-
-export function inferenceProviderNames(providers: string[]): string {
-  return listOf(providers.map(provider => normalizePublicInferenceProvider(provider).name));
 }
 
 /**

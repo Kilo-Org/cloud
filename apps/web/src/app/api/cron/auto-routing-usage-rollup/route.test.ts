@@ -70,23 +70,33 @@ test('an authorized run uses the separate routing lock and reports failed builds
   }));
   const summary = {
     window: { start: '2026-12-03T00:00:00.000Z', end: '2026-12-14T11:00:00.000Z' },
-    pending: 5,
+    pending: 12,
     missing: ['2026-12-14T09:00:00.000Z'],
     stale: [],
     selected: ['2026-12-14T10:00:00.000Z', '2026-12-14T09:00:00.000Z'],
     built: ['2026-12-14T10:00:00.000Z'],
     failed: ['2026-12-14T09:00:00.000Z'],
     overBudget: [],
-    deferred: ['2026-12-14T08:00:00.000Z'],
-    remaining: 2,
+    deferred: ['2026-12-14T08:00:00.000Z', '2026-12-14T07:00:00.000Z', '2026-12-14T06:00:00.000Z'],
+    remaining: 5,
     mismatches: [
       {
         hour: '2026-12-14T10:00:00.000Z',
         requestCountDifference: 1,
         costMicrodollarsDifference: 16,
       },
+      {
+        hour: '2026-12-14T05:00:00.000Z',
+        requestCountDifference: null,
+        costMicrodollarsDifference: null,
+      },
     ],
-    withoutTaskCoverage: ['2026-12-14T10:00:00.000Z'],
+    withoutTaskCoverage: [
+      '2026-12-14T10:00:00.000Z',
+      '2026-12-14T05:00:00.000Z',
+      '2026-12-14T04:00:00.000Z',
+      '2026-12-14T03:00:00.000Z',
+    ],
     retryStateAvailable: true,
     durationMs: 12,
   };
@@ -103,10 +113,10 @@ test('an authorized run uses the separate routing lock and reports failed builds
     built: 1,
     failed: summary.failed,
     overBudget: [],
-    deferred: 1,
-    remaining: 2,
-    mismatches: 1,
-    hoursWithoutTaskCoverage: 1,
+    deferred: 3,
+    remaining: 5,
+    mismatches: 2,
+    hoursWithoutTaskCoverage: 4,
     success: false,
   });
 });

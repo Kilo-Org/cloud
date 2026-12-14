@@ -548,10 +548,8 @@ function defaultFunctionToolStrict(tools: GatewayResponsesRequest['tools']): boo
  * Builds the provider that serves the delegated request. Returns null when the
  * partner key is missing: the deployment is misconfigured for token sharing, so
  * the request falls back to the existing route and the person's session never
- * breaks. A terminal connection failure is reported by `checkOpenAiChatGptByok`
- * before this point, so it never reaches another billing path. An upstream
- * failure *after* a token was obtained is returned to the client as-is by the
- * gateway and is never silently replayed through another billing path.
+ * breaks. The gateway's BYOK failover policy determines whether an upstream
+ * rejection can use a different billing path.
  */
 export function buildOpenAiChatGptProvider(
   apiKey: string,

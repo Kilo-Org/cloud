@@ -304,7 +304,6 @@ export function extractMessagesSystemPromptText(body: GatewayMessagesRequest): s
 export function extractMessagesPromptInfo(body: GatewayMessagesRequest): PromptInfo {
   const systemPrompt = extractMessagesSystemPromptText(body);
   return {
-    system_prompt_length: systemPrompt.length,
     system_prompt_kind: classifySystemPrompt(systemPrompt),
   };
 }

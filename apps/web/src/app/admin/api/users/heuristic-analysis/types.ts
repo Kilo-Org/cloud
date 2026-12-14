@@ -2,7 +2,10 @@ import type { MicrodollarUsageView } from '@kilocode/db/schema';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 
 export type ApiResponse = GroupedDataResponse | PaginatedRawDataResponse;
-export type UsageForTableDisplay = MicrodollarUsageView & {
+export type UsageForTableDisplay = Omit<
+  MicrodollarUsageView,
+  'max_tokens' | 'system_prompt_length'
+> & {
   is_ja4_whitelisted: boolean;
 };
 

@@ -3230,7 +3230,9 @@ export const microdollar_usage_metadata = pgTable(
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
     vercel_ip_country_id: integer().references(() => vercel_ip_country.vercel_ip_country_id),
     ja4_digest_id: integer().references(() => ja4_digest.ja4_digest_id),
+    /** OBSOLETE: null on new rows. Drop with the view column after the writers deploy. */
     system_prompt_length: integer(),
+    /** OBSOLETE: new requests archive the limit as `kilo.max_tokens` in provider metadata. */
     max_tokens: bigint({ mode: 'number' }),
     status_code: smallint(),
     finish_reason_id: integer(),
@@ -3518,10 +3520,12 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   provider: text(),
   model: text(),
   requested_model: text(),
+  /** OBSOLETE: null on new rows. */
   system_prompt_length: integer(),
   http_user_agent: text(),
   /** OBSOLETE: null on new rows; see `microdollar_usage.cache_discount`. */
   cache_discount: bigint({ mode: 'number' }),
+  /** OBSOLETE: see `microdollar_usage_metadata.max_tokens`. */
   max_tokens: bigint({ mode: 'number' }),
   has_error: boolean().notNull(),
   organization_id: uuid(),

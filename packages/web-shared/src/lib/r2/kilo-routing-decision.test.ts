@@ -798,6 +798,25 @@ describe('upstream id', () => {
   });
 });
 
+describe('requested token limit', () => {
+  test('can be the only Kilo request fact', async () => {
+    createAiProviderMetadataCapture(USAGE_ID, null, 4096)?.captureRoutingDecision(decision);
+    await runScheduledUpload();
+    expect(archivedRecord().kilo).toEqual({ max_tokens: 4096 });
+  });
+
+  test.each([null, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, 'invalid'])(
+    'omits an absent or unrepresentable limit (%s) without losing the upstream id',
+    async limit => {
+      const capture = createAiProviderMetadataCapture(USAGE_ID, null, limit);
+      capture?.captureRoutingDecision(decision);
+      capture?.captureUpstreamId('gen-first');
+      await runScheduledUpload();
+      expect(archivedRecord().kilo).toEqual({ upstream_id: 'gen-first' });
+    }
+  );
+});
+
 describe('Vercel request id', () => {
   const VERCEL_REQUEST_ID = 'fra1::sfo1::abcde-1765411200000-0123456789ab';
 

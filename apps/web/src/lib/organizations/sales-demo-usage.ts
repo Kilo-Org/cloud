@@ -70,8 +70,6 @@ type PlannedRawRow = {
 
 type PlannedMetadataRow = {
   id: string;
-  system_prompt_length: number;
-  max_tokens: number;
   feature: string;
   mode: string;
 };
@@ -208,8 +206,6 @@ export function buildSalesDemoUsagePlan(
     });
     metadataRows.push({
       id,
-      system_prompt_length: randInt(rand, 100, 1000),
-      max_tokens: randInt(rand, 1000, 4000),
       feature: featureValue,
       mode: modeValue,
     });
@@ -371,12 +367,12 @@ export async function populateSalesDemoUsage(
 
   const metadataValues = plan.metadataRows.map(
     row =>
-      sql`(${row.id}::uuid, ${row.system_prompt_length}::integer, ${row.max_tokens}::bigint, ${featureIds.get(row.feature) ?? null}::integer, ${modeIds.get(row.mode) ?? null}::integer)`
+      sql`(${row.id}::uuid, ${featureIds.get(row.feature) ?? null}::integer, ${modeIds.get(row.mode) ?? null}::integer)`
   );
   for (let i = 0; i < metadataValues.length; i += INSERT_CHUNK_SIZE) {
     await txn.execute(sql`
       INSERT INTO ${microdollar_usage_metadata} (
-        id, system_prompt_length, max_tokens, feature_id, mode_id
+        id, feature_id, mode_id
       )
       VALUES ${sql.join(metadataValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
     `);

@@ -30,7 +30,6 @@ import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewrite
 import { rewriteModelResponse_Fim } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.fim';
 import { countAndStoreFimUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
-import { extractFimPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
@@ -169,9 +168,6 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     feature,
   });
 
-  // Extract properties for usage context
-  const promptInfo = extractFimPromptInfo(requestBody);
-
   const byokProviderKeys: UserByokProviderId[] = ['codestral', 'mistral'];
 
   const storedKeys = await getStoredByokKeys(readDb, byokOwner(user.id, organizationId));
@@ -232,8 +228,6 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     provider: fimProvider,
     requested_model: requestBody.model,
     is_free: await isFreeModel(requestBody.model),
-    promptInfo,
-    max_tokens: requestBody.max_tokens ?? null,
     isStreaming: requestBody.stream === true,
     user_byok: !!userByokEntry,
     has_tools: false,
@@ -389,15 +383,13 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const accounting = countAndStoreFimUsage(clonedResponse, usageContext, fimRequestSpan);
   emitApiMetricsForResponse(metricsParams, accounting.statsPromise, requestStartedAt);
 
+  const responseIds = archivedResponseIds(
+    usageId,
+    vercelRequestId,
+    accounting.statsPromise.then(stats => stats.messageId),
+    requestBody.max_tokens
+  );
   return (
-    upstreamErrorResponse ??
-    (await rewriteModelResponse_Fim({
-      response: proxyRes,
-      responseIds: archivedResponseIds(
-        usageId,
-        vercelRequestId,
-        accounting.statsPromise.then(stats => stats.messageId)
-      ),
-    }))
+    upstreamErrorResponse ?? (await rewriteModelResponse_Fim({ response: proxyRes, responseIds }))
   );
 }

@@ -607,9 +607,10 @@ it('creates a multi-scope org PAT and forwards org_sso_required refusal from UTS
     // proof for an SSO-required org; live membership passed, so the BFF surfaces org_sso_required.
     mockFindOrgSsoStatus.mockResolvedValueOnce('required');
     mockMint.mockResolvedValueOnce({
-      kind: 'refused',
-      reason: 'denied',
+      kind: 'failed',
+      reason: 'refused',
       error: 'org_denied',
+      httpStatus: 403,
     });
     const mintSsoBlocked = await manage(
       request('POST', { name: 'SSO Org Mint', scopes: [INFERENCE], org: ORG }),

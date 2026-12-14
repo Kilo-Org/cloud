@@ -275,6 +275,11 @@ export type Env = {
   UTS_PERSONAL_DOMAIN_SSO_MODE?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding> & Partial<SecretCrudChallengeBinding>;
+  /**
+   * This Worker's per-workload `SecretsBroker` caller HMAC key (caller `uts`), held as its own
+   * Worker secret. Absent until provisioned; broker calls then carry no caller proof.
+   */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */

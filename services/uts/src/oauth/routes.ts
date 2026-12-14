@@ -18,6 +18,7 @@ import {
   UTS_TOKEN_PATH,
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
+import { brokerProofFromEnv } from '@kilocode/sts-contracts';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
@@ -248,7 +249,10 @@ export function oauthService(
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
-      secretCrudChallenge: secretCrudChallengeLookup(env.STS),
+      secretCrudChallenge: secretCrudChallengeLookup(
+        env.STS,
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
       methods: {
         config,
         settings,

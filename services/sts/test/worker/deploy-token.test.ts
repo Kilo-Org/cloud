@@ -2331,6 +2331,28 @@ describe('reaper', () => {
     expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
   });
 
+  it('deletes an outstanding token when privileges narrow under the same permission-set name', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    // The unchanged grant revokes nothing.
+    await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    // Same permission-set name, narrower compiled coverage: no zones left.
+    DeployTokenDO.policyIndexOverride = grantIndex({ ...bouncerGrant(), zones: [] });
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+    const revoked = (await tokenEvents()).filter(
+      event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+    );
+    expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
+  });
+
   it('keeps retrying an expired token Cloudflare will not delete, at most a bounded number per alarm', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -3001,6 +3023,42 @@ describe('window check', () => {
       window_check_attempts: 1,
     });
     expect(await deployTokenEvents('unexpected_route')).toHaveLength(25);
+  });
+
+  it('pages route evidence past the failure bound without failing the window or backing off', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // 85 unexpected routes = 5 pages at 20 rows: more than 3 attempts x 20 rows, so counting
+    // paging as failure would mark the window failed before the evidence ran out.
+    const total = 4 * DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK + 5;
+    cloudflare.routes.set(
+      ZONE_ID,
+      Array.from({ length: total }, (_, index) => ({
+        id: `stray-${index}`,
+        pattern: `stray-${index}.example.invalid/*`,
+        script: `stray-${index}`,
+      }))
+    );
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await windowCheckOf(first.tokenId)).toEqual({
+      window_check: null,
+      window_check_attempts: 0,
+    });
+    // Each follow-up is prompt (1s), never the exponential failure retry.
+    for (let page = 1; page < 5; page += 1) {
+      advanceClock(1_000);
+      await alarmNow();
+      expect((await deployTokenEvents('unexpected_route')).length).toBeLessThanOrEqual(total);
+    }
+    expect(await deployTokenEvents('unexpected_route')).toHaveLength(total);
+    expect(await windowCheckOf(first.tokenId)).toEqual({
+      window_check: 'checked',
+      window_check_attempts: 0,
+    });
+    expect(await deployTokenEvents('script_check_failed')).toEqual([]);
   });
 
   it('lists at most 8 zones per check and leaves the windows with further zones for the next alarm', async () => {

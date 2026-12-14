@@ -127,11 +127,17 @@ async function exchangeAccessToken(
         grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
         assertion,
       }),
-      // A redirect must never re-POST the JWT assertion to another origin.
-      redirect: 'error',
+      // A redirect must never re-POST the JWT assertion to another origin. Workerd rejects
+      // the error redirect mode before sending, so `manual` surfaces a redirect as a 3xx
+      // answer, which is refused here instead of being followed.
+      redirect: 'manual',
     },
     GOOGLE_CALL_TIMEOUT_MS
   );
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`token endpoint answered ${response.status}`);
+  }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     throw new Error(`token endpoint answered ${response.status}`);
@@ -250,8 +256,10 @@ export function playIntegrityDecoder(deps: {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ integrityToken }),
-          // A redirect must never re-POST the bearer-headed body to another origin.
-          redirect: 'error',
+          // A redirect must never re-POST the bearer-headed body to another origin. Workerd
+          // rejects the error redirect mode before sending, so `manual` surfaces a redirect
+          // as a 3xx answer, which is refused below instead of being followed.
+          redirect: 'manual',
         },
         GOOGLE_CALL_TIMEOUT_MS
       );
@@ -266,6 +274,13 @@ export function playIntegrityDecoder(deps: {
     }
     // Every non-200 answer is decided by its status alone: cancel the unread body before
     // returning so the call timeout clears instead of pinning for the full bound.
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      console.error(
+        JSON.stringify({ event: 'uts.attestation.play_decode_status', status: response.status })
+      );
+      return { status: 'unavailable', reason: 'upstream' };
+    }
     if (response.status === 400) {
       await response.body?.cancel().catch(() => undefined);
       return { status: 'invalid_token' };

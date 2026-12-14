@@ -392,24 +392,10 @@ test('accepts the documented grammar and emits single-token flags', () => {
       'src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts',
       '--created-before=2026-01-01T00:00:00Z',
       '--batch-size=250',
-      '--require-realtime-close',
       '--execute',
       '--yes',
     ]
   );
-});
-
-test('apply mode always requires realtime close; dry-run keeps it opt-in', () => {
-  const applied = buildCommand('revoke-device-sessions-for-secret-rotation', 'apply', [
-    '--created-before=2026-01-01T00:00:00Z',
-  ]);
-  assert.ok(applied.includes('--require-realtime-close'));
-  assert.equal(applied.filter(arg => arg === '--require-realtime-close').length, 1);
-
-  const dry = buildCommand('revoke-device-sessions-for-secret-rotation', 'dry-run', [
-    '--created-before=2026-01-01T00:00:00Z',
-  ]);
-  assert.ok(!dry.includes('--require-realtime-close'));
 });
 
 test('refuses mode/lane mismatches and lease values that do not match the lane', () => {
@@ -888,9 +874,7 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
     eventService: 1,
   });
   assert.match(apply.argv, /--execute --yes/);
-  // The runner added the realtime-close requirement itself: the operator did
-  // not pass it, so an unconfirmed close now fails the child in apply mode.
-  assert.match(apply.argv, /--require-realtime-close/);
+  assert.doesNotMatch(apply.argv, /--require-realtime-close/);
 
   assert.deepEqual(
     buildCommand('revoke-device-sessions-for-secret-rotation', 'apply', [

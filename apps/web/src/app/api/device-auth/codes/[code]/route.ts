@@ -8,7 +8,7 @@ import {
 } from '@/lib/device-auth/device-auth';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { verifyDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewer-token';
-import { checkRateLimit } from '@vercel/firewall';
+import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import crypto from 'node:crypto';
 import * as Sentry from '@sentry/nextjs';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -19,7 +19,6 @@ import {
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
-import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 
 type RouteContext = {
@@ -45,9 +44,8 @@ async function pollLegacy(
   attempt: AuthAuditAttempt,
   context?: RouteContext
 ): Promise<Response> {
-  const refusal = legacyCredentialIssuanceRefusal();
-  if (refusal) return refusal;
-
+  // No legacy-issuance retirement here: retirement stops new approvals, but a
+  // device code approved before it stays readable and redeemable.
   const code = (await context?.params)?.code;
 
   if (!code || code.length > 512) {
@@ -57,15 +55,18 @@ async function pollLegacy(
 
   // Counted on the same rule and secret-digest keying as the device cancel
   // below, plus the caller address, so one address cannot poll guesses
-  // unbounded. A limiter that cannot answer lets the poll proceed (the rule
-  // is deployed outside this repo); a limited verdict refuses up front.
-  const pollLimit = await checkRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+  // unbounded. The shared helper strips credential headers before the
+  // firewall call and fails closed when the limiter cannot answer.
+  const pollLimit = await checkFirewallRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+    source: 'device_auth_code_poll',
     request,
     rateLimitKey: `${callerAddressFromHeaders(request.headers)}:${await getDeviceCancelRateLimitKey(code)}`,
-  }).catch(() => null);
-  if (pollLimit?.rateLimited) {
-    attempt.failureReason = 'rate_limited';
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    unavailableOnThrow: true,
+  });
+  const rateLimitRefusal = firewallRateLimitRefusal(pollLimit);
+  if (rateLimitRefusal) {
+    attempt.failureReason = pollLimit === 'limited' ? 'rate_limited' : 'rate_limit_unavailable';
+    return rateLimitRefusal;
   }
 
   const result = await pollDeviceAuthRequest(code);
@@ -158,17 +159,16 @@ async function cancelFromDevice(
   request: Request,
   attempt: AuthAuditAttempt
 ): Promise<Response> {
-  const { rateLimited } = await checkRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+  const cancelLimit = await checkFirewallRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+    source: 'device_auth_code_cancel',
     request,
     rateLimitKey: await getDeviceCancelRateLimitKey(code),
+    unavailableOnThrow: true,
   });
-
-  if (rateLimited) {
-    attempt.failureReason = 'rate_limited';
-    return NextResponse.json(
-      { error: 'Rate limit exceeded. Please try again later.' },
-      { status: 429 }
-    );
+  const cancelRefusal = firewallRateLimitRefusal(cancelLimit);
+  if (cancelRefusal) {
+    attempt.failureReason = cancelLimit === 'limited' ? 'rate_limited' : 'rate_limit_unavailable';
+    return cancelRefusal;
   }
 
   try {
@@ -204,17 +204,16 @@ async function denyFromViewer(
   attempt.userId = user.id;
 
   // Rate limit deny attempts
-  const { rateLimited } = await checkRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+  const denyLimit = await checkFirewallRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+    source: 'device_auth_code_deny',
     request,
     rateLimitKey: await getDenyRateLimitKey(user.id),
+    unavailableOnThrow: true,
   });
-
-  if (rateLimited) {
-    attempt.failureReason = 'rate_limited';
-    return NextResponse.json(
-      { error: 'Rate limit exceeded. Please try again later.' },
-      { status: 429 }
-    );
+  const denyRefusal = firewallRateLimitRefusal(denyLimit);
+  if (denyRefusal) {
+    attempt.failureReason = denyLimit === 'limited' ? 'rate_limited' : 'rate_limit_unavailable';
+    return denyRefusal;
   }
 
   // Verify viewer token

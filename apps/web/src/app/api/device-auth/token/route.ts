@@ -1,10 +1,9 @@
 import { NextResponse } from 'next/server';
-import { checkRateLimit } from '@vercel/firewall';
 import crypto from 'node:crypto';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { consumeDeviceAuthByDeviceCode } from '@/lib/device-auth/device-auth';
 import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
-import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import * as z from 'zod';
@@ -43,9 +42,8 @@ export const POST = withRestTiming('/api/device-auth/token', async (request: Req
 });
 
 async function redeem(request: Request, attempt: AuthAuditAttempt): Promise<Response> {
-  const refusal = legacyCredentialIssuanceRefusal();
-  if (refusal) return refusal;
-
+  // No legacy-issuance retirement here: retirement stops new approvals, but a
+  // device code approved before it stays redeemable.
   let body: unknown;
   try {
     body = await readBoundedJson(request, 8 * 1024);
@@ -71,17 +69,19 @@ async function redeem(request: Request, attempt: AuthAuditAttempt): Promise<Resp
   const { deviceCode, supportsRefresh } = validation.data;
 
   // The same firewall rule the deny/cancel paths count, keyed on the caller
-  // address and a digest of the poll secret. The rule is configured outside
-  // this repo, so a limiter that cannot answer (or a rule not yet deployed)
-  // lets the poll proceed rather than taking CLI sign-in down with it; a
-  // limited verdict refuses before the secret is looked up.
-  const pollLimit = await checkRateLimit(DEVICE_AUTH_POLL_RATE_LIMIT_ID, {
+  // address and a digest of the poll secret. The shared helper strips
+  // credential headers before the firewall call and fails closed when the
+  // limiter cannot answer, so an unanswered poll never reaches the lookup.
+  const pollLimit = await checkFirewallRateLimit(DEVICE_AUTH_POLL_RATE_LIMIT_ID, {
+    source: 'device_auth_token_poll',
     request,
     rateLimitKey: await pollRateLimitKey(request, deviceCode),
-  }).catch(() => null);
-  if (pollLimit?.rateLimited) {
-    attempt.failureReason = 'rate_limited';
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    unavailableOnThrow: true,
+  });
+  const rateLimitRefusal = firewallRateLimitRefusal(pollLimit);
+  if (rateLimitRefusal) {
+    attempt.failureReason = pollLimit === 'limited' ? 'rate_limited' : 'rate_limit_unavailable';
+    return rateLimitRefusal;
   }
 
   const result = await consumeDeviceAuthByDeviceCode(deviceCode, { supportsRefresh });

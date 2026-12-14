@@ -476,6 +476,77 @@ it('ends foreign-organization SSO sessions and server-migrated grants on a requi
   );
 });
 
+it('denies an approved device code whose SSO approval names no selected organization on a required-domain move', async () => {
+  const original = snapshot();
+  const subject = original.app_user_id;
+  expect(await receive(original)).toEqual({ outcome: 'imported' });
+  const domain = `required-${randomUUID()}.example.test`;
+  const primaryEmail = `account@${domain}`;
+  const orgId = randomUUID();
+  const connection = `conn_${randomUUID()}`;
+  const workosOrganizationId = `org_${randomUUID()}`;
+  authorityFixture.policy(orgId, 'required');
+  authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId });
+  authorityFixture.domain(orgId, domain);
+  // A WorkOS method of the requiring organization keeps the account usable after the move, so
+  // the non-SSO sweep runs instead of credential recovery.
+  await owner.query(
+    `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email,
+       workos_connection_id)
+     VALUES ($1, 'workos', $2, $3, $4)`,
+    [subject, randomUUID(), primaryEmail, connection]
+  );
+  // An approved device code whose session carried `sso` in `amr` but whose approval recorded
+  // no selected organization (an optional or personal approval): it names no proof of the
+  // requiring organization's SSO, so the move must deny it like every non-SSO credential.
+  const unboundHash = randomBytes(32);
+  const boundHash = randomBytes(32);
+  await owner.query(
+    `INSERT INTO uts.device_codes
+       (device_code_hash, user_code_hash, client_id, scopes, expires_at, status, account_id,
+        gate_pass_id, approved_at, auth_time, amr, approval_source)
+     VALUES ($1, $2, 'kilo-cli', '{gateway:models.read}', now() + interval '10 minutes',
+             'approved', $3, $4, now(), now(), '{sso,device_grant}', 'typed')`,
+    [unboundHash, randomBytes(32), subject, await insertGatePass(owner, subject, 'device_approve')]
+  );
+  await owner.query(
+    `INSERT INTO uts.device_codes
+       (device_code_hash, user_code_hash, client_id, scopes, expires_at, status, account_id,
+        gate_pass_id, approved_at, auth_time, amr, approval_source, org_id, selected_sso_connection,
+        selected_sso_organization, selected_sso_activation)
+     VALUES ($1, $2, 'kilo-cli', '{gateway:models.read}', now() + interval '10 minutes',
+             'approved', $3, $4, now(), now(), '{sso,device_grant}', 'typed', $5, $6, $7, $8)`,
+    [
+      boundHash,
+      randomBytes(32),
+      subject,
+      await insertGatePass(owner, subject, 'device_approve'),
+      orgId,
+      connection,
+      workosOrganizationId,
+      randomUUID(),
+    ]
+  );
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...caller,
+      actor,
+      subject,
+      operationId: randomUUID(),
+      sourceVersion: 2,
+      primaryEmail,
+    })
+  ).toMatchObject({ outcome: 'applied' });
+  const { rows } = await owner.query<{ device_code_hash: Buffer; status: string }>(
+    `SELECT device_code_hash, status::text FROM uts.device_codes
+     WHERE device_code_hash = ANY($1) ORDER BY device_code_hash`,
+    [[unboundHash, boundHash]]
+  );
+  const byHash = new Map(rows.map(row => [row.device_code_hash.toString('hex'), row.status]));
+  expect(byHash.get(unboundHash.toString('hex'))).toBe('denied');
+  expect(byHash.get(boundHash.toString('hex'))).toBe('approved');
+});
+
 it('reserves an unconfirmed moved address for the same account without enrolling it', async () => {
   const original = snapshot();
   const subject = original.app_user_id;

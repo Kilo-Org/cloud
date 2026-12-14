@@ -171,27 +171,38 @@ function scrubSentryHeaders(value: string): string {
 }
 
 function stripPrivateKeyBlocks(value: string): string {
-  let out = value;
+  // One linear pass over the original text: kept spans are collected once and joined, so a text
+  // with many PEM blocks costs O(n) instead of rebuilding the whole string per block.
+  const chunks: string[] = [];
+  let copiedUntil = 0;
   let searchFrom = 0;
   for (;;) {
-    const begin = out.indexOf('-----BEGIN', searchFrom);
-    if (begin === -1) return out;
-    const headerEnd = out.indexOf('-----', begin + 10);
-    const lineEnd = out.indexOf('\n', begin);
+    const begin = value.indexOf('-----BEGIN', searchFrom);
+    if (begin === -1) break;
+    const headerEnd = value.indexOf('-----', begin + 10);
+    const lineEnd = value.indexOf('\n', begin);
     if (headerEnd === -1 || (lineEnd !== -1 && headerEnd > lineEnd)) {
       searchFrom = begin + 10;
       continue;
     }
-    if (!out.slice(begin, headerEnd).includes('PRIVATE KEY')) {
+    if (!value.slice(begin, headerEnd).includes('PRIVATE KEY')) {
       searchFrom = headerEnd + 5;
       continue;
     }
-    const endMarker = out.indexOf('-----END', headerEnd);
-    const endClose = endMarker === -1 ? -1 : out.indexOf('-----', endMarker + 8);
-    if (endMarker === -1 || endClose === -1) return `${out.slice(0, begin)}[secret]`;
-    out = `${out.slice(0, begin)}[secret]${out.slice(endClose + 5)}`;
-    searchFrom = begin + '[secret]'.length;
+    const endMarker = value.indexOf('-----END', headerEnd);
+    const endClose = endMarker === -1 ? -1 : value.indexOf('-----', endMarker + 8);
+    chunks.push(value.slice(copiedUntil, begin), '[secret]');
+    if (endMarker === -1 || endClose === -1) {
+      copiedUntil = value.length;
+      searchFrom = value.length;
+      break;
+    }
+    copiedUntil = endClose + 5;
+    searchFrom = copiedUntil;
   }
+  if (chunks.length === 0) return value;
+  chunks.push(value.slice(copiedUntil));
+  return chunks.join('');
 }
 
 function projectText(value: string): string {

@@ -2,6 +2,9 @@ import { describe, expect, test } from '@jest/globals';
 import {
   actionClassForRoute,
   derivedTargetForAdminProcedure,
+  privilegedInventory,
+  targetIdFieldForAdminProcedure,
+  targetIdFromInput,
 } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 
 describe('step-up payload binding', () => {
@@ -79,6 +82,56 @@ describe('step-up payload binding', () => {
     expect(reordered).toBe(first);
     expect(raised).not.toBe(first);
     expect(overwrite).not.toBe(first);
+  });
+
+  test('a bulk pass refund proof binds the exact payload digest', () => {
+    const derived = derivedTargetForAdminProcedure('admin.kiloPass.cancelAndRefundKiloPassBulk');
+    const base = { passes: ['pass-1'], reason: 'customer request' };
+
+    expect(derived?.kind).toBe('none');
+    expect(derived?.id(base)).not.toBeNull();
+    expect(derived?.id({ reason: 'customer request', passes: ['pass-1'] })).toBe(derived?.id(base));
+    expect(derived?.id({ ...base, passes: ['pass-1', 'pass-2'] })).not.toBe(derived?.id(base));
+    expect(derived?.id({ ...base, reason: 'chargeback' })).not.toBe(derived?.id(base));
+    expect(derived?.id(undefined)).toBeNull();
+    expect(derived?.id({})).toBeNull();
+    expect(derived?.id(null)).toBeNull();
+  });
+
+  test('every sensitive and support write in the inventory binds a payload or a target field', () => {
+    const payload = {
+      userId: 'user-1',
+      organizationId: 'org-1',
+      targetUserId: 'user-1',
+      kilo_user_id: 'user-1',
+      note_id: 'note-1',
+      inventoryKeyId: 'key-1',
+      requestId: 'req-1',
+      tokenId: 'token-1',
+      bot: 'bot-1',
+      kid: 'kid-1',
+      emails: ['recipient@example.com'],
+      amountUsd: 10,
+    };
+    const operationEntries = privilegedInventory.filter(
+      entry =>
+        entry.surface === 'trpc' &&
+        (entry.write === 'sensitive_write' || entry.write === 'support_write')
+    );
+    expect(operationEntries.length).toBeGreaterThan(0);
+
+    const unbound: string[] = [];
+    for (const entry of operationEntries) {
+      const path = entry.route.endsWith('*')
+        ? entry.route.replace(/\*$/, 'fixtureProcedure')
+        : entry.route;
+      const derived = derivedTargetForAdminProcedure(path);
+      const derivedId = derived?.id(payload) ?? null;
+      const field = targetIdFieldForAdminProcedure(path);
+      const fieldId = targetIdFromInput(field, payload);
+      if (derivedId === null && fieldId === null) unbound.push(path);
+    }
+    expect(unbound).toEqual([]);
   });
 
   test('malformed payloads name no target', () => {

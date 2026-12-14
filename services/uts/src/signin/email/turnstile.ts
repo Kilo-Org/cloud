@@ -107,13 +107,19 @@ export function turnstileCheck(
         {
           method: 'POST',
           body,
-          // A redirect must never re-POST the secret to another origin.
-          redirect: 'error',
+          // A redirect must never re-POST the secret to another origin. Workerd rejects the
+          // error redirect mode before sending, so `manual` surfaces a redirect as a 3xx
+          // answer, which fails the check below instead of being followed.
+          redirect: 'manual',
         },
         TURNSTILE_TIMEOUT_MS
       );
     } catch {
       return settle('retryable', 'unreachable', [], geo);
+    }
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      return settle('retryable', `status_${response.status}`, [], geo);
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);

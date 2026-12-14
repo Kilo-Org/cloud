@@ -948,60 +948,74 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    * Withdrawing or narrowing a grant stops new mints in `mint`; this closes the rest.
    */
   async #revokeWithdrawnTokens(now: number): Promise<number | null> {
-    const stored = this.ctx.storage.kv.list<unknown>({ prefix: TOKEN_REVOKE_PREFIX });
     let nextCheck: number | null = null;
     const index = GithubAppTokenDO.policyIndexOverride ?? policyIndex;
-    for (const [key, value] of stored) {
-      const parsed = SealedRevocationSchema.safeParse(value);
-      if (!parsed.success) {
-        this.ctx.storage.kv.delete(key);
-        continue;
-      }
-      const entry = parsed.data;
-      if (entry.expiresAt <= now) {
-        this.ctx.storage.kv.delete(key);
-        continue;
-      }
-      nextCheck =
-        nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, entry.expiresAt);
-      const policy = index.get(this.#config.environment, entry.workload);
-      const grants = policy === null ? [] : githubAppTokenGrants(policy);
-      const covered = grants.some(
-        grant =>
-          grant.installation === entry.installation &&
-          entry.repositories.every(repository =>
-            grant.repositories.some(listed => listed.toLowerCase() === repository.toLowerCase())
-          ) &&
-          Object.entries(entry.permissions).every(([name, level]) => {
-            // GitHub adds `metadata: read` to every installation token, grant or not.
-            if (name === 'metadata' && level === 'read') return true;
-            const allowedByName: Readonly<Record<string, 'read' | 'write' | undefined>> =
-              grant.permissions;
-            const allowed = allowedByName[name];
-            return allowed !== undefined && (level === 'read' || allowed === 'write');
-          })
-      );
-      if (covered) continue;
-      let revoked = false;
-      try {
-        const opened = z
-          .strictObject({ token: z.string().min(1) })
-          .safeParse(await openJson(await this.#tokenSealKey(), entry.sealed));
-        if (opened.success) {
-          revoked = await this.#github.revokeInstallationToken(opened.data.token);
-        }
-      } catch (error) {
-        console.error('sts: github app token grant-withdrawn revocation failed', {
-          workload: entry.workload,
-          reason: errorName(error),
-        });
-      }
-      console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
-        workload: entry.workload,
-        revoked,
+    // `kv.list` alone stops at its default page (1000 entries): page with an explicit limit
+    // and `startAfter` cursor until a short page ends the scan, so a token sealed past the
+    // first page is still revalidated and revoked.
+    let startAfter: string | undefined;
+    for (;;) {
+      const stored = this.ctx.storage.kv.list<unknown>({
+        prefix: TOKEN_REVOKE_PREFIX,
+        limit: 1000,
+        ...(startAfter === undefined ? {} : { startAfter }),
       });
-      // One attempt per alarm until expiry: a failed revoke keeps its material for the next.
-      if (revoked) this.ctx.storage.kv.delete(key);
+      let scanned = 0;
+      for (const [key, value] of stored) {
+        scanned += 1;
+        startAfter = key;
+        const parsed = SealedRevocationSchema.safeParse(value);
+        if (!parsed.success) {
+          this.ctx.storage.kv.delete(key);
+          continue;
+        }
+        const entry = parsed.data;
+        if (entry.expiresAt <= now) {
+          this.ctx.storage.kv.delete(key);
+          continue;
+        }
+        nextCheck =
+          nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, entry.expiresAt);
+        const policy = index.get(this.#config.environment, entry.workload);
+        const grants = policy === null ? [] : githubAppTokenGrants(policy);
+        const covered = grants.some(
+          grant =>
+            grant.installation === entry.installation &&
+            entry.repositories.every(repository =>
+              grant.repositories.some(listed => listed.toLowerCase() === repository.toLowerCase())
+            ) &&
+            Object.entries(entry.permissions).every(([name, level]) => {
+              // GitHub adds `metadata: read` to every installation token, grant or not.
+              if (name === 'metadata' && level === 'read') return true;
+              const allowedByName: Readonly<Record<string, 'read' | 'write' | undefined>> =
+                grant.permissions;
+              const allowed = allowedByName[name];
+              return allowed !== undefined && (level === 'read' || allowed === 'write');
+            })
+        );
+        if (covered) continue;
+        let revoked = false;
+        try {
+          const opened = z
+            .strictObject({ token: z.string().min(1) })
+            .safeParse(await openJson(await this.#tokenSealKey(), entry.sealed));
+          if (opened.success) {
+            revoked = await this.#github.revokeInstallationToken(opened.data.token);
+          }
+        } catch (error) {
+          console.error('sts: github app token grant-withdrawn revocation failed', {
+            workload: entry.workload,
+            reason: errorName(error),
+          });
+        }
+        console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
+          workload: entry.workload,
+          revoked,
+        });
+        // One attempt per alarm until expiry: a failed revoke keeps its material for the next.
+        if (revoked) this.ctx.storage.kv.delete(key);
+      }
+      if (scanned < 1000) break;
     }
     return nextCheck;
   }

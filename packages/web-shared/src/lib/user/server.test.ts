@@ -32,6 +32,12 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+// Wrapped so one test can present a stale replica row for the token admission read.
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/user/find-user-by-id');
+  return { ...actual, findUserById: jest.fn(actual.findUserById) };
+});
+
 import { afterEach, beforeEach, describe, test, expect } from '@jest/globals';
 import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-access';
 import {
@@ -70,6 +76,7 @@ import {
   signTestInternalServiceToken,
 } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { eq } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import jwt from 'jsonwebtoken';
@@ -871,6 +878,34 @@ describe('getUserFromAuth', () => {
     } finally {
       await db.delete(blacklisted_domains).where(eq(blacklisted_domains.domain, blockedDomain));
     }
+  });
+
+  test('refuses an admin-only token request whose stale replica role flags the primary revoked', async () => {
+    const user = await insertTestUser({
+      is_admin: false,
+      is_super_admin: false,
+      api_token_pepper: 'primary-admin-overlay-pepper',
+    });
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        Authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
+      })
+    );
+    // The replica still shows the role flags; the primary row (the same row
+    // this fixture inserted) says both are false.
+    jest
+      .mocked(findUserById)
+      .mockImplementationOnce(async () => ({ ...user, is_admin: true, is_super_admin: true }));
+
+    const result = await getUserFromAuth({ adminOnly: true });
+
+    expect(result.authFailedResponse).not.toBeNull();
+    expect(result.authFailedResponse?.status).toBe(403);
+    await expect(result.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (nonadmin)',
+    });
+    expect(result.user).toBeNull();
   });
 
   test('admits a blocked account whose block timestamp is set for its own session cleanup', async () => {

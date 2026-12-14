@@ -34,6 +34,7 @@ const FORBIDDEN_META_FUNCTIONS = new Set([
   'lastval',
   'obj_description',
   'col_description',
+  'shobj_description',
   'row_security_active',
 ]);
 const FORBIDDEN_META_KEYWORDS = new Set([

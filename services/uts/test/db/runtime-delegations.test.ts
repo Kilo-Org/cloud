@@ -231,6 +231,9 @@ async function selectedSso(accountId: string, orgId: string) {
   const connection = `conn_${randomUUID()}`;
   const organization = `org_${randomUUID()}`;
   authorityFixture.member(accountId, orgId, 'member');
+  // A connection resolves only under an organization with a verified domain, so seed one: the
+  // seeded proof must name the live authority, not a misconfigured connection mismatch.
+  authorityFixture.domain(orgId, `${orgId.replace(/[^a-z0-9-]/gi, '-')}.example.test`);
   const { selectedSsoActivation } = authorityFixture.connection(orgId, {
     workosConnectionId: connection,
     workosOrganizationId: organization,

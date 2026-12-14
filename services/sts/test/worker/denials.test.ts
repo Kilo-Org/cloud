@@ -1,6 +1,10 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { utcMinute, type Denial } from '../../src/audit/denials';
+import {
+  MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE,
+  utcMinute,
+  type Denial,
+} from '../../src/audit/denials';
 import { AuditLog } from '../../src/audit/log';
 import { DENIAL_FLUSH_PER_ALARM } from '../../src/constants';
 import { MAX_DISTINCT_PER_MINUTE } from '../../src/dos/DenialDO';
@@ -188,6 +192,51 @@ describe('denial stream', () => {
           (event.data.attributes.claims as string[]).includes('ref=refs/heads/other')
       )
     ).toBe(true);
+  });
+
+  it('bounds distinct overflow actors per reason per minute and folds the rest into one row', async () => {
+    const stub = getDenialStub(env, config);
+    const minute = now();
+    const actors = MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE + 30;
+    for (let index = 0; index < actors; index += 1) {
+      await stub.record([
+        {
+          denial: {
+            channel: 'http',
+            reason: 'unknown_workload',
+            actor: `actor-${index}`,
+            claims: {},
+          },
+          count: 1,
+          overflow: true,
+          minute,
+        },
+      ]);
+    }
+    // One more count from an early actor still lands in its own row, not the folded one.
+    await stub.record([
+      {
+        denial: {
+          channel: 'http',
+          reason: 'unknown_workload',
+          actor: 'actor-0',
+          claims: {},
+        },
+        count: 2,
+        overflow: true,
+        minute,
+      },
+    ]);
+    const rows = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ key: string; count: number }>('SELECT key, count FROM denial_window ORDER BY key')
+        .toArray()
+    );
+    expect(rows).toHaveLength(MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE + 1);
+    const folded = rows.find(row => row.key.endsWith(':overflow'));
+    expect(folded?.count).toBe(30);
+    expect(rows.find(row => row.key.endsWith(':actor-0'))?.count).toBe(3);
+    expect(rows.reduce((sum, row) => sum + row.count, 0)).toBe(actors + 2);
   });
 
   it('writes one alarm budget of closed windows and keeps the rest for the next alarm', async () => {

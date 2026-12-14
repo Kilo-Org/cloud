@@ -6,6 +6,7 @@ import migrations from '../../drizzle.denial/migrations';
 import {
   DenialCountsSchema,
   HIGH_CARDINALITY_DENIAL_REASONS,
+  MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE,
   MAX_DISTINCT_PER_ACTOR_PER_MINUTE,
   denialKey,
   overflowDenial,
@@ -24,9 +25,13 @@ import { ensureSchemaVersion, errorName } from './common';
 type DenialDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
 /**
- * Distinct denials kept per minute. Further distinct ones in that minute only add to one overflow
- * row per channel, kind, operation and reason, so a flood of varied valid tokens writes at most
- * `MAX_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS` audit events per minute.
+ * Distinct denials kept per minute. Further distinct ones in that minute only add to overflow
+ * rows: one per channel, kind, operation, reason and actor, but at most
+ * `MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE` actors per such bucket per minute, with
+ * every further actor folded into the bucket's one actor-less row. With the finite reason
+ * buckets of `MAX_OVERFLOW_KEYS`, a minute holds at most
+ * `MAX_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS * (MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE + 1)`
+ * rows, however many distinct actors flood it.
  */
 export const MAX_DISTINCT_PER_MINUTE = 100;
 
@@ -103,14 +108,49 @@ export class DenialDO extends DurableObject<Env> {
   }
 
   #addOverflow(minute: string, denial: Denial, count: number): void {
+    const collapsed = overflowDenial({ ...denial, actor: 'overflow' });
+    const key = this.#overflowRowKey(minute, denial, overflowKey(collapsed));
     this.#db
       .insert(schema.denialWindow)
-      .values({ minute, key: overflowKey(denial), count, denial: overflowDenial(denial) })
+      .values({
+        minute,
+        key,
+        count,
+        denial: key === overflowKey(collapsed) ? collapsed : overflowDenial(denial),
+      })
       .onConflictDoUpdate({
         target: [schema.denialWindow.minute, schema.denialWindow.key],
         set: { count: sql`${schema.denialWindow.count} + ${count}` },
       })
       .run();
+  }
+
+  /**
+   * The overflow row `denial` counts into this minute: its own per-actor row while one exists or
+   * the bucket still holds fewer than the actor cap, else the bucket's actor-less row. The
+   * actor-less row (`actor: 'overflow'`) is named by the same key shape with that actor, so the
+   * bucket prefix is the actor key without its trailing actor segment.
+   */
+  #overflowRowKey(minute: string, denial: Denial, collapsedKey: string): string {
+    const actorKey = overflowKey(denial);
+    if (actorKey === collapsedKey) return actorKey;
+    const bucketPrefix = actorKey.slice(0, actorKey.length - denial.actor.length - 1) + ':';
+    const rows = this.#db
+      .select({ key: schema.denialWindow.key })
+      .from(schema.denialWindow)
+      .where(eq(schema.denialWindow.minute, minute))
+      .all()
+      .filter(
+        row =>
+          row.key.startsWith(bucketPrefix) &&
+          row.key !== collapsedKey &&
+          row.key.startsWith('overflow:')
+      );
+    const exists = rows.some(row => row.key === actorKey);
+    if (exists || rows.length < MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE) {
+      return actorKey;
+    }
+    return collapsedKey;
   }
 
   async alarm(): Promise<void> {

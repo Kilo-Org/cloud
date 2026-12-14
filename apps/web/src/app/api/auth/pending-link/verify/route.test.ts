@@ -113,7 +113,7 @@ describe('POST /api/auth/pending-link/verify', () => {
     expect(await response.json()).toMatchObject({ token: 'magic-1' });
   });
 
-  it('mints no sign-in token when the code can no longer be settled', async () => {
+  it('does not attach the provider link or mint a token when the code can no longer be settled', async () => {
     mockGetPending.mockResolvedValue(pendingRow('00000000-0000-4000-8000-000000000001'));
     mockReserve.mockResolvedValue('ok');
     mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
@@ -124,6 +124,7 @@ describe('POST /api/auth/pending-link/verify', () => {
 
     expect(response.status).toBe(401);
     expect(await response.json()).toMatchObject({ error: 'INVALID_CODE' });
+    expect(mockComplete).not.toHaveBeenCalled();
     expect(mockMagic).not.toHaveBeenCalled();
   });
 

@@ -286,7 +286,7 @@ async function revokeNonSsoMailboxAccess(
           sql`not (${dc.amr} @> ${ssoAmr})`,
           workosOrganizationId === null
             ? sql`true`
-            : sql`${dc.selectedSsoOrganization} IS DISTINCT FROM ${workosOrganizationId} AND ${dc.selectedSsoOrganization} IS NOT NULL`
+            : sql`${dc.selectedSsoOrganization} IS DISTINCT FROM ${workosOrganizationId}`
         )
       )
     );

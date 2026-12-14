@@ -259,6 +259,15 @@ export const HIGH_CARDINALITY_DENIAL_REASONS: Record<string, true> = {
 /** Distinct named denials one actor may file per channel per minute before overflow. */
 export const MAX_DISTINCT_PER_ACTOR_PER_MINUTE = 20;
 
+/**
+ * Distinct actors one overflow bucket (channel, kind, operation, reason) may hold per minute
+ * before further actors collapse into that bucket's actor-less row (`actor: 'overflow'`).
+ * Actor attribution stays for the first, low-cardinality actors; a flood of distinct actors
+ * under one high-cardinality reason (e.g. `unknown_workload`) can no longer mint an unbounded
+ * distinct overflow row per actor in the denial object.
+ */
+export const MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE = 20;
+
 /** The row that counts a reason's denials past the per-minute distinct limit, per channel+actor. */
 export function overflowKey(denial: Denial): string {
   const channel = denial.channel;

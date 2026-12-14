@@ -98,6 +98,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       "SELECT to_regrole('r')",
       'SELECT obj_description(1)',
       'SELECT col_description(1, 1)',
+      "SELECT shobj_description(1234, 'pg_database')",
       'SELECT row_security_active()',
       'SELECT current_user',
       'SELECT session_user',

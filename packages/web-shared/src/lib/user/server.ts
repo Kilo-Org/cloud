@@ -1451,11 +1451,16 @@ export async function freshStaffSessionRefusal(params: {
     confirmedStaffSessions.delete(confirmation);
     return { kind: 'reauth' };
   }
-  if (confirmedStaffSessions.size >= FRESH_STAFF_READ_REUSE_LIMIT) confirmedStaffSessions.clear();
-  confirmedStaffSessions.set(confirmation, {
-    expiresAt: Date.now() + FRESH_STAFF_READ_REUSE_MS,
-    epoch: browserSessionReadEpoch(),
-  });
+  // Cache only when the epoch still matches the one captured before the
+  // awaited issuer read: a revocation or hold that bumped the epoch while
+  // the read was in flight must not leave this confirmation reusable.
+  if (browserSessionReadEpoch() === epoch) {
+    if (confirmedStaffSessions.size >= FRESH_STAFF_READ_REUSE_LIMIT) confirmedStaffSessions.clear();
+    confirmedStaffSessions.set(confirmation, {
+      expiresAt: Date.now() + FRESH_STAFF_READ_REUSE_MS,
+      epoch,
+    });
+  }
   return null;
 }
 
@@ -2359,8 +2364,8 @@ async function resolveUserFromAuth(
     }
     const fromDb = scope ? db : readDb;
     const replicaUser = await findUserById(authorizationValidationResult.kiloUserId, fromDb);
-    // Admission (the token pepper and the account block) is decided on a
-    // narrow primary read, so a pepper rotation or block committed on the
+    // Admission (the token pepper, the account block and the role flags) is decided on a
+    // narrow primary read, so a pepper rotation, block or role change committed on the
     // primary refuses at once instead of waiting out replica lag; the
     // profile and organization reads keep the replica row. The AI gateway
     // (`KILO_BROWSER_SESSIONS=disabled`) keeps the replica admission: its
@@ -2376,6 +2381,8 @@ async function resolveUserFromAuth(
               api_token_pepper: true,
               blocked_at: true,
               blocked_reason: true,
+              is_admin: true,
+              is_super_admin: true,
             },
           })) ?? null);
     const user =
@@ -2385,6 +2392,8 @@ async function resolveUserFromAuth(
             api_token_pepper: primaryAdmission.api_token_pepper,
             blocked_at: primaryAdmission.blocked_at,
             blocked_reason: primaryAdmission.blocked_reason,
+            is_admin: primaryAdmission.is_admin,
+            is_super_admin: primaryAdmission.is_super_admin,
           }
         : replicaUser;
 

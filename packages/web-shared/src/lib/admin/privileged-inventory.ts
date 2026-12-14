@@ -1215,6 +1215,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
+      { snippet: 'is_admin:primaryAdmission.is_admin', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
     ],
   },
@@ -1603,6 +1604,51 @@ function payloadDigest(payload: unknown): string {
 }
 
 /**
+ * The input in canonical form for a payload digest: object keys sorted at
+ * every depth and `undefined` values dropped, so a proof confirmed for one
+ * payload never covers a reordered or altered one. FormData entries become
+ * sorted `[name, value]` pairs, with a file named by its metadata.
+ */
+function canonicalPayloadForDigest(value: unknown): unknown {
+  if (typeof FormData !== 'undefined' && value instanceof FormData) {
+    const entries = [...value.entries()].map(([name, entry]) => [
+      name,
+      typeof entry === 'string' ? entry : `<file:${entry.name}:${entry.size}:${entry.type}>`,
+    ]);
+    entries.sort((a, b) => `${a[0]}\0${a[1]}`.localeCompare(`${b[0]}\0${b[1]}`));
+    return entries;
+  }
+  if (Array.isArray(value)) return value.map(canonicalPayloadForDigest);
+  if (typeof value === 'object' && value !== null) {
+    const record = value as Record<string, unknown>;
+    const canonical: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      if (record[key] !== undefined) canonical[key] = canonicalPayloadForDigest(record[key]);
+    }
+    return canonical;
+  }
+  return value;
+}
+
+/**
+ * The digest target of the fallback binding below: a digest of the exact
+ * non-empty input, or null when the input names nothing (absent, null, an
+ * empty object, array or FormData), so an empty-input procedure keeps the
+ * unbound proof it had.
+ */
+function payloadInputDigest(input: unknown): string | null {
+  if (input === undefined || input === null) return null;
+  if (typeof FormData !== 'undefined' && input instanceof FormData) {
+    if ([...input.entries()].length === 0) return null;
+  } else if (Array.isArray(input)) {
+    if (input.length === 0) return null;
+  } else if (typeof input === 'object') {
+    if (Object.keys(input).length === 0) return null;
+  }
+  return payloadDigest(canonicalPayloadForDigest(input));
+}
+
+/**
  * The target a secret-write proof names: the change request and a digest of
  * the exact value and duplicate acknowledgement the passkey confirmed, so a
  * proof minted for one value never writes another. Only the digest is
@@ -1762,11 +1808,25 @@ function readProxyMintScope(input: unknown): string | null {
 /**
  * The scope binding of a derived-scope procedure, or null when the procedure binds one input
  * field instead ({@link targetIdFieldForAdminProcedure}).
+ *
+ * Total fallback: an operation-class write (`sensitive_write` or
+ * `support_write`) that names no single input field binds a digest of its
+ * exact payload under kind `none`, so no operation-class procedure can leave
+ * its confirmation proof unbound to the payload it acts on. An empty input
+ * still names no target. A procedure that names an input field keeps binding
+ * that field in the guard.
  */
 export function derivedTargetForAdminProcedure(path: string): DerivedTarget | null {
-  return Object.hasOwn(DERIVED_TARGET_BY_ADMIN_PROCEDURE, path)
-    ? (DERIVED_TARGET_BY_ADMIN_PROCEDURE[path] ?? null)
-    : null;
+  if (Object.hasOwn(DERIVED_TARGET_BY_ADMIN_PROCEDURE, path)) {
+    return DERIVED_TARGET_BY_ADMIN_PROCEDURE[path] ?? null;
+  }
+  if (targetIdFieldForAdminProcedure(path) !== null) return null;
+  const actionClass = actionClassForEntry(
+    findPrivilegedInventoryEntry({ surface: 'trpc', route: path, access: 'write' }),
+    'write'
+  );
+  if (actionClass !== 'sensitive_write' && actionClass !== 'support_write') return null;
+  return { kind: 'none', id: payloadInputDigest };
 }
 
 /**

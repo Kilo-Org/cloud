@@ -28,7 +28,7 @@ import {
   isAuthAuditLockout,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
-import { checkRateLimit } from '@vercel/firewall';
+import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import crypto from 'node:crypto';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
@@ -118,18 +118,21 @@ async function approve(request: Request, attempt: AuthAuditAttempt): Promise<Res
 
   // The same firewall rule the viewer-deny path counts, keyed on a digest of
   // the approver: a held session cannot spend unbounded approval attempts.
-  // The rule is deployed outside this repo, so a limiter that cannot answer
-  // lets the approval proceed rather than breaking device sign-in.
-  const approveLimit = await checkRateLimit(DEVICE_AUTH_APPROVE_RATE_LIMIT_ID, {
+  // The shared helper strips credential headers before the firewall call and
+  // fails closed when the limiter cannot answer.
+  const approveLimit = await checkFirewallRateLimit(DEVICE_AUTH_APPROVE_RATE_LIMIT_ID, {
+    source: 'device_auth_approve',
     request,
     rateLimitKey: crypto
       .createHmac('sha256', await readNextAuthSecret())
       .update(user.id)
       .digest('base64url'),
-  }).catch(() => null);
-  if (approveLimit?.rateLimited) {
-    attempt.failureReason = 'rate_limited';
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    unavailableOnThrow: true,
+  });
+  const approveRefusal = firewallRateLimitRefusal(approveLimit);
+  if (approveRefusal) {
+    attempt.failureReason = approveLimit === 'limited' ? 'rate_limited' : 'rate_limit_unavailable';
+    return approveRefusal;
   }
 
   let body: unknown;

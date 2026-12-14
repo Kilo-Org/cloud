@@ -177,7 +177,7 @@ export class ManagerClient {
 
   async #fetch(input: URL | string, init: RequestInit): Promise<Response> {
     try {
-      // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending. `manual` is
+      // Workerd rejects the error redirect mode ("Invalid redirect value") before sending. `manual` is
       // the strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as
       // a failure, so the Bearer token is never sent on to the redirect's target. The timeout
       // timer is clearable and stays armed until the caller reads or cancels the body.

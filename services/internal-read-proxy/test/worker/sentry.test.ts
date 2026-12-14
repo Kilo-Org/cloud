@@ -645,6 +645,29 @@ describe('Sentry internal read proxy', () => {
     expect(Event.parse({ eventID: EVENT_ID, message: pem }).message).toContain('after');
   });
 
+  it('redacts many PEM blocks in one text and keeps the text between them', () => {
+    const marker = 'opaque-marker-value';
+    const pemBlock =
+      '-----BEGIN PRIVATE' + ' KEY-----\n' + marker + '\n-----END PRIVATE' + ' KEY-----';
+    const blocks = Array.from(
+      { length: 200 },
+      (_, index) => `before-${index} ${pemBlock} after-${index}`
+    );
+    const scrubbed =
+      Event.parse({ eventID: EVENT_ID, message: blocks.join('\nmid\n') }).message ?? '';
+    expect(scrubbed).not.toContain(marker);
+    expect(scrubbed.match(/\[secret\]/g)).toHaveLength(200);
+    expect(scrubbed).toContain('before-0 ');
+    expect(scrubbed).toContain(' after-199');
+    expect(scrubbed).toContain('\nmid\n');
+    // An unterminated final block still drops its tail.
+    const unterminated = Event.parse({
+      eventID: EVENT_ID,
+      message: `keep ${'-----BEGIN PRIVATE' + ' KEY-----'}\n${marker}`,
+    }).message;
+    expect(unterminated).toBe('keep [secret]');
+  });
+
   it('scans a 50 KB unterminated quoted array within the CPU budget', async () => {
     const message = `"cookie":[${'"a'.repeat(25_000)}`;
     const started = performance.now();

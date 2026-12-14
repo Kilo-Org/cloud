@@ -843,9 +843,12 @@ export async function settleWorkosMethod(
   // Delegated credentials prove the removed methods, not the WorkOS claim:
   // a personal ChatGPT connection (the removed OpenAI method's grant) and
   // live platform bot grants must not outlive the settlement that replaced
-  // their methods. Clear them when the claim is unproven or an OpenAI
-  // method was among those replaced.
-  if (claimsUnprovenAccount || removed.some(row => row.provider === 'openai')) {
+  // their methods. Clear them when the claim is unproven or an OpenAI or
+  // Discord method was among those replaced.
+  if (
+    claimsUnprovenAccount ||
+    removed.some(row => row.provider === 'openai' || row.provider === 'discord')
+  ) {
     await clearOpenAiChatGptConnection(openAiChatGptPersonalOwner(user.id), tx);
     await tx
       .update(platform_bot_grants)
@@ -1130,8 +1133,42 @@ export async function createOrUpdateUser(
         await releaseWorkosSettlement(settled);
         if (isNewWorkosLink) await announceWorkosSettlement(args, settled);
       } else {
-        const linkResult = await linkAccountToExistingUser(userByEmail.id, args);
+        // `forbidSsoRequiredDomain` recheck under the account-row lock in the
+        // linking transaction, mirroring the existing-account branch above:
+        // a domain that flipped to SSO-required after the caller's pre-check
+        // must refuse the auto-link before any provider row is written.
+        let ssoDomainUnavailable = false;
+        const linkResult = await linkAccountToExistingUser(
+          userByEmail.id,
+          args,
+          options.forbidSsoRequiredDomain
+            ? {
+                assertAuthorized: async tx => {
+                  const domain = getLowerDomainFromEmail(userByEmail.google_user_email);
+                  if (!domain) {
+                    ssoDomainUnavailable = true;
+                    return false;
+                  }
+                  await lockSsoDomainAuthorities(tx, [domain]);
+                  let authority;
+                  try {
+                    authority = await resolveSsoAuthorityForDomain(domain, tx);
+                  } catch {
+                    ssoDomainUnavailable = true;
+                    return false;
+                  }
+                  if (authority.status === 'required') throw new SsoRequiredDomainError();
+                  if (authority.status !== 'not_required') {
+                    ssoDomainUnavailable = true;
+                    return false;
+                  }
+                  return true;
+                },
+              }
+            : undefined
+        );
         if (!linkResult.success) {
+          if (ssoDomainUnavailable) return failureResult('SIGNUP-UNAVAILABLE');
           return { success: false, error: linkResult.error };
         }
       }

@@ -121,9 +121,19 @@ describe('POST /api/auth/revoke-web-session audit', () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'session_changed' });
-    expect(
-      await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
-    ).toEqual([]);
+    const rows = await db
+      .select()
+      .from(auth_audit_logs)
+      .where(eq(auth_audit_logs.user_id, user.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_out',
+        outcome: 'failure',
+        failure_reason: 'session_changed',
+        user_id: user.id,
+      }),
+    ]);
+    expect(rows.filter(row => row.outcome === 'success')).toEqual([]);
   });
 
   it('a session-less revocation is not reported as a revoked session', async () => {

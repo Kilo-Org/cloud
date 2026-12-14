@@ -15,6 +15,13 @@
       "when": 1796958929020,
       "tag": "0001_allowed_resources",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797209519658,
+      "tag": "0002_dazzling_doorman",
+      "breakpoints": true
     }
   ]
 }

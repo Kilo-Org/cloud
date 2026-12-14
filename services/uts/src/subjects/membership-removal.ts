@@ -274,7 +274,9 @@ export async function syncMembershipRemoval(
     // Session-ingest runtime parents bound to this organization end with the membership,
     // under this exclusive subject lock: a mint that prefetched live membership and queued
     // on the shared subject lock re-reads `ended_at` under the lock after the removal
-    // commits and must be refused, never issued a token for the removed member.
+    // commits and must be refused, never issued a token for the removed member. Ending a
+    // parent stops future mints only: already-issued runtime tokens are verified against
+    // `uts.revocations`, so each ended parent also publishes a `runtime_lease` entry.
     const runtimeParents = sessionIngestRuntimeParents;
     const endedParents = await tx
       .update(runtimeParents)
@@ -287,6 +289,13 @@ export async function syncMembershipRemoval(
         )
       )
       .returning({ id: runtimeParents.id });
+    if (endedParents.length !== 0)
+      await tx.execute(sql`
+        INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+        SELECT 'runtime_lease', id, now() + interval '20 minutes'
+        FROM unnest(${sql.param(endedParents.map(row => row.id))}::text[]) AS ids(id)
+        ON CONFLICT (kind, subject_id) DO NOTHING
+      `);
     counts.endedSessionIngestRuntimeParents = endedParents.length;
 
     // Worktree runtime grants retire through their tombstone table (its trigger publishes

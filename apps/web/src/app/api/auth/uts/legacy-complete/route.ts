@@ -32,6 +32,7 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
+  consumeWorkOsProvenanceReceipt,
   legacyBrowserFactsSchema,
   legacyBrowserReturnPath,
   pendingLegacyBrowserProof,
@@ -222,6 +223,28 @@ export async function POST(request: NextRequest): Promise<Response> {
     ) {
       return refused(403, 'INVALID_VERIFICATION');
     }
+    // A WorkOS settlement rechecks the exact organization and connection the
+    // callback verified. A parked proof carries them only on its sibling
+    // provenance receipt, so consume that receipt now — before the main
+    // proof's claim sets the reservation the receipt's consume must take
+    // while it is still idle. An unmarked pre-cutover continuation has no
+    // receipt and no account ids: it is refused here instead of settling
+    // as if preverified, because its verified ids were dropped at parking
+    // and cannot be told apart from a new verified one.
+    let organizationId =
+      account.organization_id && account.connection_id ? account.organization_id : undefined;
+    let connectionId =
+      account.organization_id && account.connection_id ? account.connection_id : undefined;
+    if (provider === 'workos' && !(organizationId && connectionId)) {
+      const provenance = await consumeWorkOsProvenanceReceipt(
+        proof.proof_hash,
+        authority.binding_hash,
+        authority.generation
+      );
+      organizationId = provenance?.organizationId;
+      connectionId = provenance?.connectionId;
+      if (!organizationId || !connectionId) return refused(409, 'fresh_sign_in_required');
+    }
     const retirement = `legacy-retirement:${receipt}`;
     const ownsRetirement = ownsBrowserReservation(authority, retirement, 'issue');
     if (
@@ -274,18 +297,15 @@ export async function POST(request: NextRequest): Promise<Response> {
       request.headers
     );
     if (provider === 'workos') {
-      // Present ids are enforced strictly. Absent ids mean a Step-1 parked
-      // proof, whose callback verified the WorkOS authority live before
-      // parking; Step 2 persists the ids and removes this allowance.
+      if (!organizationId || !connectionId) return refused(409, 'fresh_sign_in_required');
+      // Strict settlement: the restored ids are re-verified against the
+      // domain's live WorkOS authority inside `processSSOUserLogin`.
       const result = await processSSOUserLogin(
-        account,
+        { ...account, organization_id: organizationId, connection_id: connectionId },
         request.headers,
         affiliateTrackingId,
         trackingContext,
-        getInvitationTokenFromCallbackPath(location),
-        account.organization_id || account.connection_id
-          ? undefined
-          : { allowPreverifiedParkedProof: true }
+        getInvitationTokenFromCallbackPath(location)
       );
       if (typeof result === 'string')
         return refused(403, 'SSO-REFUSED', legacyBrowserReturnPath(result, setup.appOrigin));

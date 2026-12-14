@@ -370,7 +370,9 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       // the shared lock and is refused instead of issued for the removed member. The
       // authority fixture still reports the membership live, so only the ended parent
       // can refuse it.
-      expect((await removal).outcome).toBe('applied');
+      const removalResult = await removal;
+      if (removalResult.outcome !== 'applied')
+        throw new Error(`expected applied, got ${removalResult.outcome}`);
       expect(await current).toEqual({ outcome: 'parent_ended' });
       const {
         rows: [ended],
@@ -379,6 +381,25 @@ describe('uts.mint_session_ingest_runtime_token', () => {
         [parent.id]
       );
       expect(ended.ended_at).not.toBeNull();
+      expect(removalResult.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'runtime_lease', id: parent.id, revokedBefore: null })
+      );
+      const { rows: leaseRevocations } = await owner.query<{
+        kind: string;
+        subject_id: string;
+        revoked_before: string | null;
+        window_ok: boolean;
+      }>(
+        `SELECT kind, subject_id, revoked_before,
+                feed_expires_at >= revoked_at + interval '19 minutes'
+                  AND feed_expires_at <= revoked_at + interval '21 minutes' AS window_ok
+           FROM uts.revocations
+           WHERE kind = 'runtime_lease' AND subject_id = $1`,
+        [parent.id]
+      );
+      expect(leaseRevocations).toEqual([
+        { kind: 'runtime_lease', subject_id: parent.id, revoked_before: null, window_ok: true },
+      ]);
     } finally {
       await owner.query('ROLLBACK');
     }

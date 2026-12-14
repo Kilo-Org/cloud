@@ -485,6 +485,7 @@ export async function saveOpenAiChatGptConnection(
   createdBy: string,
   options: {
     assertAuthorized?: (tx: DrizzleTransaction) => Promise<boolean>;
+    executor?: DrizzleTransaction;
   } = {}
 ): Promise<{ credentialKeyId: string }> {
   const sealingKey = await createOpenAiChatGptConnectionSealingKey(owner, createdBy);
@@ -520,7 +521,12 @@ export async function saveOpenAiChatGptConnection(
         },
       });
 
-  if (options.assertAuthorized) {
+  if (options.executor) {
+    if (options.assertAuthorized && !(await options.assertAuthorized(options.executor))) {
+      throw new OpenAiChatGptAuthorizationError();
+    }
+    await upsert(options.executor);
+  } else if (options.assertAuthorized) {
     const assertAuthorized = options.assertAuthorized;
     await db.transaction(async tx => {
       if (!(await assertAuthorized(tx))) {

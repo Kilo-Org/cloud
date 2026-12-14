@@ -1506,9 +1506,24 @@ export async function createOrUpdateUser(
   });
 }
 
+export type LinkAccountTransactionHooks = {
+  /**
+   * Optional authorization predicate evaluated inside the linking transaction
+   * after `kilocode_users` is locked `FOR UPDATE` and before `user_auth_provider`
+   * is inserted. Returning `false` aborts the transaction with `LINKING-FAILED`.
+   */
+  assertAuthorized?: (tx: DrizzleTransaction) => Promise<boolean>;
+  /**
+   * Optional follow-up write executed on the same transaction right after
+   * `user_auth_provider` is inserted so both rows commit or roll back atomically.
+   */
+  afterLinkInTx?: (tx: DrizzleTransaction) => Promise<void>;
+};
+
 export async function linkAccountToExistingUser(
   existingKiloUserId: string,
-  authProviderData: CreateOrUpdateUserArgs
+  authProviderData: CreateOrUpdateUserArgs,
+  txHooks?: LinkAccountTransactionHooks
 ): Promise<Result<{ user: User }, UserSettlementError>> {
   // Verify the existing user exists
   const existingUser = await findUserById(existingKiloUserId);
@@ -1531,15 +1546,18 @@ export async function linkAccountToExistingUser(
   );
 
   // Link the new auth provider to the existing user
-  const linkResult = await linkAuthProviderToUser({
-    kilo_user_id: existingKiloUserId,
-    provider: authProviderData.provider,
-    provider_account_id: authProviderData.provider_account_id,
-    email: authProviderData.google_user_email,
-    avatar_url: validHttpsImageUrl(authProviderData.google_user_image_url) ?? '',
-    display_name: authProviderData.display_name ?? null,
-    hosted_domain: authProviderData.hosted_domain,
-  });
+  const linkResult = await linkAuthProviderToUser(
+    {
+      kilo_user_id: existingKiloUserId,
+      provider: authProviderData.provider,
+      provider_account_id: authProviderData.provider_account_id,
+      email: authProviderData.google_user_email,
+      avatar_url: validHttpsImageUrl(authProviderData.google_user_image_url) ?? '',
+      display_name: authProviderData.display_name ?? null,
+      hosted_domain: authProviderData.hosted_domain,
+    },
+    txHooks
+  );
 
   if (!linkResult.success) {
     // ACCOUNT-ALREADY-LINKED and PROVIDER-ALREADY-LINKED are expected user
@@ -3299,7 +3317,8 @@ export type AuthProviderLinking = Pick<
 >;
 
 export async function linkAuthProviderToUser(
-  authProviderData: AuthProviderLinking
+  authProviderData: AuthProviderLinking,
+  txHooks?: LinkAccountTransactionHooks
 ): Promise<LinkAuthProviderResult> {
   const kiloUserId = authProviderData.kilo_user_id;
   // Check if this provider account is already linked to another user
@@ -3358,8 +3377,10 @@ export async function linkAuthProviderToUser(
       }))
     )
       return null;
+    if (txHooks?.assertAuthorized && !(await txHooks.assertAuthorized(tx))) return null;
     const rows = await insert(tx);
     if (rows.length > 0 && webAuthorityEnabled()) await advanceUserAuthorityVersion(tx, kiloUserId);
+    if (rows.length > 0 && txHooks?.afterLinkInTx) await txHooks.afterLinkInTx(tx);
     return rows;
   };
   const linkedRows = webAuthorityEnabled()

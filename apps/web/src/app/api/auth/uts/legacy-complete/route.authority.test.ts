@@ -51,6 +51,7 @@ import {
   legacyOAuthAttemptOptions,
   parkLegacyBrowserVerification,
   withLegacyBrowserAttempt,
+  workosProvenanceProofHash,
 } from '@/lib/auth/legacy-browser-attempt';
 
 jest.mock('@/lib/auth/uts-account-import', () => ({
@@ -416,49 +417,99 @@ test.each([false, true])(
   }
 );
 
-test.each([
-  ['absent', undefined, { allowPreverifiedParkedProof: true }],
-  ['present', { organization_id: 'workos-org', connection_id: 'conn-123' }, undefined],
-] as const)(
-  'WorkOS completion passes %s ids through the strict-or-preverified settlement',
-  async (_label, ids, expectedOption) => {
-    const workosProof = {
-      ...proof,
-      facts: {
-        ...proof.facts,
-        account: {
-          ...proof.facts.account,
-          provider: 'workos',
-          provider_account_id: 'workos-fixture',
-          google_user_email: 'fixture@example.test',
-          ...ids,
-        },
+function workosMainProof(ids: Record<string, string> = {}) {
+  return {
+    ...proof,
+    facts: {
+      ...proof.facts,
+      account: {
+        ...proof.facts.account,
+        provider: 'workos',
+        provider_account_id: 'workos-fixture',
+        google_user_email: 'fixture@example.test',
+        ...ids,
       },
-    };
-    jest.mocked(readBrowserContinuation).mockResolvedValue(workosProof);
-    jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
-    jest.mocked(processSSOUserLogin).mockResolvedValue(true);
-    jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValue({
-      status: 'required',
-      domain: 'gmail.com',
-      sourceOrganizationId: authority.generation,
-      workosOrganizationId: null,
-    });
+    },
+  };
+}
 
-    const response = await complete();
+function mockWorkosSettlement(workosProof: BrowserContinuation) {
+  jest.mocked(readBrowserContinuation).mockResolvedValue(workosProof);
+  jest.mocked(processSSOUserLogin).mockResolvedValue(true);
+  jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValue({
+    status: 'required',
+    domain: 'gmail.com',
+    sourceOrganizationId: authority.generation,
+    workosOrganizationId: null,
+  });
+}
 
-    expect(response.status).toBe(200);
-    expect(processSSOUserLogin).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: 'workos', provider_account_id: 'workos-fixture' }),
-      expect.anything(),
-      null,
-      {},
-      undefined,
-      expectedOption
-    );
-    expect(createOrUpdateUser).not.toHaveBeenCalled();
-  }
-);
+test('WorkOS completion with ids on the account settles strictly with those ids', async () => {
+  const workosProof = workosMainProof({
+    organization_id: 'workos-org',
+    connection_id: 'conn-123',
+  });
+  mockWorkosSettlement(workosProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
+
+  const response = await complete();
+
+  expect(response.status).toBe(200);
+  expect(processSSOUserLogin).toHaveBeenCalledTimes(1);
+  expect(jest.mocked(processSSOUserLogin).mock.calls[0]).toHaveLength(5);
+  expect(jest.mocked(processSSOUserLogin).mock.calls[0]?.[0]).toMatchObject({
+    provider: 'workos',
+    provider_account_id: 'workos-fixture',
+    organization_id: 'workos-org',
+    connection_id: 'conn-123',
+  });
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+});
+
+test('WorkOS completion restores ids from the sibling provenance receipt', async () => {
+  const workosProof = workosMainProof();
+  mockWorkosSettlement(workosProof);
+  const provenanceProof = workosProvenanceProofHash(workosProof.proof_hash);
+  const sibling = {
+    ...workosProof,
+    proof_hash: provenanceProof,
+    facts: { organizationId: 'workos-org', connectionId: 'conn-123' },
+  };
+  jest
+    .mocked(consumeBrowserContinuation)
+    .mockImplementation(async (key: string) => (key === provenanceProof ? sibling : workosProof));
+
+  const response = await complete();
+
+  expect(response.status).toBe(200);
+  expect(
+    jest.mocked(consumeBrowserContinuation).mock.calls.some(([key]) => key === provenanceProof)
+  ).toBe(true);
+  expect(jest.mocked(processSSOUserLogin).mock.calls[0]).toHaveLength(5);
+  expect(jest.mocked(processSSOUserLogin).mock.calls[0]?.[0]).toMatchObject({
+    organization_id: 'workos-org',
+    connection_id: 'conn-123',
+  });
+});
+
+test('an unmarked pre-cutover WorkOS continuation is refused fresh_sign_in_required', async () => {
+  const workosProof = workosMainProof();
+  mockWorkosSettlement(workosProof);
+  const provenanceProof = workosProvenanceProofHash(workosProof.proof_hash);
+  jest
+    .mocked(consumeBrowserContinuation)
+    .mockImplementation(async (key: string) => (key === provenanceProof ? undefined : workosProof));
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(processSSOUserLogin).not.toHaveBeenCalled();
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+});
 
 test.each([true, false])(
   'parks only the existing mailbox facts for a new GitHub account (verified: %s)',

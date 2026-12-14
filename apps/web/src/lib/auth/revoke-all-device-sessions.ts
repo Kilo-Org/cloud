@@ -78,6 +78,14 @@ export async function revokeAllLiveDeviceSessions(params: {
   createdBefore: Date;
   batchSize?: number;
   onBatch?: (progress: { batch: number; revokedInBatch: number; revokedTotal: number }) => void;
+  /**
+   * Revokes the database rows and drops the local cache answers without
+   * sending any realtime close, returning empty unconfirmed counts. The
+   * caller runs one authoritative close pass over every session this reason
+   * has revoked — newly revoked and previously revoked alike — so no
+   * session is closed or counted twice.
+   */
+  skipRealtimeClose?: boolean;
 }): Promise<{
   revoked: number;
   batches: number;
@@ -117,7 +125,9 @@ export async function revokeAllLiveDeviceSessions(params: {
     for (const row of rows) {
       invalidateDeviceSession(row.id);
     }
-    await closeRowsRealtimeConnections(rows, unconfirmedRealtimeClosures);
+    if (!params.skipRealtimeClose) {
+      await closeRowsRealtimeConnections(rows, unconfirmedRealtimeClosures);
+    }
 
     batches += 1;
     revoked += rows.length;

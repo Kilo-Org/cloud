@@ -451,7 +451,15 @@ test.each([undefined, org])(
       expect.objectContaining({
         provider: 'openai',
         provider_account_id: `${OPENAI_ISSUER}#verified-subject`,
-      })
+      }),
+      ...(organizationId
+        ? [
+            expect.objectContaining({
+              assertAuthorized: expect.any(Function),
+              afterLinkInTx: expect.any(Function),
+            }),
+          ]
+        : [])
     );
     expect(connections.saveOpenAiChatGptConnection).toHaveBeenCalledWith(
       organizationId

@@ -971,4 +971,105 @@ describe('TokenLedgerDO', () => {
     if (listed.status !== 'listed') throw new Error('expected listed');
     expect(listed.tokens).toEqual([]);
   });
+
+  it('seeks the history cursor through the composite indexes without sorting', async () => {
+    const stub = ledgerStub('test-ledger-history-plan');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (tokenId: string, subject: string, service: string, createdAt: number) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, ?, ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, NULL)`,
+          tokenId,
+          `hash-${tokenId}`,
+          subject,
+          service,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          createdAt + 1
+        );
+      };
+      for (let i = 0; i < 300; i += 1) {
+        insert(
+          `plan-${String(i).padStart(3, '0')}`,
+          'plan-user',
+          i % 2 === 0 ? 'db' : 'r2',
+          now - i * 1000
+        );
+      }
+      for (let i = 0; i < 50; i += 1) {
+        insert(`plan-other-${String(i).padStart(3, '0')}`, 'other-user', 'db', now - i * 1000);
+      }
+    });
+    const explain = (query: string, ...params: (string | number)[]) =>
+      runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params)
+          .toArray()
+          .map(row => row.detail)
+          .join('\n')
+      );
+    const cursor = now - 150_000;
+    const cases = [
+      {
+        index: 'idx_read_proxy_token_subject_service_created_token',
+        detail: await explain(
+          `SELECT * FROM read_proxy_token
+           WHERE subject = ? AND service = ?
+             AND (revoked_at IS NOT NULL OR expires_at <= ?)
+             AND (created_at, token_id) < (?, ?)
+           ORDER BY created_at DESC, token_id DESC LIMIT 100`,
+          'plan-user',
+          'db',
+          now,
+          cursor,
+          'plan-150'
+        ),
+      },
+      {
+        index: 'idx_read_proxy_token_subject_created_token',
+        detail: await explain(
+          `SELECT * FROM read_proxy_token
+           WHERE subject = ?
+             AND (revoked_at IS NOT NULL OR expires_at <= ?)
+             AND (created_at, token_id) < (?, ?)
+           ORDER BY created_at DESC, token_id DESC LIMIT 100`,
+          'plan-user',
+          now,
+          cursor,
+          'plan-150'
+        ),
+      },
+      {
+        index: 'idx_read_proxy_token_subject_service_created_token',
+        detail: await explain(
+          `SELECT * FROM read_proxy_token
+           WHERE subject = ? AND service = ?
+             AND (revoked_at IS NOT NULL OR expires_at <= ?)
+           ORDER BY created_at DESC, token_id DESC LIMIT 100`,
+          'plan-user',
+          'db',
+          now
+        ),
+      },
+      {
+        index: 'idx_read_proxy_token_subject_created_token',
+        detail: await explain(
+          `SELECT * FROM read_proxy_token
+           WHERE subject = ?
+             AND (revoked_at IS NOT NULL OR expires_at <= ?)
+           ORDER BY created_at DESC, token_id DESC LIMIT 100`,
+          'plan-user',
+          now
+        ),
+      },
+    ];
+    for (const { index, detail } of cases) {
+      expect(detail).toContain(`SEARCH read_proxy_token USING INDEX ${index}`);
+      expect(detail).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+    }
+  });
 });

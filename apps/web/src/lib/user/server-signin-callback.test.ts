@@ -104,6 +104,7 @@ import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.help
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   auth_audit_logs,
+  kilocode_users,
   openai_chatgpt_connections,
   organization_memberships,
   organizations,
@@ -884,6 +885,53 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       .from(openai_chatgpt_connections)
       .where(eq(openai_chatgpt_connections.organization_id, org.id));
     expect(rows).toEqual([]);
+  });
+
+  it('refuses at the credential write after preflight when the connector became blocked, leaving no link or credential', async () => {
+    // Run the real single-transaction `linkAccountToExistingUser` with the
+    // callback's write-boundary authorization hook: when the connector became
+    // blocked after preflight, the transaction rolls back before writing either
+    // `user_auth_provider` or `openai_chatgpt_connections`.
+    const { linkAccountToExistingUser: realLink } =
+      jest.requireActual<typeof UserModule>('@/lib/user');
+    const connector = await insertLinkOwner();
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', creator.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: connector.id,
+      role: 'admin',
+    });
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'Fixture access block' })
+      .where(eq(kilocode_users.id, connector.id));
+
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: connector.id,
+      targetProvider: 'openai',
+      organizationId: org.id,
+      chatGptScope: 'shared_services',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockImplementationOnce(realLink);
+    await setOwnerSessionCookie(connector);
+
+    const result = await signIn(
+      openAiLinkCallback('shared-services@example.com', 'openai-shared-services-blocked') as never
+    );
+
+    expect(result).toBe(`/organizations/${org.id}/byok?openai_error=LINKING-FAILED`);
+    const connections = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(connections).toEqual([]);
+    const links = await db
+      .select()
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, connector.id));
+    expect(links.filter(row => row.provider === 'openai')).toEqual([]);
   });
 
   it('admits the shared-services connect while the connector still manages the organization', async () => {

@@ -328,7 +328,7 @@ describe('processSSOUserLogin', () => {
     ).rejects.toThrow('SSO sign-in connection does not belong to the domain organization');
   });
 
-  it('verifyWorkOsSignInAuthority settles a Step-1 parked proof without ids only when allowed', async () => {
+  it('verifyWorkOsSignInAuthority refuses an id-less parked proof with no preverified escape', async () => {
     const parked = {
       google_user_email: 'new-user@example.com',
       organization_id: null,
@@ -337,16 +337,14 @@ describe('processSSOUserLogin', () => {
     await expect(verifyWorkOsSignInAuthority(parked)).rejects.toThrow(
       'SSO sign-in organization does not match the domain organization'
     );
+    // Exactly one present id is refused too: settlement needs the exact
+    // organization and connection pair rechecked live, never one alone.
     await expect(
-      verifyWorkOsSignInAuthority(parked, { allowPreverifiedParkedProof: true })
-    ).resolves.toEqual({ organizationId: 'org-local', workOSOrganizationId: null });
-    // Exactly one present id is never a preverified proof.
-    await expect(
-      verifyWorkOsSignInAuthority(
-        { ...parked, organization_id: 'workos-org' },
-        { allowPreverifiedParkedProof: true }
-      )
+      verifyWorkOsSignInAuthority({ ...parked, organization_id: 'workos-org' })
     ).rejects.toThrow('SSO sign-in connection is missing');
+    await expect(
+      verifyWorkOsSignInAuthority({ ...parked, connection_id: 'conn-123' })
+    ).rejects.toThrow('SSO sign-in organization does not match the domain organization');
   });
 
   it('does not touch the customer-source survey when the user is already a member', async () => {

@@ -16,7 +16,7 @@ import {
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../drizzle.token-ledger/migrations';
@@ -368,6 +368,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
     // valid older history out of the page, while OFFSET paging with a caller-sized limit
     // re-sorts the whole history on every iteration. The cursor orders by
     // (createdAt, tokenId) descending, so tied timestamps paginate deterministically.
+    // The row-value comparison seeks the composite (subject, [service,] createdAt,
+    // tokenId) indexes directly; the equivalent OR form scans in index order from the
+    // newest row and filters, re-reading already-passed history on every batch.
     let scanned = 0;
     let cursor: { createdAt: number; tokenId: string } | null = null;
     while (tokens.length < limit && scanned < MAX_HISTORY_SCAN_ROWS) {
@@ -381,10 +384,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
             or(isNotNull(t.revokedAt), lte(t.expiresAt, now)),
             cursor === null
               ? undefined
-              : or(
-                  lt(t.createdAt, cursor.createdAt),
-                  and(eq(t.createdAt, cursor.createdAt), lt(t.tokenId, cursor.tokenId))
-                )
+              : sql`(${t.createdAt}, ${t.tokenId}) < (${cursor.createdAt}, ${cursor.tokenId})`
           )
         )
         .orderBy(desc(t.createdAt), desc(t.tokenId))

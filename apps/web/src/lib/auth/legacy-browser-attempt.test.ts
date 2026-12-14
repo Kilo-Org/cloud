@@ -5,6 +5,7 @@ import { decode, encode } from 'next-auth/jwt';
 import { POST as nextAuthCallback } from '@/app/api/auth/[...nextauth]/route';
 import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
 import {
+  consumeWorkOsProvenanceReceipt,
   LEGACY_BROWSER_CONFIRM_PATH,
   LEGACY_OAUTH_PKCE_COOKIE,
   legacyBrowserAttempt,
@@ -13,9 +14,11 @@ import {
   parkLegacyBrowserVerification,
   pendingLegacyBrowserProof,
   withLegacyBrowserAttempt,
+  workosProvenanceProofHash,
   type LegacyBrowserFacts,
 } from './legacy-browser-attempt';
 import {
+  consumeBrowserContinuation,
   readBrowserAuthority,
   readBrowserContinuation,
   recoverBrowserAuthority,
@@ -34,6 +37,7 @@ jest.mock('@/lib/auth/web-sign-in-device', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  consumeBrowserContinuation: jest.fn(),
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
   recoverBrowserAuthority: jest.fn(),
@@ -139,6 +143,11 @@ function verifiedFacts(provider: Provider): LegacyBrowserFacts {
       google_user_name: 'Fixture',
       google_user_image_url: '',
       hosted_domain: null,
+      // A WorkOS proof parks only with both verified ids; parking strips
+      // them from the main row onto the sibling provenance receipt.
+      ...(provider === 'workos'
+        ? { organization_id: 'workos-org', connection_id: 'conn-123' }
+        : {}),
     },
     verifiedEmail: true,
     githubMailboxProof: null,
@@ -502,7 +511,10 @@ test('a parked WorkOS proof carries only the merge-base account keys', async () 
     }
   );
   expect(response.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
-  const parked = [...stored.values()].find(row => row.kind === 'legacy_sign_in');
+  const rows = [...stored.values()].filter(row => row.kind === 'legacy_sign_in');
+  const parked = rows.find(
+    row => (row.facts as { account?: unknown } | null)?.account !== undefined
+  );
   const parkedAccount = legacyBrowserFactsSchema.parse(parked?.facts).account;
   expect(parkedAccount).toEqual({
     provider: 'workos',
@@ -514,6 +526,87 @@ test('a parked WorkOS proof carries only the merge-base account keys', async () 
   });
   expect(parkedAccount).not.toHaveProperty('organization_id');
   expect(parkedAccount).not.toHaveProperty('connection_id');
+  // The sibling provenance receipt carries exactly the verified ids, keyed
+  // by the domain-separated hash of the main proof's stored hash.
+  const receiptRow = rows.find(
+    row => (row.facts as { organizationId?: unknown } | null)?.organizationId !== undefined
+  );
+  expect(receiptRow?.facts).toEqual({ organizationId: 'workos-org', connectionId: 'conn-123' });
+  const [receiptKey] = [...stored.entries()].find(([, row]) => row === receiptRow) ?? [];
+  const mainProof = pair(response.headers.getSetCookie()[0] ?? '').split('=')[1] ?? '';
+  expect(receiptKey).toBe(
+    workosProvenanceProofHash(createHash('sha256').update(mainProof).digest('hex'))
+  );
+});
+
+test('consumeWorkOsProvenanceReceipt returns the verified ids only for the bound generation', async () => {
+  const proofHash = createHash('sha256').update('main-proof-fixture').digest('hex');
+  const sibling = {
+    proof_hash: workosProvenanceProofHash(proofHash),
+    binding_hash: authority.binding_hash,
+    generation: authority.generation,
+    kind: 'legacy_sign_in',
+    user_id: null,
+    captcha_guid: null,
+    facts: { organizationId: 'workos-org', connectionId: 'conn-123' },
+    expires_at: new Date(Date.now() + 120_000).toISOString(),
+  } satisfies BrowserContinuation;
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(sibling);
+
+  await expect(
+    consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
+  ).resolves.toEqual({ organizationId: 'workos-org', connectionId: 'conn-123' });
+  expect(consumeBrowserContinuation).toHaveBeenCalledWith(
+    workosProvenanceProofHash(proofHash),
+    expect.objectContaining({
+      binding_hash: authority.binding_hash,
+      generation: authority.generation,
+    }),
+    'legacy_sign_in',
+    null
+  );
+
+  // The row guard rejects a receipt bound to another generation.
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue({
+    ...sibling,
+    generation: 'd1d235bd-0ca4-46b0-bc85-074fcacbb2f4',
+  });
+  await expect(
+    consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
+  ).resolves.toBeNull();
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue({ ...sibling, facts: { nope: 1 } });
+  await expect(
+    consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
+  ).resolves.toBeNull();
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(undefined);
+  await expect(
+    consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
+  ).resolves.toBeNull();
+});
+
+test('a WorkOS proof without both verified ids is never parked', async () => {
+  const state = 'workos-unverified-park-state';
+  const started = await start('workos', state, '/users/after-sign-in');
+  const cookieHeader = [
+    'binding-marker=fixture',
+    ...started.headers.getSetCookie().map(value => value.split(';')[0]),
+  ].join('; ');
+  const facts = verifiedFacts('workos');
+  const params = new URLSearchParams({ state, code: 'synthetic-code' });
+  const response = await withLegacyBrowserAttempt(
+    request(`callback/workos?${params}`, { cookie: cookieHeader }),
+    ['callback', 'workos'],
+    async () => {
+      const location = await parkLegacyBrowserVerification(
+        { ...facts, account: { ...facts.account, organization_id: null } },
+        null,
+        null
+      );
+      return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+    }
+  );
+  expect(response.headers.get('location')).toBeNull();
+  expect([...stored.values()].some(row => row.kind === 'legacy_sign_in')).toBe(false);
 });
 
 test('switch-off accepts only an ended generation and its own Apple attempt', async () => {

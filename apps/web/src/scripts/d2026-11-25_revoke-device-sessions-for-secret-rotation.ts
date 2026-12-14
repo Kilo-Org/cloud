@@ -22,7 +22,11 @@
  *                                     even when no live sessions remain.
  *   --require-realtime-close          Exit 1 when any realtime close stays
  *                                     unconfirmed, so the run cannot pass while
- *                                     sockets may still be open.
+ *                                     sockets may still be open. Also runs the
+ *                                     one authoritative close pass over every
+ *                                     session this reason already revoked, so
+ *                                     previously revoked sockets are verified
+ *                                     even when no live sessions remain.
  *
  * Idempotent: a rerun revokes only sessions that are still live, and leaves
  * sessions revoked earlier, for any reason, unchanged. Deletes no rows.
@@ -125,6 +129,14 @@ async function main(): Promise<void> {
 
   const unconfirmed = emptyUnconfirmedDeviceClosures();
   let revokedLine: string | null = null;
+  // With either close gate set, the revocation sends no closes of its own:
+  // one authoritative pass below closes every session this reason has
+  // revoked before the cutoff — the ones just revoked and the ones an
+  // earlier run revoked — and its counts are the only counts reported, so
+  // nothing is double-counted and `--require-realtime-close` verifies
+  // previously revoked sessions even when no live rows remain. Without
+  // either flag, the revocation's own inline close pass stands.
+  const authoritativeClose = args.requireRealtimeClose || args.retryRealtimeCloses;
 
   if (before.total === 0) {
     console.log('Nothing to revoke.');
@@ -138,6 +150,7 @@ async function main(): Promise<void> {
     const result = await revokeAllLiveDeviceSessions({
       createdBefore: args.createdBefore,
       batchSize: args.batchSize,
+      ...(authoritativeClose ? { skipRealtimeClose: true } : {}),
       onBatch: ({ batch, revokedInBatch, revokedTotal }) => {
         console.log(`Batch ${batch}: revoked ${revokedInBatch} (total ${revokedTotal})`);
       },
@@ -146,7 +159,7 @@ async function main(): Promise<void> {
     revokedLine = `Revoked: ${result.revoked} in ${result.batches} batches`;
   }
 
-  if (args.retryRealtimeCloses) {
+  if (authoritativeClose) {
     if (before.total === 0 && !args.yes) {
       await cliConfirm(
         `Retry realtime closes for already-revoked device sessions on ${primaryDatabaseHost()}?`
@@ -158,7 +171,7 @@ async function main(): Promise<void> {
     });
     accumulateUnconfirmedDeviceClosures(unconfirmed, retry.unconfirmedRealtimeClosures);
     console.log(
-      `Retried realtime closes for ${retry.scanned} already-revoked device sessions in ${retry.batches} batches`
+      `Closed realtime connections for ${retry.scanned} secret-rotation-revoked device sessions in ${retry.batches} batches`
     );
   }
 

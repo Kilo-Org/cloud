@@ -706,8 +706,6 @@ async function redeemApprovedRequest<TCredentials>(params: {
     signingSecret: string;
   }) => Promise<TCredentials>;
 }): Promise<RedeemOutcome<TCredentials>> {
-  const now = new Date().toISOString();
-
   // Locate the candidate so its account can be locked first. The claim
   // below, not this read, decides who redeems the row.
   const [candidate] = await db
@@ -720,24 +718,32 @@ async function redeemApprovedRequest<TCredentials>(params: {
     return describeNotRedeemed(params.identity);
   }
 
+  // A candidate that names no owner yet is still pending (or terminal
+  // without one): there is no account to lock and nothing to claim. Return
+  // its status now instead of waiting out the secret prefetch below — an
+  // approval landing during that wait would otherwise claim under a null
+  // owner and throw. The next poll re-reads the row and redeems it.
+  if (!candidate.kilo_user_id) {
+    if (isDeviceAuthRequestExpired(candidate)) {
+      return describeNotRedeemed(params.identity);
+    }
+    return { outcome: 'not-redeemed', status: candidate.status, requestId: candidate.id };
+  }
+  const lockedUserId = candidate.kilo_user_id;
+
   // Capture the owner's peppers before the transaction: a rotation that
   // commits before the lock below is a new account epoch, and the locked
   // re-read must refuse it exactly as device-session issuance refuses a
   // stale owner read.
-  let expectedPeppers:
-    | { webSessionPepper: string | null; apiTokenPepper: string | null }
-    | undefined;
-  if (candidate.kilo_user_id) {
-    const [owner] = await db
-      .select({
-        webSessionPepper: kilocode_users.web_session_pepper,
-        apiTokenPepper: kilocode_users.api_token_pepper,
-      })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, candidate.kilo_user_id))
-      .limit(1);
-    expectedPeppers = owner;
-  }
+  const [owner] = await db
+    .select({
+      webSessionPepper: kilocode_users.web_session_pepper,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, lockedUserId))
+    .limit(1);
+  const expectedPeppers = owner;
 
   // Prefetch the signing secret outside the transaction so its read never
   // stalls under the account lock, while deferring any error until after the
@@ -752,26 +758,28 @@ async function redeemApprovedRequest<TCredentials>(params: {
     // Lock order is the recovery lock order: account row first, request row
     // second. Account recovery takes the same order, so the two transactions
     // serialize on the account row with no deadlock and no epoch window.
-    let user: DeviceAuthUserRow | undefined;
-    if (candidate.kilo_user_id) {
-      [user] = await tx
-        .select()
-        .from(kilocode_users)
-        .where(eq(kilocode_users.id, candidate.kilo_user_id))
-        .for('update')
-        .limit(1);
-    }
+    const [user] = await tx
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, lockedUserId))
+      .for('update')
+      .limit(1);
 
     // Atomic claim — UPDATE … RETURNING guarantees at most one caller succeeds.
+    // The claim binds to the locked owner and compares expiry against the
+    // database clock at claim time (`NOW()`), never a JS instant captured
+    // before the secret prefetch and lock waits: an approval that expires
+    // during those waits is refused here instead of redeemed stale.
     const [claimed] = await tx
       .update(device_auth_requests)
-      .set({ status: 'consumed', consumed_at: now })
+      .set({ status: 'consumed', consumed_at: sql`NOW()` })
       .where(
         and(
           eq(device_auth_requests.id, candidate.id),
+          eq(device_auth_requests.kilo_user_id, lockedUserId),
           params.consumeGuard,
           eq(device_auth_requests.status, 'approved'),
-          requestIsLiveAt(now),
+          gt(device_auth_requests.expires_at, sql`NOW()`),
           isNull(device_auth_requests.consumed_at)
         )
       )
@@ -796,9 +804,6 @@ async function redeemApprovedRequest<TCredentials>(params: {
       return { outcome: 'not-redeemed', status: current.status, requestId: current.id } as const;
     }
 
-    if (!candidate.kilo_user_id) {
-      throw new Error('Approved request has no user');
-    }
     if (!user) {
       throw new Error('User not found');
     }

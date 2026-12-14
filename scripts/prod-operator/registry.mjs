@@ -205,6 +205,10 @@ export const SCRIPTS = {
   'revoke-device-sessions-for-secret-rotation': {
     lane: { 'dry-run': 'read', apply: 'write' },
     install: 'web',
+    // `--require-realtime-close` exits 1 by design when a close stays
+    // unconfirmed; the runner still parses the counts into the artifact so
+    // the operator sees them while the run fails.
+    parseOnNonZero: true,
     description: 'Count (dry-run) or revoke device sessions for a secret rotation.',
     build: (args, mode, context) => {
       const { flags } = scanArgs(args, {

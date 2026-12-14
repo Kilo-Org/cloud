@@ -319,6 +319,52 @@ describe('Device Auth', () => {
         expect(tokenLifetimeSeconds(poll.token)).toBe(THIRTY_DAYS_SECONDS);
       });
 
+      test('a pending poll during the secret prefetch returns pending instead of throwing when approval lands', async () => {
+        const request = await initiate();
+        const secretMock = jest.mocked(readNextAuthSecret);
+        const realSecret = secretMock.getMockImplementation();
+        // Under the old flow this approval landed while the poll waited on
+        // the prefetch, claimed under a null owner, and threw. The poll now
+        // returns its pending pre-read before any prefetch, so the queued
+        // approval below is what the next secret read drains.
+        secretMock.mockImplementationOnce(async () => {
+          await approveDeviceAuthRequest(request.userCode, testUserId);
+          return realSecret ? realSecret() : '';
+        });
+
+        await expect(consumeDeviceAuthByDeviceCode(request.deviceCode)).resolves.toMatchObject({
+          status: 'pending',
+        });
+        await readNextAuthSecret();
+        await expect(pollDeviceAuthRequest(request.code)).resolves.toMatchObject({
+          status: 'approved',
+          userId: testUserId,
+        });
+      });
+
+      test('refuses an approval that expires during the signing-secret prefetch wait', async () => {
+        const request = await initiate();
+        await approveDeviceAuthRequest(request.userCode, testUserId);
+        await db
+          .update(device_auth_requests)
+          .set({ expires_at: new Date(Date.now() + 250).toISOString() })
+          .where(eq(device_auth_requests.user_code, request.userCode));
+        const secretMock = jest.mocked(readNextAuthSecret);
+        const realSecret = secretMock.getMockImplementation();
+        secretMock.mockImplementationOnce(async () => {
+          // Real wall-clock wait on purpose: the claim must compare expiry
+          // against the database clock, which fake timers cannot advance.
+          await new Promise(resolve => setTimeout(resolve, 600));
+          return realSecret ? realSecret() : '';
+        });
+
+        const result = await consumeDeviceAuthByDeviceCode(request.deviceCode);
+
+        expect(result.status).toBe('expired');
+        expect(result.token).toBeUndefined();
+        expect((await getDeviceAuthRequest(request.userCode))?.status).toBe('expired');
+      });
+
       test('cancels a hash-only request even after the writer switches back', async () => {
         const request = await initiate();
         delete process.env.DEVICE_AUTH_POLL_SECRET_STORAGE;

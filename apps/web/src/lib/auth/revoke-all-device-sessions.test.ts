@@ -276,6 +276,49 @@ describe('revokeAllLiveDeviceSessions', () => {
     });
   });
 
+  test('skipRealtimeClose revokes without closes and one later pass closes each session once', async () => {
+    const [sessionId] = fixture.liveApp;
+    const [userId] = userIds;
+    expect(
+      await isDeviceSessionActive(sessionId as string, userId as string, async () => true)
+    ).toBe(true);
+
+    const result = await revokeAllLiveDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+      skipRealtimeClose: true,
+    });
+
+    expect(result).toEqual({
+      revoked: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    expect(mockCloseRealtime).not.toHaveBeenCalled();
+    // The local cache answer is still dropped in this process.
+    expect(
+      await isDeviceSessionActive(sessionId as string, userId as string, async () => false)
+    ).toBe(false);
+    const rows = await readSessions();
+    for (const id of [...fixture.liveApp, fixture.liveDeviceAuth]) {
+      expect(byId(rows, id).revoked_reason).toBe(SECRET_ROTATION_REVOKED_REASON);
+    }
+
+    const closed = await closeSecretRotationRevokedDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+    });
+    expect(closed).toEqual({
+      scanned: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    const closedSessionIds = mockCloseRealtime.mock.calls
+      .map(([arg]) => arg.deviceSessionId)
+      .sort();
+    expect(closedSessionIds).toEqual([...fixture.liveApp, fixture.liveDeviceAuth].sort());
+  });
+
   test('rejects a non-positive batch size', async () => {
     await expect(
       revokeAllLiveDeviceSessions({ createdBefore: cutoff, batchSize: 0 })

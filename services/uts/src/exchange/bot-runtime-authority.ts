@@ -13,10 +13,12 @@ import {
 } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityAnswerFenced,
   authorityForBoundRow,
   orgAuthorityIsMember,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
+  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
 
 const grants = alias(workflowGrants, 'grant_row');
@@ -96,6 +98,15 @@ export async function botRuntimeSource(
     .for('share', { of: grants });
   if (source === undefined) return null;
   authorityForBoundRow(source.organizationId, authority);
+  // This read feeds minting (lease registration and live-lease token issue), so take the shared
+  // subject lock and refuse a prepared hold before the version check: the grant-row `FOR SHARE`
+  // alone does not block a writer that only inserts a hold or a subject operation.
+  if (await subjectAuthorityHeld(tx, source.subject)) return null;
+  if (
+    source.organizationId !== null &&
+    (await authorityAnswerFenced(tx, source.subject, authority))
+  )
+    return null;
   if (
     source.organizationId !== null &&
     (!orgAuthorityIsMember(authority) ||

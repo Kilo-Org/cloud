@@ -1,5 +1,5 @@
 {
-  "id": "b62457a6-de68-4ec6-be45-91b93c286b6b",
+  "id": "05b369b0-4618-4a58-9810-8eb2f55be086",
   "prevId": "d0cd1878-4ad3-4791-89d8-f9ba664917a1",
   "version": "7",
   "dialect": "postgresql",
@@ -4428,27 +4428,9 @@
           "primaryKey": false,
           "notNull": true
         },
-        "scopes": {
-          "name": "scopes",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": false
-        },
         "org_id": {
           "name": "org_id",
           "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sso_organization_id": {
-          "name": "sso_organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sso_connection_id": {
-          "name": "sso_connection_id",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
@@ -4623,18 +4605,6 @@
         "personal_access_tokens_status_shape": {
           "name": "personal_access_tokens_status_shape",
           "value": "(((status = 'active'::uts.credential_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.credential_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))"
-        },
-        "personal_access_tokens_scopes_valid": {
-          "name": "personal_access_tokens_scopes_valid",
-          "value": "((scopes IS NULL) OR uts.is_scope_set(scopes))"
-        },
-        "personal_access_tokens_scope_in_scopes": {
-          "name": "personal_access_tokens_scope_in_scopes",
-          "value": "((scopes IS NULL) OR ((scope)::text = ANY (scopes)))"
-        },
-        "personal_access_tokens_sso_shape": {
-          "name": "personal_access_tokens_sso_shape",
-          "value": "(((sso_organization_id IS NULL) AND (sso_connection_id IS NULL)) OR ((org_id IS NOT NULL) AND (sso_organization_id IS NOT NULL) AND (sso_connection_id IS NOT NULL)))"
         }
       },
       "isRLSEnabled": false
@@ -7320,6 +7290,27 @@
         }
       },
       "indexes": {
+        "subject_operations_target_source_version_idx": {
+          "name": "subject_operations_target_source_version_idx",
+          "columns": [
+            {
+              "expression": "target",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "source_version",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "subject_operations_expires_idx": {
           "name": "subject_operations_expires_idx",
           "columns": [

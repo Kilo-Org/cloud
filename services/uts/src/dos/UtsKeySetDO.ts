@@ -127,7 +127,7 @@ export class UtsKeySetDO extends DurableObject<Env> {
     // Awaited above: `signerKeysAnswer` polls/awaits the fresh read, so `cache.held` is current
     // before the off-path store below runs.
     const answer = await signerKeysAnswer(phase.cache, startedAt =>
-      readSignerObjects(this.env, this.#config, startedAt)
+      readSignerObjects(this.env, this.#config, startedAt, this.ctx)
     );
     // Off the response path; `#storeHeld` sets its dedup mark before its first await, so
     // concurrent calls still write the same held keys at most once.

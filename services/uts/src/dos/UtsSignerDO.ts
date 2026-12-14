@@ -28,6 +28,12 @@ import {
 import { dataCenter } from './data-center';
 import { KeyLock } from './key-lock';
 import {
+  UTS_SIGNER_DO_CLASS,
+  signerRpcIdentity,
+  verifyDoRpcAuth,
+  type DoRpcAuthResult,
+} from './rpc-auth';
+import {
   SIGNING_CONTINUATION_MS,
   openSigningReceipt,
   pruneSigningReceipts,
@@ -50,6 +56,7 @@ const STATE_KEY = 'signer-state';
 const IAT_SKEW_SECONDS = 60;
 
 export type SignRefusal =
+  | 'unauthorized'
   | 'invalid_claims'
   | 'issuer_mismatch'
   | 'environment_mismatch'
@@ -85,11 +92,17 @@ type Admission =
   | { status: 'admitted'; claims: SignableClaims }
   | { status: 'refused'; reason: SignRefusal };
 
-export type PublicKeysResult = ({ status: 'ok' } & SignerPublicKeys) | Misconfigured;
+export type PublicKeysResult =
+  | ({ status: 'ok' } & SignerPublicKeys)
+  | { status: 'refused'; reason: 'unauthorized' }
+  | SigningUnavailable
+  | Misconfigured;
 
 export type RemoveKidResult =
   | { status: 'removed'; removal: KidRemoval }
   | { status: 'unknown_kid' }
+  | { status: 'refused'; reason: 'unauthorized' }
+  | SigningUnavailable
   | Misconfigured;
 
 type Loaded = { state: SignerState; signingKey: CryptoKey };
@@ -157,7 +170,35 @@ export class UtsSignerDO extends DurableObject<Env> {
     });
   }
 
-  async publicKeys(): Promise<PublicKeysResult> {
+  /**
+   * The caller-auth gate of every RPC method, before any state mutation (src/dos/rpc-auth.ts): a
+   * refused object stays `misconfigured` as before; a ready one verifies the token against its
+   * own pinned signer identity.
+   */
+  async #checkAuth(
+    method: string,
+    auth?: string
+  ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
+    const phase = this.#settled();
+    if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
+    return await verifyDoRpcAuth(
+      this.env,
+      this.#config,
+      this.ctx,
+      {
+        class: UTS_SIGNER_DO_CLASS,
+        method,
+        object: signerRpcIdentity(this.#config, phase.state.signer),
+      },
+      auth
+    );
+  }
+
+  async publicKeys(auth?: string): Promise<PublicKeysResult> {
+    const gate = await this.#checkAuth('publicKeys', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     // Key-set reads also repair a missing alarm, at most once per minute: a confirmed future
     // alarm answers from the cached time, and a due transition still applies inside `#current`.
     // The much hotter sign path trusts its cached time.
@@ -175,7 +216,11 @@ export class UtsSignerDO extends DurableObject<Env> {
    * `typ: at+jwt`, `kid`. The claim set must name this environment's issuer, be issued now, and
    * expire within the UTS maximum lifetime, which bounds how long a retired key stays published.
    */
-  async sign(claims: unknown): Promise<SignResult> {
+  async sign(claims: unknown, auth?: string): Promise<SignResult> {
+    const gate = await this.#checkAuth('sign', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const admission = this.#admit(claims, Math.floor(Date.now() / 1000));
     if (admission.status === 'refused') return admission;
     const phase = await this.#current();
@@ -190,7 +235,11 @@ export class UtsSignerDO extends DurableObject<Env> {
    * key. Each set passes the check `sign` applies, and one refused set refuses the whole batch, so a
    * mint gets every token or none.
    */
-  async signMany(claims: unknown): Promise<SignManyResult> {
+  async signMany(claims: unknown, auth?: string): Promise<SignManyResult> {
+    const gate = await this.#checkAuth('signMany', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const admitted = this.#admitBatch(claims);
     if (!Array.isArray(admitted)) return admitted;
     const phase = await this.#current();
@@ -203,8 +252,13 @@ export class UtsSignerDO extends DurableObject<Env> {
   /** Signs a committed issuance with a short-lived encrypted receipt for exact retries. */
   async signCommittedBatch(
     claims: unknown,
-    continuation: SigningContinuation
+    continuation: SigningContinuation,
+    auth?: string
   ): Promise<SignManyResult> {
+    const gate = await this.#checkAuth('signCommittedBatch', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const admitted = this.#admitBatch(claims);
     if (!Array.isArray(admitted)) return admitted;
     const issuance = z.uuid().safeParse(admitted[0]?.jti);
@@ -317,7 +371,11 @@ export class UtsSignerDO extends DurableObject<Env> {
    * answer was lost gets the same entry when it calls again, for 24 hours and 5 seconds: long
    * after the feed entry's own `revokeUntil`, so a late retry still records and publishes it.
    */
-  async removeKid(kid: string): Promise<RemoveKidResult> {
+  async removeKid(kid: string, auth?: string): Promise<RemoveKidResult> {
+    const gate = await this.#checkAuth('removeKid', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const target = KidSchema.parse(kid);
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };

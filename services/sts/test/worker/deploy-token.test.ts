@@ -2570,6 +2570,77 @@ describe('reaper', () => {
     expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(two));
   });
 
+  it('fingerprints compiled coverage by privilege fields only, stably under reordering', () => {
+    const base = bouncerGrant();
+    const source = deployGrantCoverageSource(base);
+    const firstGroup = base.permissionGroups[0];
+    if (firstGroup === undefined) throw new Error('no permission group');
+    const variants: CloudflareDeployGrant[] = [
+      // Each privilege-carrying field moves the fingerprint on its own.
+      {
+        ...base,
+        permissionGroups: base.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, id: 'f'.repeat(32) } : group
+        ),
+      },
+      {
+        ...base,
+        permissionGroups: base.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, scope: group.scope === 'account' ? 'zone' : 'account' } : group
+        ),
+      },
+      {
+        ...base,
+        permissionGroups: base.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, name: `${group.name} (narrowed)` } : group
+        ),
+      },
+      { ...base, zones: base.zones.length === 0 ? ['0'.repeat(32)] : base.zones.slice(1) },
+      {
+        ...base,
+        intendedScripts: [...base.intendedScripts, 'extra-worker'],
+      },
+      { ...base, intendedRoutes: [...base.intendedRoutes, 'example.com/*'] },
+      {
+        ...base,
+        scriptTags: { ...(base.scriptTags ?? {}), web: 'a'.repeat(32) },
+      },
+      {
+        ...base,
+        intendedRoutesByScript: {
+          ...(base.intendedRoutesByScript ?? {}),
+          web: ['example.com/*'],
+        },
+      },
+      { ...base, allowAllScripts: true },
+    ];
+    for (const variant of variants) {
+      expect(deployGrantCoverageSource(variant)).not.toBe(source);
+    }
+    // Limits, lifetime and the permission-set name carry no privilege a minted token holds,
+    // so none of them moves the coverage fingerprint (the policy hash still moves; see
+    // policy.test.ts).
+    expect(
+      deployGrantCoverageSource({
+        ...base,
+        permissionSet: 'renamed-set',
+        ttlSeconds: base.ttlSeconds + 60,
+        maxActive: base.maxActive + 1,
+        maxPerHour: base.maxPerHour + 1,
+      })
+    ).toBe(source);
+    // Declaration order is not coverage: reversed lists fingerprint identically.
+    expect(
+      deployGrantCoverageSource({
+        ...base,
+        permissionGroups: [...base.permissionGroups].reverse(),
+        zones: [...base.zones].reverse(),
+        intendedScripts: [...base.intendedScripts].reverse(),
+        intendedRoutes: [...base.intendedRoutes].reverse(),
+      })
+    ).toBe(source);
+  });
+
   it('omits a base group a script does not list in permissionGroupsByScript, and keeps base otherwise', () => {
     const grant: CloudflareDeployGrant = {
       ...bouncerGrant(),

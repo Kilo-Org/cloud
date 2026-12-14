@@ -95,7 +95,7 @@ export function identityStoreRuntimeTokens(
       // deadlocks against it. The parent and account state below is re-read under both.
       await lockSubjectShared(tx, located.accountId);
       const [account] = await lockAccount(tx, located.accountId, 'share');
-      await lockSelectedOrgAuthority(tx, located.accountId);
+      await lockSelectedOrgAuthority(tx, located.accountId, authority);
       const [locked] = await lockSessionIngestParent(tx, input.parentId, located.accountId);
       if (!locked) return { outcome: 'unknown_parent' };
 

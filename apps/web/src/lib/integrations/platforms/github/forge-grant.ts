@@ -6,6 +6,7 @@ import {
   user_github_forge_grants as grants,
 } from '@kilocode/db/schema';
 import {
+  GITHUB_USER_TOKEN_SCOPE,
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
   type UtsEnvironment,
@@ -14,8 +15,6 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createGitForgeGrant, gitForgeUtsConnection } from '../git-forge-grants';
-
-export const GITHUB_USER_TOKEN_SCOPE = 'git-token-service:github-user-authorizations.read';
 
 type Consent = { grantId: string; environment: UtsEnvironment };
 export type GitHubForgeGrantConsent = () => Promise<Consent | null>;

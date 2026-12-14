@@ -1,12 +1,20 @@
 import type { UtsEnvironment, UtsFirstPartyClient } from '@kilocode/uts-contracts';
 import {
+  firstPartyClient,
+  KILO_CLI_CLIENT_ID,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_PI_CLIENT_ID,
   isKiloExtensionReleaseRedirect,
   isKiloWebLoopbackRedirect,
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { AttestationPolicy } from '../attest/config';
 import { matchesPrivateUseRedirect } from '../signin/native/redirect';
+import {
+  THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
+  THIRD_PARTY_CLIENT_ID_PATTERN,
+} from '../third-party/metadata';
 import { oauthError } from './errors';
 import type { Params } from './params';
 
@@ -50,53 +58,36 @@ export type FirstPartyClient = {
  * with the device grant as its fallback, and the mobile app, which signs in through the system
  * browser. A client joins this list when it moves to UTS. Exported for `test/repo`, which holds the
  * attestation-required ids equal to the backstop trigger's list (migration 0017).
+ *
+ * Enrollment stays explicit: a client added to the contracts catalog does not serve here until
+ * its id joins the list below (and the parity test in `test/repo/scope-registry.test.ts` then
+ * holds the two lists equal). The fields come from the catalog entry, so name, class, redirect,
+ * device grant and attestation cannot drift apart.
  */
-export const FIRST_PARTY_CLIENTS: ReadonlyMap<string, FirstPartyClient> = new Map([
-  [
-    'kilo-cli',
-    {
-      clientId: 'kilo-cli',
-      name: 'Kilo CLI',
-      clientClass: 'desktop',
-      redirect: { kind: 'loopback', path: '/callback' },
-      deviceGrant: true,
-      attestation: 'none',
-    },
-  ],
-  [
-    'kilo-pi',
-    {
-      clientId: 'kilo-pi',
-      name: 'Kilo Pi',
-      clientClass: 'desktop',
-      redirect: { kind: 'loopback', path: '/callback' },
-      deviceGrant: true,
-      attestation: 'none',
-    },
-  ],
-  [
-    'kilo-mobile',
-    {
-      clientId: 'kilo-mobile',
-      name: 'Kilo mobile app',
-      clientClass: 'mobile',
-      redirect: { kind: 'private_use_scheme', uri: 'com.kilocode.kiloapp:/oauth/callback' },
-      deviceGrant: false,
-      attestation: 'required',
-    },
-  ],
-  [
-    KILO_EXTENSION_CLIENT_ID,
-    {
-      clientId: KILO_EXTENSION_CLIENT_ID,
-      name: 'Kilo browser extension',
-      clientClass: 'desktop',
-      redirect: { kind: 'https' },
-      deviceGrant: false,
-      attestation: 'none',
-    },
-  ],
-]);
+const ENROLLED_FIRST_PARTY_CLIENT_IDS = [
+  KILO_CLI_CLIENT_ID,
+  KILO_PI_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_EXTENSION_CLIENT_ID,
+] as const;
+
+export const FIRST_PARTY_CLIENTS: ReadonlyMap<string, FirstPartyClient> = new Map(
+  ENROLLED_FIRST_PARTY_CLIENT_IDS.map(clientId => {
+    const catalog = firstPartyClient(clientId);
+    if (catalog?.kind !== 'public_native') {
+      throw new Error(`enrolled first-party client ${clientId} is not in the contracts catalog`);
+    }
+    const client: FirstPartyClient = {
+      clientId: catalog.clientId,
+      name: catalog.name,
+      clientClass: catalog.clientClass,
+      redirect: catalog.redirect,
+      deviceGrant: catalog.deviceGrant,
+      attestation: catalog.attestation,
+    };
+    return [clientId, client] as const;
+  })
+);
 
 /**
  * Whether the authorization endpoint serves `client` under the environment's attestation policy.
@@ -111,10 +102,6 @@ export function clientServedIn(
   return client.attestation === 'none' || attestation !== 'refused';
 }
 
-/** The shape `uts.third_party_clients` enforces: an HTTPS URL with a path and no query. */
-const THIRD_PARTY_CLIENT_ID = /^https:\/\/[^/?#]+\/[^?#]+$/;
-const MAX_CLIENT_ID_LENGTH = 2048;
-
 export type ClientIdentity =
   | { kind: 'first_party'; client: FirstPartyClient }
   | { kind: 'third_party'; clientId: string }
@@ -123,7 +110,10 @@ export type ClientIdentity =
 export function identifyClient(clientId: string): ClientIdentity {
   const client = FIRST_PARTY_CLIENTS.get(clientId);
   if (client !== undefined) return { kind: 'first_party', client };
-  if (clientId.length <= MAX_CLIENT_ID_LENGTH && THIRD_PARTY_CLIENT_ID.test(clientId)) {
+  if (
+    clientId.length <= THIRD_PARTY_CLIENT_ID_MAX_LENGTH &&
+    THIRD_PARTY_CLIENT_ID_PATTERN.test(clientId)
+  ) {
     return { kind: 'third_party', clientId };
   }
   return { kind: 'unknown' };

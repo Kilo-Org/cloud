@@ -3,6 +3,7 @@ import type {
   AuthenticationResponseJSON,
   PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/server';
+import { UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { base64url, sha256 } from '../../token/credentials';
@@ -24,7 +25,7 @@ let helpers: Promise<typeof WebAuthnHelpers> | null = null;
 const webauthnHelpers = () => (helpers ??= import('@simplewebauthn/server/helpers'));
 
 /** The browser's and the app's timeout for a passkey ceremony; its challenge lives 5 minutes. */
-export const PASSKEY_CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
+export const PASSKEY_CEREMONY_TIMEOUT_MS = UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS * 1000;
 
 const Base64Url = z
   .string()

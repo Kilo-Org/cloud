@@ -1,4 +1,4 @@
-import { reasonAllowed } from '@kilocode/uts-contracts';
+import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, sql, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
@@ -100,7 +100,7 @@ function audit(
 type CredentialScope = { proof?: 'email'; orgId?: string };
 
 /** When a bot key flagged now stops, unless an admin keeps it: 7 days, as UTC ISO text. */
-export const botKeyStopsAt = sql<string>`to_char((now() + interval '168 hours') AT TIME ZONE 'UTC',
+export const botKeyStopsAt = sql<string>`to_char((now() + make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})) AT TIME ZONE 'UTC',
   'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
 
 export async function revokePats(

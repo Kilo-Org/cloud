@@ -182,6 +182,11 @@
       "path": "/api/cron/dispatch-analytics-outbox",
       "requestMethod": "GET"
     },
+    "dispatch-device-session-realtime-closes": {
+      "schedule": "* * * * *",
+      "path": "/api/cron/dispatch-device-session-realtime-closes",
+      "requestMethod": "GET"
+    },
     "dispatch-invite-email-outbox": {
       "schedule": "* * * * *",
       "path": "/api/cron/dispatch-invite-email-outbox",

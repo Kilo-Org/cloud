@@ -82,8 +82,10 @@ const decoder = new TextDecoder();
 /** Infisical posts `secrets.modified` for this environment here (README). */
 export const MANAGER_WEBHOOK_PATH = '/manager-webhook';
 
-/** The key set changes only when the signer key does, so an isolate serves it from memory. */
-const JWKS_CACHE_MS = 5 * 60 * 1000;
+/** The key set changes only when the signer key does, so an isolate serves it from memory this long. */
+const JWKS_CACHE_SECONDS = 300;
+const JWKS_CACHE_MS = JWKS_CACHE_SECONDS * 1000;
+const JWKS_CACHE_CONTROL = `public, max-age=${JWKS_CACHE_SECONDS}`;
 
 /**
  * Plain data only, never a promise: workerd ties a promise to the request that created it, so a
@@ -243,7 +245,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
     return cached !== null &&
       cached.environment === config.environment &&
       cached.expiresAt > Date.now()
-      ? jsonResponse(cached.jwks, 200, 'public, max-age=300')
+      ? jsonResponse(cached.jwks, 200, JWKS_CACHE_CONTROL)
       : null;
   };
   const hit = fresh();
@@ -274,7 +276,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
     if (outcome.status !== 'answered') return unavailableResponse();
     const jwks = outcome.value;
     jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
-    return jsonResponse(jwks, 200, 'public, max-age=300');
+    return jsonResponse(jwks, 200, JWKS_CACHE_CONTROL);
   } finally {
     if (keySetInFlight === marker) keySetInFlight = null;
   }

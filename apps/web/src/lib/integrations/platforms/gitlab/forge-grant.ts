@@ -13,8 +13,8 @@ import {
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
+import { GITLAB_CREDENTIALS_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
-  GITLAB_CREDENTIALS_READ_SCOPE,
   GITLAB_FORGE_GRANT_METADATA_KEY,
   readGitLabForgeGrantBinding,
   type GitLabForgeGrantBinding,

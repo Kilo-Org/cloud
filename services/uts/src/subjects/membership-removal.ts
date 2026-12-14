@@ -23,7 +23,7 @@ import {
   workspaceSidebarGrants,
 } from '../db/schema';
 import { endGrant, revokeThirdPartyFamilies } from '../grants/end';
-import type { FeedEntry } from '../revocation/entries';
+import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { lockAccount, lockSubject } from './authority-locks';
@@ -265,7 +265,7 @@ export async function syncMembershipRemoval(
     if (leases.length !== 0)
       await tx.execute(sql`
         INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-        SELECT 'runtime_lease', id, now() + interval '20 minutes'
+        SELECT 'runtime_lease', id, ${grantFeedExpiry}
         FROM unnest(${sql.param(leases.map(row => row.id))}::text[]) AS ids(id)
         ON CONFLICT (kind, subject_id) DO NOTHING
       `);
@@ -292,7 +292,7 @@ export async function syncMembershipRemoval(
     if (endedParents.length !== 0)
       await tx.execute(sql`
         INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-        SELECT 'runtime_lease', id, now() + interval '20 minutes'
+        SELECT 'runtime_lease', id, ${grantFeedExpiry}
         FROM unnest(${sql.param(endedParents.map(row => row.id))}::text[]) AS ids(id)
         ON CONFLICT (kind, subject_id) DO NOTHING
       `);

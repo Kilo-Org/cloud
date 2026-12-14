@@ -136,7 +136,7 @@ describe('SignedInDevicesCard', () => {
 
     mockQueryResult.data = { status: 'empty' };
     const emptyHtml = renderToStaticMarkup(createElement(SignedInDevicesCard, BASE));
-    expect(emptyHtml).toContain('No apps or devices are signed in.');
+    expect(emptyHtml).toContain('No apps or devices use the newer sign-in method.');
 
     mockQueryResult.data = {
       status: 'retryable',
@@ -181,6 +181,7 @@ describe('SignedInDevicesCard', () => {
       });
       const dialog = container.querySelector('[role="dialog"]');
       expect(dialog?.textContent).toContain('Disconnect sign-in?');
+      expect(dialog?.textContent).toContain('Acme Corp');
       const confirmBtn = [...(dialog?.querySelectorAll('button') ?? [])].find(
         btn => btn.textContent === 'Disconnect'
       );

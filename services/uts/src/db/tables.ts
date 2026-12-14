@@ -2230,6 +2230,11 @@ export const subjectOperations = uts.table(
       .default(sql`false`),
   },
   table => [
+    index('subject_operations_target_source_version_idx').using(
+      'btree',
+      table.target,
+      table.sourceVersion
+    ),
     index('subject_operations_expires_idx').using('btree', table.expiresAt),
     check(
       'subject_operations_target_check',

@@ -2,6 +2,7 @@ import { and, eq, gt, inArray, notExists, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants, revocations, thirdPartyGrantFamilies } from '../db/schema';
+import { grantFeedExpiry } from '../revocation/entries';
 import { grantFeedCutoff, thirdPartyFamilyFeedEligible } from './limits';
 
 // The import role can end grants but cannot read credential evidence.
@@ -14,7 +15,7 @@ export async function recordThirdPartyFamilyRevocations(
   if (ids.length === 0) return;
   const family = thirdPartyGrantFamilies;
   await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-    SELECT 'third_party_family', ${family.id}::text, now() + interval '20 minutes'
+    SELECT 'third_party_family', ${family.id}::text, ${grantFeedExpiry}
     FROM ${family}
     WHERE ${family.id} = ANY(${sql.param(ids)}::uuid[]) AND ${thirdPartyFamilyFeedEligible(tx)}
     ON CONFLICT (kind, subject_id) DO NOTHING`);
@@ -46,7 +47,7 @@ export async function revokeThirdPartyFamilies(
     await recordThirdPartyFamilyRevocations(tx, ids);
   } else if (ids.length > 0) {
     await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-      SELECT 'third_party_family', id, now() + interval '20 minutes'
+      SELECT 'third_party_family', id, ${grantFeedExpiry}
       FROM unnest(${sql.param(ids)}::text[]) AS revoked(id)
       ON CONFLICT (kind, subject_id) DO NOTHING`);
   }
@@ -147,7 +148,7 @@ export async function endGrant(
     );
   if (ended.needsFeed) {
     await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-      VALUES ('grant', ${grantId}, now() + interval '20 minutes') ON CONFLICT (kind, subject_id) DO NOTHING`);
+      VALUES ('grant', ${grantId}, ${grantFeedExpiry}) ON CONFLICT (kind, subject_id) DO NOTHING`);
   }
   return ended.accountId;
 }

@@ -47,6 +47,7 @@ import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
@@ -225,7 +226,7 @@ async function currentUser(expectedUser: User): Promise<User> {
   const user = await db.query.kilocode_users.findFirst({
     where: eq(kilocode_users.id, expectedUser.id),
   });
-  if (!user || user.blocked_at || user.blocked_reason) unauthorized();
+  if (!user || isBlockedAccount(user)) unauthorized();
   return user;
 }
 

@@ -70,7 +70,7 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
       if (!isDue(stored.state, settings.timing, Date.now())) {
         return { status: 'ran', phase: stored.state.job.phase, steps: 0 };
       }
-      const manager = rotationManager(this.env, this.#config);
+      const manager = rotationManager(this.env, this.#config, this.ctx);
       if (manager === null) return { status: 'misconfigured', reason: 'no manager' };
       const vault = await this.#vault();
       const credentials = rotationCredentials(settings.credentials, this.ctx);

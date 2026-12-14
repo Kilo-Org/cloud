@@ -1,4 +1,5 @@
 import {
+  UTS_AUTHORITY_VERSION_HEADER,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
   UTS_ORGS_PURPOSE_HEADER,
@@ -139,7 +140,12 @@ export function stsSsoAuthority(
       binding,
       config,
       context,
-      { scope: UTS_SSO_RESOLVE_SCOPE, path: UTS_SSO_RESOLVE_PATH, body: input },
+      {
+        scope: UTS_SSO_RESOLVE_SCOPE,
+        path: UTS_SSO_RESOLVE_PATH,
+        body: input,
+        headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
+      },
       'uts.sso_authority.failed'
     );
     const parsed = UtsSsoResolveResponseSchema.safeParse(answer?.body);
@@ -167,7 +173,12 @@ export function stsOrgsDirectory(
       binding,
       config,
       context,
-      { scope: UTS_ORGS_LIST_SCOPE, path: UTS_ORGS_LIST_PATH, body: input },
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORGS_LIST_PATH,
+        body: input,
+        headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
+      },
       'uts.orgs_directory.failed'
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);

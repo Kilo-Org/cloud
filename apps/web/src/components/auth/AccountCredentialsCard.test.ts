@@ -408,13 +408,26 @@ describe('AccountCredentialsCard create panel', () => {
     act(() => reactProps(checkbox).onChange?.({ target: { checked: !checkbox.checked } }));
   }
 
-  async function submit(container: HTMLElement) {
+  async function submit(container: HTMLElement, value = 'CI') {
     const name = container.querySelector<HTMLInputElement>('input[name="name"]');
-    act(() => reactProps(name!).onChange?.({ target: { value: 'CI' } }));
+    act(() => reactProps(name!).onChange?.({ target: { value } }));
     const form = container.querySelector('form');
     act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
     await flush();
   }
+
+  it('refuses a name with control characters before any request', async () => {
+    const mounted = mountCard();
+    try {
+      await submit(mounted.container, `CI${String.fromCharCode(7)}runner`);
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mounted.container.textContent).toContain(
+        'Remove control characters from the token name.'
+      );
+    } finally {
+      mounted.cleanup();
+    }
+  });
 
   it('creates a multi-scope org PAT when multiple checkboxes and an org context are selected', async () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });

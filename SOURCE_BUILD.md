@@ -10,7 +10,8 @@ inside the archive. It is a pnpm workspace subset, not the whole monorepo:
 - the complete `apps/extension` build;
 - the workspace packages the extension bundles from source:
   `packages/cloud-agent-sdk`, `packages/app-shared`,
-  `packages/session-ingest-contracts`;
+  `packages/session-ingest-contracts`, `packages/uts-contracts`,
+  and the shared names in `packages/sts-contracts/src/service-names.ts`;
 - the `package.json` of every other workspace project. pnpm resolves the whole
   workspace graph from the workspace file and the lockfile even for a filtered
   install, so those manifests are required; their sources are not.

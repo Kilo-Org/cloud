@@ -1,3 +1,4 @@
+import { UTS_TICKET_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
@@ -20,6 +21,9 @@ import type {
 } from './store';
 
 const issued = z.object({ expires_at: z.string() });
+
+/** The one ticket lifetime in SQL. */
+export const ticketLifetimeInterval = sql`make_interval(secs => ${UTS_TICKET_LIFETIME_SECONDS})`;
 
 export function issueGrantTicket(
   tx: UtsDb,
@@ -133,6 +137,9 @@ async function issue(
     orgId ??= requestedOrgId;
     if (orgId !== null) {
       authorityForBoundRow(orgId, authority);
+      await lockSelectedOrgAuthority(tx, grant.accountId, authority);
+    } else {
+      // Personal scoped ticket: the subject-wide prepared-hold fence still applies.
       await lockSelectedOrgAuthority(tx, grant.accountId);
     }
     if (
@@ -143,14 +150,18 @@ async function issue(
   } else {
     if (grant.orgId !== null) {
       authorityForBoundRow(grant.orgId, authority);
-      await lockSelectedOrgAuthority(tx, grant.accountId);
+      await lockSelectedOrgAuthority(tx, grant.accountId, authority);
       if (!selectedOrgAuthorityIsCurrent(authority, proof)) return { outcome: 'invalid_grant' };
+    } else {
+      // Personal ticket: the grant/account snapshot above is unlocked, so run the subject-wide
+      // prepared-hold fence (shared subject lock) before the insert, as redeem does.
+      await lockSelectedOrgAuthority(tx, grant.accountId);
     }
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
       return { outcome: 'invalid_target' };
   }
   const hash = byteaParameter(input.ticketHash);
-  const maxLifetime = sql`now() + interval '60 seconds'`;
+  const maxLifetime = sql`now() + ${ticketLifetimeInterval}`;
   const expiry = scoped
     ? sql`least(${maxLifetime}, ${grant.expiresAt}::timestamptz, ${grant.idleExpiresAt}::timestamptz)`
     : maxLifetime;

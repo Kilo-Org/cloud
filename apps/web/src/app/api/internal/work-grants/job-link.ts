@@ -16,7 +16,10 @@ import {
   security_analysis_queue as queue,
   security_findings as findings,
 } from '@kilocode/db/schema';
-import type { AutomationRuntimeAdmissionSchema } from '@kilocode/uts-contracts';
+import {
+  type AutomationRuntimeAdmissionSchema,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
+} from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -115,7 +118,7 @@ export async function activeFinding(
                 .where(
                   and(
                     eq(organization_memberships.organization_id, input.org),
-                    inArray(organization_memberships.role, ['owner', 'member']),
+                    inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES),
                     isNull(kilocode_users.blocked_at),
                     isNull(kilocode_users.blocked_reason)
                   )

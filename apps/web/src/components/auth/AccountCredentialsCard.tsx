@@ -4,7 +4,14 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Check, Clock, Copy, KeyRound, Plus, Trash2 } from 'lucide-react';
-import { KILO_GATEWAY_INFERENCE_SCOPE, SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
+import {
+  CreatePatRequestSchema,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  SANDBOX_V1_SCOPES,
+  UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+} from '@kilocode/uts-contracts';
+import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify/pat-format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -74,7 +81,12 @@ type ChangeState =
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 const DAY_MS = 86_400_000;
 const EXPIRY_SOON_DAYS = 14;
-const EXPIRY_PRESETS = [30, 90, 180, 365] as const;
+const EXPIRY_PRESETS = [
+  30,
+  UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+  180,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+] as const;
 
 /** The refusal code of a 401/403 from a UTS session-bound account route, if it names one. */
 export async function readCredentialRefusal(response: Response): Promise<string | undefined> {
@@ -158,7 +170,7 @@ export function AccountCredentialsCard({
   const [copied, setCopied] = useState(false);
   const [revoke, setRevoke] = useState<CredentialRow>();
   const [createOpen, setCreateOpen] = useState<boolean | null>(null);
-  const [days, setDays] = useState('90');
+  const [days, setDays] = useState(String(UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS));
   const [name, setName] = useState('');
   const [selectedScopes, setSelectedScopes] = useState<CredentialScope[]>([
     KILO_GATEWAY_INFERENCE_SCOPE,
@@ -306,6 +318,7 @@ export function AccountCredentialsCard({
     try {
       let body: string | undefined;
       if (change.action === 'create') {
+        const nameResult = CreatePatRequestSchema.shape.name.safeParse(change.name);
         const scopes = organization ? [KILO_GATEWAY_INFERENCE_SCOPE] : [...change.scopes];
         const payload =
           !organization && scopes.length > 1
@@ -322,10 +335,12 @@ export function AccountCredentialsCard({
                 ...(change.org === undefined ? {} : { org: change.org }),
               };
         const result = CreateCredentialSchema.safeParse(payload);
-        if (!result.success) {
+        if (!result.success || !nameResult.success) {
           setChangeState({
             status: 'failed',
-            message: 'Enter a name, select at least one scope, and pick an expiry between 1 and 365 days.',
+            message: result.success
+              ? 'Remove control characters from the token name.'
+              : `Enter a name, select at least one scope, and pick an expiry between 1 and ${UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days.`,
           });
           return;
         }
@@ -627,7 +642,7 @@ export function AccountCredentialsCard({
                           aria-pressed={Number(days) === preset}
                           onClick={() => setDays(String(preset))}
                         >
-                          {preset === 365 ? '1y' : `${preset}d`}
+                          {preset === UTS_CREDENTIAL_MAX_LIFETIME_DAYS ? '1y' : `${preset}d`}
                         </Button>
                       ))}
                       <Input
@@ -635,7 +650,7 @@ export function AccountCredentialsCard({
                         name="days"
                         type="number"
                         min={1}
-                        max={365}
+                        max={UTS_CREDENTIAL_MAX_LIFETIME_DAYS}
                         value={days}
                         onChange={event => setDays(event.target.value)}
                         className="h-11 w-20 min-h-11 px-2 text-center"
@@ -645,13 +660,13 @@ export function AccountCredentialsCard({
                       {organization ? (
                         <>
                           Scope: <code className="font-mono">{KILO_GATEWAY_INFERENCE_SCOPE}</code> ·
-                          Max 365 days
+                          Max {UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days
                         </>
                       ) : (
                         <>
                           {effectiveScopes.length}{' '}
-                          {effectiveScopes.length === 1 ? 'scope' : 'scopes'} selected · Max 365
-                          days
+                          {effectiveScopes.length === 1 ? 'scope' : 'scopes'} selected · Max{' '}
+                          {UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days
                         </>
                       )}
                     </p>
@@ -788,7 +803,7 @@ export function AccountCredentialsCard({
                             {key.name}
                           </span>
                           <span className="border-border bg-card text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-xs">
-                            {organization ? 'kilo_bot_' : 'kilo_pat_'}…{key.last_four}
+                            {organization ? BOT_KEY_PREFIX : PAT_PREFIX}…{key.last_four}
                           </span>
                           {(key.scopes ?? [key.scope]).map(rowScope => (
                             <Badge

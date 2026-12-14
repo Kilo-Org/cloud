@@ -249,7 +249,7 @@ export function StepUpCeremonyContent({
       }
       if (result.code === 'NOT_ENROLLED') {
         if (utsStepUp !== null) {
-          void queryClient.cancelQueries({ queryKey: statusQueryOptions.queryKey });
+          await queryClient.cancelQueries({ queryKey: statusQueryOptions.queryKey });
           queryClient.setQueryData(statusQueryOptions.queryKey, prev =>
             prev !== undefined ? { ...prev, enrolled: false, passkeyCount: 0 } : prev
           );

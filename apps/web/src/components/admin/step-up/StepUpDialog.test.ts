@@ -612,6 +612,14 @@ describe('StepUpDialog', () => {
       ok: false,
       json: async () => ({ error: 'NOT_ENROLLED' }),
     });
+    mockSetQueryData.mockImplementationOnce((_key, updater) => {
+      if (typeof updater === 'function') {
+        const next = updater({ enrolled: mockStatus.enrolled, passkeyCount: 1 }) as
+          | { enrolled?: boolean }
+          | undefined;
+        mockStatus.enrolled = Boolean(next?.enrolled);
+      }
+    });
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
     const assign = jest.fn();
     Object.defineProperty(window, 'location', {
@@ -621,23 +629,20 @@ describe('StepUpDialog', () => {
 
     act(() => button('Verify with passkey')?.click());
     await flush();
+    await flush();
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['step-up-status'] });
-    const updater = mockSetQueryData.mock.calls[0]?.[1];
-    expect(typeof updater).toBe('function');
-    if (typeof updater === 'function') {
-      expect(updater({ enrolled: true, passkeyCount: 1 })).toMatchObject({
-        enrolled: false,
-        passkeyCount: 0,
-      });
-    }
+    const cancelOrder = mockCancelQueries.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER;
+    const publishOrder = mockSetQueryData.mock.invocationCallOrder[0] ?? 0;
+    expect(cancelOrder).toBeLessThan(publishOrder);
     expect(mounted!.container.querySelector('[role="alert"]')?.textContent).toContain(
       'No passkey is enrolled'
     );
-    expect(button('Verify with UTS passkey')).toBeDefined();
+    expect(button('Add a passkey')).toBeDefined();
+    expect(button('Verify with existing passkey')).toBeDefined();
 
-    act(() => button('Verify with UTS passkey')?.click());
+    act(() => button('Verify with existing passkey')?.click());
     await flush();
 
     expect(assign).toHaveBeenCalledWith(

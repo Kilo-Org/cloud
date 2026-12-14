@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { format, subDays } from 'date-fns';
 import Link from 'next/link';
@@ -257,7 +257,13 @@ function VolumeClassificationBadge({
   );
 }
 
-function OrphanVolumesSection() {
+function OrphanVolumesSection({
+  navigationDisabled,
+  onBusyChange,
+}: {
+  navigationDisabled: boolean;
+  onBusyChange: (busy: boolean) => void;
+}) {
   const trpc = useTRPC();
 
   const [destroyedAfterInput, setDestroyedAfterInput] = useState(
@@ -369,6 +375,16 @@ function OrphanVolumesSection() {
   );
 
   const bulkInProgress = bulkProgress !== null;
+  const sectionBusy =
+    bulkInProgress ||
+    bulkDestroyVolume.isPending ||
+    scanInProgress ||
+    destroyOrphanVolume.isPending;
+
+  useEffect(() => {
+    onBusyChange(sectionBusy);
+    return () => onBusyChange(false);
+  }, [onBusyChange, sectionBusy]);
 
   const handleScan = () => {
     if (!destroyedAfterInput || !destroyedBeforeInput) {
@@ -691,7 +707,7 @@ function OrphanVolumesSection() {
                         />
                       </TableCell>
                       <TableCell>
-                        {bulkInProgress || scanInProgress || destroyOrphanVolume.isPending ? (
+                        {navigationDisabled || sectionBusy ? (
                           <span aria-disabled="true" className="text-muted-foreground">
                             {volume.user_email || volume.user_id}
                           </span>
@@ -908,6 +924,7 @@ export function KiloclawOrphansTab() {
   } | null>(null);
   const [selectedSandboxId, setSelectedSandboxId] = useState<string | null>(null);
   const [destroyTarget, setDestroyTarget] = useState<OrphanRow | null>(null);
+  const [volumesBusy, setVolumesBusy] = useState(false);
 
   const detectOrphans = useMutation(
     trpc.admin.kiloclawInstances.detectOrphans.mutationOptions({
@@ -948,6 +965,8 @@ export function KiloclawOrphansTab() {
       },
     })
   );
+
+  const navigationDisabled = detectOrphans.isPending || destroyOrphan.isPending || volumesBusy;
 
   const summary = useMemo(() => {
     return {
@@ -1088,7 +1107,7 @@ export function KiloclawOrphansTab() {
                   {scanResult.orphans.map(orphan => (
                     <TableRow key={orphan.id}>
                       <TableCell>
-                        {detectOrphans.isPending || destroyOrphan.isPending ? (
+                        {navigationDisabled ? (
                           <span aria-disabled="true" className="text-muted-foreground">
                             {orphan.user_email || orphan.user_id}
                           </span>
@@ -1166,7 +1185,7 @@ export function KiloclawOrphansTab() {
         </CardContent>
       </Card>
 
-      <OrphanVolumesSection />
+      <OrphanVolumesSection navigationDisabled={navigationDisabled} onBusyChange={setVolumesBusy} />
 
       <TroubleshootingEventsDialog
         sandboxId={selectedSandboxId}

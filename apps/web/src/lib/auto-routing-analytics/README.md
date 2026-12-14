@@ -8,7 +8,7 @@ This API relies on the routing rollup keeping deleted users' `user_numeric_id`, 
 
 ## Procedures
 
-`getTimeseries`, `getBreakdown` and `getTable` take the same filters as `usageAnalytics` (`UsageAnalyticsFiltersSchema`) and return the same shapes. They are authorized by the same rule: organization-wide and multi-organization reads need an owner, admin or billing manager role, a member's organization read covers only their own usage, and personal reads cover only the caller. They use the `kilo-api:billing.read` UTS scope.
+`getTimeseries`, `getBreakdown` and `getTable` take the same filters as `usageAnalytics` (`UsageAnalyticsFiltersSchema`) and return the same shapes, plus `taskLabelsAvailableSince` when the read uses task labels and the lookup succeeds (see [Data availability](#data-availability)). They are authorized by the same rule: organization-wide and multi-organization reads need an owner, admin or billing manager role, a member's organization read covers only their own usage, and personal reads cover only the caller. They use the `kilo-api:billing.read` UTS scope.
 
 Besides the Usage dimensions, `taskType` and `subtaskType` can be used as `getTimeseries.splitBy`, `getBreakdown.dimension` and in `getTable.groupBy`, which takes up to three dimensions. The `organization` dimension is available in breakdowns only. A breakdown returns 100 rows by default, which covers every subtask label and `unknown`. There are no task filters yet.
 
@@ -19,6 +19,24 @@ Labels are the stable taxonomy keys of `@kilocode/usage-contracts`. A missing or
 Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged.
 
 The same text is in the schema descriptions of the task dimensions and in the MCP summaries.
+
+## Data availability
+
+A read that uses task labels, through `taskType` or `subtaskType` as `getTimeseries.splitBy`, `getBreakdown.dimension` or in `getTable.groupBy`, also returns `taskLabelsAvailableSince`, including when the window holds no readable history. Other reads, and `usageAnalytics`, do not return it.
+
+The field has three outcomes:
+
+- An ISO hour: the earliest hour, at or after the start of general usage coverage that reads accept (`getCoverage`), whose routing marker passed the comparison against the current general build of that hour, the same check that `compatibleRoutingHourSql` applies. A stale hour, whose general build changed after the comparison, does not count, and neither does a verified hour before the coverage start, such as one before a coverage gap.
+- `null`: the lookup succeeded and no such hour exists.
+- Left out: the lookup failed. The read still returns its usage, unchanged, and logs the failure with its error code or name only, never its message. An authorization failure or a failure of the usage read itself still fails the read.
+
+[`task-labels-available-since.ts`](task-labels-available-since.ts) reads the verified hours fresh, in a statement of their own, alongside the main read.
+
+Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs: the value is read in a statement of its own, so it can disagree with the labels of the read that runs alongside it. It only concerns task labels, and it is global: the hours tables have no organization or user, so every scope, window and filter gets the same value. It can move later between reads when its hour goes stale, or earlier when older hours are backfilled. It reports the start only, not the gaps after it: later hours that are not verified, and hours read live, are still `unknown`, so a window after it can be all `unknown`. Sales demo scopes read live usage only, so their usage stays `unknown`.
+
+An early test backfill limits what the value says. If a few routing hours were built and verified long before routing hours were built regularly, for example by a trial run of the backfill command, `taskLabelsAvailableSince` reports that early hour, and most of the hours between it and regular builds read `unknown`.
+
+The MCP catalog does not publish output schemas, so this contract is appended to the MCP summaries of the three procedures (`TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION`), and not to the task dimension descriptions.
 
 With the same source data, scope, filters, window and cost source, the totals of a complete read equal `usageAnalytics.getSummary`. For rebuilt routing hours (see [Requirements](#requirements)), that includes the usage of deleted accounts, which is counted under the account like in Usage reads. Every read uses `usage_hourly` and never `usage_daily`, so a day the Usage API reads from `usage_daily` reconciles only while that day is current, which `loadDailyDays` already requires.
 
@@ -37,4 +55,4 @@ The routing rollup keeps a deleted user's `user_numeric_id`, as `usage_hourly` d
 
 ## Tests
 
-`auto-routing-analytics-router.test.ts` covers the parity gate, fallback attribution, anonymous and deleted users, scopes and access, limits and cross-dimension groupings. Its deleted-user tests write deleted users' `user_numeric_id` into both rollups directly. `auto-routing-analytics-sources.test.ts` reconciles live, mixed and daily windows with the Usage totals.
+`auto-routing-analytics-router.test.ts` covers the parity gate, fallback attribution, anonymous and deleted users, scopes and access, limits and cross-dimension groupings. Its deleted-user tests write deleted users' `user_numeric_id` into both rollups directly. `auto-routing-analytics-sources.test.ts` reconciles live, mixed and daily windows with the Usage totals. `task-labels-available-since.test.ts` covers verified, stale and never verified hours and verified hours before the coverage start, and `auto-routing-analytics-summary.test.ts` checks that the MCP summaries carry the published text.

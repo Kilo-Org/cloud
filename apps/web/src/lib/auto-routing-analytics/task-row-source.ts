@@ -77,30 +77,34 @@ const ROUTING_COLUMNS = sql.raw(
 );
 
 /**
+ * The hours, from `start` and before `end` when given, whose routing build's
+ * comparison passed against the current general build of the hour. A missing
+ * marker, a failed comparison, or a general rebuild since the comparison
+ * leaves an hour out until the routing hour is checked again.
+ */
+export function verifiedRoutingHoursSql(start: string, end: string | null): SQL {
+  return sql`SELECT rh.hour
+    FROM ${auto_routing_usage_hourly_hours} rh
+    JOIN ${usage_hourly_hours} gh ON gh.hour = rh.hour
+    WHERE rh.hour >= ${start}::timestamptz
+      ${end === null ? sql`` : sql`AND rh.hour < ${end}::timestamptz`}
+      AND rh.general_usage_matches
+      AND rh.general_usage_built_at = gh.built_at`;
+}
+
+/**
  * Whether `u.hour` reads task labels from `auto_routing_usage_hourly`, and only
  * the general usage outside the routing cohort from `usage_hourly`. Otherwise
  * all of the hour's general usage is read under `unknown` labels. Both branches
  * evaluate this on the same `u.hour`, so each hour's usage is read from exactly
  * one source and totals match general usage either way.
  *
- * The routing build's comparison must have passed against the current general
- * build of the hour. A missing marker, a failed comparison, or a general
- * rebuild since the comparison leaves the hour `unknown` until the routing
- * hour is checked again.
- *
- * The hours are an uncorrelated set bounded by the segment, built once and
- * hashed, rather than a lookup per row.
+ * The hour must be verified (`verifiedRoutingHoursSql`). The hours are an
+ * uncorrelated set bounded by the segment, built once and hashed, rather than
+ * a lookup per row.
  */
 export function compatibleRoutingHourSql(segment: RollupSegment): SQL {
-  return sql`u.hour IN (
-    SELECT rh.hour
-    FROM ${auto_routing_usage_hourly_hours} rh
-    JOIN ${usage_hourly_hours} gh ON gh.hour = rh.hour
-    WHERE rh.hour >= ${segment.start}::timestamptz
-      AND rh.hour < ${segment.end}::timestamptz
-      AND rh.general_usage_matches
-      AND rh.general_usage_built_at = gh.built_at
-  )`;
+  return sql`u.hour IN (${verifiedRoutingHoursSql(segment.start, segment.end)})`;
 }
 
 function withUnknownTasks(source: UsageSource): SQL {

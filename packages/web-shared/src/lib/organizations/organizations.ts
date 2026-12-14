@@ -493,11 +493,11 @@ export async function clearOrganizationMembershipRemoval(
  * invitation, without granting membership or clearing the tombstone early.
  */
 export async function hasPendingWorkosRestorationInvite(
-  executor: DrizzleConnection,
   organizationId: Organization['id'],
-  user: { id: User['id']; email: string; normalizedEmail: string | null }
+  user: { id: User['id']; email: string; normalizedEmail: string | null },
+  tx?: DrizzleTransaction
 ): Promise<boolean> {
-  const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(organizationId, executor);
+  const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(organizationId, tx);
   if (ssoPolicy.status !== 'required' || ssoPolicy.sourceOrganizationId !== organizationId) {
     return false;
   }
@@ -506,6 +506,7 @@ export async function hasPendingWorkosRestorationInvite(
     return false;
   }
 
+  const executor = tx ?? db;
   const [removal] = await executor
     .select({ removedAt: organization_membership_removals.removed_at })
     .from(organization_membership_removals)
@@ -520,6 +521,7 @@ export async function hasPendingWorkosRestorationInvite(
   const candidates = await executor
     .select({ email: organization_invitations.email })
     .from(organization_invitations)
+
     .where(
       and(
         eq(organization_invitations.organization_id, organizationId),

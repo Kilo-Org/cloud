@@ -62,7 +62,7 @@ async function listOrganizations(
       checkPendingWorkosInvite &&
       normalizedOrgId !== undefined &&
       !user.is_bot &&
-      (await hasPendingWorkosRestorationInvite(db, normalizedOrgId, {
+      (await hasPendingWorkosRestorationInvite(normalizedOrgId, {
         id: appUserId,
         email: user.google_user_email,
         normalizedEmail: user.normalized_email,

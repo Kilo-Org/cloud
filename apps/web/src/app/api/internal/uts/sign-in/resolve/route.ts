@@ -672,14 +672,15 @@ async function reconcileWorkosSignIn(
       let pendingRestorationInvite = false;
       if (!memberBefore && lockFence?.has_removal) {
         pendingRestorationInvite = await hasPendingWorkosRestorationInvite(
-          tx,
           input.appOrganizationId,
           {
             id: locked.id,
             email: locked.google_user_email,
             normalizedEmail: locked.normalized_email,
-          }
+          },
+          tx
         );
+
         if (!pendingRestorationInvite) {
           return { outcome: 'refused', reason: 'organization_removed' } as const;
         }

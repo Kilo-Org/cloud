@@ -1623,13 +1623,15 @@ describe('the RFC 8707 resource set of a third-party authorization (CIMD section
   });
 
   it('refuses more than 16 resources before the hand-off, and hands 16 on', async () => {
-    // Four more services, each named by its URN and its origin, beside the gateway's nine.
+    // Five more services beside the gateway's eight: four named by their URN and their origin, the
+    // fifth by its URN alone.
     const services = ['ai-attribution', 'event-service', 'notifications', 'session-sync'];
+    const urnOnlyService = 'kilo-chat';
     const fixture = testScopes('mcp:tools.read');
     if (fixture === null) throw new Error('expected the fixture scope');
     const registry: ScopeRegistry = scope => {
       const audience = scope.slice(0, scope.indexOf(':'));
-      return services.includes(audience) && scope === `${audience}:probe.read`
+      return [...services, urnOnlyService].includes(audience) && scope === `${audience}:probe.read`
         ? { ...fixture, audience }
         : testScopes(scope);
     };
@@ -1641,11 +1643,12 @@ describe('the RFC 8707 resource set of a third-party authorization (CIMD section
         `${UTS_RESOURCE_PREFIX}${audience}`,
         resourceOriginOf(config.environment, audience) ?? '',
       ]),
+      `${UTS_RESOURCE_PREFIX}${urnOnlyService}`,
     ];
     expect(new Set(resources).size).toBe(17);
     const scope = [
       KILO_GATEWAY_INFERENCE_SCOPE,
-      ...services.map(audience => `${audience}:probe.read`),
+      ...[...services, urnOnlyService].map(audience => `${audience}:probe.read`),
     ].join(' ');
 
     const refused = await authorizeWith(scope, resources, registry);

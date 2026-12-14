@@ -22,7 +22,6 @@ import {
   type GatewayUserByokProviderId,
   type UserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { isCodestralModel } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import {
   AI_SDK_PROVIDER_FOR_CHAT_API,
@@ -66,9 +65,6 @@ async function deriveModelInferenceUserByokProviders(
   ];
   if (providers.length === 0) {
     return [];
-  }
-  if (isCodestralModel(modelId)) {
-    providers.unshift('codestral');
   }
   return providers;
 }

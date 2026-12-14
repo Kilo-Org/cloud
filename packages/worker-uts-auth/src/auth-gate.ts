@@ -243,12 +243,13 @@ function resolveAudience(
   routes: Readonly<Record<string, UtsAuthRoute>>
 ): string {
   const allScopes = Object.values(routes).flatMap(route => route.scopes);
-  if (allScopes.length === 0) {
+  const firstScope = allScopes[0];
+  if (firstScope === undefined) {
     throw new Error('createUtsAuthGate requires at least one route scope');
   }
-  const derived = explicit ?? audienceOfScope(allScopes[0]!);
+  const derived = explicit ?? audienceOfScope(firstScope);
   if (derived === null) {
-    throw new Error(`route scope ${allScopes[0]} carries no audience prefix`);
+    throw new Error(`route scope ${firstScope} carries no audience prefix`);
   }
   for (const scope of allScopes) {
     if (audienceOfScope(scope) !== derived) {
@@ -483,7 +484,7 @@ export function createUtsAuthGate<
               principal: {
                 userId: result.caller.subject,
                 orgId: context.orgId,
-                scope: candidate as Routes[R]['scopes'][number],
+                scope: candidate,
               },
               pat: result.pat,
               scopes: result.caller.scopes,
@@ -501,7 +502,7 @@ export function createUtsAuthGate<
       // Interactive UTS JWT path
       const hint = inspection?.scopeHint ?? null;
       const candidate =
-        hint !== null && route.scopes.includes(hint) ? hint : route.scopes[0]!;
+        (hint !== null ? route.scopes.find(scope => scope === hint) : undefined) ?? route.scopes[0];
       const requiresSession = route.requiresSession ?? true;
       const result = await verifier.verify(
         authorization,
@@ -547,7 +548,7 @@ export function createUtsAuthGate<
         principal: {
           userId: caller.subject,
           orgId: context.orgId,
-          scope: candidate as Routes[R]['scopes'][number],
+          scope: candidate,
         },
         claims,
         sessionId: caller.sessionId,

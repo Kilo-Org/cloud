@@ -82,7 +82,7 @@ The routing rollup keeps a deleted user's `user_numeric_id`, as `usage_hourly` d
 
 [`turn-grouping.ts`](turn-grouping.ts) groups closed turns by selection and task type for one organization and period. It is pure: it reads no database and is not exposed by any procedure. Callers pass closed turns, usage attempts, per-request label attempts and request labels. Usage is labelled per request first (Auto requests from their routing decision, manual requests through the label attempt of their usage id and user), then matched to a turn by user, session and the turn's starting or continuation message id. Each usage row counts once, so each distinct billed retry and failure counts once, and a turn counts once however many attempts it has. Classifier charges and unmatched usage are reported apart from turn cost. A turn's selection needs one saved selection on all its billed attempts (on its answer attempts only, under the `reportSeparately` error rule) and an agreeing client Auto flag; otherwise it is `unknown`, with the reason in coverage. Tier sets and model switches have no rule: they stay `unknown` with the evidence counted. The core makes no causal claim.
 
-The result is internal and not for display: it has every group, however small, the competing-label totals of each selection (`competingLabelsBySelection`), and coverage. Each group also has its distinct users (`distinctUsers`) when the caller sets `countDistinctUsers`; otherwise users are not counted. Group sizes have no minimum here.
+The result is internal and not for display: it has every group, however small, the competing-label totals of each selection (`competingLabelsBySelection`), and coverage. Each group also has its distinct users (`distinctUsers`) when the caller sets `countDistinctUsers`; otherwise users are not counted. Group sizes have no minimum here; [Turn comparison](#turn-comparison) applies it.
 
 Which manual models are compared with the Auto tiers is decided by the caller, which passes the usage to compare: the eligibility of manual models (design D8) is still open, and the core groups every manual model together.
 
@@ -96,3 +96,23 @@ Policy choices are explicit rules (`TurnGroupingRules`). Missing rules take `DEF
 | `partiallyMatchedTurns` | `reportAsUnmatched`: a turn sharing usage with another closed turn is counted in coverage, not grouped | `includeMatchedSpend` |
 
 Agreeing labels count once. A turn with no label is `unknown`. The partial rule applies before the competing rule, and an errored attempt without a label does not make a turn partial. Coverage counts the turns with competing labels and the partially labelled turns. Per-turn cost divides by the closed turns with verified spend in each group. Costs are integer sums; the core does not round, so `costPerClosedTurnMicrodollars` can be fractional, and rounding happens at display. No turn row of the organization is dropped silently: each one closed in the period is in a group, in coverage as unmatched or partially matched, or counted in `coverage.duplicateTurnRows` when it repeats an earlier row's turn key; a row whose close time does not parse is counted in `coverage.invalidRows`; only rows closed outside the period are left out. Usage rows whose creation time does not parse, or whose cost in the usage window is not a finite integer, are also counted in `coverage.invalidRows` and used nowhere else. The groups, with their error cost under `reportSeparately`, and the cost buckets of coverage (unmatched answer and error usage, partially matched turns under `reportAsUnmatched` and, under `includeMatchedSpend`, the partially matched turns that are not grouped, error-only turns and classifier charges) add up to the organization's valid usage in the period, plus the lookback usage of the turns those figures include.
+
+## Turn comparison
+
+[`turn-comparison.ts`](turn-comparison.ts) builds on the grouping core and applies the minimum group size. `buildTurnComparison` returns two parts with their own types, and only `display` may be mapped to a procedure or shown:
+
+- `display` (`TurnComparisonDisplay`) holds the visible comparison groups and nothing else: no totals, coverage or counts that include hidden groups, so no combination of its fields gives a suppressed count. Its figures do not change when hidden groups grow, shrink or disappear.
+- `internal` (`TurnComparisonInternal`) holds the rules applied, the coverage totals (unmatched, error-only and partially matched turns with their usage, invalid rows), `competingLabelsBySelection` and `suppressed`. They all include hidden groups, so they are not for display.
+
+`competingLabelsBySelection` reports, per selection, how often its grouped turns had competing labels and their share of its spend, over all its groups, visible or not. `suppressed` counts the hidden groups and their closed turns.
+
+The per-selection rows of `competingLabelsBySelection` are internal: if they are ever shown or shared beyond the internal check, they must pass the minimum group size again.
+
+The comparison takes the grouping rules and two more (`TurnComparisonRules`, defaults in `DEFAULT_TURN_COMPARISON_RULES`):
+
+| Rule | Default | Alternative |
+|---|---|---|
+| `minimumGroupTurns` | `10` distinct closed turns on each displayed side of a task type's comparison, per Auto tier. An Auto tier group is shown only when it and the manual group both meet it; the manual group is shown only when it meets it and at least one Auto tier group is shown, so a task type with no qualifying Auto tier shows neither side. Each `unknown` selection group must meet it on its own | Any non-negative integer; `0` suppresses nothing |
+| `minimumGroupUsers` | `null`: no minimum of distinct users, and users are not counted | A positive integer, applied like `minimumGroupTurns` |
+
+Callers apply any filters to the inputs, so the minimums apply after filters. A retry does not raise a side's size, which counts distinct closed turns. Costs are not rounded; rounding happens at display. The minimum group size has not had its privacy review, which is due before launch.

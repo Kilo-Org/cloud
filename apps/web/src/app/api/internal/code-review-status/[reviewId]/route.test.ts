@@ -153,6 +153,7 @@ const mockClaimCodeReviewAttemptPublicationOutcome = jest.fn<any>();
 const mockResolveConfirmedReviewThreads = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockVerifyBitbucketReviewSummaryForCompletion = jest.fn<any>();
+const mockGetValidGitLabProjectAccessToken = jest.fn<(...args: unknown[]) => Promise<string>>();
 const mockLogExceptInTest = jest.fn();
 const mockWarnExceptInTest = jest.fn();
 
@@ -266,9 +267,8 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
 
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: jest.fn<() => Promise<string>>().mockResolvedValue('mock-token'),
-  getValidGitLabProjectAccessToken: jest
-    .fn<() => Promise<string>>()
-    .mockResolvedValue('mock-token'),
+  getValidGitLabProjectAccessToken: (...args: unknown[]) =>
+    mockGetValidGitLabProjectAccessToken(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
@@ -591,6 +591,7 @@ beforeEach(async () => {
   mockMintRetryWorkflowToken.mockResolvedValue('retry-workflow-token');
   mockTryDispatchPendingReviews.mockResolvedValue(undefined);
   mockGetBotUserId.mockResolvedValue(null);
+  mockGetValidGitLabProjectAccessToken.mockResolvedValue('mock-token');
   mockGetIntegrationById.mockResolvedValue(makeIntegration());
   mockUpdateCheckRun.mockResolvedValue(undefined);
   mockSetCommitStatus.mockResolvedValue(undefined);
@@ -6980,6 +6981,52 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       // failure and no second note read run.
       expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
       expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+    });
+
+    it('skips the token-dependent GitLab effects when the final delivery cannot resolve a token', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockGetValidGitLabProjectAccessToken.mockRejectedValueOnce(
+        new Error('credential broker unavailable')
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 5, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      // The broker is asked once, before the claim. A retry for each provider
+      // effect would add sequential lookups on the last delivery.
+      expect(mockGetValidGitLabProjectAccessToken).toHaveBeenCalledTimes(1);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ codeReviewId: REVIEW_ID, status: 'completed' })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_effects_skipped',
+        expect.objectContaining({
+          reviewId: REVIEW_ID,
+          attemptId,
+          reason: 'token_unavailable',
+        })
+      );
+      // No token-dependent provider effect runs: no commit status, reaction,
+      // note lookup or footer write.
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockAddReactionToMR).not.toHaveBeenCalled();
+      expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+      expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
     });
 
     it('records not_applicable through the helper for a kilo-mode completion without a provider lookup', async () => {

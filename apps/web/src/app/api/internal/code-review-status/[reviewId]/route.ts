@@ -1595,6 +1595,9 @@ export async function POST(
     let gitlabVerifiedNote: { noteId: number; body: string } | null = null;
     let verifiedNoteStatus: CodeReviewPublicationStatus | null = null;
     let gitlabPublicationAccessToken: string | undefined;
+    // Set when the token broker already refused this request, so the provider
+    // effects below must not ask it again.
+    let gitlabTokenUnavailable = false;
     let gitlabMissingSummaryApplied = false;
 
     if (
@@ -1701,6 +1704,12 @@ export async function POST(
           );
         }
         verifiedNoteStatus = CodeReviewPublicationStatus.Unknown;
+        // Only an instance or credential lookup can leave the token unresolved.
+        // An observation failure kept its token, so its provider effects still
+        // run as before.
+        gitlabTokenUnavailable =
+          gitlabPublicationAccessToken === undefined &&
+          (lookupFailure?.gitlabCall === 'instance' || lookupFailure?.gitlabCall === 'credential');
       } else if (verification.kind === 'verified') {
         gitlabVerifiedNote = { noteId: verification.noteId, body: verification.body };
         verifiedNoteStatus = verification.status;
@@ -2587,7 +2596,17 @@ export async function POST(
     const reviewPlatform = parseCodeReviewPlatform(review.platform);
     const isGitLab = reviewPlatform === PLATFORM.GITLAB;
     let gitlabAccessToken = gitlabPublicationAccessToken;
-    if (integration && isGitLab && shouldPublishToProvider && !gitlabAccessToken) {
+    if (gitlabTokenUnavailable) {
+      // The instance or token broker refused this request before the completion
+      // claim. Asking it again for each provider effect would add sequential
+      // lookups on a completion that must answer within the callback delivery
+      // timeout, so this request leaves the GitLab effects out.
+      logExceptInTest('[code-review-status] code_review_gitlab_effects_skipped', {
+        reviewId,
+        attemptId: attempt.id,
+        reason: 'token_unavailable',
+      });
+    } else if (integration && isGitLab && shouldPublishToProvider && !gitlabAccessToken) {
       const instanceUrl = await ensureGitLabReviewInstance(integration, providerReview).catch(
         () => null
       );
@@ -2622,7 +2641,7 @@ export async function POST(
         ? buildCouncilReviewSection(councilResult, { gates: councilGates })
         : null;
 
-    if (integration) {
+    if (integration && !gitlabTokenUnavailable) {
       try {
         await updatePRGateCheck(
           providerReview,
@@ -2891,7 +2910,7 @@ export async function POST(
                   }
                 }
               }
-            } else if (platform === PLATFORM.GITLAB) {
+            } else if (platform === PLATFORM.GITLAB && !gitlabTokenUnavailable) {
               const instanceUrl = getGitLabInstanceUrl(integration);
               const accessToken =
                 gitlabAccessToken ??

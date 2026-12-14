@@ -54,16 +54,28 @@ export const MAX_INSTANCE_ENTRIES = 10_000;
 /** Hard size bound of the per-address window bookkeeping; the oldest window goes first. */
 export const MAX_TRACKED_ADDRESSES = 10_000;
 
-/** What UTS holds for an active PAT: one audience and one scope. `expiresAt` is in seconds. */
+/**
+ * What UTS holds for an active PAT (`expiresAt` in seconds). `scopes` and `ssoOrg` are optional
+ * so readers accept both legacy single-scope answers and expanded multi-scope / SSO-proven answers.
+ */
 export const PatRecordSchema = z.strictObject({
   patId: z.string().min(1),
   subject: z.string().min(1),
   audience: AudienceSchema,
   scope: ScopeSchema,
+  scopes: z.array(ScopeSchema).min(1).optional(),
   org: z.string().min(1).nullable(),
+  ssoOrg: z.string().min(1).nullable().optional(),
   expiresAt: z.number().int().nonnegative(),
 });
 export type PatRecord = z.infer<typeof PatRecordSchema>;
+
+/** Effective scopes carried by a PAT record, normalizing legacy single-scope records. */
+export function patRecordScopes(
+  record: Pick<PatRecord, 'scope' | 'scopes'>
+): readonly string[] {
+  return record.scopes ?? [record.scope];
+}
 
 /** A UTS lookup answer for a long-lived credential (a PAT or an org bot key) by its full hash. */
 export type CredentialLookupResult<R> =

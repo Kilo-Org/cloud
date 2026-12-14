@@ -264,9 +264,70 @@ describe('offline check', () => {
       ok: true,
       credential: 'pat',
       issuerKind: 'uts',
-      caller: { kind: 'pat', subject: 'user-1', patId: 'pat-1', org: null },
+      caller: {
+        kind: 'pat',
+        subject: 'user-1',
+        patId: 'pat-1',
+        org: null,
+        scopes: [SCOPE],
+        ssoOrg: null,
+      },
     });
     expect(lookup.hashes).toEqual([await hashPat(pat)]);
+  });
+
+  it('verifies multi-scope PATs with SSO provenance and isolates scopes per audience', async () => {
+    const multi = createPatString();
+    lookup.records.set(
+      await hashPat(multi),
+      record({
+        audience: 'kilo-gateway',
+        scope: 'kilo-gateway:inference',
+        scopes: ['kilo-gateway:inference', SCOPE, OTHER_SCOPE],
+        org: 'org-1',
+        ssoOrg: 'org_workos_1',
+      })
+    );
+    expect(await verify(multi, { scope: SCOPE, org: 'org-1' })).toMatchObject({
+      ok: true,
+      credential: 'pat',
+      caller: {
+        kind: 'pat',
+        subject: 'user-1',
+        patId: 'pat-1',
+        org: 'org-1',
+        scopes: ['kilo-gateway:inference', SCOPE, OTHER_SCOPE],
+        ssoOrg: 'org_workos_1',
+      },
+    });
+    expect(await verify(multi, { scope: OTHER_SCOPE, org: 'org-1' })).toMatchObject({
+      ok: true,
+      credential: 'pat',
+    });
+    const wrongAud = createPatString();
+    lookup.records.set(
+      await hashPat(wrongAud),
+      record({
+        audience: 'kilo-gateway',
+        scope: 'kilo-gateway:inference',
+        scopes: ['kilo-gateway:inference'],
+      })
+    );
+    expect(await verify(wrongAud, { scope: SCOPE })).toMatchObject({
+      ok: false,
+      status: 403,
+      reason: 'audience',
+    });
+    const missingScope = createPatString();
+    lookup.records.set(
+      await hashPat(missingScope),
+      record({ scopes: [OTHER_SCOPE] })
+    );
+    expect(await verify(missingScope, { scope: SCOPE })).toMatchObject({
+      ok: false,
+      status: 403,
+      reason: 'scope_mismatch',
+    });
   });
 });
 

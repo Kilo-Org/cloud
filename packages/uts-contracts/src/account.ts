@@ -43,6 +43,8 @@ const PatFieldsSchema = z.strictObject({
   name: z.string().min(1),
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
+  /** All scopes held by this PAT when minted as a multi-scope credential; absent on legacy single-scope answers. */
+  scopes: z.array(UtsScopeSchema).min(1).optional(),
   org: z.uuid().nullable(),
   /** The last four characters of the PAT, for display. */
   last_four: z.string().length(4),
@@ -135,15 +137,29 @@ const UnavailableLookupSchema = z.strictObject({
 
 export const PatLookupRequestSchema = HashLookupRequestSchema;
 
-/** What UTS holds for a live PAT: one audience and one scope; `expiresAt` in seconds. */
+/**
+ * What UTS holds for a live PAT (`expiresAt` in seconds). `scopes` and `ssoOrg` are optional so
+ * deployed readers accept both legacy single-scope answers and expanded multi-scope / SSO-proven
+ * answers during expand-and-contract rollouts.
+ */
 export const UtsPatRecordSchema = z.strictObject({
   patId: z.string().min(1),
   subject: z.string().min(1),
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
+  scopes: z.array(UtsScopeSchema).min(1).optional(),
   org: z.string().min(1).nullable(),
+  ssoOrg: z.string().min(1).nullable().optional(),
   expiresAt: z.number().int().nonnegative(),
 });
+
+/** Effective scopes of a PAT record, normalizing legacy single-scope records into an array. */
+export function utsPatRecordScopes(record: {
+  readonly scope: string;
+  readonly scopes?: readonly string[];
+}): readonly string[] {
+  return record.scopes ?? [record.scope];
+}
 
 export const UtsPatLookupResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('found'), record: UtsPatRecordSchema }),

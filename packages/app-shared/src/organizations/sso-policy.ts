@@ -290,6 +290,10 @@ export function workosOrganizationId(organizationId: string): WorkosOrganization
  *   receiver knows the credential binds none of the target's organizations); `workosOrganizationId`
  *   is the credential's `sso_org` claim. A legacy credential minted before `sso_org` was emitted
  *   omits it and keeps `amr`-only admission.
+ * - `pat`: a UTS personal access token. `tokenOrganizationId` is the Kilo organization the PAT
+ *   binds (`null` for a personal PAT); `workosOrganizationId` is the WorkOS organization verified
+ *   and stamped at mint. A required policy admits a PAT only when both match strictly — no
+ *   `amr`-only fallback exists.
  * - `none`: a credential with no verified SSO provenance (legacy and modern Kilo bearers).
  */
 export type SsoProof =
@@ -303,6 +307,11 @@ export type SsoProof =
       kind: 'interactive';
       amr: readonly string[] | undefined;
       tokenOrganizationId?: KiloOrganizationId | null;
+      workosOrganizationId?: WorkosOrganizationId;
+    }
+  | {
+      kind: 'pat';
+      tokenOrganizationId: KiloOrganizationId | null;
       workosOrganizationId?: WorkosOrganizationId;
     };
 
@@ -350,6 +359,28 @@ export function interactiveSsoProof(provenance: {
 }
 
 /**
+ * Personal-access-token provenance. `tokenOrganizationId` is the Kilo organization bound on the
+ * PAT (`null` for a personal PAT); `workosOrganizationId` is the WorkOS organization stamped when
+ * the PAT was minted under a verified SSO authority.
+ */
+export function patSsoProof(provenance: {
+  tokenOrganizationId: string | null;
+  workosOrganizationId?: string | null;
+}): SsoProof {
+  return {
+    kind: 'pat',
+    tokenOrganizationId:
+      provenance.tokenOrganizationId === null
+        ? null
+        : kiloOrganizationId(provenance.tokenOrganizationId),
+    ...(typeof provenance.workosOrganizationId === 'string' &&
+      provenance.workosOrganizationId.length > 0 && {
+        workosOrganizationId: workosOrganizationId(provenance.workosOrganizationId),
+      }),
+  };
+}
+
+/**
  * The part of a policy {@link admitsSsoPolicy} reads. An `EffectiveOrganizationSsoPolicy` fits,
  * and so does a domain authority read for a personal credential, which names a source and its
  * WorkOS binding but no target organization.
@@ -387,6 +418,22 @@ export function admitsSsoPolicy(policy: SsoAdmissionPolicy, proof: SsoProof): bo
     return (
       proof.workosOrganizationId !== undefined &&
       policy.workosOrganizationId !== undefined &&
+      proof.workosOrganizationId === policy.workosOrganizationId
+    );
+  }
+
+  if (proof.kind === 'pat') {
+    if (
+      proof.tokenOrganizationId === null ||
+      (proof.tokenOrganizationId !== policy.organizationId?.toLowerCase() &&
+        proof.tokenOrganizationId !== policy.sourceOrganizationId.toLowerCase())
+    ) {
+      return false;
+    }
+    return (
+      proof.workosOrganizationId !== undefined &&
+      policy.workosOrganizationId !== undefined &&
+      policy.workosOrganizationId !== null &&
       proof.workosOrganizationId === policy.workosOrganizationId
     );
   }

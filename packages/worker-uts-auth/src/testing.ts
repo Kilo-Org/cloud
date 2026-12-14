@@ -247,6 +247,7 @@ export function fixtureScopeRegistry(
         orgMember?: boolean;
         delegable?: boolean;
         runtimeLease?: boolean;
+        patEligible?: boolean;
       }
     >
   >
@@ -256,6 +257,7 @@ export function fixtureScopeRegistry(
     if (entry === undefined) return null;
     const orgMember = entry.orgMember === true;
     const runtimeLease = entry.runtimeLease === true;
+    const patEligible = entry.patEligible === true;
     return {
       audience: scope.slice(0, scope.indexOf(':')),
       maxLifetimeSeconds: runtimeLease ? 300 : 600,
@@ -263,9 +265,9 @@ export function fixtureScopeRegistry(
       subjects: orgMember ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
-      patEligible: false,
+      patEligible,
       privileged: false,
-      requiresSession: true,
+      requiresSession: !patEligible,
       requiresOrgClaim: orgMember,
       delegable: entry.delegable ?? runtimeLease,
       issuance: runtimeLease ? 'runtime_lease' : 'grant',

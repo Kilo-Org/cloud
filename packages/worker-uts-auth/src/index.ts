@@ -603,3 +603,18 @@ export async function readWidgetGrantRevocations(
     clearTimeout(handle);
   }
 }
+
+export {
+  createUtsAuthGate,
+  type RoutesAllowOrg,
+  type UtsAuthDecision,
+  type UtsAuthGate,
+  type UtsAuthGateConfig,
+  type UtsAuthOrgAuthorizer,
+  type UtsAuthOrgDecision,
+  type UtsAuthOrgProof,
+  type UtsAuthPatConfig,
+  type UtsAuthPrincipal,
+  type UtsAuthRequest,
+  type UtsAuthRoute,
+} from './auth-gate';

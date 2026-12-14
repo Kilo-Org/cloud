@@ -6,6 +6,7 @@ import {
   browserSsoProof,
   decideOrganizationSsoPolicy,
   interactiveSsoProof,
+  patSsoProof,
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoInput,
   type OrganizationSsoRow,
@@ -285,6 +286,8 @@ describe('admitsSsoPolicy', () => {
       browserSsoProof({}),
       interactiveSsoProof({ amr: ['pwd'] }),
       interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_workos_parent' }),
+      patSsoProof({ tokenOrganizationId: null, workosOrganizationId: null }),
+      patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: 'org_workos_parent' }),
     ]) {
       expect(admitsSsoPolicy(notRequired, proof)).toBe(true);
       expect(admitsSsoPolicy(misconfigured, proof)).toBe(false);
@@ -392,5 +395,50 @@ describe('admitsSsoPolicy', () => {
         interactiveSsoProof({ amr: ['sso'] })
       )
     ).toBe(true);
+  });
+
+  it('admits a PAT for a required policy only when both org binding and WorkOS org match strictly', () => {
+    for (const tokenOrganizationId of [PARENT_ID, CHILD_ID, CHILD_ID.toUpperCase()]) {
+      expect(
+        admitsSsoPolicy(
+          required,
+          patSsoProof({ tokenOrganizationId, workosOrganizationId: 'org_workos_parent' })
+        )
+      ).toBe(true);
+    }
+    // Pre-SSO PAT (no stamped WorkOS org) must fail closed.
+    expect(
+      admitsSsoPolicy(required, patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: null }))
+    ).toBe(false);
+    expect(
+      admitsSsoPolicy(required, patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: '' }))
+    ).toBe(false);
+    // Rotated WorkOS org must fail closed.
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: 'org_workos_other' })
+      )
+    ).toBe(false);
+    // Unbound personal PAT or PAT bound to another Kilo org must fail closed.
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: null, workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(false);
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: ORGANIZATION_ID, workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(false);
+    // Policy without a WorkOS org binding admits no PAT.
+    expect(
+      admitsSsoPolicy(
+        { ...required, workosOrganizationId: undefined },
+        patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(false);
   });
 });

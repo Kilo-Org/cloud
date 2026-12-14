@@ -3310,6 +3310,55 @@ describe('api routes', () => {
     log.mockRestore();
   });
 
+  it('masks a dynamic record key under info.tools in contractIssues', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
+
+    const readKiloSdkMessages = vi.fn(async () => ({
+      messages: [
+        {
+          info: {
+            id: 'msg_user_01',
+            sessionID: 'ses_12345678901234567890123456',
+            role: 'user',
+            time: { created: 1761000000100 },
+            agent: 'build',
+            model: { providerID: 'openrouter', modelID: 'anthropic/claude-sonnet-4' },
+            // A string where the contract requires a boolean record value.
+            tools: { 'secret-workspace-tool-name-123': 'yes' },
+          },
+          parts: [],
+        },
+      ],
+      nextCursor: null,
+      omittedItemCount: 0,
+    }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
+        method: 'GET',
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ success: true, history: { kind: 'invalid_data' } });
+    expect(readKiloSdkMessages).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'kilo_sdk_history_read',
+        outcome: 'invalid_data',
+        stage: 'history_page_contract',
+        contractIssues: ['messages[].info.tools[*]:invalid_type'],
+      })
+    );
+    expect(JSON.stringify(log.mock.calls)).not.toContain('secret-workspace-tool-name-123');
+    log.mockRestore();
+  });
+
   describe('summarizeHistoryContractIssues', () => {
     it('masks numeric path segments and deduplicates identical entries', () => {
       const schema = z.object({
@@ -3379,6 +3428,27 @@ describe('api routes', () => {
       const root = z.string().safeParse(42);
       if (root.success) throw new Error('expected the fixture to fail the schema');
       expect(summarizeHistoryContractIssues(root.error.issues)).toEqual(['$:invalid_type']);
+    });
+
+    it('masks record keys even when they look like identifiers', () => {
+      const schema = z.object({
+        info: z.object({ tools: z.record(z.string(), z.boolean()) }),
+      });
+      const parsed = schema.safeParse({ info: { tools: { someSecretTool: 'do-not-log' } } });
+      if (parsed.success) throw new Error('expected the fixture to fail the schema');
+      const summarized = summarizeHistoryContractIssues(parsed.error.issues);
+      expect(summarized).toEqual(['info.tools[*]:invalid_type']);
+      expect(JSON.stringify(summarized)).not.toContain('someSecretTool');
+    });
+
+    it('masks string segments that are not plain schema field names', () => {
+      const unusual = 'a-very-long-unusual-key-name-that-exceeds-limits';
+      const schema = z.object({ info: z.object({ [unusual]: z.number() }) });
+      const parsed = schema.safeParse({ info: { [unusual]: 'do-not-log' } });
+      if (parsed.success) throw new Error('expected the fixture to fail the schema');
+      const summarized = summarizeHistoryContractIssues(parsed.error.issues);
+      expect(summarized).toEqual(['info[*]:invalid_type']);
+      expect(JSON.stringify(summarized)).not.toContain(unusual);
     });
   });
 

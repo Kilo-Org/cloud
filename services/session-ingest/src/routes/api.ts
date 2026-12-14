@@ -1571,15 +1571,44 @@ type SessionHistoryRead = {
 /** Bounded structural diagnostics for one history contract rejection. */
 export const MAX_HISTORY_CONTRACT_ISSUES = 5;
 
+/**
+ * Field names whose value is a `z.record` in the history page contract
+ * (`tools`, part/tool-state `metadata` and `input`, the json-schema format
+ * `schema`, the output-length error `data`, and API-error
+ * `responseHeaders`). The segment after one of these is a stored-content
+ * key, so it is masked instead of logged.
+ */
+const RECORD_KEY_CONTAINERS: Record<string, true> = {
+  data: true,
+  input: true,
+  metadata: true,
+  responseHeaders: true,
+  schema: true,
+  tools: true,
+};
+
+/** Schema field names only; anything else in a path is stored content. */
+const HISTORY_CONTRACT_PATH_SEGMENT = /^[A-Za-z0-9_]{1,32}$/;
+
 function formatHistoryContractPath(path: readonly PropertyKey[]): string {
   if (path.length === 0) return '$';
   let formatted = '';
+  let previous: PropertyKey | undefined;
   for (const segment of path) {
     if (typeof segment === 'number') {
       formatted = formatted === '' ? '[]' : `${formatted}[]`;
+    } else if (
+      typeof segment === 'string' &&
+      HISTORY_CONTRACT_PATH_SEGMENT.test(segment) &&
+      !(typeof previous === 'string' && RECORD_KEY_CONTAINERS[previous] === true)
+    ) {
+      formatted = formatted === '' ? segment : `${formatted}.${segment}`;
     } else {
-      formatted = formatted === '' ? String(segment) : `${formatted}.${String(segment)}`;
+      // A record key, a symbol, or any string that is not a plain schema
+      // field name: stored content must never reach the log verbatim.
+      formatted = formatted === '' ? '[*]' : `${formatted}[*]`;
     }
+    previous = segment;
   }
   return formatted;
 }

@@ -1,11 +1,10 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { ChevronDown, ChevronUp, Settings, Lock } from 'lucide-react';
+import { Settings, Lock } from 'lucide-react';
 import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
 import type { ProviderSelection } from './util';
 
@@ -33,7 +32,6 @@ export function CondensedProviderAndModelsList({
   onDefaultModelClick,
   readonly = false,
 }: CondensedProviderAndModelsListProps) {
-  const [showAll, setShowAll] = useState(false);
   const { providers, isLoading } = useOpenRouterModelsAndProviders();
 
   const providerNamesBySlug = useMemo(() => displayNamesBySlug(providers), [providers]);
@@ -50,11 +48,8 @@ export function CondensedProviderAndModelsList({
       .sort((a, b) => a.displayName.localeCompare(b.displayName));
   }, [selections, providerNamesBySlug]);
 
-  const maxVisible = 4;
-  const visibleProviders = showAll
-    ? providersWithSelections
-    : providersWithSelections.slice(0, maxVisible);
-  const hasMore = providersWithSelections.length > maxVisible;
+  const visibleProviders = providersWithSelections.slice(0, 4);
+  const remainingCount = providersWithSelections.length - visibleProviders.length;
 
   if (isLoading) {
     return <div className="text-muted-foreground text-sm">Loading providers...</div>;
@@ -122,25 +117,10 @@ export function CondensedProviderAndModelsList({
         </div>
       ))}
 
-      {hasMore && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setShowAll(!showAll)}
-          className="text-muted-foreground hover:text-foreground w-full text-xs"
-        >
-          {showAll ? (
-            <>
-              <ChevronUp className="mr-1 h-3 w-3" />
-              Show less
-            </>
-          ) : (
-            <>
-              <ChevronDown className="mr-1 h-3 w-3" />
-              Show {providersWithSelections.length - maxVisible} more
-            </>
-          )}
-        </Button>
+      {remainingCount > 0 && (
+        <p className="text-muted-foreground px-3 pt-1 text-xs">
+          And {remainingCount} more {remainingCount === 1 ? 'provider' : 'providers'}
+        </p>
       )}
     </div>
   );

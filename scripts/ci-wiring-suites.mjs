@@ -32,6 +32,8 @@ export const wiringSuites = [
   'scripts/prod-operator-runner.test.mjs',
   'scripts/sts-github-app-token.test.mjs',
   'scripts/vercel-oidc-token-action.test.mjs',
+  'scripts/firewall-rule-inventory.test.mjs',
+  'scripts/vercel-firewall-rules.test.mjs',
   'scripts/ci/mcp-catalog-token.test.mjs',
 ];
 

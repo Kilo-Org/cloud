@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
+import type { WebFirewallRateLimitId } from '@kilocode/web-shared/lib/firewall-rate-limit-manifest';
 import { findUserByNormalizedEmail, getWorkOSOrganization } from '@/lib/user';
 import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
@@ -49,7 +50,7 @@ async function getMagicLinkEmailRateLimitKey(email: string): Promise<string> {
  * allowance is spent exactly once per request.
  */
 export async function isSendBudgetRefused(email: string, request: Request): Promise<boolean> {
-  const rules: Array<[string, string]> = [
+  const rules: Array<[WebFirewallRateLimitId, string]> = [
     [MAGIC_LINK_EMAIL_RATE_LIMIT_ID, await getMagicLinkEmailRateLimitKey(email)],
     [
       SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID,

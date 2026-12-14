@@ -1,0 +1,79 @@
+name: Check Vercel Firewall Rules
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: 'Commit SHA whose firewall rule manifest must be verified against live Vercel Firewall config'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Isolated read-only gate matching decide-vercel-apps.yml:
+# - Executes `scripts/vercel-firewall-rules.mjs` from the trusted workflow ref.
+# - Reads `packages/web-shared/src/lib/vercel-firewall-rules.json` from `source_sha`
+#   as data only (never installs packages or executes candidate code).
+# - Exchanges a short-lived read-only Vercel OIDC token and fails closed if any
+#   manifest rule is missing, inactive, miskeyed, or outside its threshold bounds.
+jobs:
+  verify:
+    # Guard: privileged workflow — only the canonical repo on main may run it.
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.source_sha != ''
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 8
+    environment:
+      name: production-vercel-decision
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout trusted workflow code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Extract candidate firewall rule manifest as data
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          git show "${SOURCE_SHA}:packages/web-shared/src/lib/vercel-firewall-rules.json" \
+            > "${RUNNER_TEMP}/vercel-firewall-rules.json"
+
+      - name: Exchange GitHub OIDC token for read-only Vercel token
+        id: vercel_oidc
+        uses: ./.github/actions/vercel-oidc-token
+        with:
+          policy-id: pol_3fbd6516-2427-4c5e-ba46-e43664562c71
+
+      - name: Verify live Vercel Firewall rules for kilocode-app and kilocode-ai-gateway
+        env:
+          VERCEL_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          APP_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_APP }}
+          AI_GATEWAY_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_AI_GATEWAY }}
+          MANIFEST_PATH: ${{ runner.temp }}/vercel-firewall-rules.json
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          node scripts/vercel-firewall-rules.mjs check \
+            --project kilocode-app \
+            --project-id "$APP_PROJECT_ID" \
+            --manifest "$MANIFEST_PATH"
+          node scripts/vercel-firewall-rules.mjs check \
+            --project kilocode-ai-gateway \
+            --project-id "$AI_GATEWAY_PROJECT_ID" \
+            --manifest "$MANIFEST_PATH"

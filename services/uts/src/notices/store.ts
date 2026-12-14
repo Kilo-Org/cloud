@@ -68,21 +68,6 @@ export function credentialCreatedKey(
     : { credential: 'bot_key', botKeyId: credentialId };
 }
 
-/** The `details` fields that name this credential's notice; the claim matches on these. */
-export function credentialNoticeMatch(key: CredentialCreatedKey): Record<string, string> {
-  return key.credential === 'pat'
-    ? { credential: 'pat', patId: key.patId }
-    : { credential: 'bot_key', botKeyId: key.botKeyId };
-}
-
-/** The `details` the create statement writes: the notice identity plus its kind-specific fields. */
-export function credentialCreatedDetails(
-  key: CredentialCreatedKey,
-  extra: Readonly<Record<string, string | null>>
-): Record<string, string | null> {
-  return { ...credentialNoticeMatch(key), ...extra };
-}
-
 /**
  * Days a known device or network stays known: a sign-in after this gap is new again, and cleanup
  * deletes the observations older than it.
@@ -210,7 +195,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
     },
 
     claimCredentialNotice(accountId, key) {
-      const match = Object.entries(credentialNoticeMatch(key)).map(
+      const match = Object.entries(key).map(
         ([name, value]) => sql`${name}::text, ${value}::text`
       );
       return claimOne(sql`

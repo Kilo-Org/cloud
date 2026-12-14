@@ -1,12 +1,9 @@
 import {
   SecurityNoticeAttemptSchema,
-  UTS_BOT_KEY_PREFIX,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
   UTS_NOTICE_KINDS,
-  UTS_PAT_PREFIX,
 } from '@kilocode/uts-contracts';
-import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify/pat-format';
 import { describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
@@ -134,11 +131,6 @@ describe('notice kinds', () => {
         round: UTS_NOTICE_DELIVERY_MAX_ROUNDS + 1,
       }).success
     ).toBe(false);
-  });
-
-  it('label credentials with the prefixes the verify format mints', () => {
-    expect(UTS_PAT_PREFIX).toBe(PAT_PREFIX);
-    expect(UTS_BOT_KEY_PREFIX).toBe(BOT_KEY_PREFIX);
   });
 
   it('send every design 5.13 event by push and then email, and the code stop by push only', () => {

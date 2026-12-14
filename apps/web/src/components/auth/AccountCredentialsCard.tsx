@@ -5,13 +5,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Check, Clock, Copy, KeyRound, Plus, Trash2 } from 'lucide-react';
 import {
+  CreatePatRequestSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   SANDBOX_V1_SCOPES,
-  UTS_BOT_KEY_PREFIX,
   UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
-  UTS_PAT_PREFIX,
 } from '@kilocode/uts-contracts';
+import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify/pat-format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -299,6 +299,7 @@ export function AccountCredentialsCard({
     try {
       let body: string | undefined;
       if (change.action === 'create') {
+        const nameResult = CreatePatRequestSchema.shape.name.safeParse(change.name);
         const result = CreateCredentialSchema.safeParse({
           name: change.name,
           ...(change.days === undefined ? {} : { expires_in_days: change.days }),
@@ -307,7 +308,7 @@ export function AccountCredentialsCard({
             ? { org: sandboxAccount }
             : {}),
         });
-        if (!result.success) {
+        if (!nameResult.success || !result.success) {
           setChangeState({
             status: 'failed',
             message: `Enter a name and an expiry between 1 and ${UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days.`,
@@ -713,7 +714,7 @@ export function AccountCredentialsCard({
                             {key.name}
                           </span>
                           <span className="border-border bg-card text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-xs">
-                            {organization ? UTS_BOT_KEY_PREFIX : UTS_PAT_PREFIX}…{key.last_four}
+                            {organization ? BOT_KEY_PREFIX : PAT_PREFIX}…{key.last_four}
                           </span>
                           <Badge
                             variant="secondary"

@@ -11,7 +11,7 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import { byteaParameter } from '../bff/session-queries';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
-import { credentialCreatedDetails, credentialCreatedKey } from '../notices/store';
+import { credentialCreatedKey } from '../notices/store';
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
@@ -141,7 +141,7 @@ async function recordCreate(
       gateChecks,
     },
   });
-  const details = credentialCreatedDetails(key, kind === 'pat' ? { scope } : { org: orgId });
+  const details = { ...key, ...(kind === 'pat' ? { scope } : { org: orgId }) };
   await tx.execute(sql`
     insert into ${notices} (account_id, kind, audit_event_id, details)
     values (${accountId}, 'credential_created', ${eventId}, ${JSON.stringify(details)}::jsonb)

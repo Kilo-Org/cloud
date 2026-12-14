@@ -20,7 +20,12 @@ export const DEFAULT_MANIFEST_PATH = resolve(
 );
 
 export function validateManifest(manifest, source = 'manifest') {
-  if (!manifest || typeof manifest !== 'object' || !manifest.projects || typeof manifest.projects !== 'object') {
+  if (
+    !manifest ||
+    typeof manifest !== 'object' ||
+    !manifest.projects ||
+    typeof manifest.projects !== 'object'
+  ) {
     throw new Error(`${source}: missing top-level 'projects' object`);
   }
   const projectEntries = Object.entries(manifest.projects);
@@ -98,15 +103,15 @@ function ruleMatchesBaseApiId(liveRule, apiId) {
     const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
     const hasPositiveApiId = conditions.some(
       c =>
-        c?.type === 'rate_limit_api_id' &&
-        c?.op === 'eq' &&
-        c?.value === apiId &&
-        c?.neg !== true
+        c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true
     );
     if (!hasPositiveApiId) return false;
     return conditions.every(
       c =>
-        (c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true) ||
+        (c?.type === 'rate_limit_api_id' &&
+          c?.op === 'eq' &&
+          c?.value === apiId &&
+          c?.neg !== true) ||
         c?.neg === true
     );
   });
@@ -226,7 +231,9 @@ async function fetchActiveFirewallConfig({ projectId, orgId, token }) {
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) {
-    throw new Error(`Vercel Firewall API returned HTTP ${response.status} for project ${projectId}`);
+    throw new Error(
+      `Vercel Firewall API returned HTTP ${response.status} for project ${projectId}`
+    );
   }
   return response.json();
 }
@@ -311,7 +318,13 @@ function runSync(flags) {
   const projectId = JSON.parse(projectJson).id;
   const activeJson = execFileSync(
     'vercel',
-    ['api', `/v1/security/firewall/config/active?projectId=${projectId}`, '--scope', scope, '--raw'],
+    [
+      'api',
+      `/v1/security/firewall/config/active?projectId=${projectId}`,
+      '--scope',
+      scope,
+      '--raw',
+    ],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
   );
   const activeConfig = JSON.parse(activeJson);
@@ -320,7 +333,8 @@ function runSync(flags) {
   const missing = projectEntry.rules.filter(
     expected =>
       !liveRules.some(
-        live => live.active === true && live.valid !== false && ruleMatchesBaseApiId(live, expected.id)
+        live =>
+          live.active === true && live.valid !== false && ruleMatchesBaseApiId(live, expected.id)
       )
   );
 

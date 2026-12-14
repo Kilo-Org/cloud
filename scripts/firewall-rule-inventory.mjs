@@ -36,11 +36,15 @@ function stripCommentsPreservingLines(source) {
 }
 
 export function listTrackedProductionFiles(repoRoot) {
-  const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
-  });
+  const out = execFileSync(
+    'git',
+    ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+    {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+    }
+  );
   return out
     .split('\0')
     .filter(Boolean)

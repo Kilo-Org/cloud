@@ -416,6 +416,7 @@ describe('clearSessionScopedState', () => {
         error: failure,
         level: 'warning',
         tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
+        fingerprint: ['system-search', 'clear'],
       });
     });
   });
@@ -525,6 +526,7 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
         error: failure,
         level: 'warning',
         tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
+        fingerprint: ['system-search', 'clear'],
       });
     });
   });

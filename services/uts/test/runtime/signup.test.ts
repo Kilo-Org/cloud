@@ -1025,19 +1025,30 @@ describe('create card follow-ups', () => {
     }
   );
 
-  it('ends the card cookie on a terminal answer', async () => {
+  it('ends the card cookie only on a matched terminal answer, never on an unmatched read', async () => {
     const row = pending();
     const { methods } = methodsWith({ readSignUp: async () => null });
-    for (const request of [
+    // A card read that matched no pending row ends nothing: the binder it carries may
+    // belong to an unrelated in-progress sign-up in another tab.
+    const read = await handleSignUpRequest(
       cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      methods
+    );
+    expect(read?.status).toBe(400);
+    expect(read?.headers.get('Set-Cookie') ?? '').not.toContain(
+      `${signUpCookieName(row.id)}=; Path=/; Max-Age=0`
+    );
+    // The same-origin create POST is the terminal answer that does end the cookie.
+    const created = await handleSignUpRequest(
       postRequest({ id: row.id }, cookieFor(row.id)),
-    ]) {
-      const response = await handleSignUpRequest(request, '/signin/create', methods);
-      expect(response?.status).toBe(400);
-      expect(response?.headers.get('Set-Cookie')).toContain(
-        `${signUpCookieName(row.id)}=; Path=/; Max-Age=0`
-      );
-    }
+      '/signin/create',
+      methods
+    );
+    expect(created?.status).toBe(400);
+    expect(created?.headers.get('Set-Cookie')).toContain(
+      `${signUpCookieName(row.id)}=; Path=/; Max-Age=0`
+    );
   });
 
   it('tells an existing email to verify an allowed provider, never that it has an account', async () => {

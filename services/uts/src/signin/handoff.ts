@@ -46,7 +46,10 @@ export async function requestSession(
   const value = sessionCookieValue(request);
   if (value === null) return null;
   const tokenHash = await sha256(value);
-  const renew = request.method !== 'GET' && request.method !== 'HEAD';
+  // Only a same-origin POST proves the browser's own intent on this origin: a passive page
+  // view or a cross-site request that merely carries the cookie must never extend the
+  // session's idle deadline.
+  const renew = isSameOriginPost(request);
   return await deps.signIn(store => store.readSession(tokenHash, selectedOrganization, { renew }));
 }
 
@@ -211,7 +214,9 @@ async function cliOrgHandoff(
       sessionToken === null
         ? ({ kind: 'anonymous' } as const)
         : await deps.signIn(async store =>
-            store.cliOrgPreflight(await sha256(sessionToken), orgId)
+            store.cliOrgPreflight(await sha256(sessionToken), orgId, {
+              renew: isSameOriginPost(request),
+            })
           );
     if (preflight.kind === 'not_member') return refused;
     if (preflight.kind === 'invalid_sso') return { status: 'refused', error: 'server_error' };

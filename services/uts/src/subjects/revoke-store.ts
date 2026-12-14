@@ -162,11 +162,13 @@ export async function flagBotKeys(
   const keys = orgBotKeys;
   const flagged = await tx
     .update(keys)
-    .set({ status: 'flagged', flaggedAt: now })
+    .set({ status: 'flagged', flaggedAt: now, keptBy: null, keptAt: null })
     .where(
       and(
         eq(keys.createdBy, subject),
-        eq(keys.status, 'active'),
+        // A key an admin kept after an earlier flag still authenticates, so a later removal,
+        // block or demotion of its creator re-flags it for a fresh review window.
+        inArray(keys.status, ['active', 'kept']),
         orgId === undefined ? undefined : eq(keys.orgId, orgId),
         proof === 'email' ? emailProvenPass(keys.gatePassId) : undefined
       )
@@ -265,7 +267,9 @@ export async function consumeSignInEmailCodesForAddresses(tx: UtsDb, addresses: 
   const privilege = await tx.execute<{ allowed: boolean }>(
     sql`SELECT has_column_privilege(current_user, 'uts.email_codes', 'status', 'UPDATE') AS allowed`
   );
-  if (!privilege.rows[0]?.allowed) return 0;
+  // Fail closed: a login that cannot consume sign-in codes (uts_import before its grant) must
+  // abort retryably instead of reporting a revocation that leaves live codes redeemable.
+  if (!privilege.rows[0]?.allowed) rejectAuthorityEffect('40001');
   const c = emailCodes;
   const { rowCount } = await tx
     .update(c)
@@ -299,7 +303,7 @@ async function consumeSignInEmailCodes(tx: UtsDb, subject: string) {
   const privilege = await tx.execute<{ allowed: boolean }>(
     sql`SELECT has_column_privilege(current_user, 'uts.email_codes', 'status', 'UPDATE') AS allowed`
   );
-  if (!privilege.rows[0]?.allowed) return 0;
+  if (!privilege.rows[0]?.allowed) rejectAuthorityEffect('40001');
   const c = emailCodes;
   const m = signInMethods;
   const { rowCount } = await tx
@@ -589,7 +593,7 @@ async function applyUnheld(
       activityId = 2;
       const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked', feedMode);
       counts = ended;
-      changed = ended.deviceGrants > 0 || ended.deviceCodes > 0;
+      changed = ended.deviceGrants > 0 || ended.deviceCodes > 0 || ended.authorizationCodes > 0;
       break;
     }
     case 'revoke-api-credentials': {

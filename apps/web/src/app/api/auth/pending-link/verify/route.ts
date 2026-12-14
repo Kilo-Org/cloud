@@ -110,18 +110,34 @@ async function verifyPendingLinkCode(
     return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
   }
 
+  // Settle the emailed code before attaching the provider link: a code that
+  // can no longer be settled (expired, superseded, or spent by a competing
+  // request after the reservation) must refuse without persisting the link,
+  // exactly as the sibling complete route spends its proof first.
+  let settled: boolean;
+  try {
+    const committed = await commitSignInCode(user.google_user_email, parsed.data.code, challengeId);
+    settled =
+      committed || (await consumeSignInCode(user.google_user_email, parsed.data.code, challengeId));
+  } catch (error) {
+    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId).catch(() => {});
+    throw error;
+  }
+  if (!settled) {
+    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId);
+    return NextResponse.json(
+      { error: 'INVALID_CODE', attemptsLeft: await attemptsLeft(row.email_code_challenge_id) },
+      { status: 401 }
+    );
+  }
+
   const completed = await completePendingLink(secret, row.kilo_user_id);
   if (completed.status === 'failed') {
-    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId);
+    // The code is already settled, so there is no reservation left to release.
     if (completed.reason === 'EXPIRED') {
       return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
     }
     return NextResponse.json({ error: completed.reason }, { status: 403 });
-  }
-
-  const committed = await commitSignInCode(user.google_user_email, parsed.data.code, challengeId);
-  if (!committed) {
-    await consumeSignInCode(user.google_user_email, parsed.data.code, challengeId);
   }
 
   const magicLink = await createMagicLinkToken(user.google_user_email);

@@ -558,6 +558,7 @@ export type DeployTokenDeleteCause =
   | 'late'
   | 'expiry_mismatch'
   | 'grant_mismatch'
+  | 'grant_withdrawn'
   | 'audit_failed';
 
 /**
@@ -729,7 +730,9 @@ export function deployTokenUnexpectedRouteEvent(input: {
   zone: string;
   routeId: string;
   pattern: string;
-  script: string;
+  /** Null for a removed route or one disabled to run no Worker; `removed` tells them apart. */
+  script: string | null;
+  removed?: boolean;
   previousScript: string | null;
   firstListOfZone: boolean;
   tokenIds: string[];
@@ -750,7 +753,9 @@ export function deployTokenUnexpectedRouteEvent(input: {
       zone: input.zone.slice(0, 64),
       routeId: input.routeId.slice(0, 64),
       pattern: input.pattern.slice(0, 512),
-      script: input.script.slice(0, 256),
+      ...(input.script === null
+        ? { removed: input.removed === true }
+        : { script: input.script.slice(0, 256) }),
       ...(input.previousScript === null
         ? {}
         : { previousScript: input.previousScript.slice(0, 256) }),

@@ -258,7 +258,7 @@ async function create(
   const name =
     (input.provider === 'email' ? '' : input.name?.trim()) ||
     email.slice(0, email.lastIndexOf('@'));
-  const forwarded = new Headers({ 'x-forwarded-for': input.clientIp });
+  const forwarded = new Headers({ 'x-vercel-forwarded-for': input.clientIp });
   if (input.ja4 !== undefined) forwarded.set('x-vercel-ja4-digest', input.ja4);
   let result;
   try {

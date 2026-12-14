@@ -225,6 +225,7 @@ const EnvironmentSchema = z.looseObject({
   compatibility_flags: z.array(z.string()).optional(),
   build: z.looseObject({ command: z.string().optional() }).optional(),
   workers_dev: z.boolean().optional(),
+  preview_urls: z.boolean().optional(),
   logpush: z.boolean().optional(),
   route: RouteSchema.optional(),
   routes: z.array(RouteSchema).optional(),
@@ -710,6 +711,8 @@ function devConfigProblems(dev: WorkerConfig): string[] {
     );
   }
   if (config.workers_dev !== false) problems.push(`${MINT_DEV_CONFIG}: workers_dev must be false`);
+  if (config.preview_urls !== false)
+    problems.push(`${MINT_DEV_CONFIG}: preview_urls must be false`);
   if (config.route !== undefined || (config.routes ?? []).length > 0) {
     problems.push(`${MINT_DEV_CONFIG}: the development config has no routes`);
   }
@@ -918,6 +921,15 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
   }
   const dev = byPath.get(MINT_DEV_CONFIG);
   if (dev !== undefined) problems.push(...devConfigProblems(dev));
+  // The test config runs the production entry with synthetic bindings: an accidental deploy
+  // must never publish it on workers.dev or a preview URL.
+  const test = byPath.get(MINT_TEST_CONFIG);
+  if (test !== undefined) {
+    if (test.config.workers_dev !== false)
+      problems.push(`${MINT_TEST_CONFIG}: workers_dev must be false`);
+    if (test.config.preview_urls !== false)
+      problems.push(`${MINT_TEST_CONFIG}: preview_urls must be false`);
+  }
   const feed = byPath.get(FEED_CONFIG);
   if (feed !== undefined) {
     const expected = expectedDeployments(FEED_DEPLOYMENTS, ['production', 'development']);

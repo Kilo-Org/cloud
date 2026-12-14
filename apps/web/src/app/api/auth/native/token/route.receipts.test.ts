@@ -13,6 +13,7 @@ jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
   findUserBySignInCodeEmail: jest.fn(),
   findUserIdByAuthProvider: jest.fn(),
+  SsoRequiredDomainError: class SsoRequiredDomainError extends Error {},
 }));
 jest.mock('@kilocode/web-shared/lib/user/account-status', () => ({ isBlockedAccount: jest.fn() }));
 jest.mock('@/lib/auth/email-signin-eligibility', () => ({
@@ -20,7 +21,7 @@ jest.mock('@/lib/auth/email-signin-eligibility', () => ({
 }));
 jest.mock('@/lib/auth/native-token-rate-limit', () => ({
   isNativeTokenAddressRateLimited: jest.fn(),
-  isNativeTokenUserRateLimited: jest.fn(),
+  checkNativeTokenUserRateLimit: jest.fn(),
 }));
 jest.mock('@/lib/auth/native-admission', () => ({
   ...jest.requireActual('@/lib/auth/native-admission'),
@@ -61,7 +62,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import {
   isNativeTokenAddressRateLimited,
-  isNativeTokenUserRateLimited,
+  checkNativeTokenUserRateLimit,
 } from '@/lib/auth/native-token-rate-limit';
 import { requireAdmissionPayload, verifyAdmissionAsync } from '@/lib/auth/native-admission';
 import { createDeviceSessionWithCredentials } from '@/lib/auth/device-sessions';
@@ -72,7 +73,7 @@ const mockFindUser = jest.mocked(findUserById);
 const mockBlocked = jest.mocked(isBlockedAccount);
 const mockEligibility = jest.mocked(checkDomainSignInEligibility);
 const mockAddressLimit = jest.mocked(isNativeTokenAddressRateLimited);
-const mockUserLimit = jest.mocked(isNativeTokenUserRateLimited);
+const mockUserLimit = jest.mocked(checkNativeTokenUserRateLimit);
 const mockAdmission = jest.mocked(requireAdmissionPayload);
 const mockVerifyAdmission = jest.mocked(verifyAdmissionAsync);
 const mockPair = jest.mocked(createDeviceSessionWithCredentials);
@@ -110,7 +111,7 @@ describe('POST /api/auth/native/token passkey branch issuance receipts', () => {
     delete process.env.VERCEL_TARGET_ENV;
 
     mockAddressLimit.mockResolvedValue(false);
-    mockUserLimit.mockResolvedValue(false);
+    mockUserLimit.mockResolvedValue('allowed');
     mockAdmission.mockReturnValue({
       platform: 'ios',
       kind: 'assertion',

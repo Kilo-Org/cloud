@@ -8,6 +8,7 @@ import { BUNDLE_OBJECT_DEADLINE_MS } from '../../src/constants';
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
 import { BundleDO } from '../fixtures/worker';
+import { BundleDO as StsBundleDO } from '../../src/dos/BundleDO';
 import type { RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { servedPolicies } from '../fixtures/served-policies';
@@ -103,6 +104,31 @@ async function putBundle(
 }
 
 describe('bundle delivery', () => {
+  it('refuses a full delivery at the unrelayed audit backlog ceiling, returning no secrets', async () => {
+    StsBundleDO.maxUnrelayedRows = 1;
+    try {
+      const stub = getBundleStub(env, config, 'o11y');
+      await runInDurableObject(stub, async (_instance, state) => {
+        const object = new BundleDO(state, env);
+        expect(
+          await putBundle(object, await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } }))
+        ).toMatchObject({ status: 'stored' });
+        expect(
+          await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+        ).toMatchObject({ status: 'ok' });
+        // The first delivery's audit row is unrelayed, so the ceiling is now reached.
+        expect(
+          await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+        ).toEqual({
+          status: 'unavailable',
+          reason: 'audit_write_failed',
+          retryAfterSeconds: expect.any(Number),
+        });
+      });
+    } finally {
+      StsBundleDO.maxUnrelayedRows = 250_000;
+    }
+  });
   it('keeps only alias provenance the current policy approves', async () => {
     const index = loadPolicies({
       'o11y.yaml': `
@@ -916,6 +942,16 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
       status: 'denied',
       reason: 'environment_mismatch',
     });
+  });
+
+  it('refuses a read whose caller policy identity digest is not this object’s policy', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    expect(await stub.getBundle('o11y', 'development', {}, null, 'A'.repeat(43))).toMatchObject({
+      status: 'unavailable',
+      reason: 'internal',
+    });
+    // An absent digest still answers (rollout: a draining older isolate sends none).
+    expect((await stub.getBundle('o11y', 'development', {})).status).not.toBe('denied');
   });
 
   it('asks the refresher to confirm its alarm without the read waiting on it', async () => {

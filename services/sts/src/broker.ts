@@ -21,7 +21,7 @@ import { getBundleStub, getSecretCrudStub } from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
-import type { PolicyIndex } from './policy/load';
+import { policyIdentityDigest, type PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 
@@ -216,7 +216,7 @@ export async function serveWorkerCall(
       retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
     };
   }
-  return await serveBundle(env, config, caller, parsed.data, { channel });
+  return await serveBundle(env, config, caller, parsed.data, { channel, policies });
 }
 
 /**
@@ -239,17 +239,22 @@ export async function serveBundle(
     channel: BundleChannel;
     deadlineMs?: number;
     run?: GithubRun | null;
+    policies?: PolicyIndex;
   }
 ): Promise<BundleResult> {
   const started = performance.now();
-  // Rollout step 2: send the identity digest once all objects accept it, then require it.
+  // Rollout step 2: bind the digest of the exact policy that admitted this caller. A caller
+  // with no policy here sends none; the object denies it on its own policy lookup as before.
+  const policy = (options.policies ?? policyIndex).get(config.environment, workload);
+  const identityDigest = policy === null ? undefined : await policyIdentityDigest(policy);
   const outcome = await callWithDeadline(
     async () =>
       await getBundleStub(env, config, workload).getBundle(
         workload,
         config.environment,
         request,
-        options.run ?? null
+        options.run ?? null,
+        identityDigest
       ),
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );

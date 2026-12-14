@@ -47,6 +47,8 @@ import {
   createOrganization,
   getOrganizationById,
   addUserToOrganization,
+  clearOrganizationMembershipRemoval,
+  lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -1611,8 +1613,14 @@ export const organizationAdminRouter = createTRPCRouter({
         }
       }
 
-      const added = await addUserToOrganization(organizationId, userId, role);
+      const added = await withWebAuthorityWriter(async tx => {
+        await lockOrganizationMembershipMutation(tx, organizationId, userId);
+        const inserted = await addUserToOrganization(organizationId, userId, role, tx);
+        await clearOrganizationMembershipRemoval(tx, organizationId, userId);
+        return inserted;
+      });
       addAdminAuditMetadata({ userId, role, added });
+
       if (added) {
         await createAuditLog({
           organization_id: organizationId,

@@ -414,7 +414,11 @@ export type SignInStore = {
     selectedOrganization?: SelectedOrganizationSession,
     options?: Pick<IssuerSessionRead, 'renew'>
   ): Promise<BrowserSession | null>;
-  cliOrgPreflight(sessionTokenHash: Uint8Array, orgId: string): Promise<CliOrgPreflight>;
+  cliOrgPreflight(
+    sessionTokenHash: Uint8Array,
+    orgId: string,
+    options?: Pick<IssuerSessionRead, 'renew'>
+  ): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   /** Stores the single-use challenge of one native email start (design 5.5). */
@@ -566,10 +570,13 @@ export function identityStoreSignIn(
         })
       );
     },
-    cliOrgPreflight: async (sessionTokenHash, orgId) => {
+    cliOrgPreflight: async (sessionTokenHash, orgId, options) => {
       const [authority, sessionSso] = await sessionAuthorities(sessionTokenHash, orgId);
       return store.transaction(async tx => {
         const session = await readIssuerBrowserSession(tx, sessionTokenHash, undefined, null, {
+          // A cross-site GET /authorize preflight is a passive read: it renews only when the
+          // caller proved a same-origin POST.
+          renew: options?.renew === true,
           sessionSso,
         });
         if (session === null) return { kind: 'anonymous' };

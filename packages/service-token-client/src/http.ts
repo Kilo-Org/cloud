@@ -208,7 +208,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
   }
 
   return createServiceTokens(
-    async request => {
+    async (request, hooks) => {
       const deadline = Date.now() + HTTP_ATTEMPT_TIMEOUT_MS - ATTEMPT_DEADLINE_MARGIN_MS;
       const firstToken = await identityWithin(identity, deadline - MINT_RESERVE_MS, 'a mint');
       if (!firstToken) {
@@ -222,6 +222,9 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         identity,
         deadline,
         firstToken,
+        // Fires only on the contract-validated `identity_rejected` `classify` reads below:
+        // every held token drops at once, before the retry under a fresh identity runs.
+        onIdentityRejected: hooks?.onIdentityRejected,
         attempt: token => mintWithToken(request, token, deadline),
         classify: answer =>
           answer.result.status === 'identity_rejected'

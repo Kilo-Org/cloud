@@ -28,6 +28,7 @@ import {
   device_refresh_tokens,
   device_sessions,
   kilocode_users,
+  pending_auth_links,
   user_auth_provider,
 } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
@@ -231,6 +232,34 @@ describe('POST /api/auth/apple-notifications', () => {
     expect(await userWebPepper(user.id)).toBe('old-web-pepper');
     expect((await sessionRow(session.id))?.revoked_at).toBeNull();
     expect(mockRevokeWebSessions).not.toHaveBeenCalled();
+  });
+
+  it('deletes an unconsumed pending link for the revoked Apple identity', async () => {
+    const user = await insertTestUser();
+    await db.insert(pending_auth_links).values({
+      kilo_user_id: user.id,
+      kind: 'existing_account',
+      provider: 'apple',
+      provider_account_id: SUB,
+      email: 'apple-user@example.com',
+      avatar_url: '',
+      email_code_allowed: true,
+      secret_hash: 'apple-pending-link-secret-hash',
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      created_at: linkCreatedAt,
+    });
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        events: JSON.stringify({ type: 'consent-revoked', sub: SUB, event_time: 1_700_000_000 }),
+      })
+    );
+
+    expect((await POST(applePost())).status).toBe(200);
+    const rows = await db
+      .select()
+      .from(pending_auth_links)
+      .where(eq(pending_auth_links.provider_account_id, SUB));
+    expect(rows).toHaveLength(0);
   });
 
   it.each([undefined, '{', { type: 'consent-revoked', sub: SUB, event_time: 'soon' }])(

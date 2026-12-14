@@ -248,13 +248,20 @@ export async function handleRequest(
   }
   if (request.method !== 'GET') return jsonError('method_not_allowed', 405, { Allow: 'GET' });
   const config = readConfig(env);
+  // Fail closed with the unconfigured-issuer Retry-After before touching limiters or bearers.
+  if (config.https.status === 'unconfigured') {
+    const unconfigured = await admitFeedRequest(request, config, ctx);
+    if (unconfigured.status !== 'admitted') return unconfigured.response;
+  }
   // Pre-verification ingress limit on the trusted client-IP identity, ahead of Ed25519
   // verification, so plausible-but-bad bearers cannot spend verify CPU for free. The post-auth
   // per-workload quota below still applies to admitted callers.
-  if (config.environment === 'production' && env.HTTPS_FEED_LIMITER !== undefined) {
+  if (config.environment === 'production') {
     const ingress = request.headers.get('cf-connecting-ip') ?? 'unknown';
     try {
-      if (!(await env.HTTPS_FEED_LIMITER.limit({ key: `preauth:${ingress}` })).success) {
+      const limiter = env.HTTPS_FEED_LIMITER;
+      if (limiter === undefined) throw new Error('missing HTTPS feed limiter');
+      if (!(await limiter.limit({ key: `preauth:${ingress}` })).success) {
         return jsonError('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
       }
     } catch {

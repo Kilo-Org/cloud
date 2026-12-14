@@ -2,6 +2,7 @@ import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contra
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
+import { requestSession } from '../../src/signin/handoff';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { handlePasskeyStepUpPage, stepUpReturnUrl } from '../../src/signin/passkey-step-up';
 import type { BrowserSession } from '../../src/signin/store';
@@ -51,6 +52,45 @@ describe('passkey step-up page', () => {
     expect(html).toContain(
       `href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`
     );
+  });
+
+  it('answers 405 to a POST before any session is read', async () => {
+    const { deps, calls } = fakeSignIn({ readSession: async () => session() });
+    const request = pageRequest('?return_to=%2Fadmin');
+    const response = await handlePasskeyStepUpPage(
+      new Request(request.url, { method: 'POST', headers: request.headers }),
+      deps
+    );
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('GET, HEAD');
+    expect(calls).toEqual([]);
+  });
+
+  it('renews a session only on a same-origin POST, never on a page view or cross-site POST', async () => {
+    const renewals: unknown[] = [];
+    const { deps } = fakeSignIn({
+      readSession: async (_hash, _selected, options) => {
+        renewals.push(options?.renew);
+        return session();
+      },
+    });
+    const cookie = { Cookie: `__Host-uts_session=${COOKIE}` };
+    await requestSession(new Request(`${ORIGIN}${STEP_UP_PATH}`, { headers: cookie }), deps);
+    await requestSession(
+      new Request(`${ORIGIN}${STEP_UP_PATH}`, {
+        method: 'POST',
+        headers: { ...cookie, Origin: 'https://evil.test' },
+      }),
+      deps
+    );
+    await requestSession(
+      new Request(`${ORIGIN}${STEP_UP_PATH}`, {
+        method: 'POST',
+        headers: { ...cookie, Origin: ORIGIN },
+      }),
+      deps
+    );
+    expect(renewals).toEqual([false, false, true]);
   });
 
   it('recovers when the Web session id is not the issuer session', async () => {

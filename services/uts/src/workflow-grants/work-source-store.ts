@@ -11,11 +11,17 @@ import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } fro
 import { accounts, revocations, workflowGrants, workSources as sources } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
-import { handleAccountId, workSourceChain } from '../sso-authority/prefetch';
+import {
+  handleAccountId,
+  liveHandleAuthorityTarget,
+  workSourceChain,
+} from '../sso-authority/prefetch';
 import {
   orgMembershipOf,
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
   type OrgMembership,
 } from '../sso-authority/ports';
@@ -286,18 +292,29 @@ export function workSources(
 ): WorkSources {
   return {
     async create(input) {
-      const accountId = await withIdentityStore(connectionString, context, store =>
-        store.drizzle(db => handleAccountId(db, input.handleHash))
+      const target = await withIdentityStore(connectionString, context, store =>
+        store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash))
       );
+      const accountId =
+        target?.accountId ??
+        (await withIdentityStore(connectionString, context, store =>
+          store.drizzle(db => handleAccountId(db, input.handleHash))
+        ));
       const authority =
         accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
+      const sessionSso: OrgAuthority | null | undefined =
+        target === null
+          ? undefined
+          : target.connection === null
+            ? null
+            : await ssoAuthorityForConnection(ports.sso, target.connection);
       const botMembership =
         accountId === null || input.principal !== 'webhook_bot' || input.orgId === null
           ? null
           : await orgMembershipOf(ports.orgs, webhookBot(input.orgId), input.orgId);
       return withIdentityStore(connectionString, context, store =>
         store.transaction(async tx => {
-          const admission = await admitWorkflowAuthorizer(tx, input, authority);
+          const admission = await admitWorkflowAuthorizer(tx, input, authority, sessionSso);
           if (admission.outcome !== 'admitted') return admission;
           const { live } = admission;
           const { orgId, principal, source } = input;

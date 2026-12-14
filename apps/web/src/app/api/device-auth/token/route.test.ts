@@ -1,15 +1,28 @@
 import { NextRequest } from 'next/server';
 
 jest.mock('@/lib/device-auth/device-auth');
+jest.mock('@vercel/firewall', () => ({ checkRateLimit: jest.fn() }));
 
 import { consumeDeviceAuthByDeviceCode } from '@/lib/device-auth/device-auth';
+import { checkRateLimit } from '@vercel/firewall';
 import { POST } from './route';
 
 const mockConsume = jest.mocked(consumeDeviceAuthByDeviceCode);
+const mockCheckRateLimit = jest.mocked(checkRateLimit);
 
 describe('POST /api/device-auth/token', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCheckRateLimit.mockResolvedValue({ rateLimited: false } as never);
+  });
+
+  test('answers 429 to a limited poll without looking up the device code', async () => {
+    mockCheckRateLimit.mockResolvedValue({ rateLimited: true } as never);
+
+    const response = await POST(createRequest({ deviceCode: 'secret123' }));
+
+    expect(response.status).toBe(429);
+    expect(mockConsume).not.toHaveBeenCalled();
   });
 
   const createRequest = (body: unknown) =>

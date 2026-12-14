@@ -2,6 +2,8 @@ const mockVerify = jest.fn();
 const mockMembershipRows = jest.fn();
 const mockSsoPolicy = jest.fn();
 const mockUser = jest.fn();
+const mockEligibility = jest.fn();
+const mockDomainAuthority = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => ({
@@ -22,6 +24,10 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => (
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
+  resolveSsoAuthorityForDomain: (...args: unknown[]) => mockDomainAuthority(...args),
+}));
+jest.mock('./email-signin-eligibility', () => ({
+  checkDomainSignInEligibility: (...args: unknown[]) => mockEligibility(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -76,9 +82,15 @@ function verifyAs(claimOverrides: Record<string, unknown>, org: string | null) {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockUser.mockResolvedValue({ blocked_at: null, blocked_reason: null });
+  mockUser.mockResolvedValue({
+    blocked_at: null,
+    blocked_reason: null,
+    google_user_email: 'widget@example.com',
+  });
   mockMembershipRows.mockResolvedValue([{ role: 'owner', organizationId }]);
   mockSsoPolicy.mockResolvedValue({ status: 'not_required' });
+  mockEligibility.mockResolvedValue({ ok: true, existingUser: true });
+  mockDomainAuthority.mockResolvedValue({ status: 'not_required', domain: 'example.com' });
   verifyAs({}, organizationId);
 });
 
@@ -99,6 +111,42 @@ describe('UTS Home widget receipt', () => {
     const receipt = authenticateUtsHomeWidget('Bearer uts-token', 'uts-token');
     await expect(receipt).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(mockSsoPolicy).not.toHaveBeenCalled();
+  });
+
+  it('denies an SSO-required organization when the token signed in through a foreign WorkOS org', async () => {
+    mockSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId,
+      source: 'self',
+      sourceOrganizationId: organizationId,
+      domains: ['example.com'],
+      workosOrganizationId: 'org-bound',
+    });
+    verifyAs({ amr: ['sso'], sso_org: 'org-foreign' }, organizationId);
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('denies a personal widget for an SSO-required domain without SSO provenance', async () => {
+    verifyAs({ org: undefined }, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-bound',
+    });
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: 'org-bound',
+    });
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
   });
 
   it('reads no membership for a personal widget', async () => {

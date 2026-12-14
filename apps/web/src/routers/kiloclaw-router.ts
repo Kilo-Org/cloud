@@ -3129,7 +3129,16 @@ export const kiloclawRouter = createTRPCRouter({
    * with live status for each instance.
    */
   listAllInstances: baseProcedure.query(async ({ ctx }) => {
-    const instances = await listAllActiveInstances(ctx.user.id);
+    const allInstances = await listAllActiveInstances(ctx.user.id);
+    // A personal-scoped delegated credential reads personal instances only, and a
+    // signed-organization credential reads its own organization only; a browser
+    // session (neither set) still lists every context.
+    const instances =
+      ctx.utsPersonalScopeOnly === true
+        ? allInstances.filter(instance => instance.organizationId === null)
+        : ctx.signedOrganizationId !== undefined
+          ? allInstances.filter(instance => instance.organizationId === ctx.signedOrganizationId)
+          : allInstances;
     if (instances.length === 0) return [];
 
     // Build org name map for instances that belong to organizations

@@ -6,6 +6,9 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 jest.mock('@/lib/device-auth/device-auth', () => ({
   consumeDeviceAuthByDeviceCode: jest.fn(),
 }));
+jest.mock('@vercel/firewall', () => ({
+  checkRateLimit: jest.fn(async () => ({ rateLimited: false })),
+}));
 jest.mock('@/lib/auth/auth-audit', () => ({
   auditAuthRoute: async (_request: unknown, _attempt: unknown, run: () => Promise<Response>) =>
     run(),

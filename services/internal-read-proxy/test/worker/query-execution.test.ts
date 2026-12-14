@@ -45,6 +45,26 @@ function executorHarness(
 }
 
 describe('runAdmittedQuery outcome audit', () => {
+  it('answers 503 instead of forbidden when the denied audit cannot be recorded', async () => {
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'refused',
+        refusal: { status: 'forbidden', reason: 'bucket_not_allowed' },
+      },
+      recordAudit: async () => {
+        throw new Error('audit down');
+      },
+      releaseLease: async () => ({ outcomeRecorded: false }),
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+  });
   it('holds the response and lease release until fallback outcome audit completes', async () => {
     const auditStarted = Promise.withResolvers<AuditEvent>();
     const finishAudit = Promise.withResolvers<void>();

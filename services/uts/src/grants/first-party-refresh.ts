@@ -114,11 +114,10 @@ export async function refreshFirstParty(
   input: FirstPartyRefreshInput,
   authority: OrgAuthorityAnswer | null
 ): Promise<FirstPartyRefreshResult> {
-  const grant = await readFirstPartyRefresh(
-    tx,
-    input.tokenHash,
-    authority !== null ? 'no_wait' : false
-  );
+  // Every grant, personal ones included, is read under its row lock (no-wait, so a concurrent
+  // revocation answers retryable instead of queueing): liveness decided from an unlocked
+  // snapshot could still mint after that revocation commits.
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'no_wait');
   // The proof check runs on the locked grant row before every other refusal: a grant whose
   // organization authority changed is refused before hold and liveness answers hide it.
   if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);
@@ -338,12 +337,10 @@ export async function introspectRefresh(
     };
   }
 
-  const grant = await readFirstPartyRefresh(
-    tx,
-    input.tokenHash,
-    authority !== null ? 'share_no_wait' : false,
-    { clientId: input.clientId, jkt: input.proof.jkt }
-  );
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'share_no_wait', {
+    clientId: input.clientId,
+    jkt: input.proof.jkt,
+  });
   // The read already filtered by client and DPoP key before locking; check liveness and proof
   // before the hold answer so an ended grant or mismatched key stays terminal during a hold.
   if (grant === undefined) return { outcome: 'inactive' };

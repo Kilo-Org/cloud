@@ -27,10 +27,16 @@ import {
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
-import { handleAccountId, workflowGrantBinding } from '../sso-authority/prefetch';
+import {
+  handleAccountId,
+  liveHandleAuthorityTarget,
+  workflowGrantBinding,
+} from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import { lockSubject, lockSubjectShared } from '../subjects/authority-locks';
@@ -39,6 +45,7 @@ import {
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
@@ -216,7 +223,8 @@ function subjectNotRevoked(issuedAt: Column | SQL) {
 export async function admitWorkflowAuthorizer(
   tx: UtsDb,
   input: WorkflowGrantInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<{ outcome: 'admitted'; live: WorkflowAuthorizer } | WorkflowGrantRefusal> {
   if (
     !workloadName.test(input.purpose) ||
@@ -236,6 +244,16 @@ export async function admitWorkflowAuthorizer(
     return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const live = state.session;
+  // A session whose original WorkOS connection has been disabled or rotated mints nothing,
+  // for personal grants too: `browserSessionSatisfiesOrgSso` below passes open/personal orgs
+  // without ever asking whether that connection is still live.
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: live.ssoConnectionId,
+      organization: live.ssoOrganizationId,
+    })
+  )
+    return { outcome: 'invalid_session' };
   const { orgId, scopes } = input;
   if (orgId === null) {
     if (!allowsScopes(scopes, null)) return { outcome: 'org_denied' };
@@ -262,7 +280,7 @@ export async function insertWorkflowGrant(
       (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound, sso_connection_id, sso_organization_id)
     values (${grantId}, ${live.accountId}, ${input.purpose}, ${input.requestingWorkload},
       'kilo-web', ${sql.param(scopes)}, ${orgId}, ${sourceBound},
-      ${orgId === null ? null : live.ssoConnectionId}, ${orgId === null ? null : live.ssoOrganizationId})
+      ${live.ssoConnectionId}, ${live.ssoOrganizationId})
   `);
   await writeAuditEvent(tx, {
     environment: input.environment,
@@ -647,11 +665,19 @@ export function identityStoreWorkflowGrants(
 ): WorkflowGrantStore {
   return {
     async create(input) {
-      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      const accountId =
+        target?.accountId ?? (await store.drizzle(db => handleAccountId(db, input.handleHash)));
       const authority =
         accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
+      const sessionSso: OrgAuthority | null | undefined =
+        target === null
+          ? undefined
+          : target.connection === null
+            ? null
+            : await ssoAuthorityForConnection(ports.sso, target.connection);
       return store.transaction(async tx => {
-        const admission = await admitWorkflowAuthorizer(tx, input, authority);
+        const admission = await admitWorkflowAuthorizer(tx, input, authority, sessionSso);
         return admission.outcome === 'admitted'
           ? insertWorkflowGrant(tx, input, admission.live, false)
           : admission;
@@ -669,6 +695,24 @@ export function identityStoreWorkflowGrants(
         binding === null
           ? null
           : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+      const [proof] =
+        binding === null
+          ? []
+          : await store.drizzle(db =>
+              db
+                .select({
+                  connection: workflowGrants.ssoConnectionId,
+                  organization: workflowGrants.ssoOrganizationId,
+                })
+                .from(workflowGrants)
+                .where(eq(workflowGrants.id, input.grantId.toLowerCase()))
+            );
+      const sessionSso: OrgAuthority | null | undefined =
+        proof === undefined
+          ? undefined
+          : proof.connection === null
+            ? null
+            : await ssoAuthorityForConnection(ports.sso, proof.connection);
       return store.transaction<MintWorkflowTokenResult>(async tx => {
         const { workload, scope, purposes, lifetimeSeconds } = input;
         const grantId = input.grantId.toLowerCase();
@@ -729,7 +773,15 @@ export function identityStoreWorkflowGrants(
                             }) ||
                             !allowsScopes([scope], orgAuthorityRole(authority)))
                         ? 'membership_denied'
-                        : 'issued';
+                        : // A stored proof whose original connection died mints nothing, for
+                          // personal grants too. Legacy grants with no stored proof keep
+                          // their pass: `originalConnectionLive` is true for a null proof.
+                          !originalConnectionLive(sessionSso, {
+                              connection: grant.ssoConnectionId,
+                              organization: grant.ssoOrganizationId,
+                            })
+                          ? 'grant_inactive'
+                          : 'issued';
         const tokenId = outcome === 'issued' ? crypto.randomUUID() : null;
         await writeAuditEvent(tx, {
           environment: input.environment,

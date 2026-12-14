@@ -11,6 +11,7 @@ import {
 } from 'jose';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { readBoundedText } from '../../request-body';
 import type { ClientCredentials, SsoConfig } from './config';
 import type { DiscordSpec, GitHubSpec, OidcSpec, ProviderSpec } from './specs';
 import type { ProviderIdentity } from './store';
@@ -35,6 +36,8 @@ import type { ProviderIdentity } from './store';
  */
 
 const CALL_TIMEOUT_MS = 10_000;
+/** A provider's token and identity answers are small documents, never held whole beyond this. */
+const PROVIDER_RESPONSE_MAX_BYTES = 64 * 1024;
 const KEY_SET_CACHE_MS = 10 * 60 * 1000;
 const KEY_SET_COOLDOWN_MS = 30 * 1000;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
@@ -203,13 +206,20 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
   }
   let body: unknown;
   try {
-    body = await response.json();
+    const text = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES);
+    // An oversized answer is an upstream failure the caller may retry, like a stalled body.
+    if (text === null) throw new ProviderError('retryable', `${step}_unreachable`);
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // A completed body that is not JSON classifies by its status alone.
+      body = null;
+    }
   } catch (error) {
-    // A completed body that is not JSON classifies by its status alone; a transport failure
-    // while the body streamed (abort, timeout, reset) is retryable, never a malformed answer.
-    if (!(error instanceof SyntaxError))
-      throw new ProviderError('retryable', `${step}_unreachable`);
-    body = null;
+    if (error instanceof ProviderError) throw error;
+    // A transport failure while the body streamed (abort, timeout, reset) is retryable,
+    // never a malformed answer.
+    throw new ProviderError('retryable', `${step}_unreachable`);
   }
   const code = oauthErrorCode(body);
   const reason =

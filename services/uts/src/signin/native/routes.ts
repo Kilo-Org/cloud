@@ -22,6 +22,7 @@ import type { z } from 'zod';
 import {
   attestEmailStart,
   type AttestationService,
+  emailStartProofIsWellFormed,
   secondsUntilPacificMidnight,
 } from '../../attest/gate';
 import type { UtsConfig } from '../../env';
@@ -675,7 +676,12 @@ export async function handleNativeEmailStart(
     // only those proofs spend the shared Google quota. An App Attest proof spends none, so
     // Play Integrity traffic (or its refusals) never locks an iOS sign-in behind the same
     // NAT out. Failed proofs spend no email send and a capped network spends no decode.
+    // A structurally malformed proof is refused before that charge: it can never decode, so
+    // it must not burn the shared network's few daily attempts either.
     if (attestation.kind === 'verified' && proof !== undefined) {
+      if (proof.type === 'play_integrity' && !emailStartProofIsWellFormed(proof)) {
+        return refusal('invalid_grant', 'the device attestation was refused');
+      }
       if (proof.type === 'play_integrity') {
         let admitted: EmailNetworkStartCount;
         try {

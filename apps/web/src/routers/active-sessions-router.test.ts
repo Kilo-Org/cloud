@@ -952,7 +952,8 @@ describe('active-sessions-router', () => {
               sso: null,
             }
           : undefined,
-        headers,
+        // A browser-session mutation must prove app origin, like a real page request.
+        headers: { 'sec-fetch-site': 'same-origin', ...headers },
       });
     }
 
@@ -1467,7 +1468,7 @@ describe('active-sessions-router', () => {
         webSessionId: utsSessionId,
         webSessionPepper: null,
         browserSessionFamily: 'uts',
-        headers: { cookie: UTS_COOKIE },
+        headers: { cookie: UTS_COOKIE, 'sec-fetch-site': 'same-origin' },
       });
       await caller.activeSessions.listInstances();
 

@@ -138,6 +138,8 @@ export async function POST(request: Request) {
             }
             return refused();
           }
+          attempt.userId = auth.user.id;
+          attempt.email = auth.user.google_user_email;
           if (auth.webSessionPepper === undefined) {
             return refused();
           }
@@ -203,6 +205,8 @@ export async function POST(request: Request) {
       }
 
       if (user) {
+        attempt.userId = user.id;
+        attempt.email = user.google_user_email;
         if (expectedUserId !== undefined && user.id !== expectedUserId) {
           // Another tab signed in as someone else between the check and this retry. Revoking now
           // would rotate the newer account's pepper, so answer without touching either session.

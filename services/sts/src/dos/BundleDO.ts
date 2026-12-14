@@ -218,6 +218,13 @@ export class BundleDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
   static readonly policies: PolicyIndex = policyIndex;
 
+  /**
+   * Backpressure cap on unrelayed audit rows before a full delivery is refused (mirrors the
+   * token signer): a workload must not grow this object's storage without bound while the
+   * relay is down, and a delivery STS cannot audit is never handed over.
+   */
+  static maxUnrelayedRows = 250_000;
+
   readonly #config: StsConfig;
   readonly #alarm: AlarmTracker;
   readonly #db: BundleDatabase;
@@ -483,6 +490,16 @@ export class BundleDO extends DurableObject<Env> {
     // so steady traffic under a minute apart still refreshes the KV marker every minute.
     const writeRevalidationStamp =
       Date.now() - this.#lastRevalidationStampWrittenAt(etag) >= REVALIDATION_STAMP_MIN_INTERVAL_MS;
+    if (this.#audit.unrelayedCount() >= BundleDO.maxUnrelayedRows) {
+      console.error('sts: delivery refused; the audit backlog is at its ceiling', {
+        workload: target.workload,
+      });
+      return {
+        status: 'unavailable',
+        reason: 'audit_write_failed',
+        retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
+      };
+    }
     let committedAt: number | undefined;
     try {
       await this.#audit.appendBundleDelivery(

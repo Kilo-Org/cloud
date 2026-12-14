@@ -11,6 +11,7 @@ import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
 import { createWorkerServiceTokens, workerServiceTokensFor } from '../src/worker';
 
 const WEB = { audience: 'web', scope: 'web:sts.canary' };
+const INGEST = { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' };
 
 function issued(request: MintRequest): MintResult {
   return {
@@ -224,6 +225,44 @@ describe('createHttpServiceTokens', () => {
     const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'denied', deniedReason: 'identity_rejected' });
+  });
+
+  it('drops every held scope as soon as a contract-validated identity_rejected lands', async () => {
+    let identities = 0;
+    const getIdentityToken = Object.assign(async () => `identity-${++identities}`, {
+      invalidate: async () => {
+        const dropped = Promise.withResolvers<void>();
+        setTimeout(dropped.resolve, 5_000);
+        await dropped.promise;
+        return true;
+      },
+    });
+    let calls = 0;
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls += 1;
+      if (calls === 3) return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      return Response.json(issued(JSON.parse(init?.body as string) as MintRequest));
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    // INGEST mints 100 s later, so its token is still fresh when WEB renews at 245 s.
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(await settle(tokens.get(INGEST))).toBe('header.payload.signature');
+    await vi.advanceTimersByTimeAsync(145_000);
+
+    const renewal = tokens.get(WEB);
+    // The refusal has landed and invalidation is still running: no scope serves a token
+    // the rejected identity minted, not even while the retry is in flight.
+    await vi.advanceTimersByTimeAsync(50);
+    expect(calls).toBe(3);
+    expect(tokens.getHeld(INGEST).status).not.toBe('token');
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await renewal).toBe('header.payload.signature');
   });
 
   it('never follows a redirect: the mint is manual and a 3xx is unavailable', async () => {

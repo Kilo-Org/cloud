@@ -28,7 +28,12 @@ import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-setting
 import {
   AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
   AUTO_ROUTING_USAGE_BUILD_VERSION,
+  AUTO_ROUTING_USAGE_CAPTURE_START,
+  MAX_BACKFILL_DAYS,
+  MAX_SCHEDULED_HOURS,
+  SCHEDULED_HISTORY_HOURS,
   buildAutoRoutingUsageHours,
+  buildScheduledAutoRoutingUsageHours,
   rebuildAutoRoutingUsageHour,
 } from '@/lib/auto-routing-usage-hourly-rollup';
 import { getAutoRoutingUsageCoverage } from '@/lib/usage-analytics/coverage';
@@ -1411,4 +1416,190 @@ test('dictionary writes share one deadline and roll back when a later statement 
     await db.execute(sql`DROP FUNCTION delay_routing_lookup()`);
   }
   await expect(rebuildAutoRoutingUsageHour(FIRST, { db })).resolves.toBe(1);
+});
+
+describe('scheduled builds', () => {
+  const HOUR = 60 * 60 * 1000;
+  // Settled through 11:00, so the newest eligible hour is 10:00.
+  const SCHEDULED_NOW = new Date('2026-12-14T14:00:00.000Z');
+  const hourAt = (iso: string, offsetHours = 0) =>
+    new Date(Date.parse(iso) + offsetHours * HOUR).toISOString();
+  const H10 = '2026-12-14T10:00:00.000Z';
+  const H09 = hourAt(H10, -1);
+  const H08 = hourAt(H10, -2);
+  const H07 = hourAt(H10, -3);
+  const H05 = hourAt(H10, -5);
+  const H11 = hourAt(H10, 1);
+  const WINDOW_END = H11;
+
+  const runAt = (now: Date, deadline = Date.now() + 60_000) =>
+    buildScheduledAutoRoutingUsageHours({ db, now, deadline });
+
+  // Marks every hour in [start, end) as an empty, current build without a general build.
+  async function seedCurrentMarkers(start: string, end: string) {
+    await db.execute(sql`
+      INSERT INTO auto_routing_usage_hourly_hours (hour, rows, build_version)
+      SELECT hour, 0, ${AUTO_ROUTING_USAGE_BUILD_VERSION}::integer
+      FROM generate_series(${start}::timestamptz, ${end}::timestamptz - interval '1 hour',
+        interval '1 hour') AS hour
+    `);
+  }
+  const removeMarkers = (...hours: string[]) =>
+    db.execute(sql`DELETE FROM auto_routing_usage_hourly_hours
+      WHERE hour = ANY(${sql.param(hours)}::timestamptz[])`);
+  const markStale = (...hours: string[]) =>
+    db.execute(sql`UPDATE auto_routing_usage_hourly_hours SET build_version = 1
+      WHERE hour = ANY(${sql.param(hours)}::timestamptz[])`);
+
+  test('selects at most four missing or stale hours newest first and marks empty hours built', async () => {
+    await seedCurrentMarkers(AUTO_ROUTING_USAGE_CAPTURE_START, WINDOW_END);
+    const oldest = AUTO_ROUTING_USAGE_CAPTURE_START;
+    await removeMarkers(H10, H08, H05);
+    await markStale(H07, oldest);
+    // Before routing capture began: never selected.
+    const beforeCapture = hourAt(oldest, -1);
+
+    const first = await runAt(SCHEDULED_NOW);
+    expect(first).toMatchObject({
+      window: { start: oldest, end: WINDOW_END },
+      pending: 5,
+      missing: [H10, H08, H05],
+      stale: [H07, oldest],
+      selected: [H10, H08, H07, H05],
+      built: [H10, H08, H07, H05],
+      failed: [],
+      overBudget: [],
+      remaining: 1,
+    });
+    expect(first.selected).toHaveLength(MAX_SCHEDULED_HOURS);
+    const { rows } = await db.execute<{ hour: string; rows: number; version: number }>(sql`
+      SELECT hour, rows, build_version AS version FROM auto_routing_usage_hourly_hours
+      WHERE hour = ANY(${sql.param([H10, H08, H07, H05, beforeCapture])}::timestamptz[])
+      ORDER BY hour DESC`);
+    expect(rows.map(row => [row.rows, row.version])).toEqual(
+      Array.from({ length: 4 }, () => [0, AUTO_ROUTING_USAGE_BUILD_VERSION])
+    );
+
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({
+      pending: 1,
+      built: [oldest],
+      remaining: 0,
+    });
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({ pending: 0, selected: [], built: [] });
+  });
+
+  test('looks back 90 days but never before routing capture began', async () => {
+    const early = await runAt(SCHEDULED_NOW);
+    expect(early.window).toEqual({ start: '2026-12-03T00:00:00.000Z', end: WINDOW_END });
+    expect(early.pending).toBe((Date.parse(WINDOW_END) - Date.parse(early.window.start)) / HOUR);
+    expect(early.missing.at(-1)).toBe(AUTO_ROUTING_USAGE_CAPTURE_START);
+
+    const late = await runAt(new Date('2027-04-01T14:00:00.000Z'));
+    // 90 days before the settled end.
+    expect(late.window).toEqual({
+      start: '2027-01-01T11:00:00.000Z',
+      end: '2027-04-01T11:00:00.000Z',
+    });
+    expect(late.pending).toBe(SCHEDULED_HISTORY_HOURS);
+    expect(late.built).toEqual([
+      '2027-04-01T10:00:00.000Z',
+      '2027-04-01T09:00:00.000Z',
+      '2027-04-01T08:00:00.000Z',
+      '2027-04-01T07:00:00.000Z',
+    ]);
+
+    const nearFloor = await runAt(new Date('2026-12-03T05:00:00.000Z'));
+    expect(nearFloor).toMatchObject({
+      window: { start: '2026-12-03T00:00:00.000Z', end: '2026-12-03T02:00:00.000Z' },
+      missing: ['2026-12-03T01:00:00.000Z', '2026-12-03T00:00:00.000Z'],
+    });
+
+    const beforeCapture = await runAt(new Date('2026-12-03T02:00:00.000Z'));
+    expect(beforeCapture).toMatchObject({ pending: 0, selected: [], built: [] });
+  });
+
+  test('stops starting hours when the run reaches its time budget', async () => {
+    await seedCurrentMarkers(AUTO_ROUTING_USAGE_CAPTURE_START, WINDOW_END);
+    await removeMarkers(H10, H09, H08, H07, H05);
+    const startTime = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(startTime);
+    const transaction = db.transaction.bind(db);
+    const transactions = jest.spyOn(db, 'transaction').mockImplementation(async (run, config) => {
+      const result = await transaction(run, config);
+      // The inventory and the newest hour have completed.
+      if (transactions.mock.calls.length === 2) clock.mockReturnValue(startTime + 30_000);
+      return result;
+    });
+    const summary = await runAt(SCHEDULED_NOW, startTime + 60_000).finally(() => {
+      transactions.mockRestore();
+      clock.mockRestore();
+    });
+    expect(summary).toMatchObject({
+      pending: 5,
+      selected: [H10, H09, H08, H07],
+      built: [H10],
+      failed: [],
+      overBudget: [],
+      remaining: 4,
+    });
+  });
+
+  test('does not reselect an hour whose comparison with the current general build disagreed', async () => {
+    await seedCurrentMarkers(AUTO_ROUTING_USAGE_CAPTURE_START, WINDOW_END);
+    await removeMarkers(H10);
+    await rebuildUsageHourlyHour(H10, { db });
+    // Arrives after the general build, so the routing comparison disagrees.
+    await insertUsage({ created_at: H10, model: 'auto-routing/classifier', cost: 16 });
+
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({
+      built: [H10],
+      withoutTaskCoverage: expect.arrayContaining([H10]),
+    });
+    const [marker] = await db
+      .select()
+      .from(auto_routing_usage_hourly_hours)
+      .where(eq(auto_routing_usage_hourly_hours.hour, H10));
+    expect(marker.general_usage_matches).toBe(false);
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({ pending: 0, selected: [], built: [] });
+  });
+
+  test('the explicit backfill keeps its 30-day guard and leaves stale hours to scheduled builds', async () => {
+    const backfill = (start: string, end: string) =>
+      buildAutoRoutingUsageHours({
+        db,
+        now: SCHEDULED_NOW,
+        deadline: Date.now() + 60_000,
+        window: { start, end },
+      });
+    expect(MAX_BACKFILL_DAYS).toBe(30);
+    await expect(backfill(hourAt(H11, -721), H11)).rejects.toThrow('at most 30 days');
+    await expect(backfill(hourAt(H11, -31 * 24), H11)).rejects.toThrow('at most 30 days');
+    await expect(backfill(H10, hourAt(H11, 1))).rejects.toThrow('at most 30 days');
+
+    await seedCurrentMarkers(hourAt(H11, -720), WINDOW_END);
+    expect(await backfill(hourAt(H11, -720), H11)).toMatchObject({ built: [], remaining: [] });
+    await removeMarkers(H08);
+    await markStale(H09);
+    expect(await backfill(H08, H11)).toMatchObject({ built: [H08], remaining: [] });
+    expect(await backfill(H08, H11)).toMatchObject({ built: [] });
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({ stale: [H09], built: [H09] });
+  });
+
+  test('overlapping scheduled runs leave one build of each hour', async () => {
+    await seedCurrentMarkers(AUTO_ROUTING_USAGE_CAPTURE_START, WINDOW_END);
+    await removeMarkers(H10, H09);
+    await insertUsage({ created_at: H10, model: 'auto-routing/classifier', cost: 16 });
+    const runs = await Promise.all([runAt(SCHEDULED_NOW), runAt(SCHEDULED_NOW)]);
+    expect(runs.map(run => run.failed)).toEqual([[], []]);
+    expect(
+      (await db.select().from(auto_routing_usage_hourly)).map(row => [
+        new Date(row.hour).toISOString(),
+        row.request_count,
+        row.cost_microdollars,
+      ])
+    ).toEqual([[H10, 1, 16]]);
+    const { rows } = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n
+      FROM auto_routing_usage_hourly_hours WHERE hour IN (${H10}::timestamptz, ${H09}::timestamptz)`);
+    expect(rows[0].n).toBe(2);
+  });
 });

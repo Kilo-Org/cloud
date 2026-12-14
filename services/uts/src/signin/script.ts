@@ -414,14 +414,21 @@ const SCRIPT = `'use strict';
   const AUTOFILL_CHECK_MS = 30 * 1000;
   const emailField = document.getElementById('email-address');
   const lengthNote = document.getElementById('email-length-note');
-  if (emailField && lengthNote) {
-    const updateLengthNote = () => {
+  const updateLengthNote = () => {
+    if (emailField && lengthNote) {
       lengthNote.hidden = emailField.value.trim().length <= ${UTS_WEB_EMAIL_MAX_LENGTH};
-    };
+    }
+  };
+  if (emailField && lengthNote) {
     emailField.addEventListener('input', updateLengthNote);
     updateLengthNote();
   }
   const autofillField = emailField || document.getElementById('sso-email');
+  const fillAddress = email => {
+    if (!autofillField) return;
+    autofillField.value = email;
+    updateLengthNote();
+  };
   // The passkey refusal of an address whose organization requires SSO. The server verified the
   // passkey first, so the notice may name the address and pre-fill the page's own field. The
   // button submits the address form the page already has: an email form hands an SSO domain to
@@ -448,9 +455,7 @@ const SCRIPT = `'use strict';
       ssoContinue.hidden = ssoEmail === null;
       ssoContinue.disabled = busy;
     }
-    if (!busy && addressForm && autofillField && ssoEmail !== null) {
-      autofillField.value = ssoEmail;
-    }
+    if (!busy && addressForm && ssoEmail !== null) fillAddress(ssoEmail);
     status('');
     // A page from an older deployment may have no notice: it still says why, in plain words.
     if (!ssoNotice) {
@@ -484,7 +489,7 @@ const SCRIPT = `'use strict';
       // A click while the form checks its Turnstile token, or posts, starts nothing new: the
       // form's own lock answers the first submit.
       if (addressForm.getAttribute('aria-busy') === 'true') return;
-      if (autofillField) autofillField.value = ssoEmail;
+      fillAddress(ssoEmail);
       // A form that fails its required-field check must leave the button usable for the next
       // click; only a form that can submit posts and keeps the button out until the answer.
       if (typeof addressForm.checkValidity === 'function' && !addressForm.checkValidity()) return;

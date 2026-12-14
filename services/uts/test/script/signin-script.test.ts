@@ -3140,9 +3140,16 @@ describe('passkey SSO required', () => {
       },
     });
     const notice = page.element('passkey-sso-notice');
+    const enterLongAddress = async () => {
+      page.element('email-address').value = `${'a'.repeat(250)}@example.com`;
+      await page.fire('email-address', 'input');
+      expect(page.element('email-length-note').hidden).toBe(false);
+    };
     expect(notice.hidden).toBe(true);
+    await enterLongAddress();
     await page.click('passkey-sign-in');
     expect(notice.hidden).toBe(false);
+    expect(page.element('email-length-note').hidden).toBe(true);
     expect(page.element('passkey-sso-body').textContent).toBe(BODY);
     expect(page.element('email-address').value).toBe(SSO_EMAIL);
     expect(page.focused()).toBe('passkey-sso-continue');
@@ -3150,9 +3157,11 @@ describe('passkey SSO required', () => {
     expect(page.element('passkey-sign-in').disabled).toBe(false);
     expect(page.assigned).toEqual([]);
 
+    await enterLongAddress();
     await page.click('passkey-sso-continue');
     expect(page.element('email-form').requestedSubmits).toBe(1);
     expect(page.element('email-address').value).toBe(SSO_EMAIL);
+    expect(page.element('email-length-note').hidden).toBe(true);
 
     // Another passkey attempt hides the explanation and starts a fresh ceremony.
     await page.click('passkey-sign-in');

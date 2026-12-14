@@ -10,9 +10,11 @@ import { ChevronRight } from 'lucide-react';
 import { CondensedProviderAndModelsList } from '@/components/models/CondensedProviderAndModelsList';
 import { DefaultModelDialog } from './providers-and-models/DefaultModelDialog';
 import { AvailableModelsDialog } from './providers-and-models/AvailableModelsDialog';
-import { useOrganizationConfiguration } from './providers-and-models/useOrganizationConfiguration';
 import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
-import { useOrganizationAvailableModels } from '@/app/api/organizations/hooks';
+import {
+  useOrganizationAvailableModels,
+  useOrganizationWithMembers,
+} from '@/app/api/organizations/hooks';
 import type { ProviderSelection } from '@/components/models/util';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
@@ -33,13 +35,6 @@ type ProviderForSummaryCard = {
   }>;
 };
 
-function hasModelAccessRestrictions(
-  providerAllowList: string[] | undefined,
-  modelDenyList: string[] | undefined
-): boolean {
-  return providerAllowList !== undefined || (modelDenyList?.length ?? 0) > 0;
-}
-
 /**
  * Groups the organization's available models by the enabled providers that
  * serve them. Availability comes from `listAvailableModels`, not from the
@@ -49,13 +44,9 @@ function hasModelAccessRestrictions(
 export function computeProviderSelectionsForSummaryCard(params: {
   openRouterProviders: ProviderForSummaryCard[];
   providerAllowList: string[] | undefined;
-  modelDenyList: string[] | undefined;
   availableModelIds: ReadonlyArray<string>;
-}): ProviderSelection[] | null {
-  const { openRouterProviders, providerAllowList, modelDenyList, availableModelIds } = params;
-  if (!hasModelAccessRestrictions(providerAllowList, modelDenyList)) {
-    return null;
-  }
+}): ProviderSelection[] {
+  const { openRouterProviders, providerAllowList, availableModelIds } = params;
 
   const providerAllowSet = providerAllowList
     ? new Set(normalizeInferenceProviderIds(providerAllowList))
@@ -89,32 +80,25 @@ export function OrganizationProvidersAndModelsConfigurationCard({
 }: OrganizationProvidersAndModelsConfigurationCardProps) {
   const [isDefaultModelDialogOpen, setIsDefaultModelDialogOpen] = useState(false);
   const [isAvailableModelsDialogOpen, setIsAvailableModelsDialogOpen] = useState(false);
-  const { isLoading, organizationData, configurationData } =
-    useOrganizationConfiguration(organizationId);
-  const { providers: openRouterProviders } = useOpenRouterModelsAndProviders();
-  const availableModels = useOrganizationAvailableModels(organizationId, {
-    enabled: hasModelAccessRestrictions(
-      organizationData?.settings?.provider_allow_list,
-      organizationData?.settings?.model_deny_list
-    ),
-  });
-
-  const providerSelections = useMemo((): ProviderSelection[] | null => {
-    if (!configurationData || !organizationData) {
-      return null;
-    }
-
-    const settings = organizationData.settings;
-
+  const organization = useOrganizationWithMembers(organizationId);
+  const organizationData = organization.data;
+  const {
+    providers: openRouterProviders,
+    isLoading,
+    error: providerError,
+  } = useOpenRouterModelsAndProviders();
+  const availableModels = useOrganizationAvailableModels(organizationId);
+  const providerAllowList = organizationData?.settings?.provider_allow_list;
+  const providerSelections = useMemo(() => {
+    if (!availableModels.data) return [];
     return computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: settings?.provider_allow_list,
-      modelDenyList: settings?.model_deny_list,
-      availableModelIds: availableModels.data?.data.map(model => model.id) ?? [],
+      providerAllowList,
+      availableModelIds: availableModels.data.data.map(model => model.id),
     });
-  }, [configurationData, organizationData, openRouterProviders, availableModels.data]);
+  }, [openRouterProviders, providerAllowList, availableModels.data]);
 
-  if (isLoading) {
+  if (organization.isLoading || isLoading) {
     return <LoadingCard title="" description="Loading providers and models..." rowCount={3} />;
   }
 
@@ -123,23 +107,13 @@ export function OrganizationProvidersAndModelsConfigurationCard({
       <ErrorCard
         title="Providers and models"
         description="Error loading organization data"
-        error={new Error('Organization data not found')}
-        onRetry={() => {}}
+        error={organization.error}
+        onRetry={() => void organization.refetch()}
       />
     );
   }
 
-  if (!configurationData) {
-    return (
-      <ErrorCard
-        title="Providers and models"
-        description="Error loading configuration data"
-        error={new Error('Configuration data not available')}
-        onRetry={() => {}}
-      />
-    );
-  }
-
+  const providerCount = providerSelections.length;
   const modelCount = availableModels.data?.data.length;
 
   return (
@@ -151,32 +125,29 @@ export function OrganizationProvidersAndModelsConfigurationCard({
         </CardTitle>
       </CardHeader>
       <CardDescription className="mb-6 px-6">
-        {providerSelections === null
-          ? 'All providers and models'
-          : modelCount === undefined
-            ? availableModels.isError
-              ? 'Could not load allowed models'
-              : 'Loading allowed models…'
-            : (() => {
-                const providerCount = providerSelections.length;
-                const providerText = providerCount === 1 ? 'provider' : 'providers';
-                const modelText = modelCount === 1 ? 'model' : 'models';
-                return (
-                  <>
-                    {providerCount} {providerText} and{' '}
-                    <button
-                      onClick={() => setIsAvailableModelsDialogOpen(true)}
-                      className="cursor-pointer text-primary underline hover:text-primary-hover"
-                    >
-                      {modelCount} {modelText}
-                    </button>{' '}
-                    allowed
-                  </>
-                );
-              })()}
+        {modelCount === undefined ? (
+          availableModels.isError ? (
+            'Could not load available models'
+          ) : (
+            'Loading available models…'
+          )
+        ) : (
+          <>
+            {providerError
+              ? 'Could not load providers. '
+              : `${providerCount} ${providerCount === 1 ? 'provider' : 'providers'} and `}
+            <button
+              onClick={() => setIsAvailableModelsDialogOpen(true)}
+              className="cursor-pointer text-primary underline hover:text-primary-hover"
+            >
+              {modelCount} {modelCount === 1 ? 'model' : 'models'}
+            </button>{' '}
+            available to you
+          </>
+        )}
       </CardDescription>
       <CardContent className="flex-1 overflow-hidden">
-        <div className="h-72 overflow-y-auto">
+        <div className="max-h-72 overflow-y-auto">
           <CondensedProviderAndModelsList
             selections={providerSelections}
             defaultModel={organizationData.settings?.default_model}

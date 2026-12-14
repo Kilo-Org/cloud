@@ -39,7 +39,7 @@ const openAiError = z
     message: z.string(),
     param: z.literal('model').nullish(),
     headers: z.record(z.string(), z.string()).optional(),
-    resets_in_seconds: z.number().nonnegative().optional(),
+    resets_in_seconds: z.number().finite().nonnegative().optional(),
   })
   .refine(({ code, type, param }) => {
     if (param === 'model' && code !== 'model_not_found') return false;
@@ -99,7 +99,17 @@ const emptyResponse = z.strictObject({
   object: z.literal('response'),
   background: z.literal(false),
   output: z.tuple([]),
-  usage: z.null(),
+  // Vercel supplies a zeroed usage snapshot where OpenRouter sends null. Require
+  // all totals and check nested counters too, including cache and reasoning.
+  usage: z
+    .strictObject({
+      input_tokens: z.literal(0),
+      output_tokens: z.literal(0),
+      total_tokens: z.literal(0),
+      input_tokens_details: z.record(z.string(), z.literal(0)).optional(),
+      output_tokens_details: z.record(z.string(), z.literal(0)).optional(),
+    })
+    .nullable(),
   tool_usage: z.custom(onlyZeroCounters).optional(),
   incomplete_details: z.null(),
   completed_at: z.null().optional(),
@@ -169,6 +179,9 @@ function responsesMatcher() {
     payload: unknown
   ): StreamAdmissionError | null | undefined => {
     if (failed) return undefined;
+    // Gateways can omit the SSE event field. An explicit field must still agree with the payload.
+    if (name === undefined && isRecord(payload) && typeof payload.type === 'string')
+      name = payload.type;
     if (name === 'error' && (index === 0 || index === 2)) {
       const event = responseError.parse(payload);
       if (event.sequence_number !== index) return undefined;
@@ -246,6 +259,7 @@ export async function readStreamAdmissionError(
     let pending = '';
     let index = 0;
     let refusal: StreamAdmissionError | null | undefined;
+    let doneMarker = false;
     const matchResponses = responsesMatcher();
     for (let chunk = 0; !stopped && chunk < MAX_PROBE_CHUNKS; chunk++) {
       const { done, value } = await reader.read();
@@ -258,11 +272,16 @@ export async function readStreamAdmissionError(
       const frames = (pending + decoder.decode(value, { stream: true })).split(/\r?\n\r?\n/);
       pending = frames.pop() ?? '';
       for (const frame of frames) {
+        if (doneMarker) return undefined;
         // A keep-alive can precede the refusal. Never skip a frame that also has data lines.
         if (frame.startsWith(':') && frame.split(/\r\n|\r|\n/).every(line => line.startsWith(':')))
           continue;
         const match = /^(?:event: ([\w.]+)\r?\n)?data: ([^\r\n]+)$/.exec(frame);
         if (!match) return undefined;
+        if (refusal && !match[1] && match[2] === '[DONE]' && request.kind !== 'messages') {
+          doneMarker = true;
+          continue;
+        }
         const payload: unknown = JSON.parse(match[2]);
         if (request.kind === 'responses') {
           refusal = matchResponses(index++, match[1], payload);

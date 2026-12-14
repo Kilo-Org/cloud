@@ -390,6 +390,17 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       const messagesError = (type: string) => messagesRefusal.replace('rate_limit_error', type);
       const quota = { code: 'insufficient_quota', message: 'Rejected' };
       const quotaRefusal = created + progress + frame('error', 2, { error: quota });
+      const dataOnly = quotaRefusal.replace(/^event: .*\n/gm, '');
+      const zeroUsage = {
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        input_tokens_details: { cached_tokens: 0 },
+        output_tokens_details: { reasoning_tokens: 0 },
+      };
+      const withUsage = (usage: object) =>
+        dataOnly.replaceAll('"usage":null', `"usage":${JSON.stringify(usage)}`);
+      const done = 'data: [DONE]\n\n';
       const quotaFailure = frame('response.failed', 2, {
         response: { ...snapshot, status: 'failed', error: quota },
       });
@@ -428,6 +439,14 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
 
       it.each([
         ['Responses', requestInput.request, rejected, 'rate_limit_exceeded'],
+        ['Responses data only', requestInput.request, dataOnly, 'insufficient_quota'],
+        [
+          'Responses zero usage',
+          requestInput.request,
+          withUsage(zeroUsage) + done,
+          'insufficient_quota',
+        ],
+        ['Chat terminal sentinel', chat, chatError(quota) + done, 'insufficient_quota'],
         [
           'Responses quota',
           requestInput.request,
@@ -565,6 +584,9 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         [chat, chatError({ type: 'billing_error', usage: { input_tokens: 1 } })],
         [chat, chatError({ code: 'server_error', message: 'insufficient_quota' })],
         [chat, chatError(quota) + chatError(quota)],
+        [chat, done + chatError(quota)],
+        [chat, chatError(quota) + done + done],
+        [chat, chatError(quota) + done + 'data: {"usage":{"prompt_tokens":1}}\n\n'],
         [messages, chatRefusal],
         [chat, messagesRefusal],
       ] as const)(
@@ -655,6 +677,30 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
 
       it.each([
         ['progress without an error', created + progress],
+        [
+          'disagreeing event name',
+          quotaRefusal.replace('event: error', 'event: response.completed'),
+        ],
+        ['missing totals', withUsage({ input_tokens: 0, output_tokens: 0 })],
+        [
+          'cached input despite zero totals',
+          withUsage({ ...zeroUsage, input_tokens_details: { cached_tokens: 1 } }),
+        ],
+        [
+          'hidden reasoning despite zero totals',
+          withUsage({ ...zeroUsage, output_tokens_details: { reasoning_tokens: 1 } }),
+        ],
+        [
+          'data after sentinel',
+          dataOnly + done + failed({ error: quota, usage: { input_tokens: 1 } }),
+        ],
+        [
+          'nonfinite reset delay',
+          quotaRefusal.replace(
+            '"code":"insufficient_quota"',
+            '"code":"insufficient_quota","resets_in_seconds":1e999'
+          ),
+        ],
         [
           'quota with trailing usage',
           quotaRefusal + failed({ error: quota, usage: { input_tokens: 1 } }),

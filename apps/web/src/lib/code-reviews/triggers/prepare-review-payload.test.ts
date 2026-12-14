@@ -77,6 +77,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   cloud_agent_code_reviews,
+  github_app_installations,
   kilocode_users,
   organizations,
   platform_integrations,
@@ -1099,6 +1100,70 @@ describe('prepareReviewPayload', () => {
     });
 
     expect(payload.sessionInput.sandboxAllocation).toBe('cloudflare-containers-standard-4');
+    expect(payload.sessionInput).not.toHaveProperty('githubIntegrationId');
+    expect(payload.sessionInput).not.toHaveProperty('githubAccessPurpose');
+  });
+
+  it('pins a delegated GitHub review to its agent-only organization link', async () => {
+    const installationId = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const [installation] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'standard',
+        installation_id: installationId,
+        account_login: 'test-org',
+        lifecycle_state: 'active',
+        sharing_mode: 'exclusive',
+        repository_access: 'all',
+      })
+      .returning();
+    const [delegatedIntegration] = await db
+      .insert(platform_integrations)
+      .values(
+        defineIntegration(testUser.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+          github_connection_role: 'agent_only',
+          platform_installation_id: installationId,
+          github_installation_id: installation.id,
+        })
+      )
+      .returning();
+    try {
+      const [review] = await db
+        .insert(cloud_agent_code_reviews)
+        .values(
+          defineReview(testUser.id, delegatedIntegration.id, {
+            owned_by_user_id: null,
+            owned_by_organization_id: testOrganizationId,
+          })
+        )
+        .returning();
+
+      const payload = await prepareReviewPayload({
+        reviewId: review.id,
+        owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+        agentConfig: { config: baseAgentConfig },
+        platform: 'github',
+      });
+
+      expect(payload.sessionInput).toMatchObject({
+        githubRepo: REPO,
+        githubIntegrationId: delegatedIntegration.id,
+        githubAccessPurpose: 'agent',
+        kilocodeOrganizationId: testOrganizationId,
+      });
+    } finally {
+      await db
+        .delete(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.platform_integration_id, delegatedIntegration.id));
+      await db
+        .delete(platform_integrations)
+        .where(eq(platform_integrations.id, delegatedIntegration.id));
+      await db
+        .delete(github_app_installations)
+        .where(eq(github_app_installations.id, installation.id));
+    }
   });
 
   it('carries the organization compute choice on a GitLab review', async () => {

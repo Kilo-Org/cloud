@@ -642,10 +642,14 @@ describe('AccountCredentialsCard create panel', () => {
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();
       toggleScope(mounted.container, 'Inference');
-      // Unselect unavailable sandbox scope via clearing/changing to personal + inference
       select(mounted.container, 'Context (personal or organization)', 'personal');
       await submit(mounted.container);
-      expect(mockFetch).not.toHaveBeenCalled();
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toEqual({
+        name: 'CI',
+        expires_in_days: 90,
+        scope: 'kilo-gateway:inference',
+      });
     } finally {
       mounted.cleanup();
     }

@@ -8,6 +8,7 @@ import {
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
+import { z } from 'zod';
 import type { Env } from './env';
 
 /** Read-only upstream credentials the STS policy grants this Worker. */
@@ -16,7 +17,9 @@ export type InternalReadProxySecretName =
   | 'IRP_SENTRY_READ_TOKEN'
   | 'IRP_R2_ACCESS_KEY_ID'
   | 'IRP_R2_SECRET_ACCESS_KEY'
-  | 'IRP_CF_AE_READ_TOKEN';
+  | 'IRP_CF_AE_READ_TOKEN'
+  | 'IRP_DO_RPC_HMAC_KEY'
+  | 'IRP_DO_RPC_HMAC_KEY_PREVIOUS';
 
 /**
  * Resolves one upstream credential from the STS bundle. `null` means the Worker holds no usable
@@ -41,6 +44,92 @@ async function readProxySecret(
     }
     throw error;
   }
+}
+
+/**
+ * Provisioned DO RPC HMAC keys; either field is absent while that key is not yet provisioned.
+ * `invalid` names keys that ARE present but malformed: callers must fail closed
+ * (`unavailable`), never treat them as simply unprovisioned.
+ */
+export type DoRpcHmacSecrets = {
+  current?: string;
+  previous?: string;
+  invalid?: readonly string[];
+};
+
+// 32+ UTF-8 bytes (matching the STS 32-char floor), counted in bytes not UTF-16 units, and
+// never all-whitespace: provisioning generates long random values.
+const DoRpcHmacKeySchema = z.string().refine(value => {
+  const bytes = utf8ByteLength(value);
+  return bytes >= 32 && bytes <= 512 && value.trim().length > 0;
+}, 'do rpc hmac key must be 32-512 utf-8 bytes');
+
+type DoRpcHmacKeyRead = { kind: 'valid'; value: string } | { kind: 'absent' } | { kind: 'invalid' };
+
+function classifyDoRpcHmacKey(name: string, value: string | null | undefined): DoRpcHmacKeyRead {
+  if (value === null || value === undefined || value === '') return { kind: 'absent' };
+  const parsed = DoRpcHmacKeySchema.safeParse(value);
+  if (parsed.success) return { kind: 'valid', value: parsed.data };
+  console.error(
+    JSON.stringify({ event: 'irp.do_rpc.key_malformed', secret: name, reason: 'schema' })
+  );
+  return { kind: 'invalid' };
+}
+
+/**
+ * Reads the optional DO RPC HMAC keys. A valid direct env binding wins per key (test/local
+ * override); otherwise the STS bundle answers and is the production source when no direct
+ * value is set. Missing/ungranted/empty values are absent keys; present-but-malformed values
+ * are reported in `invalid` so callers fail closed. A bundle transport failure throws UNLESS
+ * a direct key already resolved, in which case the resolved keys proceed and only the
+ * optional previous-key grace is skipped.
+ */
+export async function readDoRpcHmacSecrets(
+  env: Env,
+  ctx?: SecretsExecutionContext
+): Promise<DoRpcHmacSecrets> {
+  const directCurrent = classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY', env.IRP_DO_RPC_HMAC_KEY);
+  const directPrevious = classifyDoRpcHmacKey(
+    'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
+    env.IRP_DO_RPC_HMAC_KEY_PREVIOUS
+  );
+  const needed: InternalReadProxySecretName[] = [
+    ...(directCurrent.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY'] as const) : []),
+    ...(directPrevious.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] as const) : []),
+  ];
+  let bundled: Readonly<Partial<Record<string, string>>> = {};
+  if (needed.length > 0 && env.STS !== undefined) {
+    try {
+      bundled = (await workerSecretsFor(env.STS).getMany(needed, ctx)).values;
+    } catch (error) {
+      if (directCurrent.kind !== 'valid' && directPrevious.kind !== 'valid') throw error;
+      console.warn(
+        JSON.stringify({
+          event: 'irp.do_rpc.bundle_skipped',
+          reason: error instanceof Error ? error.name : 'Error',
+        })
+      );
+    }
+  }
+  const bundledCurrent =
+    directCurrent.kind === 'absent'
+      ? classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY', bundled.IRP_DO_RPC_HMAC_KEY)
+      : directCurrent;
+  const bundledPrevious =
+    directPrevious.kind === 'absent'
+      ? classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY_PREVIOUS', bundled.IRP_DO_RPC_HMAC_KEY_PREVIOUS)
+      : directPrevious;
+  const current = bundledCurrent.kind === 'valid' ? bundledCurrent.value : undefined;
+  const previous = bundledPrevious.kind === 'valid' ? bundledPrevious.value : undefined;
+  const invalid = [
+    ...(bundledCurrent.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY'] : []),
+    ...(bundledPrevious.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] : []),
+  ];
+  return {
+    ...(current === undefined ? {} : { current }),
+    ...(previous === undefined ? {} : { previous }),
+    ...(invalid.length === 0 ? {} : { invalid }),
+  };
 }
 
 /** The retryable refusal every upstream-backed route answers when a credential read fails. */

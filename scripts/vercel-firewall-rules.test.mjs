@@ -66,6 +66,28 @@ test('passes when active base rule matches contract (including negated prefix ex
     rules: [baseWithNegatedExemption],
   });
   assert.equal(undeclared.ok, false);
+
+  // Alternate OR group matching apiId without the declared exemption must fail closed
+  const withUnexemptOrGroup = makeLiveRule({
+    conditionGroup: [
+      {
+        conditions: [
+          { type: 'rate_limit_api_id', op: 'eq', value: 'device-auth-deny' },
+          { type: 'header', key: 'x-vercel-rate-limit-key', op: 'pre', value: 'bot:', neg: true },
+        ],
+      },
+      {
+        conditions: [{ type: 'rate_limit_api_id', op: 'eq', value: 'device-auth-deny' }],
+      },
+    ],
+  });
+  assert.equal(
+    evaluateProjectFirewallRules([{ ...SAMPLE_RULE, exemptKeyPrefixes: ['bot:'] }], {
+      firewallEnabled: true,
+      rules: [withUnexemptOrGroup],
+    }).ok,
+    false
+  );
 });
 
 test('fails closed when rule is missing, negated, or only a positive scoped override', () => {

@@ -110,13 +110,18 @@ export function loadManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
 function ruleMatchesBaseApiId(liveRule, apiId, exemptKeyPrefixes = []) {
   const allowedExemptions = new Set(exemptKeyPrefixes);
   const groups = Array.isArray(liveRule?.conditionGroup) ? liveRule.conditionGroup : [];
-  return groups.some(group => {
+  const apiIdGroups = groups.filter(group => {
     const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
-    const hasPositiveApiId = conditions.some(
+    return conditions.some(
       c =>
         c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true
     );
-    if (!hasPositiveApiId) return false;
+  });
+  if (apiIdGroups.length === 0) return false;
+  // Every OR group matching this apiId must enforce the exact declared exemptions
+  // so an alternate OR group cannot silently cap exempt callers.
+  return apiIdGroups.every(group => {
+    const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
     const seenExemptions = new Set();
     const allValid = conditions.every(c => {
       if (

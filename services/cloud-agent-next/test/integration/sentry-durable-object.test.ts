@@ -501,6 +501,23 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     socket.close();
   });
 
+  it('does not label a helper failure inside a fetch handler as an RPC failure', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_fetch_helper');
+    await expect(async () => await stub.fetch('https://probe.test/helper-failure')).rejects.toThrow(
+      'private-fetch-helper-failure'
+    );
+    await captured(1);
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_fetch_helper',
+      errorClass: 'Error',
+    });
+    // The base capture of a built-in handler keeps its fingerprint.
+    expect(events[0]?.fingerprint).toEqual(['{{ default }}', 'Error']);
+    expect(events[0]?.tags).not.toHaveProperty('rpcMethod');
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+
   it('leaves constructors, synchronous returns, errors, and transport untouched without a DSN', async () => {
     const stub = probes.SENTRY_DISABLED_PROBE.getByName('private-owner:workspace_disabled');
     expect(await stub.snapshot()).toMatchObject({

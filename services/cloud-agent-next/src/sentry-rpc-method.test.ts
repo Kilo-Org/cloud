@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { recordRpcMethodFailures, rpcMethodForError } from './sentry-rpc-method.js';
+import {
+  markBuiltInHandlers,
+  recordRpcMethodFailures,
+  rpcMethodForError,
+} from './sentry-rpc-method.js';
 
 class Probe {
+  releases: Array<() => void> = [];
+
   method(): void {
     throw new TypeError('private-rpc-failure');
   }
@@ -12,6 +18,11 @@ class Probe {
 
   async asyncMethod(): Promise<void> {
     throw new RangeError('private-async-rpc-failure');
+  }
+
+  async held(): Promise<void> {
+    await new Promise<void>(resolve => this.releases.push(resolve));
+    throw new Error('private-held-failure');
   }
 
   fetch(): void {
@@ -30,6 +41,12 @@ function thrownBy(call: () => void): unknown {
   return undefined;
 }
 
+function builtInOwner(call: () => unknown): { fetch: () => unknown } {
+  const owner = { fetch: call };
+  markBuiltInHandlers(owner);
+  return owner;
+}
+
 describe('Durable Object RPC method record', () => {
   it('names the method that threw synchronously or rejected', async () => {
     const probe = new Probe();
@@ -46,5 +63,21 @@ describe('Durable Object RPC method record', () => {
   it('does not record handlers the runtime does not dispatch over RPC', () => {
     const probe = new Probe();
     expect(rpcMethodForError(thrownBy(() => probe.fetch()))).toBeUndefined();
+  });
+
+  it('does not record a helper failure from a built-in handler', () => {
+    const probe = new Probe();
+    const owner = builtInOwner(() => probe.method());
+    expect(rpcMethodForError(thrownBy(() => owner.fetch()))).toBeUndefined();
+  });
+
+  it('keeps each concurrent call at its own depth', async () => {
+    const probe = new Probe();
+    const first = probe.held().catch((error: unknown) => error);
+    const second = probe.held().catch((error: unknown) => error);
+    expect(probe.releases).toHaveLength(2);
+    for (const release of probe.releases) release();
+    expect(rpcMethodForError(await first)).toBe('held');
+    expect(rpcMethodForError(await second)).toBe('held');
   });
 });

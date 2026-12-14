@@ -28,7 +28,11 @@ import {
   type SentryIdentityReader,
   type SentryIdentitySource,
 } from './sentry-identity.js';
-import { recordRpcMethodFailures, rpcMethodForError } from './sentry-rpc-method.js';
+import {
+  markBuiltInHandlers,
+  recordRpcMethodFailures,
+  rpcMethodForError,
+} from './sentry-rpc-method.js';
 
 export function shouldCaptureCloudAgentException(error: unknown, component = 'worker'): boolean {
   if (error instanceof TRPCError) {
@@ -248,6 +252,9 @@ export function instrumentCloudAgentDurableObject<
       const platformEnv: Env =
         env.UTS_FEED === undefined ? env : envWithPlainFeed(env, env.UTS_FEED);
       const instance = Reflect.construct(instrumented, [ctx, platformEnv], newTarget) as T;
+      // A method a built-in handler calls is not an RPC entry point, so the
+      // handler's invocation starts below the record.
+      markBuiltInHandlers(instance);
       // The SDK replaced the prototype methods during construction, so the runtime
       // dispatches to its wrapper. Re-apply the mark to the function it calls.
       for (const methodName of retryable) {

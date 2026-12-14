@@ -165,10 +165,16 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
     throw new Error('private-alarm-failure');
   }
 
-  fetch(): Response {
+  fetch(request: Request): Response {
+    if (new URL(request.url).pathname === '/helper-failure') this.helperFailure();
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  /** A method the fetch handler calls, like a storage or allocation check. */
+  helperFailure(): void {
+    throw new Error('private-fetch-helper-failure');
   }
 
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {

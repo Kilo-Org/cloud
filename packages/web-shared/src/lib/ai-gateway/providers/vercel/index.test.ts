@@ -1092,6 +1092,7 @@ describe('isValidVercelModelId', () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(vercelModelIds)),
+      getOpenRouterChatModelIdsFromDatabase: jest.fn(async () => new Set(openRouterModelIds)),
       isValidOpenRouterModelId: jest.fn(async (modelId: string) =>
         openRouterModelIds.includes(modelId)
       ),
@@ -1171,17 +1172,27 @@ describe('isValidVercelModelId', () => {
   });
 
   it.each([
-    ['claude-sonnet-5', 'anthropic/claude-sonnet-5'],
-    ['deepseek-v4-flash', 'deepseek/deepseek-v4-flash'],
-  ])('does not let a stale override revive %s', async (alias, id) => {
+    ['claude-sonnet-5', 'anthropic/claude-sonnet-5', 'anthropic/claude-sonnet-5'],
+    ['deepseek-v4-flash', 'deepseek/deepseek-v4-flash', 'deepseek/deepseek-v4-flash'],
+    ['glm-5', 'z-ai/glm-5', 'zai/glm-5'],
+  ])('does not let a stale override revive %s', async (alias, id, vercelId) => {
     const isValidVercelModelId = await loadIsValidVercelModelId({
-      vercelModelIds: [id],
+      vercelModelIds: [vercelId],
       openRouterModelIds: [id],
-      overrides: [[alias, id]],
+      overrides: [[alias, vercelId]],
     });
 
     await expect(isValidVercelModelId(alias)).resolves.toBe(false);
     await expect(isValidVercelModelId(id)).resolves.toBe(true);
+  });
+
+  it('keeps an override whose target is genuinely Vercel-only', async () => {
+    const isValidVercelModelId = await loadIsValidVercelModelId({
+      vercelModelIds: ['zai/glm-5'],
+      openRouterModelIds: ['vendor/other'],
+      overrides: [['glm-5', 'zai/glm-5']],
+    });
+    await expect(isValidVercelModelId('glm-5')).resolves.toBe(true);
   });
 
   it('accepts the catalog free ID but not the Vercel ID it maps to', async () => {

@@ -52,11 +52,17 @@ it('defers to OpenRouter if a retired ID is listed again', async () => {
   expect(await legacyModelResponse(alias)).toBeNull();
 });
 
-it('defers to the Kilo listing of a Vercel-only model', async () => {
+it('rechecks a Vercel-only listing when either its overrides or its metadata change', async () => {
   jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
     'vendor/other': { id: 'vendor/other', name: 'Vendor: Other', endpoints: [] },
   });
   expect(await legacyModelResponse(alias)).toBeNull();
+  jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
+  expect((await legacyModelResponse(alias))?.status).toBe(404);
+  jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map([[alias, model]]));
+  expect(await legacyModelResponse(alias)).toBeNull();
+  jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({});
+  expect((await legacyModelResponse(alias))?.status).toBe(404);
 });
 
 it('defers to a custom LLM that claims a retired ID', async () => {

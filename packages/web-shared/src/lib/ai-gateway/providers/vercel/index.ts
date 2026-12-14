@@ -30,6 +30,7 @@ import {
 import {
   getCachedVercelInferenceProviderIdsForModel,
   getCachedVercelLanguageModelEndpointsForModel,
+  getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterModelsMetadataFromDatabase,
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
@@ -370,19 +371,19 @@ export async function isValidVercelModelId(requestedModel: string) {
   if (vercelModels.size === 0) return true;
   if (!vercelModels.has(vercelModelId)) return false;
 
-  // Until the next successful sync a stale override can reverse a listed model to a
-  // retired alias. The listed model isn't Vercel-only, so that doesn't make the alias valid.
-  if (
-    overrides.has(requestedModel) &&
-    mapResolvedModelIdToVercel(vercelModelId, overrides) === vercelModelId &&
-    (await isValidOpenRouterModelId(vercelModelId))
-  ) {
+  if (mapVercelModelIdToOpenRouter(vercelModelId, overrides) !== requestedModel) {
     return isValidOpenRouterModelId(requestedModel);
   }
-  return (
-    mapVercelModelIdToOpenRouter(vercelModelId, overrides) === requestedModel ||
-    (await isValidOpenRouterModelId(requestedModel))
-  );
+  if (!overrides.has(requestedModel)) return true;
+
+  // A stale override can reverse a listed model to a retired alias. Only accept
+  // an unlisted override key if no current OpenRouter ID covers its Vercel model.
+  const openRouterIds = await getOpenRouterChatModelIdsFromDatabase();
+  if (openRouterIds.has(requestedModel)) return true;
+  for (const id of openRouterIds) {
+    if (mapResolvedModelIdToVercel(id, overrides) === vercelModelId) return false;
+  }
+  return true;
 }
 
 /**

@@ -147,9 +147,13 @@ describe('one alarm run', () => {
     const destroyed: string[] = [];
     const retainedWorkspace: NonNullable<ProviderAdapter['retainedWorkspace']> = {
       available: async () => true,
-      generation: async () => 'gen-1',
-      destroy: async generation => {
-        destroyed.push(generation);
+      target: async () => ({
+        generation: 'gen-1',
+        allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+        retained: true,
+      }),
+      destroy: async disk => {
+        destroyed.push(disk.generation);
         return 'terminal';
       },
     };
@@ -243,9 +247,13 @@ describe('one alarm run', () => {
     const order: string[] = [];
     const retainedWorkspace: NonNullable<ProviderAdapter['retainedWorkspace']> = {
       available: async () => true,
-      generation: async () => 'gen-1',
-      destroy: async generation => {
-        order.push(`destroy ${generation}`);
+      target: async () => ({
+        generation: 'gen-1',
+        allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+        retained: true,
+      }),
+      destroy: async disk => {
+        order.push(`destroy ${disk.generation}`);
         return 'terminal';
       },
     };

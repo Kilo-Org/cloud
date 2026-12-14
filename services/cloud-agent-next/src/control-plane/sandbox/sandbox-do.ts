@@ -305,6 +305,7 @@ import {
   deleteWorkspace,
   deleteWorktree,
   scheduleRetainedWorkspaceDeletion,
+  scheduleRetainedWorkspaceRelease,
 } from './workspace-teardown.js';
 import {
   createSharedWorktreeChanges,
@@ -412,6 +413,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly allOwners: FrameOwners & StorageInitOwners & AllocationEventOwners;
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
+  /**
+   * One queue for the AWS EC2 workspace storage this object owns. The provider
+   * adapters are created per allocation and their own locks are not shared, so
+   * a reserve and a teardown would otherwise interleave on the same record.
+   */
+  private providerStorageQueue: Promise<unknown> = Promise.resolve();
   private readonly egressIdentities = createEgressIdentityCache();
   private readonly worktreeChanges = createSharedWorktreeChanges({
     storage: this.ctx.storage,
@@ -484,7 +491,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
       readAcceptedRuntimeProxyHandles: () =>
         listAcceptedHandleStringsByScopeId(this.ctx.storage, Date.now()),
       getSandboxContainer: id => this.env.SANDBOX_CONTAINERS.getByName(id),
+      serializeWorkspaceStorage: run => this.serializeProviderStorage(run),
     });
+
+  /**
+   * Serialize every AWS EC2 workspace storage operation for this sandbox, so a
+   * teardown cannot interleave with a reserve from another adapter instance.
+   */
+  private serializeProviderStorage<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.providerStorageQueue.then(run);
+    this.providerStorageQueue = result.then(
+      () => {},
+      () => {}
+    );
+    return result;
+  }
 
   /**
    * The owners, by name. A member built by a `create…` call is that owner's own state, from its
@@ -904,7 +925,27 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const parsed = controlPlaneReleasePayloadSchema.parse(payload);
     await this.enqueue(async () => {
       await retireRoute(this.platform, this.ctx.storage, this.db, this.owners, parsed.sessionId);
-      if (parsed.reason !== 'standalone_session_deleted') return;
+      if (parsed.reason !== 'standalone_session_deleted') {
+        // The deleted session may have been the last interactive route of a
+        // workspace whose disk is already retained. Scheduling is cleanup: a
+        // read, provider read or rearm failure must not fail a release whose
+        // route is gone.
+        try {
+          const state = await this.owners.allocation.read();
+          await scheduleRetainedWorkspaceRelease(this.platform, this.db, this.owners, state);
+          await this.platform.reschedule(state);
+        } catch (error) {
+          logControlDiagnostic(
+            'retained_workspace_release_schedule_failed',
+            {
+              sandboxId: this.sandboxId,
+              errorName: error instanceof Error ? error.name : 'unknown',
+            },
+            'warn'
+          );
+        }
+        return;
+      }
       deleteNetworkSecretSnapshot(this.db, parsed.sessionId);
       const sandboxClass = classifySandboxId(this.sandboxId);
       if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return;

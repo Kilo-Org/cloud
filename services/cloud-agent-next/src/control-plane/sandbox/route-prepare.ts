@@ -22,6 +22,7 @@ import { NATIVE_WAKEUP_DENIALS } from '../../shared/control-plane-permission.js'
 import { ProviderCreationError } from '../../sandbox-control/provider.js';
 import { STARTUP_FAILURES } from '../../sandbox-control/startup-failure.js';
 import type { GrantDiagnostic } from '../../sandbox-control/grant-diagnostic.js';
+import type { WorkspaceTeardownState } from './workspace-teardown.js';
 import { routeNetworkSecretSnapshot } from './network-secret-snapshot.js';
 import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
@@ -232,6 +233,8 @@ export type RouteOwners = Pick<LeaseOwners, 'lease'> &
     wakeup: Pick<FrameOwners['wakeup'], 'eligibility'>;
     credentials: RouteCredentials;
     attempts: Pick<AttemptAnnouncements, 'track'>;
+    /** The retained-disk release: a started teardown owns the disk and blocks a prepare. */
+    teardown: Pick<WorkspaceTeardownState, 'releaseStarted'>;
   };
 
 /**
@@ -473,6 +476,17 @@ export async function runPrepare(
   // Sandbox owner admission: the first prepare names the owner;
   // a later prepare for a different owner is rejected, not silently accepted.
   await owners.sessions.claimOwner(source.userId);
+  // A started release owns the retained disk. Fail before a route or a create
+  // attempt exists, so the caller gets the retryable pending-disk reason
+  // instead of a create failure that spends its attempt budget.
+  if (owners.teardown.releaseStarted()) {
+    logControlDiagnostic('route_prepare_refused', {
+      sessionId: spec.sessionId,
+      attemptId: spec.attemptId,
+      reason: 'disk_recovery_pending',
+    });
+    return { state: 'failed', attemptId: spec.attemptId, reason: 'disk_recovery_pending' };
+  }
   let state = await owners.allocation.read();
   if (state.kind === 'connected' || state.kind === 'disconnected')
     owners.snapshots.fence('preparation', spec.sessionId);

@@ -1,5 +1,6 @@
 import {
   STS_GITHUB_APP_RELAY,
+  STS_GITHUB_APP_RELAY_INSTALLATIONS,
   TOKEN_CLOCK_SKEW_SECONDS,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -285,9 +286,9 @@ export const GITHUB_APP_INSTALLATIONS = {
     privateKeySecret: GITHUB_APP_PRIVATE_KEY_SECRET,
   },
   'kwf-readonly': {
-    clientId: 'Iv23liMlEYSrUC604QEa',
-    owner: 'Kilo-Org',
-    slug: 'kilo-kwf-readonly',
+    clientId: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'].clientId,
+    owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'].owner,
+    slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'].appSlug,
     privateKeySecret: KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   },
 } as const;

@@ -24,6 +24,7 @@ import {
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { hasPendingWorkosRestorationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   ACTIVE_DELETION_REQUEST_STATUSES,
   hasPendingDeletionRequest,
@@ -106,6 +107,12 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     outcome: 'unverified_primary_email';
     reason: string;
   }) => MirrorAnswer | null | Promise<MirrorAnswer | null>;
+  /**
+   * When true, `deliverSnapshot` accepts a missing `organization_memberships` row if a live,
+   * unexpired, unaccepted WorkOS restoration invitation newer than any removal tombstone exists
+   * for the snapshot's SSO organization.
+   */
+  allowPendingWorkosRestorationInvite?: boolean;
 }): Promise<MirrorAnswer | A> {
   // The default load is read-only, so start it beside the owner query below and let the
   // two overlap. A caller's custom load is only referenced here, never invoked until
@@ -209,7 +216,13 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     return { outcome: 'refused', reason: `account_${snapshot.status}` };
   const answer = input.answerFor?.(snapshot) ?? null;
   if (answer !== null) return answer;
-  return deliverSnapshot(input.subject, snapshot, input.expected, pendingBeforeHmac);
+  return deliverSnapshot(
+    input.subject,
+    snapshot,
+    input.expected,
+    pendingBeforeHmac,
+    input.allowPendingWorkosRestorationInvite === true
+  );
 }
 
 /**
@@ -220,7 +233,8 @@ export async function deliverSnapshot(
   subject: string,
   snapshot: WebMirrorImportRequest,
   expected?: { provider: string; subject: string },
-  pendingBeforeHmac?: Promise<PrecomputedDeletionHmac>
+  pendingBeforeHmac?: Promise<PrecomputedDeletionHmac>,
+  allowPendingWorkosRestorationInvite = false
 ): Promise<MirrorSettlement> {
   if (snapshot.status === 'deleted') return { outcome: 'refused', reason: 'account_deleted' };
   // The snapshot must still carry the identity this request proved, not merely an account id.
@@ -253,6 +267,8 @@ export async function deliverSnapshot(
     // SSO claims + optional SSO membership in one MVCC snapshot (replaces 6 serial queries per
     // check, 12 per delivery, plus BEGIN/COMMIT on the ASCII fast path).
     const { rows } = await executor.execute<{
+      google_user_email: string;
+      normalized_email: string | null;
       blocked_at: string | null;
       blocked_reason: string | null;
       updated_at: string;
@@ -266,6 +282,8 @@ export async function deliverSnapshot(
       sso_claims: SsoAuthorityRow[] | null;
     }>(sql`
       SELECT
+        ${users.google_user_email} AS google_user_email,
+        ${users.normalized_email} AS normalized_email,
         ${users.blocked_at}::text AS blocked_at,
         ${users.blocked_reason} AS blocked_reason,
         ${users.updated_at}::text AS updated_at,
@@ -366,18 +384,32 @@ export async function deliverSnapshot(
     const sso = snapshot.sso_authority;
     if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
       return 'retry';
-    return row.membership_role === sso.role ? 'ready' : 'retry';
+    if (row.membership_role === sso.role) return 'ready';
+    if (allowPendingWorkosRestorationInvite && row.membership_role === null) {
+      const hasInvite = await hasPendingWorkosRestorationInvite(
+        sso.app_organization_id,
+        {
+          id: subject,
+          email: row.google_user_email,
+          normalizedEmail: row.normalized_email,
+        },
+        txForFallback
+      );
+      return hasInvite ? 'ready' : 'retry';
+    }
+    return 'retry';
   };
   // A single PostgreSQL SELECT already reads one MVCC snapshot; skip BEGIN/COMMIT on the
   // ASCII fast path (saving 4 round-trips per delivery) and retain REPEATABLE READ only when
-  // the non-ASCII fallback must execute a second statement for `resolveSsoAuthorityForDomain`.
+  // the non-ASCII fallback or restoration-invite check must execute a second statement.
   const ready = (hmac: Awaited<ReturnType<typeof precomputeDeletionEmailHmac>>) =>
-    inlineSsoDomain !== null
+    inlineSsoDomain !== null && !allowPendingWorkosRestorationInvite
       ? evaluateReady(db, hmac)
       : db.transaction(tx => evaluateReady(tx, hmac, tx), {
           isolationLevel: 'repeatable read',
           accessMode: 'read only',
         });
+
   const settle = (state: 'retry' | 'deletion_requested'): MirrorSettlement =>
     state === 'deletion_requested'
       ? { outcome: 'refused', reason: 'account_deletion_requested' }

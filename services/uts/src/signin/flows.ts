@@ -336,6 +336,7 @@ export type SignInRefusal =
   | 'email_unverified'
   | 'sso_required'
   | 'sso_refused'
+  | 'sso_access_denied'
   | 'account_blocked'
   | 'account_managed_by_web'
   | 'no_session'
@@ -381,6 +382,11 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   sso_refused: {
     status: 403,
     message: 'Single sign-on is not set up for this email address.',
+  },
+  sso_access_denied: {
+    status: 403,
+    message:
+      'Your organization single sign-on account cannot sign in right now. Contact your organization administrator.',
   },
   account_blocked: { status: 403, message: 'This account cannot sign in.' },
   no_session: { status: 401, message: 'Sign in first, then add the sign-in method again.' },
@@ -452,7 +458,8 @@ export function lazyImportRefusal(
   emailRecovery = false,
   missingReason: LazyImportMissingReason = 'signup_unavailable',
   /** Whether this server runs the WorkOS SSO start the continuation page posts to. */
-  ssoEnabled = false
+  ssoEnabled = false,
+  provider?: FlowProvider
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
@@ -488,7 +495,12 @@ export function lazyImportRefusal(
       ? emailRecoveryPage(message, back, address)
       : messagePage('Sign in to Kilo', message, 409, back);
   }
-  if (outcome !== 'missing') return refusalPage('link_required', back);
+  if (outcome !== 'missing') {
+    return refusalPage(
+      outcome === 'refused' && provider === 'workos' ? 'sso_access_denied' : 'link_required',
+      back
+    );
+  }
   if (missingReason === 'unverified_email') {
     return messagePage(
       'Create your Kilo account',
@@ -1253,7 +1265,8 @@ export async function finishFlow(
               !proved.emailProven || email === undefined
                 ? 'unverified_email'
                 : 'signup_unavailable',
-              methods.settings.sso.status === 'on'
+              methods.settings.sso.status === 'on',
+              provider
             )
           );
         }

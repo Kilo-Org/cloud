@@ -136,12 +136,13 @@ function args(scriptId, mode, lane, argsJson = '[]', extra = []) {
   ];
 }
 
-test('the workflow choices are the four registry ids, in order', () => {
+test('the workflow choices are the registry ids, in order', () => {
   assert.deepEqual(SCRIPT_IDS, [
     'check-production-db-startup',
     'notify-auto-routing-pool-users-dry-run',
     'revoke-device-sessions-for-secret-rotation',
     'backfill-free-trial-end-at',
+    'cleanup-stale-membership-removals',
   ]);
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.script_id.options, SCRIPT_IDS);
   assert.deepEqual(Object.keys(SCRIPTS), SCRIPT_IDS);
@@ -947,6 +948,86 @@ test('backfill reports a parsed count', () => {
   assert.deepEqual(result.summary.result, {
     alreadyComplete: false,
     backfilledOrganizations: 12,
+  });
+});
+
+test('cleanup-stale-membership-removals validates cutoff and parses dry-run and apply counts', () => {
+  assert.throws(
+    () =>
+      buildCommand('cleanup-stale-membership-removals', 'dry-run', [
+        '--removed-before=2099-01-01T00:00:00Z',
+      ]),
+    err => err instanceof OperatorArgumentError && err.code === 'removed_before_not_past'
+  );
+  assert.throws(
+    () =>
+      buildCommand('cleanup-stale-membership-removals', 'apply', [
+        '--removed-before=2026-12-01T00:00:00Z',
+        '--execute',
+      ]),
+    err => err instanceof OperatorArgumentError && err.code === 'runner_adds_execute'
+  );
+
+  const dryRun = runCli(
+    args(
+      'cleanup-stale-membership-removals',
+      'dry-run',
+      'read',
+      JSON.stringify(['--removed-before=2026-12-01T00:00:00Z'])
+    ),
+    {
+      env: {
+        ...leaseEnv('read'),
+        STUB_STDOUT: [
+          'Database host: db.example.test',
+          'Removed before: 2026-12-01T00:00:00.000Z',
+          'Mode: dry run',
+          'Stale removal tombstones before: 46 (organizations: 29)',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.doesNotMatch(dryRun.argv, /--execute/);
+  assert.deepEqual(dryRun.summary.result, {
+    mode: 'dry-run',
+    removedBefore: '2026-12-01T00:00:00.000Z',
+    staleRemovalsBefore: 46,
+    affectedOrganizationsBefore: 29,
+    deletedTotal: null,
+    staleRemovalsRemaining: null,
+  });
+
+  const apply = runCli(
+    args(
+      'cleanup-stale-membership-removals',
+      'apply',
+      'write',
+      JSON.stringify(['--removed-before=2026-12-01T00:00:00Z'])
+    ),
+    {
+      env: {
+        ...leaseEnv('write'),
+        STUB_STDOUT: [
+          'Database host: db.example.test',
+          'Removed before: 2026-12-01T00:00:00.000Z',
+          'Mode: execute',
+          'Stale removal tombstones before: 46 (organizations: 29)',
+          'Deleted: 46',
+          'Stale removal tombstones remaining before cutoff: 0',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(apply.status, 0, apply.stderr);
+  assert.match(apply.argv, /--execute --yes/);
+  assert.deepEqual(apply.summary.result, {
+    mode: 'apply',
+    removedBefore: '2026-12-01T00:00:00.000Z',
+    staleRemovalsBefore: 46,
+    affectedOrganizationsBefore: 29,
+    deletedTotal: 46,
+    staleRemovalsRemaining: 0,
   });
 });
 

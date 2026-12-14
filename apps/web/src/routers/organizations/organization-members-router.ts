@@ -18,6 +18,7 @@ import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete
 import {
   updateUserRoleInOrganization,
   addUserToOrganization,
+  clearOrganizationMembershipRemoval,
   getOrganizationById,
   getOrganizationMembers,
   assertInviteeAddressIsAvailable,
@@ -725,6 +726,7 @@ export const organizationsMembersRouter = createTRPCRouter({
                   tx
                 );
                 if (!wasAdded) continue;
+                await clearOrganizationMembershipRemoval(tx, childOrganizationId, memberId);
                 await createAuditLog({
                   action: 'organization.member.admin_add',
                   actor_email: user.google_user_email,

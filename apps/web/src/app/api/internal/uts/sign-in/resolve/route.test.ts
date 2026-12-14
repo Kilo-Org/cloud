@@ -3,6 +3,7 @@ import { and, eq, inArray, ne } from 'drizzle-orm';
 import {
   blacklisted_domains,
   kilocode_users,
+  organization_invitations,
   organization_membership_removals,
   organizations,
   organization_memberships,
@@ -161,6 +162,9 @@ afterEach(async () => {
   if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = initialBrowser;
   if (organizationIds.length > 0) {
+    await db
+      .delete(organization_invitations)
+      .where(inArray(organization_invitations.organization_id, organizationIds));
     await db
       .delete(organization_memberships)
       .where(inArray(organization_memberships.organization_id, organizationIds));
@@ -735,6 +739,131 @@ it('refuses to rejoin a WorkOS member its organization removed', async () => {
     kilo_user_id: id,
     previous_role: 'member',
   });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  expect(await workosProofOf(id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('admits an active WorkOS member even when a stale removal tombstone remains', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  await db.insert(organization_membership_removals).values({
+    organization_id: input.appOrganizationId,
+    kilo_user_id: id,
+    previous_role: 'member',
+    removed_at: daysAgo(10),
+  });
+  await db.insert(organization_memberships).values({
+    organization_id: input.appOrganizationId,
+    kilo_user_id: id,
+    role: 'owner',
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'owner' });
+  expect(await workosProofOf(id)).toMatchObject({
+    provider: 'workos',
+    subject: input.subject,
+    workosConnectionId: input.connection,
+    workosOrganizationId: input.organization,
+  });
+  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
+});
+
+it('admits a removed WorkOS user with a newer live WorkOS restoration invite without granting membership early', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  await db.insert(organization_membership_removals).values({
+    organization_id: input.appOrganizationId,
+    kilo_user_id: id,
+    previous_role: 'member',
+    removed_at: daysAgo(2),
+  });
+  await db.insert(organization_invitations).values({
+    organization_id: input.appOrganizationId,
+    email: input.email,
+    role: 'member',
+    invited_by: id,
+    token: `tok-${randomUUID()}`,
+    expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    created_at: daysAgo(1),
+    authentication_requirement: 'workos',
+    sso_source_organization_id: input.appOrganizationId,
+  });
+
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  const [tombstone] = await db
+    .select({ id: organization_membership_removals.id })
+    .from(organization_membership_removals)
+    .where(
+      and(
+        eq(organization_membership_removals.organization_id, input.appOrganizationId),
+        eq(organization_membership_removals.kilo_user_id, id)
+      )
+    );
+  expect(tombstone).toBeDefined();
+  expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
+  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
+});
+
+it.each([
+  [
+    'older than the removal tombstone',
+    {
+      created_at: daysAgo(3),
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      authentication_requirement: 'workos' as const,
+      accepted_at: null,
+    },
+  ],
+  [
+    'expired',
+    {
+      created_at: daysAgo(1),
+      expires_at: new Date(Date.now() - 60_000).toISOString(),
+      authentication_requirement: 'workos' as const,
+      accepted_at: null,
+    },
+  ],
+  [
+    'already accepted',
+    {
+      created_at: daysAgo(1),
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      authentication_requirement: 'workos' as const,
+      accepted_at: daysAgo(0),
+    },
+  ],
+  [
+    'not a WorkOS invitation',
+    {
+      created_at: daysAgo(1),
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      authentication_requirement: 'default' as const,
+      accepted_at: null,
+    },
+  ],
+])('still refuses a removed WorkOS user when the invitation is %s', async (_label, invitePatch) => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  await db.insert(organization_membership_removals).values({
+    organization_id: input.appOrganizationId,
+    kilo_user_id: id,
+    previous_role: 'member',
+    removed_at: daysAgo(2),
+  });
+  await db.insert(organization_invitations).values({
+    organization_id: input.appOrganizationId,
+    email: input.email,
+    role: 'member',
+    invited_by: id,
+    token: `tok-${randomUUID()}`,
+    sso_source_organization_id:
+      invitePatch.authentication_requirement === 'workos' ? input.appOrganizationId : null,
+    ...invitePatch,
+  });
+
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
   expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
   expect(await workosProofOf(id)).toBeNull();

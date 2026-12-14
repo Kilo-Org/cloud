@@ -354,6 +354,11 @@ export const SecretCrudChallengeLookupResultSchema = z.nullable(
     folder: SecretFolderSchema,
     key: SecretKeySchema,
     approverSub: z.string().min(1),
+    // Expand-only: a producer that knows the requester/reason/ticket may surface them for the
+    // passkey confirmation page; older producers omit all three and the page renders unchanged.
+    requesterSub: z.string().min(1).optional(),
+    reasonCode: SecretChangeReasonCodeSchema.optional(),
+    ticketRef: TicketRefSchema.optional(),
   })
 );
 export type SecretCrudChallengeLookupResult = z.infer<typeof SecretCrudChallengeLookupResultSchema>;

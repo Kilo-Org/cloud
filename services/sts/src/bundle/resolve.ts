@@ -7,7 +7,7 @@ import type { BundleSecrets } from '../types';
 export type RefusedReference = { path: string; name: string; version: number };
 
 type ReferenceRow = RefusedReference & { target: string | null };
-type ServedEntry = ManagerEntry & { sharedTarget?: string };
+type ServedEntry = ManagerEntry & { sharedTarget?: string; retainedSince?: number };
 
 export type FolderCopy = {
   entries: ServedEntry[];
@@ -24,6 +24,12 @@ export const ServedEntrySchema = z.strictObject({
   version: z.number().int().nonnegative(),
   value: z.string(),
   sharedTarget: SecretNameSchema.optional(),
+  /**
+   * When this row last stopped being canonical and began serving as a retained last-good
+   * copy (epoch ms). Absent on rows sealed before retention tracking and on every fresh
+   * canonical row; a retained row that turns canonical again clears it.
+   */
+  retainedSince: z.number().int().nonnegative().optional(),
 });
 
 /** One reference row of a folder copy, with the `/shared` target it names (null: none valid). */
@@ -84,7 +90,9 @@ export function acceptFolderRead(
   previous: FolderCopy | null,
   environmentSlug: string,
   targets: ReadonlyMap<string, ManagerEntry> | undefined,
-  aliasesByPath: ReadonlyMap<string, SecretAliases>
+  aliasesByPath: ReadonlyMap<string, SecretAliases>,
+  /** Retention clock for a last-good row retained for the first time on this read. */
+  nowMs: number = Date.now()
 ): { copy: FolderCopy; newlyRefused: Array<RefusedReference & { keptLastGood: boolean }> } {
   let changed = false;
   let entries: ServedEntry[];
@@ -141,8 +149,17 @@ export function acceptFolderRead(
     const wasRefused = previousRefused.get(key) === reference.version;
     if (canonical === undefined) {
       refused.push(reference);
-      if (lastGood !== undefined) entries.push(lastGood);
-      changed ||= lastGood !== prior;
+      if (lastGood !== undefined) {
+        // First retention stamps the row; an already-retained row keeps its original stamp,
+        // and a copy sealed before tracking (no stamp) counts as retained from this read,
+        // never as infinitely old. The unstamped row is copied so `changed` sees the stamp.
+        const retained =
+          lastGood.retainedSince === undefined ? { ...lastGood, retainedSince: nowMs } : lastGood;
+        entries.push(retained);
+        changed ||= retained !== prior;
+      } else {
+        changed ||= lastGood !== prior;
+      }
       if (!wasRefused) {
         changed = true;
         newlyRefused.push({ ...reference, keptLastGood: lastGood !== undefined });
@@ -153,8 +170,16 @@ export function acceptFolderRead(
       lastGood.version === canonical.version &&
       lastGood.value === canonical.value
     ) {
-      entries.push(lastGood);
-      changed ||= wasRefused;
+      // A fresh canonical hit: the retained row serves identical content, but retention is
+      // over, so its stamp clears (a copy with no stamp keeps its identity and `changed`).
+      if (lastGood.retainedSince === undefined) {
+        entries.push(lastGood);
+        changed ||= wasRefused;
+      } else {
+        const { retainedSince: _cleared, ...fresh } = lastGood;
+        entries.push(fresh);
+        changed = true;
+      }
     } else {
       entries.push({
         path: reference.path,
@@ -311,6 +336,7 @@ export function resolveWorkloadSecrets(
         ...(required === undefined || entry.sharedTarget !== undefined
           ? {}
           : { aliasTarget: required }),
+        ...(entry.retainedSince === undefined ? {} : { retainedSince: entry.retainedSince }),
       };
     }
   }

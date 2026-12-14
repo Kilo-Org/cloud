@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bundleDeliveredEvent } from '../../src/audit/events';
 import { AuditLog } from '../../src/audit/log';
 import { computeBundleEtag } from '../../src/bundle/etag';
-import { BUNDLE_OBJECT_DEADLINE_MS } from '../../src/constants';
+import {
+  acceptFolderRead,
+  resolveWorkloadSecrets,
+  type FolderCopy,
+} from '../../src/bundle/resolve';
+import { BUNDLE_OBJECT_DEADLINE_MS, STALE_AFTER_MS } from '../../src/constants';
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
 import { BundleDO } from '../fixtures/worker';
@@ -61,7 +66,7 @@ function auditRows(
 }
 
 async function workloadBundle(
-  secrets: Record<string, { value?: string; version: number; id?: string }>,
+  secrets: Record<string, { value?: string; version: number; id?: string; retainedSince?: number }>,
   options?: { stale?: boolean; policyHash?: string; missing?: string[] }
 ): Promise<WorkloadBundle> {
   const sealed: WorkloadBundle['secrets'] = {};
@@ -70,6 +75,7 @@ async function workloadBundle(
       value: entry.value ?? `value-for-${name}`,
       version: entry.version,
       id: entry.id ?? `id-${name}`,
+      ...(entry.retainedSince === undefined ? {} : { retainedSince: entry.retainedSince }),
     };
   }
   return {
@@ -1106,6 +1112,129 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
       stale: true,
       fetchedAt: touchedAt,
       etag: before.etag,
+    });
+  });
+});
+
+describe('retained last-good stamping and stale marking', () => {
+  const PATH = '/workloads/o11y';
+  const READ = [
+    {
+      path: PATH,
+      name: 'FROM_SHARED',
+      value: '${prod.shared.CANONICAL}',
+      id: 'ref-1',
+      version: 7,
+    },
+  ];
+  const ALIASES = new Map([[PATH, { FROM_SHARED: 'CANONICAL' }]]);
+  const PREVIOUS: FolderCopy = {
+    entries: [
+      {
+        path: PATH,
+        name: 'FROM_SHARED',
+        value: 'old-value',
+        id: 'id-old',
+        version: 3,
+        sharedTarget: 'CANONICAL',
+      },
+    ],
+    refused: [],
+  };
+  const entryOf = (copy: FolderCopy) => copy.entries.find(entry => entry.name === 'FROM_SHARED');
+
+  it('stamps first retention, preserves the stamp, and clears it on a fresh canonical hit', () => {
+    // The canonical key is deleted: the last-good value is retained and stamped at once.
+    const first = acceptFolderRead(READ, PREVIOUS, 'prod', new Map(), ALIASES, 1_000);
+    expect(entryOf(first.copy)).toMatchObject({ value: 'old-value', retainedSince: 1_000 });
+    expect(first.copy.refused).toEqual([{ path: PATH, name: 'FROM_SHARED', version: 7 }]);
+
+    // Still absent on a later read: the original retention time stands, never re-stamped.
+    const second = acceptFolderRead(READ, first.copy, 'prod', new Map(), ALIASES, 9_999);
+    expect(entryOf(second.copy)).toMatchObject({ value: 'old-value', retainedSince: 1_000 });
+    // The stamp rides into the resolved bundle secret (BundleDO's stale input).
+    const resolved = resolveWorkloadSecrets(
+      PATH,
+      ['FROM_SHARED'],
+      second.copy,
+      { entries: [], refused: [] },
+      { FROM_SHARED: 'CANONICAL' }
+    );
+    expect(resolved.secrets['FROM_SHARED']).toMatchObject({
+      value: 'old-value',
+      retainedSince: 1_000,
+    });
+
+    // Canonical returns with new content: fresh row, no stamp.
+    const canonical = {
+      path: '/shared',
+      name: 'CANONICAL',
+      value: 'new-value',
+      id: 'id-new',
+      version: 4,
+    };
+    const fresh = acceptFolderRead(
+      READ,
+      second.copy,
+      'prod',
+      new Map([[canonical.name, canonical]]),
+      ALIASES,
+      20_000
+    );
+    expect(entryOf(fresh.copy)).toMatchObject({ value: 'new-value' });
+    expect(entryOf(fresh.copy)?.retainedSince).toBeUndefined();
+
+    // Canonical returns with the retained row's exact content: still a fresh hit, stamp cleared.
+    const same = { ...canonical, value: 'old-value', id: 'id-old', version: 3 };
+    const back = acceptFolderRead(
+      READ,
+      second.copy,
+      'prod',
+      new Map([[same.name, same]]),
+      ALIASES,
+      20_000
+    );
+    expect(entryOf(back.copy)).toMatchObject({ value: 'old-value' });
+    expect(entryOf(back.copy)?.retainedSince).toBeUndefined();
+  });
+
+  it('serves a freshly retained value unstale', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle({
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 1, retainedSince: Date.now() },
+      });
+      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      expect(
+        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({
+        status: 'ok',
+        stale: false,
+        secrets: {
+          O11Y_SLACK_WEBHOOK_PAGE: { value: 'value-for-O11Y_SLACK_WEBHOOK_PAGE', version: 1 },
+        },
+      });
+    });
+  });
+
+  it('serves a value retained past STALE_AFTER_MS stale, but still serves it', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle({
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 1, retainedSince: Date.now() - STALE_AFTER_MS - 1 },
+      });
+      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      expect(
+        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({
+        status: 'ok',
+        stale: true,
+        secrets: {
+          O11Y_SLACK_WEBHOOK_PAGE: { value: 'value-for-O11Y_SLACK_WEBHOOK_PAGE', version: 1 },
+        },
+      });
     });
   });
 });

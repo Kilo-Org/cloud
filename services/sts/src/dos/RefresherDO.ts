@@ -29,6 +29,7 @@ import {
   POLICY_CHANGE_REFRESH_DELAY_MS,
   REFRESH_INTERVAL_MS,
   SNAPSHOT_FILL_MAX_AGE_MS,
+  STALE_AFTER_MS,
   WEBHOOK_MERGE_WINDOW_MS,
 } from '../constants';
 import { createEncryptionKey, importSealKey } from '../crypto/aes';
@@ -869,6 +870,12 @@ export class RefresherDO extends DurableObject<Env> {
       policy.workload
     );
     const grouped = Object.values(secrets).some(secret => secret.source === 'group');
+    // A secret served as a retained last-good copy past the stale window makes the built
+    // bundle stale (advisory only: the value still serves), however fresh this read is.
+    const nowMs = Date.now();
+    const retainedStale = Object.values(secrets).some(
+      secret => secret.retainedSince !== undefined && nowMs - secret.retainedSince > STALE_AFTER_MS
+    );
     return {
       workload: policy.workload,
       secrets,
@@ -876,7 +883,7 @@ export class RefresherDO extends DurableObject<Env> {
       fetchedAt: new Date(own.fetchedAt).toISOString(),
       generation: view.generation,
       policyHash: grouped ? taggedGroupBundlePolicyHash(policy, untaggedHash) : untaggedHash,
-      stale: stale || view.stale || own.stale,
+      stale: stale || view.stale || own.stale || retainedStale,
     };
   }
 

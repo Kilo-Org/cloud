@@ -124,6 +124,49 @@ describe('secret-crud confirmation', () => {
     );
   });
 
+  it('renders requester, reason and ticket when STS supplies them, escaped', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => ({
+      ...CANONICAL,
+      requesterSub: 'oauth/<script>alert(1)</script>',
+      reasonCode: 'incident_remediation',
+      ticketRef: 'KILO-123',
+    });
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain(
+      '<dt>Requester</dt><dd><code>oauth/&lt;script&gt;alert(1)&lt;/script&gt;</code></dd>'
+    );
+    expect(html).toContain('<dt>Reason</dt><dd><code>incident_remediation</code></dd>');
+    expect(html).toContain('<dt>Ticket</dt><dd><code>KILO-123</code></dd>');
+    expect(html).not.toContain('<script>alert(1)</script>');
+  });
+
+  it('renders byte-identical detail rows when STS supplies no requester, reason or ticket', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => CANONICAL;
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    // The Key row flows straight into the Request row, exactly as before the fields existed.
+    expect(html).toContain(
+      `<dt>Key</dt><dd><code>APP_SECRET</code></dd>\n<dt>Request</dt><dd><code>${REQUEST_ID}</code></dd>`
+    );
+    expect(html).not.toContain('Requester');
+    expect(html).not.toContain('KILO-123');
+  });
+
   it('renders the related-origin passkey CSP, data-rp-id, and unavailable notice', async () => {
     const { deps } = fakeSignIn({ readSession: async () => session() });
     deps.secretCrudChallenge = async () => CANONICAL;

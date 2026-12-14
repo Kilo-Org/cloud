@@ -570,6 +570,15 @@ export const CloudflareDeployGrantSchema = z.strictObject({
     .max(64)
     .default([]),
   scriptTags: z.record(CloudflareDeployScriptSchema, CloudflareIdSchema).optional(),
+  /**
+   * Per-script narrowing of `permissionGroups`: `script -> group ids`. A mint naming a script
+   * listed here carries only the intersection with the base groups; a script not listed (and
+   * every grant without this field) keeps the base set unchanged. The loader refuses a key
+   * outside `intendedScripts`/`scriptTags` and any id outside the pins or the base groups.
+   */
+  permissionGroupsByScript: z
+    .record(CloudflareDeployScriptSchema, z.array(CloudflareIdSchema))
+    .optional(),
   allowAllScripts: z.literal(true).optional(),
   intendedRoutes: z.array(CloudflareRoutePatternSchema).max(16).default([]),
   /**
@@ -1313,6 +1322,38 @@ function cloudflareDeployProblems(
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: the pins name one group as both the account-wide and the per-Worker script group`
       );
+    }
+  }
+  if (entry.permissionGroupsByScript !== undefined) {
+    // A per-script list may only narrow the base set: its key must name an intended (or
+    // script-tagged) Worker, and every id must be both pinned and already in the base groups.
+    const baseGroupIds = new Set(entry.permissionGroups.map(group => group.id));
+    for (const [script, groupIds] of Object.entries(entry.permissionGroupsByScript)) {
+      if (
+        !entry.intendedScripts.includes(script) &&
+        !(entry.scriptTags !== undefined && Object.hasOwn(entry.scriptTags, script))
+      ) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permissionGroupsByScript names ${script}, which intendedScripts and scriptTags do not list`
+        );
+      }
+      if (hasDuplicates(groupIds)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permissionGroupsByScript for ${script} lists a group twice`
+        );
+      }
+      for (const groupId of groupIds) {
+        if (!pins.allowedGroups.some(allowed => allowed.id === groupId)) {
+          problems.push(
+            `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permissionGroupsByScript for ${script} names group ${groupId}, which is not an allowed deploy group (CLOUDFLARE_DEPLOY_PINS)`
+          );
+        }
+        if (!baseGroupIds.has(groupId)) {
+          problems.push(
+            `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permissionGroupsByScript for ${script} names group ${groupId}, which permissionGroups does not list`
+          );
+        }
+      }
     }
   }
   if (hasDuplicates(entry.intendedRoutes)) {

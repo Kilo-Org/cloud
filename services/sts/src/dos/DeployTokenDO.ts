@@ -185,11 +185,24 @@ export function coalescedRowPruneAt(earliest: number): number {
 export function deployTokenPolicies(
   accountId: string,
   grant: CloudflareDeployGrant,
-  options: { scriptTags?: readonly string[]; pins: CloudflareDeployPins }
+  options: { scriptTags?: readonly string[]; pins: CloudflareDeployPins; script?: string }
 ): CloudflareTokenPolicy[] {
-  const { scriptTags, pins } = options;
+  const { scriptTags, pins, script } = options;
+  // Per-script narrowing: a mint naming a script the grant narrows carries only the base
+  // groups that script lists; every other mint (no script, unlisted script, no narrowing
+  // map) keeps the base set unchanged.
+  const narrowed =
+    script !== undefined &&
+    grant.permissionGroupsByScript !== undefined &&
+    Object.hasOwn(grant.permissionGroupsByScript, script)
+      ? grant.permissionGroupsByScript[script]
+      : undefined;
+  const effectiveGroups =
+    narrowed === undefined
+      ? grant.permissionGroups
+      : grant.permissionGroups.filter(group => narrowed.includes(group.id));
   const policies: CloudflareTokenPolicy[] = [];
-  const account = grant.permissionGroups.filter(
+  const account = effectiveGroups.filter(
     group =>
       group.scope === 'account' &&
       (scriptTags === undefined || group.id !== pins.scriptsWriteGroupId)
@@ -212,7 +225,7 @@ export function deployTokenPolicies(
       },
     });
   }
-  const zone = grant.permissionGroups.filter(group => group.scope === 'zone');
+  const zone = effectiveGroups.filter(group => group.scope === 'zone');
   if (zone.length > 0) {
     policies.push({
       effect: 'allow',
@@ -332,9 +345,9 @@ const SLOT_GRANT_FINGERPRINT_PREFIX = 'slot_grant_fingerprint:';
 
 /**
  * The canonical text whose SHA-256 fingerprints a grant's compiled coverage: its permission
- * groups (id, scope and name, sorted by id), zones, intended scripts and routes, script tags and
- * per-script route tuples, sorted. Limits and lifetime move no privilege a minted token carries,
- * so they stay out. Mirrors the field choice of `dynamicKey` in `policy/load.ts`.
+ * groups (id, scope and name, sorted by id), zones, intended scripts and routes, script tags,
+ * per-script route tuples and per-script group narrowing, sorted. Limits and lifetime move no
+ * privilege a minted token carries, so they stay out. Mirrors `dynamicKey` in `policy/load.ts`.
  */
 export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string {
   // JSON tuples, never a delimiter join: a group name may embed `+id:scope:name` text, and an
@@ -358,8 +371,16 @@ export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string 
             .sort(([left], [right]) => left.localeCompare(right))
             .map(([script, patterns]) => [script, [...patterns].sort()])
         )}`;
+  const groupsByScript =
+    grant.permissionGroupsByScript === undefined
+      ? ''
+      : `:groupsByScript:${JSON.stringify(
+          Object.entries(grant.permissionGroupsByScript)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([script, groupIds]) => [script, [...groupIds].sort()])
+        )}`;
   const allScripts = grant.allowAllScripts === true ? ':allScripts' : '';
-  return `${groups}:${JSON.stringify([...grant.zones].sort())}:${JSON.stringify([...grant.intendedScripts].sort())}:${JSON.stringify([...grant.intendedRoutes].sort())}${tags}${allScripts}${routesByScript}`;
+  return `${groups}:${JSON.stringify([...grant.zones].sort())}:${JSON.stringify([...grant.intendedScripts].sort())}:${JSON.stringify([...grant.intendedRoutes].sort())}${tags}${allScripts}${routesByScript}${groupsByScript}`;
 }
 
 /**
@@ -398,7 +419,9 @@ export function deployGrantFingerprintSource(
   grant: CloudflareDeployGrant,
   accountId: string | null,
   pins: CloudflareDeployPins,
-  selectedTags: readonly string[] | undefined
+  selectedTags: readonly string[] | undefined,
+  /** The minted script, when the mint named one: its narrowed groups enter the policies. */
+  script?: string
 ): string {
   const canonicalPolicy = (policy: CloudflareTokenPolicy): string =>
     JSON.stringify([
@@ -413,7 +436,11 @@ export function deployGrantFingerprintSource(
         ])
         .sort(([left], [right]) => String(left[0]).localeCompare(String(right[0]))),
     ]);
-  const policies = deployTokenPolicies(accountId ?? '', grant, { scriptTags: selectedTags, pins })
+  const policies = deployTokenPolicies(accountId ?? '', grant, {
+    scriptTags: selectedTags,
+    pins,
+    script,
+  })
     .map(canonicalPolicy)
     .sort();
   return JSON.stringify([
@@ -708,7 +735,9 @@ export class DeployTokenDO extends DurableObject<Env> {
       }
       this.ctx.storage.kv.put(
         `${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`,
-        await sha256Base64Url(deployGrantFingerprintSource(grant, accountId, pins, selectedTags))
+        await sha256Base64Url(
+          deployGrantFingerprintSource(grant, accountId, pins, selectedTags, script)
+        )
       );
       this.#creating.add(slot);
       let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
@@ -768,6 +797,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     const policies = deployTokenPolicies(accountId, grant, {
       scriptTags: scope.selectedTags,
       pins,
+      script: scope.script,
     });
     const notBefore = Date.now();
     const requestedExpiry = Date.parse(cloudflareTime(notBefore + grant.ttlSeconds * 1000));
@@ -1153,13 +1183,20 @@ export class DeployTokenDO extends DurableObject<Env> {
       let fingerprintMatches = stored === undefined;
       if (!fingerprintMatches && live.grant !== undefined) {
         const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
-        const selectedTags = selectedTagsForRow(live.grant, intended.success ? intended.data : []);
+        const intendedScripts = intended.success ? intended.data : [];
+        const selectedTags = selectedTagsForRow(live.grant, intendedScripts);
+        // A scoped mint stored its one script; only it narrows the fingerprint's policies.
+        const rowScript =
+          selectedTags !== undefined && intendedScripts.length === 1
+            ? intendedScripts[0]
+            : undefined;
         const fingerprint = await sha256Base64Url(
           deployGrantFingerprintSource(
             live.grant,
             this.#config.cloudflareDeployAccountId,
             pins,
-            selectedTags
+            selectedTags,
+            rowScript
           )
         );
         // Rows minted before policies entered the fingerprint hold its coverage-only hash;

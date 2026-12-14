@@ -14,6 +14,12 @@ const BundleSecretSchema = z.strictObject({
   // The required approval if the raw reference could only offer a retained plain value.
   aliasTarget: SecretNameSchema.optional(),
   source: SecretSourceSchema.optional(),
+  /**
+   * When the served folder row stopped being canonical and started serving as a retained
+   * last-good copy (epoch ms), carried from the served entry so the bundle object can mark
+   * a long-retained value stale. Internal only: the delivered copy never carries it.
+   */
+  retainedSince: z.number().int().nonnegative().optional(),
 });
 
 /** A bundle's secrets as STS stores them: the manager id rides along for change detection. */

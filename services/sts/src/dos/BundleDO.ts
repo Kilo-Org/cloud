@@ -148,6 +148,19 @@ function deliveredOf(secrets: BundleSecrets): Record<string, BundleSecret> {
   return delivered;
 }
 
+/**
+ * True when a served secret has been a retained last-good copy past `STALE_AFTER_MS`: its
+ * canonical source vanished that long ago, so the (still served, advisory-only) value is
+ * marked stale even though its bundle `fetchedAt` keeps advancing on each manager read.
+ * A secret with no stamp was never retained, or predates retention tracking.
+ */
+function retainedStale(secrets: BundleSecrets): boolean {
+  const now = Date.now();
+  return Object.values(secrets).some(
+    secret => secret.retainedSince !== undefined && now - secret.retainedSince > STALE_AFTER_MS
+  );
+}
+
 /** KV storage key of the seal and ETag keys (see `crypto/key-store.ts`). */
 const BUNDLE_KEYS_NAME = 'bundle-keys';
 const FILL_ID_KEY = 'bundle-fill-id';
@@ -434,8 +447,19 @@ export class BundleDO extends DurableObject<Env> {
     const { etag } = served;
     // A copy whose pushes keep failing (or whose timestamp is unreadable) is stale.
     const fetchedAtMs = Date.parse(row.fetchedAt);
-    const stale =
+    let stale =
       row.stale || !Number.isFinite(fetchedAtMs) || Date.now() - fetchedAtMs > STALE_AFTER_MS;
+    if (!stale) {
+      // A secret retained as last-good past the stale window marks the response stale too
+      // (advisory only: the value still serves). A stored bundle opens here, cached for the
+      // delivery below; an unopenable one falls through to the existing refusals.
+      if (served.kind === 'narrowed') {
+        stale = retainedStale(served.secrets);
+      } else {
+        const opened = await this.#open(row);
+        if (opened !== null) stale = retainedStale(opened.secrets);
+      }
+    }
     if (ifNoneMatch === etag) {
       const revalidation = await this.#auditRevalidation(
         row,

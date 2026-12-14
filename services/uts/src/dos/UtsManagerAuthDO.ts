@@ -6,7 +6,7 @@ import { readConfig, type Env, type UtsConfig } from '../env';
 import { managerLoginClaims, type ManagerLoginClaims } from '../manager/config';
 import { KeyLock } from './key-lock';
 import {
-  MANAGER_AUTH_RPC_IDENTITY,
+  managerAuthRpcIdentity,
   UTS_MANAGER_AUTH_DO_CLASS,
   verifyDoRpcAuth,
   type DoRpcAuthResult,
@@ -145,7 +145,11 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
       this.env,
       this.#config,
       this.ctx,
-      { class: UTS_MANAGER_AUTH_DO_CLASS, method, object: MANAGER_AUTH_RPC_IDENTITY },
+      {
+        class: UTS_MANAGER_AUTH_DO_CLASS,
+        method,
+        object: managerAuthRpcIdentity(this.#config),
+      },
       auth
     );
   }

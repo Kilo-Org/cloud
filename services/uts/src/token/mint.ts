@@ -1,3 +1,4 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   type IssuedToken,
   type TokenResponse,
@@ -10,7 +11,12 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
-import { UTS_SIGNER_DO_CLASS, mintDoRpcAuth, signerRpcIdentity } from '../dos/rpc-auth';
+import {
+  UTS_SIGNER_DO_CLASS,
+  doRpcAuthParam,
+  mintDoRpcAuth,
+  signerRpcIdentity,
+} from '../dos/rpc-auth';
 import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
@@ -95,17 +101,24 @@ export type SignerAccess = (
 /** Each signing call, retries included, ends by this deadline (the signer-read bound). */
 export const SIGNER_SIGN_DEADLINE_MS = 5 * 1000;
 
-export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
+export function signerAccess(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): SignerAccess {
   return async (grantId, claims) => {
     const signer = signerForGrant(grantId);
     let result: SignManyResult;
     try {
       const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
-      const auth = await mintDoRpcAuth(env, config, undefined, {
-        class: UTS_SIGNER_DO_CLASS,
-        method: 'signMany',
-        object: signerRpcIdentity(signer),
-      });
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, ctx, {
+          class: UTS_SIGNER_DO_CLASS,
+          method: 'signMany',
+          object: signerRpcIdentity(config, signer),
+        })
+      );
+      if (auth === 'unavailable') return { status: 'unavailable' };
       result = await withCallScope({ deadlineAt }, () =>
         plainRpcResult(
           getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) }).signMany(

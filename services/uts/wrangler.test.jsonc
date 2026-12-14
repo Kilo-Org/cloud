@@ -13,6 +13,7 @@
   },
   "vars": {
     "UTS_ENVIRONMENT": "development",
+    "UTS_DO_RPC_AUTH_MODE": "dual-accept",
     "DO_JURISDICTION": "none",
     "PAT_LOOKUP_CONNECTIONS": "34",
     "WEBAUTHN_RP_ID": "localhost",

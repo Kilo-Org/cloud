@@ -57,7 +57,12 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './signer-keys';
-import { UTS_SIGNER_DO_CLASS, mintDoRpcAuth, signerRpcIdentity } from './dos/rpc-auth';
+import {
+  UTS_SIGNER_DO_CLASS,
+  doRpcAuthParam,
+  mintDoRpcAuth,
+  signerRpcIdentity,
+} from './dos/rpc-auth';
 import { getSignerStub } from './dos/stubs';
 import { handleRevokeKid } from './keys/revoke-kid';
 import { recordKidRevocation } from './keys/revoke-store';
@@ -348,7 +353,7 @@ function browserSessionDeps(
     config,
     keys: () => webClientKeys(env),
     sessions: webSessionAccess(connectionString, ctx, lazyPorts),
-    sign: options?.signer ?? signerAccess(env, config),
+    sign: options?.signer ?? signerAccess(env, config, ctx),
     scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
     publish: feedPublisher(env, config, ctx),
     windows: browserSessionWindows,
@@ -401,7 +406,7 @@ function botTokenDeps(
     config,
     callers: mint.botTokenCallers,
     scopes: mint.scopes,
-    sign: mint.signer ?? signerAccess(env, config),
+    sign: mint.signer ?? signerAccess(env, config, ctx),
     mint:
       policies.status === 'on'
         ? {
@@ -436,7 +441,7 @@ function sandboxRouteDeps(
   return {
     config,
     callers: mint.serviceTokens,
-    sign: mint.signer ?? signerAccess(env, config),
+    sign: mint.signer ?? signerAccess(env, config, ctx),
     grants:
       binding.kind === 'ready' && ports !== null
         ? sandboxGrantAccess(binding.connectionString, ctx, ports, config.environment)
@@ -461,7 +466,7 @@ function runtimeTokenDeps(
   return {
     config,
     callers: mint.botTokenCallers,
-    sign: mint.signer ?? signerAccess(env, config),
+    sign: mint.signer ?? signerAccess(env, config, ctx),
     mint:
       binding.kind === 'ready' && ports !== null
         ? runtimeTokenStore(binding.connectionString, ctx, ports)
@@ -514,7 +519,7 @@ function workflowTokenDeps(
     config,
     callers: mint.botTokenCallers,
     scopes: mint.scopes,
-    sign: mint.signer ?? signerAccess(env, config),
+    sign: mint.signer ?? signerAccess(env, config, ctx),
     grants:
       binding.kind === 'ready' && ports !== null
         ? workflowGrantAccess(binding.connectionString, ctx, ports)
@@ -808,7 +813,7 @@ async function handleMintRequest(
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
-    return await managerKeySet(env, config);
+    return await managerKeySet(env, config, ctx);
   }
 
   const secrets = requestSecrets(env, config, ctx);
@@ -1128,11 +1133,14 @@ async function handleMintRequest(
         // 5 seconds the race rejects, `handleRevokeKid` logs it and answers its retryable 503,
         // and a retry is safe because `removeKid` answers the same removal receipt. A late
         // rejection of the abandoned call is observed here so it can never surface unhandled.
-        const auth = await mintDoRpcAuth(env, config, ctx, {
-          class: UTS_SIGNER_DO_CLASS,
-          method: 'removeKid',
-          object: signerRpcIdentity(signer),
-        });
+        const auth = doRpcAuthParam(
+          await mintDoRpcAuth(env, config, ctx, {
+            class: UTS_SIGNER_DO_CLASS,
+            method: 'removeKid',
+            object: signerRpcIdentity(config, signer),
+          })
+        );
+        if (auth === 'unavailable') return { status: 'unavailable' };
         const removal = getSignerStub(env, config, signer).removeKid(kid, auth);
         void removal.catch(() => undefined);
         const deadline = Promise.withResolvers<never>();

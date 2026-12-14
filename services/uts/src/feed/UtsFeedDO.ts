@@ -162,7 +162,7 @@ export class UtsFeedDO extends DurableObject<Env> {
       this.env,
       this.#config,
       this.ctx,
-      { class: UTS_FEED_DO_CLASS, method, object: feedRpcIdentity(phase.feed) },
+      { class: UTS_FEED_DO_CLASS, method, object: feedRpcIdentity(this.#config, phase.feed) },
       auth
     );
   }

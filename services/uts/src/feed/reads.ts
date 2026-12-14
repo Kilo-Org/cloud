@@ -12,7 +12,7 @@ import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
 import { callerOf } from '../callers';
-import { UTS_FEED_DO_CLASS, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
+import { UTS_FEED_DO_CLASS, doRpcAuthParam, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
 import { getFeedStub } from '../dos/stubs';
 import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from '../env';
 import type { UtsFeedDO } from './UtsFeedDO';
@@ -49,16 +49,21 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
   }
   const index = UtsFeedIndexSchema.safeParse(feed);
   if (!index.success) return { status: 'misconfigured' };
-  const deadlineAt = Date.now() + FEED_OBJECT_CALL_DEADLINE_MS;
   try {
+    // Mint before the 800 ms object-call deadline starts: a cold bundle read (up to the
+    // 500 ms auth cap) must not starve the feed read it authenticates.
+    const auth = doRpcAuthParam(
+      await mintDoRpcAuth(env, config, ctx, {
+        class: UTS_FEED_DO_CLASS,
+        method,
+        object: feedRpcIdentity(config, index.data),
+      })
+    );
+    if (auth === 'unavailable') return { status: 'unavailable' };
+    const deadlineAt = Date.now() + FEED_OBJECT_CALL_DEADLINE_MS;
     return await withCallScope({ deadlineAt }, async () => {
       const stub = getFeedStub(env, config, index.data, {
         retry: stubRetryForDeadline(deadlineAt),
-      });
-      const auth = await mintDoRpcAuth(env, config, ctx, {
-        class: UTS_FEED_DO_CLASS,
-        method,
-        object: feedRpcIdentity(index.data),
       });
       const result = await call(stub, auth);
       return withRpcResult(result, raw => schema.parse(raw));

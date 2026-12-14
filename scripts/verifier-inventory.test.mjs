@@ -551,6 +551,12 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["feed: 'refresh'", "client_id: z.literal('kilo-web')"],
   },
+  'services/uts/src/dos/rpc-auth.ts': {
+    reason:
+      "UTS, the issuer (design section 5): the internal HMAC-SHA256 caller proof on UTS's own privileged Durable Objects (UtsSignerDO, UtsFeedDO, UtsManagerAuthDO), keyed from the STS bundle and bound to environment, jurisdiction, class, method and object; it admits no inbound Kilo API credential, so it is not a phase 4 verifier",
+    signals: { primitive: 1 },
+    pins: ['export async function verifyDoRpcAuth(', 'timingSafeEqual(presentedBytes, expected)'],
+  },
   'services/uts/src/dev.ts': {
     reason: 'Local UTS entrypoint checks a fixture handoff against a synthetic account',
     signals: { primitive: 1 },

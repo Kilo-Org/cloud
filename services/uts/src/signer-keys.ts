@@ -1,3 +1,4 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   feedOfFeedKid,
   signerOfTokenKid,
@@ -27,6 +28,7 @@ import { callerOf } from './callers';
 import {
   UTS_FEED_DO_CLASS,
   UTS_SIGNER_DO_CLASS,
+  doRpcAuthParam,
   feedRpcIdentity,
   mintDoRpcAuth,
   signerRpcIdentity,
@@ -412,18 +414,22 @@ export async function signerKeysAnswer(
 export async function readSignerObjects(
   env: Env,
   config: UtsConfig,
-  startedAt: number
+  startedAt: number,
+  ctx?: SecretsExecutionContext
 ): Promise<SignerAnswers> {
   const deadlineAt = startedAt + SIGNER_READ_DEADLINE_MS;
   const retry = stubRetryForDeadline(deadlineAt);
   const [signers, feeds] = await Promise.all([
     Promise.allSettled(
       Array.from({ length: UTS_SIGNER_COUNT }, async (_, signer) => {
-        const auth = await mintDoRpcAuth(env, config, undefined, {
-          class: UTS_SIGNER_DO_CLASS,
-          method: 'publicKeys',
-          object: signerRpcIdentity(signer),
-        });
+        const auth = doRpcAuthParam(
+          await mintDoRpcAuth(env, config, ctx, {
+            class: UTS_SIGNER_DO_CLASS,
+            method: 'publicKeys',
+            object: signerRpcIdentity(config, signer),
+          })
+        );
+        if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
         return await withCallScope({ deadlineAt }, () =>
           plainRpcResult(getSignerStub(env, config, signer, { retry }).publicKeys(auth))
         );
@@ -431,11 +437,14 @@ export async function readSignerObjects(
     ),
     Promise.allSettled(
       Array.from({ length: UTS_FEED_COUNT }, async (_, feed) => {
-        const auth = await mintDoRpcAuth(env, config, undefined, {
-          class: UTS_FEED_DO_CLASS,
-          method: 'publicKeys',
-          object: feedRpcIdentity(feed),
-        });
+        const auth = doRpcAuthParam(
+          await mintDoRpcAuth(env, config, ctx, {
+            class: UTS_FEED_DO_CLASS,
+            method: 'publicKeys',
+            object: feedRpcIdentity(config, feed),
+          })
+        );
+        if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
         return await withCallScope({ deadlineAt }, () =>
           plainRpcResult(getFeedStub(env, config, feed, { retry }).publicKeys(auth))
         );

@@ -1,7 +1,7 @@
 import { UTS_FEED_COUNT, plainRpcResult } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { WaitUntil } from '../db/client';
-import { UTS_FEED_DO_CLASS, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
+import { UTS_FEED_DO_CLASS, doRpcAuthParam, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
 import { getFeedStub } from '../dos/stubs';
 import type { Env, UtsConfig } from '../env';
 import type { FeedEntry } from './entries';
@@ -37,11 +37,14 @@ export function feedPublisher(env: Env, config: UtsConfig, context: WaitUntil): 
     const deadlineAt = Date.now() + FEED_PUBLISH_DEADLINE_MS;
     const retry = stubRetryForDeadline(deadlineAt);
     const writes = Array.from({ length: UTS_FEED_COUNT }, async (_, feed) => {
-      const auth = await mintDoRpcAuth(env, config, context, {
-        class: UTS_FEED_DO_CLASS,
-        method: 'publish',
-        object: feedRpcIdentity(feed),
-      });
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, context, {
+          class: UTS_FEED_DO_CLASS,
+          method: 'publish',
+          object: feedRpcIdentity(config, feed),
+        })
+      );
+      if (auth === 'unavailable') throw new Error(`feed ${feed} do rpc mint unavailable`);
       const result = await withCallScope({ deadlineAt }, () =>
         plainRpcResult(getFeedStub(env, config, feed, { retry }).publish(entries, auth))
       );

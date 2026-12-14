@@ -1,7 +1,9 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withRpcResult } from '@kilocode/uts-contracts';
 import {
-  MANAGER_AUTH_RPC_IDENTITY,
   UTS_MANAGER_AUTH_DO_CLASS,
+  doRpcAuthParam,
+  managerAuthRpcIdentity,
   mintDoRpcAuth,
 } from '../dos/rpc-auth';
 import { getManagerAuthStub } from '../dos/stubs';
@@ -92,7 +94,11 @@ function heldResponse(entry: HeldKeySet): Response {
  * empty set or a failure for a few seconds; a login JWT signed in this isolate drops the empty set,
  * so the key that login created is served at once.
  */
-export async function managerKeySet(env: Env, config: UtsConfig): Promise<Response> {
+export async function managerKeySet(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): Promise<Response> {
   const environment = config.environment;
   const fresh = () =>
     held !== null && held.environment === environment && held.expiresAt > Date.now() ? held : null;
@@ -115,23 +121,30 @@ export async function managerKeySet(env: Env, config: UtsConfig): Promise<Respon
   const slot = { startedAt: Date.now() };
   reading.set(environment, slot);
   try {
-    return heldResponse(await readKeySet(env, config));
+    return heldResponse(await readKeySet(env, config, ctx));
   } finally {
     if (reading.get(environment) === slot) reading.delete(environment);
   }
 }
 
 /** One read of the key object, kept in `held` unless a login signed while it was in flight. */
-async function readKeySet(env: Env, config: UtsConfig): Promise<HeldKeySet> {
+async function readKeySet(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): Promise<HeldKeySet> {
   const loginsBefore = signedLogins;
   let result: ManagerJwksResult | { status: 'failed' };
   try {
     const stub = getManagerAuthStub(env, config);
-    const auth = await mintDoRpcAuth(env, config, undefined, {
-      class: UTS_MANAGER_AUTH_DO_CLASS,
-      method: 'jwks',
-      object: MANAGER_AUTH_RPC_IDENTITY,
-    });
+    const auth = doRpcAuthParam(
+      await mintDoRpcAuth(env, config, ctx, {
+        class: UTS_MANAGER_AUTH_DO_CLASS,
+        method: 'jwks',
+        object: managerAuthRpcIdentity(config),
+      })
+    );
+    if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
     result = await plain<ManagerJwksResult>(
       () => stub.jwks(auth),
       answer =>
@@ -179,13 +192,17 @@ async function readKeySet(env: Env, config: UtsConfig): Promise<HeldKeySet> {
  */
 export async function signManagerLoginJwt(
   env: Env,
-  config: UtsConfig
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
 ): Promise<ManagerLoginJwtResult> {
-  const auth = await mintDoRpcAuth(env, config, undefined, {
-    class: UTS_MANAGER_AUTH_DO_CLASS,
-    method: 'signLoginJwt',
-    object: MANAGER_AUTH_RPC_IDENTITY,
-  });
+  const auth = doRpcAuthParam(
+    await mintDoRpcAuth(env, config, ctx, {
+      class: UTS_MANAGER_AUTH_DO_CLASS,
+      method: 'signLoginJwt',
+      object: managerAuthRpcIdentity(config),
+    })
+  );
+  if (auth === 'unavailable') return { status: 'unavailable' };
   // Each call creates a fresh JWT and jti, so only the runtime's pre-delivery retries are safe.
   const signed = await plain<ManagerLoginJwtResult>(
     () => getManagerAuthStub(env, config).signLoginJwt(auth),
@@ -201,8 +218,12 @@ export async function signManagerLoginJwt(
 }
 
 /** The rotation job's manager client, or null in a development run without a stand-in manager. */
-export function rotationManager(env: Env, config: UtsConfig): ManagerClient | null {
+export function rotationManager(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): ManagerClient | null {
   const manager = managerConfig(config);
   if (manager === null) return null;
-  return new ManagerClient(manager, () => signManagerLoginJwt(env, config));
+  return new ManagerClient(manager, () => signManagerLoginJwt(env, config, ctx));
 }

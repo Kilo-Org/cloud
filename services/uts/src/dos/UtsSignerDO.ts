@@ -185,7 +185,11 @@ export class UtsSignerDO extends DurableObject<Env> {
       this.env,
       this.#config,
       this.ctx,
-      { class: UTS_SIGNER_DO_CLASS, method, object: signerRpcIdentity(phase.state.signer) },
+      {
+        class: UTS_SIGNER_DO_CLASS,
+        method,
+        object: signerRpcIdentity(this.#config, phase.state.signer),
+      },
       auth
     );
   }

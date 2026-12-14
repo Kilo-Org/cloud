@@ -150,6 +150,9 @@ export const HTTPS_MAX_HELD_LIST_BYTES = 512 * 1024;
 const HTTPS_POLL_MS = 5;
 /** Isolate list cache bounds: at most this many lists, and at most the held-bytes aggregate. */
 const L1_LIST_MAX_ENTRIES = 8;
+/** At most one unverified zone-cache list body may buffer/hash at once across RPC and HTTPS. */
+const MAX_CONCURRENT_ZONE_CACHE_LIST_READS = 1;
+let zoneCacheListReadsInFlight = 0;
 const UNAVAILABLE = { status: 'unavailable' } as const;
 const UPSTREAM_BUSY = { status: 'unavailable', retryAfterSeconds: 10 } as const;
 
@@ -613,24 +616,8 @@ export async function serveList(
   const held = listL1Get(l1Key);
   if (held !== null) return { status: 'ok', bytes: held };
   const key = feedCacheKey(config, `list/${hash.data}`);
-  const cached = await caches.default.match(key);
-  if (cached !== undefined) {
-    // Stream-cap before hashing: content-addressed zone-cache keys are predictable to a sibling
-    // Worker in the same zone, so an oversized planted entry must cancel instead of buffering whole.
-    let bytes: Uint8Array<ArrayBuffer> | null = null;
-    try {
-      bytes = await readCapped(cached, UTS_FEED_LIST_BODY_LIMIT);
-    } catch {
-      bytes = null;
-    }
-    if (bytes !== null && (await feedListHash(bytes)) === hash.data) {
-      // The same bytes are cached in the isolate and served: their hash is verified above,
-      // and no caller mutates a verified list, so no copy is made for either store.
-      listL1Put(l1Key, bytes);
-      return { status: 'ok', bytes };
-    }
-  }
-  const read = (deadline?: number) => listFromObjects(reads, config, hash.data, key, ctx, deadline);
+  const read = (deadline?: number) =>
+    listFromCacheOrObjects(reads, config, hash.data, l1Key, key, ctx, deadline);
   if (https === undefined) {
     return await coalesceRead(
       rpcStateFor(config).lists,
@@ -651,6 +638,40 @@ export async function serveList(
     read,
     https.workload
   );
+}
+
+async function listFromCacheOrObjects(
+  reads: FeedReadsBinding,
+  config: FeedConfig,
+  hash: string,
+  l1Key: string,
+  key: Request,
+  ctx: ExecutionContext,
+  deadline?: number
+): Promise<ListRead> {
+  // Zone-cache validation runs inside `coalesceRead` so same-hash misses share one fill, and
+  // concurrent different-hash misses share a tight isolate-wide cap on unverified cache bytes;
+  // when that cap is busy, skip the zone cache and go straight to authoritative feed objects.
+  if (zoneCacheListReadsInFlight < MAX_CONCURRENT_ZONE_CACHE_LIST_READS) {
+    zoneCacheListReadsInFlight += 1;
+    try {
+      const cached = await caches.default.match(key);
+      if (cached !== undefined) {
+        const bytes = await readCapped(cached, UTS_FEED_LIST_BODY_LIMIT);
+        if ((await feedListHash(bytes)) === hash) {
+          // The same bytes are cached in the isolate and served: their hash is verified above,
+          // and no caller mutates a verified list, so no copy is made for either store.
+          listL1Put(l1Key, bytes);
+          return { status: 'ok', bytes };
+        }
+      }
+    } catch {
+      // Oversized or malformed zone-cache entry: fall through to authoritative feed objects.
+    } finally {
+      zoneCacheListReadsInFlight -= 1;
+    }
+  }
+  return await listFromObjects(reads, config, hash, key, ctx, deadline);
 }
 
 async function listFromObjects(
@@ -713,5 +734,6 @@ export function resetFeedFailures(): void {
   headL1 = null;
   listL1.clear();
   listL1Bytes = 0;
+  zoneCacheListReadsInFlight = 0;
   encodedListL1.clear();
 }

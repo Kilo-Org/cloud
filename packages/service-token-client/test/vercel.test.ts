@@ -1,4 +1,4 @@
-import type { MintRequest } from '@kilocode/sts-contracts';
+import type { IdentityTokenSource, MintRequest } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { DENIED_RECHECK_MS } from '../src/client';
 import { createHttpServiceTokens } from '../src/http';
@@ -331,6 +331,7 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
   it('a deployment STS refuses outright exchanges at most once per DENIED_RECHECK_MS across its instances', async () => {
     expect(DEFAULT_SETTINGS.refusedTtlSeconds * 1000).toBe(DENIED_RECHECK_MS);
     vi.useFakeTimers();
+    const inFlight: Promise<unknown>[] = [];
     try {
       const base = unsignedJwt({ ...DEPLOYMENT, iat: nowSeconds(), exp: nowSeconds() + 7200 });
       const cache = memoryCache();
@@ -348,22 +349,36 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
       };
       const { fetchFn, presented } = sts(() => true);
       const instances: ServiceTokens[] = [];
-      const inFlight: Promise<unknown>[] = [];
 
       // Vercel starts a new instance every 10 s for 5 minutes; each serves a request every 5 s.
       const durationMs = 300_000;
       for (let at = 0; at < durationMs; at += 5_000) {
         if (at % 10_000 === 0) {
+          const identity = vercelIdentity({
+            stsAudience: STS,
+            cache,
+            getBaseToken: async () => base,
+            exchange,
+            settings: { jitterMs: 1, settleMs: 1 },
+          });
+          const trackedIdentity: IdentityTokenSource = Object.assign(
+            () => {
+              const acquisition = Promise.resolve(identity());
+              inFlight.push(acquisition.catch(() => undefined));
+              return acquisition;
+            },
+            {
+              invalidate: (token: string) => {
+                const invalidation = Promise.resolve(identity.invalidate?.(token) ?? false);
+                inFlight.push(invalidation.catch(() => undefined));
+                return invalidation;
+              },
+            }
+          );
           instances.push(
             createHttpServiceTokens({
               stsUrl: STS,
-              getIdentityToken: vercelIdentity({
-                stsAudience: STS,
-                cache,
-                getBaseToken: async () => base,
-                exchange,
-                settings: { jitterMs: 1, settleMs: 1 },
-              }),
+              getIdentityToken: trackedIdentity,
               fetch: fetchFn as typeof fetch,
             })
           );
@@ -383,13 +398,16 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
       for (let i = 1; i < exchangedAt.length; i += 1) {
         expect(exchangedAt[i] - exchangedAt[i - 1]).toBeGreaterThanOrEqual(DENIED_RECHECK_MS);
       }
-
-      // Drain every started get() before restoring real timers so no late continuation
-      // schedules a timer into a subsequent test's fake-timer clock.
-      const drained = Promise.allSettled(inFlight);
-      await vi.advanceTimersByTimeAsync(60_000);
-      await drained;
     } finally {
+      // Drain both token reads and any underlying identity acquisitions (which can outlive
+      // a timed-out get() while awaiting WebCrypto digest) before restoring real timers.
+      for (let drainedCount = 0; drainedCount < inFlight.length;) {
+        const batch = inFlight.slice(drainedCount);
+        drainedCount = inFlight.length;
+        const settledBatch = Promise.allSettled(batch);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await settledBatch;
+      }
       vi.clearAllTimers();
       vi.useRealTimers();
     }

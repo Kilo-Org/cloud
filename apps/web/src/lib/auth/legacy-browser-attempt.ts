@@ -151,14 +151,6 @@ export function workosProvenanceProofHash(proofHash: string): string {
 }
 
 /**
- * Consumes the sibling provenance receipt for a parked WorkOS proof and
- * returns the verified organization and connection ids it carried. The
- * receipt is bound to the same browser authority generation as the main
- * proof: a receipt from any other binding or generation refuses here.
- * Returns null when the receipt is absent, already spent, mismatched, or
- * carries anything other than the two verified ids.
- */
-/**
  * Non-destructively reads the sibling provenance receipt for a parked WorkOS
  * proof so retryable pre-claim steps (such as retiring a prior browser session)
  * do not burn the receipt on a transient 503.
@@ -174,6 +166,14 @@ export async function readWorkOsProvenanceReceipt(
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * Consumes the sibling provenance receipt for a parked WorkOS proof and
+ * returns the verified organization and connection ids it carried. The
+ * receipt is bound to the same browser authority generation as the main
+ * proof: a receipt from any other binding or generation refuses here.
+ * Returns null when the receipt is absent, already spent, mismatched, or
+ * carries anything other than the two verified ids.
+ */
 export async function consumeWorkOsProvenanceReceipt(
   proofHash: string,
   bindingHash: string,

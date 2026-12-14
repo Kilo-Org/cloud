@@ -981,6 +981,7 @@ async function resolve(
     // A resolved SSO redirect answers before the copy: its provider-registration lookup can stall
     // for the whole outer deadline, and no copy state can change that answer.
     sso: input.provider !== 'workos' && input.provider !== 'passkey',
+    allowPendingWorkosRestorationInvite,
     // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
     // refusal this live sign-in can improve is worth the write and the second read.
     load: async () => {

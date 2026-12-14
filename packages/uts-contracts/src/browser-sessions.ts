@@ -52,16 +52,32 @@ export const BrowserInheritedMembershipSchema = z.strictObject({
 export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
 
 /**
- * A signed approval-decision binding for one STS secret-CRUD decision (Step 14): the BFF
- * presents it at the per-session mint of the step-up-gated `sts:secret-crud.approve`
- * scope, and UTS signs it into the token's `decision_binding` claim, so the approval a
- * fresh-passkey token authorizes is bound inside the token itself to one request, one
+ * The approval-decision binding of one STS secret-CRUD decision (Step 14). The caller never
+ * sends this binding: at the per-session mint of the step-up-gated
+ * `sts:secret-crud.approve` scope it presents only the single-use confirmation code
+ * (`UTS_BROWSER_CONFIRMATION_CODE_PARAM`), and UTS constructs the binding from the consumed
+ * confirmation record and signs it into the token's `decision_binding` claim, so the approval
+ * a fresh-passkey token authorizes is bound inside the token itself to one request, one
  * decision and the STS-issued single-use nonce.
  */
 export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
 export const STS_SECRET_CRUD_APPROVE_SCOPE = 'sts:secret-crud.approve';
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
+/** The staff-mint step-up window: a passkey proof this recent, bound to the staff purpose. */
+export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = 600;
+/** Design 5.3: a browser session's idle lifetime. */
+export const UTS_BROWSER_SESSION_IDLE_SECONDS = 14 * 24 * 60 * 60;
+/** Design 5.3: a browser session's absolute lifetime, and its cookie's. */
+export const UTS_BROWSER_SESSION_ABSOLUTE_SECONDS = 30 * 24 * 60 * 60;
+/** The `account_held` error of a live session masked by a prepared authority hold (503). */
+export const UTS_BROWSER_ACCOUNT_HELD_ERROR = 'account_held';
+/** The `invalid_session` error of a handle that names no live session (401). */
+export const UTS_BROWSER_INVALID_SESSION_ERROR = 'invalid_session';
+/** The lifetime of one browser-handoff proof. */
+export const UTS_BROWSER_HANDOFF_PROOF_SECONDS = 120;
+/** The most device sign-ins one client holds; the profile copy names the same cap. */
+export const UTS_DEVICE_GRANTS_PER_CLIENT_MAX = 30;
 
 export const UTS_BROWSER_RECOVERY_REQUEST_PARAM = 'recovery_request';
 export const UTS_BROWSER_RECOVERY_GRANT_TYPE = 'urn:kilo:oauth:grant-type:web-recovery';

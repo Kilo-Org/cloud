@@ -21,6 +21,9 @@ import type {
 
 const issued = z.object({ expires_at: z.string() });
 
+/** The one ticket lifetime in SQL (mirrors `UTS_TICKET_LIFETIME_SECONDS`). */
+export const ticketLifetimeInterval = sql`interval '60 seconds'`;
+
 export function issueGrantTicket(
   tx: UtsDb,
   input: IssueTicketInput,
@@ -150,7 +153,7 @@ async function issue(
       return { outcome: 'invalid_target' };
   }
   const hash = byteaParameter(input.ticketHash);
-  const maxLifetime = sql`now() + interval '60 seconds'`;
+  const maxLifetime = sql`now() + ${ticketLifetimeInterval}`;
   const expiry = scoped
     ? sql`least(${maxLifetime}, ${grant.expiresAt}::timestamptz, ${grant.idleExpiresAt}::timestamptz)`
     : maxLifetime;

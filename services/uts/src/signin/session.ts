@@ -1,3 +1,4 @@
+import { UTS_BROWSER_SESSION_ABSOLUTE_SECONDS } from '@kilocode/uts-contracts';
 import { isRandomCredential } from '../token/credentials';
 import { uniqueCookie } from './cookies';
 
@@ -11,7 +12,7 @@ import { uniqueCookie } from './cookies';
 export const SESSION_COOKIE = '__Host-uts_session';
 
 /** Design 5.3: a browser session lasts 30 days at most. */
-const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+const SESSION_MAX_AGE_SECONDS = UTS_BROWSER_SESSION_ABSOLUTE_SECONDS;
 
 /** The session value the request's `Cookie` header carries, or null. */
 export function sessionCookieValue(request: Request): string | null {

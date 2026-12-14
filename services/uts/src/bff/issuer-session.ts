@@ -12,7 +12,12 @@ import {
   selectedOrgSsoRequirement,
   subjectAuthorityHeld,
 } from '../subjects/selected-sso';
-import { byteaParameter, subjectNotRevoked } from './session-queries';
+import {
+  browserSessionIdleInterval,
+  browserSessionTouchInterval,
+  byteaParameter,
+  subjectNotRevoked,
+} from './session-queries';
 
 /**
  * The selected organization the request names. `requireSso` makes the SSO proof unconditional
@@ -36,7 +41,7 @@ export async function touchLiveSession(
     .update(b)
     .set({
       lastSeenAt: sql`now()`,
-      idleExpiresAt: sql`least(${b.expiresAt}, now() + interval '14 days')`,
+      idleExpiresAt: sql`least(${b.expiresAt}, now() + ${browserSessionIdleInterval})`,
     })
     .where(
       and(
@@ -44,7 +49,7 @@ export async function touchLiveSession(
         eq(b.status, 'active'),
         gt(b.expiresAt, sql`now()`),
         gt(b.idleExpiresAt, sql`now()`),
-        lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)
+        lt(b.lastSeenAt, sql`now() - ${browserSessionTouchInterval}`)
       )
     );
 }

@@ -3,6 +3,7 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_LINK_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
+  UTS_PASSKEY_STEP_UP_CONTEXT_HEADER,
   UTS_PASSKEY_VERIFY_PATH,
   UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
   UTS_SECRET_CRUD_CONFIRM_START_PATH,
@@ -42,6 +43,7 @@ const SCRIPT = `'use strict';
   const EMAIL_LINK = ${JSON.stringify(UTS_EMAIL_LINK_PATH)};
   const CONFIRM_START = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_START_PATH)};
   const CONFIRM_FINISH = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_FINISH_PATH)};
+  const STEP_UP_CONTEXT = ${JSON.stringify(UTS_PASSKEY_STEP_UP_CONTEXT_HEADER)};
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
   const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
@@ -218,7 +220,7 @@ const SCRIPT = `'use strict';
     // must still pass the previous Worker's strict body schema during a rollout. The device
     // approval names itself on the options call only; the staff step-up names itself on both
     // calls, because its purpose is bound into the stored challenge and verified against it.
-    const staffContext = request.staff === true ? { 'X-UTS-Step-Up-Context': 'staff' } : {};
+    const staffContext = request.staff === true ? { [STEP_UP_CONTEXT]: 'staff' } : {};
     const options = await post(
       OPTIONS,
       {
@@ -226,7 +228,7 @@ const SCRIPT = `'use strict';
         ...(request.mediation === 'conditional' ? { autofill: true } : {}),
         ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
       },
-      request.device === true ? { 'X-UTS-Step-Up-Context': 'device' } : staffContext
+      request.device === true ? { [STEP_UP_CONTEXT]: 'device' } : staffContext
     );
     if (!options.ok) throw failure(options.data);
     stopIfAborted();

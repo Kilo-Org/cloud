@@ -22,6 +22,8 @@ import {
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   type BrowserRecoveryBinding,
+  UTS_BROWSER_ACCOUNT_HELD_ERROR,
+  UTS_BROWSER_INVALID_SESSION_ERROR,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
@@ -457,7 +459,7 @@ export function createKiloWebClient(config: {
           // unrecognized code) proves nothing about the hold state: it is a
           // failed outcome, never grace-eligible cached admission. Only the
           // recognized transient code may serve the stale-serve grace.
-          if (refusal === 'account_held') {
+          if (refusal === UTS_BROWSER_ACCOUNT_HELD_ERROR) {
             return { kind: 'retryable', reason: 'account_held', retryAfterSeconds };
           }
           if (refusal === 'temporarily_unavailable') {
@@ -507,7 +509,7 @@ export function createKiloWebClient(config: {
       const contentType = (response.headers.get('Content-Type') ?? '').split(';')[0].trim();
       if (response.status !== 200) {
         const error = OAuthErrorBodySchema.safeParse(json).data?.error ?? null;
-        if (error === 'invalid_session') return { kind: 'invalid_session' };
+        if (error === UTS_BROWSER_INVALID_SESSION_ERROR) return { kind: 'invalid_session' };
         return { kind: 'failed', reason: 'refused', error, httpStatus: response.status };
       }
       // RFC 6749 section 5.1 and the contract: every answer is JSON and `no-store`.

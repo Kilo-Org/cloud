@@ -1,3 +1,8 @@
+import {
+  UTS_BROWSER_ACCOUNT_HELD_ERROR,
+  UTS_BROWSER_INVALID_SESSION_ERROR,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+} from '@kilocode/uts-contracts';
 import { oauthError } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { WebSession } from './store';
@@ -19,7 +24,7 @@ export function webClientUnavailable(): Response {
 }
 
 export function accountHeld(): Response {
-  return jsonResponse({ error: 'account_held' }, 503, { 'Retry-After': '2' });
+  return jsonResponse({ error: UTS_BROWSER_ACCOUNT_HELD_ERROR }, 503, { 'Retry-After': '2' });
 }
 
 /** A missing, bad, expired, replayed or wrong-audience assertion, or an unknown `kid`. */
@@ -29,7 +34,7 @@ export function invalidClient(): Response {
 
 /** The handle names no live session: one answer for every case, so it is no oracle. */
 export function invalidSession(): Response {
-  return oauthError('invalid_session', 401, 'the session is not live');
+  return oauthError(UTS_BROWSER_INVALID_SESSION_ERROR, 401, 'the session is not live');
 }
 
 /**
@@ -41,7 +46,7 @@ export function orgDenied(): Response {
 }
 
 /** Design 5.11: a step-up lasts 10 minutes, so a scope that needs one asks for that `max_age`. */
-const STEP_UP_SECONDS = 600;
+const STEP_UP_SECONDS = UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS;
 const STEP_UP_DESCRIPTION = 'this scope needs a passkey check within the last 10 minutes';
 
 /** RFC 9470: the scope needs a fresher sign-in. */

@@ -7,6 +7,7 @@ import {
   UtsAudienceSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
+  UTS_TICKET_SCOPE_MAPPING,
   audienceOfResource,
   resourceOriginOf,
   ticketMappingOfAudience,
@@ -187,6 +188,13 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
   }
 }
 
+/** The Cloud Agent audiences the ticket scope mapping names, in mapping order. */
+const CLOUD_AGENT_NEXT_TICKET_AUDIENCES: readonly string[] = Object.values(
+  UTS_TICKET_SCOPE_MAPPING
+)
+  .filter(mapping => mapping.service === 'cloud-agent-next')
+  .map(mapping => mapping.audience);
+
 /**
  * The services that may redeem tickets, by the deployed name their service binding carries as
  * `props.caller`, with the audiences each may redeem for. A ticket opens one service, so a caller
@@ -200,12 +208,12 @@ export const TICKET_REDEEMERS: Readonly<
   Record<UtsEnvironment, Readonly<Record<string, readonly string[]>>>
 > = {
   production: {
-    'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
+    'cloud-agent-next': CLOUD_AGENT_NEXT_TICKET_AUDIENCES,
     'session-sync': [SESSION_SYNC_LIVE_AUDIENCE],
   },
   development: {
     'uts-ticket-test': ['gateway', 'kilo-chat', 'event-service'],
-    'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
+    'cloud-agent-next': CLOUD_AGENT_NEXT_TICKET_AUDIENCES,
     'session-sync-local': [SESSION_SYNC_LIVE_AUDIENCE],
   },
 };

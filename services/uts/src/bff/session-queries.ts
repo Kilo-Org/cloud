@@ -23,6 +23,53 @@ import { originalConnectionLive } from '../subjects/selected-sso';
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
+/** The idle renewal a live browser session receives (design 5.3). */
+export const browserSessionIdleInterval = sql`interval '14 days'`;
+/** The absolute browser-session lifetime (design 5.3). */
+export const browserSessionAbsoluteInterval = sql`interval '30 days'`;
+/** How stale a browser session must be before a read renews it. */
+export const browserSessionTouchInterval = sql`interval '5 minutes'`;
+/** The staff-mint step-up window, in SQL: a passkey proof bound to the staff purpose. */
+export const staffStepUpInterval = sql`interval '10 minutes'`;
+/** The Tier B recent-sign-in window, in SQL (mirrors `UTS_BROWSER_REAUTH_MAX_AGE_SECONDS`). */
+export const recentSignInInterval = sql`interval '10 minutes'`;
+
+/**
+ * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement uses:
+ * live session, active account, prepared-hold mask. One fragment each, so the read-only
+ * snapshot and the device list cannot drift apart.
+ */
+export const browserSessionLiveSql = sql`(bs.status = 'active'
+  AND bs.idle_expires_at > now()
+  AND bs.expires_at > now()
+  AND (a.revoked_before IS NULL OR a.revoked_before < bs.handle_issued_at)
+  AND NOT EXISTS (
+    SELECT 1 FROM uts.revocations AS r
+    WHERE r.kind = 'subject'
+      AND r.subject_id = bs.account_id
+      AND r.revoked_before >= bs.handle_issued_at
+  ))`;
+export const browserAccountActiveSql = sql`(a.status = 'active')`;
+export const browserAccountHeldSql = sql`(a.status = 'blocked' AND EXISTS (
+  SELECT 1 FROM uts.authority_holds AS h
+  WHERE h.subject = a.id
+    AND h.state = 'prepared'
+    AND h.saved_status = 'active'
+))`;
+
+/**
+ * The temporary-hold mask over one snapshot's flags: a live session whose active account a
+ * prepared hold masks. It answers retryable, never terminal, so it must precede every
+ * invalid-session classification.
+ */
+export function browserSessionHeldMask(state: {
+  sessionLive: boolean;
+  accountActive: boolean;
+  accountHeld: boolean;
+}): boolean {
+  return state.sessionLive && !state.accountActive && state.accountHeld;
+}
+
 export async function acceptClientAssertion(
   tx: UtsDb,
   jkt: Uint8Array,
@@ -167,8 +214,8 @@ export async function webSessionState(
           AND h.saved_status = 'active'
       ))`,
       at: sql<string>`now()::text`,
-      needsTouch: sql<boolean>`(${sessionRow.lastSeenAt} < now() - interval '5 minutes') IS TRUE`,
-      freshPasskey: sql<boolean>`((${sessionRow.handleAmr} @> array['passkey']::uts.auth_method[]) IS TRUE AND (${sessionRow.handleAuthTime} > now() - interval '10 minutes') IS TRUE)`,
+      needsTouch: sql<boolean>`(${sessionRow.lastSeenAt} < now() - ${browserSessionTouchInterval}) IS TRUE`,
+      freshPasskey: sql<boolean>`((${sessionRow.handleAmr} @> array['passkey']::uts.auth_method[]) IS TRUE AND (${sessionRow.handleAuthTime} > now() - ${staffStepUpInterval}) IS TRUE)`,
     })
     .from(sessionRow)
     .innerJoin(accounts, eq(accounts.id, sessionRow.accountId))
@@ -243,27 +290,13 @@ async function sessionStateWithAssertion(
         bs.handle_auth_time::text AS handle_auth_time, bs.handle_amr::text[] AS handle_amr,
         bs.sso_connection_id, bs.sso_organization_id,
         bs.handle_step_up_purpose,
-        (bs.status = 'active'
-          AND bs.idle_expires_at > now()
-          AND bs.expires_at > now()
-          AND (a.revoked_before IS NULL OR a.revoked_before < bs.handle_issued_at)
-          AND NOT EXISTS (
-            SELECT 1 FROM uts.revocations AS r
-            WHERE r.kind = 'subject'
-              AND r.subject_id = bs.account_id
-              AND r.revoked_before >= bs.handle_issued_at
-          )) AS session_live,
-        (a.status = 'active') AS account_active,
-        (a.status = 'blocked' AND EXISTS (
-          SELECT 1 FROM uts.authority_holds AS h
-          WHERE h.subject = a.id
-            AND h.state = 'prepared'
-            AND h.saved_status = 'active'
-        )) AS account_held,
+        ${browserSessionLiveSql} AS session_live,
+        ${browserAccountActiveSql} AS account_active,
+        ${browserAccountHeldSql} AS account_held,
         now()::text AS at,
-        ((bs.last_seen_at < now() - interval '5 minutes') IS TRUE) AS needs_touch,
+        ((bs.last_seen_at < now() - ${browserSessionTouchInterval}) IS TRUE) AS needs_touch,
         (((bs.handle_amr @> array['passkey']::uts.auth_method[]) IS TRUE
-          AND (bs.handle_auth_time > now() - interval '10 minutes') IS TRUE)) AS fresh_passkey
+          AND (bs.handle_auth_time > now() - ${staffStepUpInterval}) IS TRUE)) AS fresh_passkey
       FROM uts.browser_sessions AS bs
       INNER JOIN uts.accounts AS a ON a.id = bs.account_id
       WHERE bs.handle_hash = ${byteaParameter(handleHash)}
@@ -319,7 +352,7 @@ async function sessionStateWithAssertion(
   // unresolved case throws (see `originalConnectionLive`) so this transaction rolls back and
   // the caller's assertion survives for the retry; under the prepared-hold mask the held
   // answer already wins, so the check is skipped there.
-  const heldMask = state.sessionLive && !state.accountActive && state.accountHeld;
+  const heldMask = browserSessionHeldMask(state);
   const connectionLive =
     heldMask || !state.sessionLive
       ? true

@@ -28,6 +28,8 @@ import {
 import { writeCodeStopNotice, writeSignInAudit } from '../store-effects';
 
 const now = sql<string>`now()`;
+/** The email challenge lifetime in SQL (mirrors `UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS`). */
+const emailChallengeInterval = sql`interval '10 minutes'`;
 const emailProjection = {
   email: emailCodes.email,
   binderHash: emailCodes.binderHash,
@@ -111,7 +113,7 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     insert into ${c} (${col(c.purpose)}, ${col(c.emailHash)}, ${col(c.email)}, ${col(c.linkHash)},
       ${col(c.codeHash)}, ${col(c.binderHash)}, ${col(c.returnTo)}, ${col(c.turnstilePassed)}, ${col(c.expiresAt)})
     values ('sign_in', ${hash}, ${input.email}, ${bytes(input.linkHash)},
-      ${withCode ? bytes(input.codeHash) : null}, ${bytes(input.binderHash)}, ${input.returnTo}, ${input.turnstilePassed}, now() + interval '10 minutes')
+      ${withCode ? bytes(input.codeHash) : null}, ${bytes(input.binderHash)}, ${input.returnTo}, ${input.turnstilePassed}, now() + ${emailChallengeInterval})
     returning ${c.id}, ${c.expiresAt}
   `);
   return { outcome: 'stored', id: rows[0].id, withCode, expiresAt: new Date(rows[0].expires_at) };

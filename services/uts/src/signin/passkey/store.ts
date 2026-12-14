@@ -41,6 +41,8 @@ import { claimSessionDeniedAudit } from '../rate-store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
 
 const now = sql<string>`now()`;
+/** The challenge lifetime in SQL (mirrors `UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS`). */
+const passkeyChallengeInterval = sql`interval '5 minutes'`;
 const c = webauthnChallenges;
 const p = passkeyCredentials;
 
@@ -181,7 +183,7 @@ async function insertChallenge(
     insert into ${c} (${col(c.challengeHash)}, ${col(c.ceremony)}, ${col(c.rpId)}, ${col(c.accountId)},
       ${col(c.browserSessionId)}, ${col(c.userHandle)}, ${col(c.expiresAt)})
     values (${bytes(input.challengeHash)}, ${input.ceremony}, ${input.rpId}, ${accountId},
-      ${sessionId}, ${userHandle === null ? null : bytes(userHandle)}, now() + interval '5 minutes')
+      ${sessionId}, ${userHandle === null ? null : bytes(userHandle)}, now() + ${passkeyChallengeInterval})
   `);
 }
 

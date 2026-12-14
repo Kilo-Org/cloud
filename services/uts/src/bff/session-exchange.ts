@@ -1,4 +1,4 @@
-import { audienceOfScope, utsScopeEntry } from '@kilocode/uts-contracts';
+import { KILO_WEB_CLIENT_ID, audienceOfScope, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
@@ -18,6 +18,7 @@ import { writeSessionAudit } from './session-audit';
 import {
   acceptClientAssertion,
   browserSessionColumns,
+  browserSessionIdleInterval,
   byteaParameter,
   subjectNotRevoked,
   type BrowserSessionProjection,
@@ -116,14 +117,14 @@ export async function exchangeWebCode(
   const match = eq(authorizationCodes.codeHash, codeHash);
   const prepared = input.recovery;
   if (prepared) {
-    if (input.clientId !== 'kilo-web') return { outcome: 'invalid_grant' };
+    if (input.clientId !== KILO_WEB_CLIENT_ID) return { outcome: 'invalid_grant' };
     const [code] = await tx
       .select({ sessionId: authorizationCodes.browserSessionId })
       .from(authorizationCodes)
       .where(
         and(
           match,
-          eq(authorizationCodes.clientId, 'kilo-web'),
+          eq(authorizationCodes.clientId, KILO_WEB_CLIENT_ID),
           eq(authorizationCodes.codeChallenge, input.codeChallenge),
           eq(authorizationCodes.accountId, prepared.subject),
           gt(authorizationCodes.authTime, prepared.freshAfter.toISOString()),
@@ -263,7 +264,7 @@ export async function exchangeWebCode(
         handleAmr: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAmr} ELSE ${amr} END`,
         handleStepUpPurpose: sql`CASE WHEN ${sameHandleProof} THEN ${browserSessions.handleStepUpPurpose} END`,
         lastSeenAt: sql`now()`,
-        idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
+        idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + ${browserSessionIdleInterval})`,
       })
       .where(eq(browserSessions.id, session.id))
       .returning(browserSessionColumns(browserSessions));

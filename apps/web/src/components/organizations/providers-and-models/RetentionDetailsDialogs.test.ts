@@ -60,8 +60,9 @@ function renderDialog(node: ReactNode) {
 function expectRetentionStates(document: Document) {
   const retentionCells = [...document.querySelectorAll('tbody tr td:nth-child(6)')];
   expect(retentionCells.map(cell => cell.textContent)).toEqual(['Safety only', 'Yes', 'No']);
+  expect(document.body.textContent).toContain('“Safety only” limits storage to abuse monitoring.');
   expect(document.body.textContent).toContain(
-    'exceptions for abuse prevention or legal obligations'
+    '“No” means the provider reports zero data retention, subject to legal requirements.'
   );
 }
 

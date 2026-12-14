@@ -90,6 +90,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  UTS_FEED_WIDGET_SCOPE,
   withRpcResult,
   type FeedFetch,
   type FeedReaderBinding,
@@ -701,6 +702,188 @@ describe('revocation feed shapes', () => {
     ).toThrow();
   });
 
+  it('forwards a provided STS token as trailing auth and keeps tokenless calls byte-identical', async () => {
+    const signal = new AbortController().signal;
+    const bytes = new TextEncoder().encode('{}');
+    const calls: unknown[][] = [];
+    const binding: FeedReaderBinding = {
+      head: async (...args: unknown[]) => {
+        calls.push(['head', ...args]);
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async (...args: unknown[]) => {
+        calls.push(['list', ...args]);
+        return { status: 'ok', list: bytes };
+      },
+      bootstrap: async (...args: unknown[]) => {
+        calls.push(['bootstrap', ...args]);
+        return {
+          status: 'ok',
+          jwks: { keys: [] },
+          keyAges: { newest: 1, oldest: 2 },
+          head: 'a.b.c',
+          list: bytes,
+        };
+      },
+      jwks: async (...args: unknown[]) => {
+        calls.push(['jwks', ...args]);
+        return { status: 'ok', jwks: { keys: [] }, keyAges: { newest: 1, oldest: 2 } };
+      },
+    };
+    const authed = feedReaderSources(binding, async () => 'sts-token-1');
+    await authed.feed.head(signal);
+    await authed.feed.head(signal, 'held-hash');
+    await authed.feed.list('some-hash', signal);
+    await authed.bootstrap(signal);
+    await authed.jwks(signal);
+    expect(calls).toEqual([
+      ['head', undefined, 'sts-token-1'],
+      ['head', { heldListHash: 'held-hash' }, 'sts-token-1'],
+      ['list', 'some-hash', 'sts-token-1'],
+      ['bootstrap', { incompleteSigners: true }, 'sts-token-1'],
+      ['jwks', { incompleteSigners: true }, 'sts-token-1'],
+    ]);
+    calls.length = 0;
+    // No provider, and a provider resolving undefined, both keep the legacy argument lists.
+    const legacy = feedReaderSources(binding);
+    await legacy.feed.head(signal);
+    await legacy.feed.list('some-hash', signal);
+    const undef = feedReaderSources(binding, async () => undefined);
+    await undef.feed.head(signal);
+    await undef.jwks(signal);
+    expect(calls).toEqual([
+      ['head'],
+      ['list', 'some-hash'],
+      ['head'],
+      ['jwks', { incompleteSigners: true }],
+    ]);
+  });
+
+  it('races a hung auth provider against the signal and never calls the binding', async () => {
+    const bindingCalls: string[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => {
+        bindingCalls.push('head');
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async () => {
+        bindingCalls.push('list');
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => {
+        bindingCalls.push('bootstrap');
+        return { status: 'refused' };
+      },
+      jwks: async () => {
+        bindingCalls.push('jwks');
+        return { status: 'refused' };
+      },
+    };
+    // A provider that never resolves: the abort, not the provider, settles the read.
+    const hung = vi.fn<(signal: AbortSignal) => Promise<string | undefined>>(
+      () => new Promise<string | undefined>(() => undefined)
+    );
+    const sources = feedReaderSources(binding, hung);
+    const controller = new AbortController();
+    const pending = sources.feed.head(controller.signal);
+    await vi.waitFor(() => expect(hung).toHaveBeenCalledOnce());
+    expect(hung.mock.calls[0]?.[0]).toBe(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    expect(bindingCalls).toEqual([]);
+
+    // A signal aborted before the call rejects without invoking the provider or the binding.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(sources.jwks(preAborted.signal)).rejects.toThrow();
+    expect(hung).toHaveBeenCalledOnce();
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('never calls the binding when auth resolves after the signal aborted', async () => {
+    const bindingCalls: string[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => {
+        bindingCalls.push('head');
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async () => {
+        bindingCalls.push('list');
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => {
+        bindingCalls.push('bootstrap');
+        return { status: 'refused' };
+      },
+      jwks: async () => {
+        bindingCalls.push('jwks');
+        return { status: 'refused' };
+      },
+    };
+    const controller = new AbortController();
+    // A provider that ignores `signal`: it aborts the caller, then resolves anyway.
+    const sources = feedReaderSources(binding, async () => {
+      controller.abort();
+      return 'late-token';
+    });
+    await expect(sources.feed.head(controller.signal)).rejects.toThrow();
+    // Flush microtask continuations that would (incorrectly) reach the binding.
+    for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('surfaces an auth provider rejection cleanly without calling the binding', async () => {
+    const bindingCalls: string[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => {
+        bindingCalls.push('head');
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async () => {
+        bindingCalls.push('list');
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => {
+        bindingCalls.push('bootstrap');
+        return { status: 'refused' };
+      },
+      jwks: async () => {
+        bindingCalls.push('jwks');
+        return { status: 'refused' };
+      },
+    };
+    const failing = feedReaderSources(binding, async () => {
+      throw new Error('sts token provider down');
+    });
+    const signal = new AbortController().signal;
+    await expect(failing.feed.list('some-hash', signal)).rejects.toThrow('sts token provider down');
+    await expect(failing.jwks(signal)).rejects.toThrow('sts token provider down');
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('keys port sets by provider identity in a WeakMap, so distinct providers get distinct sources', async () => {
+    const binding: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'ok', list: new Uint8Array() }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    const providerA = async () => 'token-a';
+    const providerB = async () => 'token-b';
+    const sourcesA = feedReaderSources(binding, providerA);
+    const sourcesB = feedReaderSources(binding, providerB);
+    // The same provider closure reuses its port set; a different one (a per-request
+    // closure that is later discarded) gets its own, held only weakly by the cache.
+    expect(feedReaderSources(binding, providerA)).toBe(sourcesA);
+    expect(sourcesB).not.toBe(sourcesA);
+    expect(sourcesB.feed).not.toBe(sourcesA.feed);
+    expect(feedReaderSources(binding)).toBe(feedReaderSources(binding));
+    expect(feedReaderSources(binding)).not.toBe(sourcesA);
+    // A different binding object never shares a port set, even for the same provider.
+    const otherBinding: FeedReaderBinding = { ...binding };
+    expect(feedReaderSources(otherBinding, providerA)).not.toBe(sourcesA);
+  });
+
   it('disposes a result its schema refuses exactly once', async () => {
     const dispose: unknown = Reflect.get(Symbol, 'dispose');
     if (typeof dispose !== 'symbol') throw new Error('this runtime has no Symbol.dispose');
@@ -990,6 +1173,7 @@ describe('revocation feed shapes', () => {
   it('name the STS audience, scope and admitted workloads of the HTTPS feed', () => {
     expect(UTS_FEED_AUDIENCE).toBe('uts-feed');
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
+    expect(UTS_FEED_WIDGET_SCOPE).toBe('uts-feed:widget-revocations.read');
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
       production: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],

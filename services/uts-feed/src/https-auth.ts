@@ -1,5 +1,9 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { UTS_FEED_AUDIENCE, UTS_FEED_READ_SCOPE } from '@kilocode/uts-contracts';
+import {
+  UTS_FEED_AUDIENCE,
+  UTS_FEED_READ_SCOPE,
+  UTS_FEED_WIDGET_SCOPE,
+} from '@kilocode/uts-contracts';
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
 import type { FeedConfig } from './env';
 import { jsonError } from './responses';
@@ -33,8 +37,10 @@ function verifierFor(stsIssuer: string, environment: StsEnvironment): Verifier<f
         sts: {
           issuer: stsIssuer,
           jwks: httpJwksSource(stsIssuer),
-          // The feed's own scope; STS mints it only for the workloads its policy lists.
-          scopeRegistry: { [UTS_FEED_AUDIENCE]: { scopes: [UTS_FEED_READ_SCOPE] } },
+          // The feed's own scopes; STS mints them only for the workloads its policy lists.
+          scopeRegistry: {
+            [UTS_FEED_AUDIENCE]: { scopes: [UTS_FEED_READ_SCOPE, UTS_FEED_WIDGET_SCOPE] },
+          },
         },
       }),
     };
@@ -45,6 +51,37 @@ function verifierFor(stsIssuer: string, environment: StsEnvironment): Verifier<f
 /** Drops the isolate's verifier; tests only. */
 export function resetFeedVerifier(): void {
   held = null;
+}
+
+export type FeedTokenResult =
+  | { ok: true; workload: string }
+  | { ok: false; kind: 'refused' | 'unavailable' };
+
+/**
+ * Verifies one raw STS bearer token for `requiredScope` (audience `uts-feed`), for the
+ * `FeedReader` RPC path. A 503-class verifier failure (or no STS issuer configured) is
+ * `unavailable` so the caller answers its retryable shape; every other failure is `refused`.
+ */
+export async function verifyFeedToken(
+  token: string,
+  config: FeedConfig,
+  ctx: ExecutionContext,
+  requiredScope: string
+): Promise<FeedTokenResult> {
+  const { https } = config;
+  if (https.status === 'unconfigured') return { ok: false, kind: 'unavailable' };
+  const verifier = verifierFor(https.stsIssuer, config.environment);
+  const result = await verifier.verify(
+    `Bearer ${token}`,
+    { issuer: 'sts', scope: requiredScope },
+    { waitUntil: promise => ctx.waitUntil(promise) }
+  );
+  if (!result.ok) {
+    console.warn(JSON.stringify({ event: 'uts_feed.rpc.refused', reason: result.reason }));
+    return { ok: false, kind: result.status === 503 ? 'unavailable' : 'refused' };
+  }
+  if (result.caller.kind !== 'service') return { ok: false, kind: 'refused' };
+  return { ok: true, workload: result.caller.workload };
 }
 
 function refusal(

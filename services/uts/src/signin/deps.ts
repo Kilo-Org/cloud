@@ -17,6 +17,7 @@ export type SignInDeps = {
    * over the `STS` broker binding; null when STS has no live challenge for it.
    */
   secretCrudChallenge?: (
-    request: SecretCrudChallengeLookupRequest
+    request: SecretCrudChallengeLookupRequest,
+    options?: { includeContext?: boolean }
   ) => Promise<SecretCrudChallengeLookupResult>;
 };

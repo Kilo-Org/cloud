@@ -223,6 +223,95 @@ describe('dead-letter backup legacy drain', () => {
     expect(await storedText(key)).toBeNull();
   });
 
+  it('holdDeadLetterBackup admits exact bytes, refuses a conflict, and the alarm flushes them', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-admit');
+    const stub = getStreamDOStub(env, stream);
+    const bytes = bodyOf('held exact bytes');
+    const enqueuedAt = Date.now();
+    const messageId = crypto.randomUUID();
+    const key = deadLetterKey(stream, new Date(enqueuedAt), messageId);
+    const input = {
+      key,
+      owner: stream,
+      enqueuedAt,
+      messageId,
+      queue: 'kilo-audit-dlq',
+      bytes,
+      disposition: {
+        fate: 'waiting' as const,
+        reason: 'final_dlq_attempt',
+        attempts: 101,
+        final: true,
+        stream,
+        fromSeq: 1,
+        toSeq: 1,
+      },
+    };
+
+    await expect(stub.holdDeadLetterBackup(input)).resolves.toEqual({ kind: 'held' });
+    // A repeated handoff of the same bytes is held again without double-charging the caps.
+    await expect(stub.holdDeadLetterBackup(input)).resolves.toEqual({ kind: 'held' });
+    await expect(
+      stub.holdDeadLetterBackup({ ...input, bytes: bodyOf('other bytes') })
+    ).resolves.toEqual({ kind: 'conflict' });
+
+    const held = await backupState(stub);
+    expect(held.active).toHaveLength(1);
+    expect(new TextDecoder().decode(held.active[0].bytes)).toBe('held exact bytes');
+    expect(held.counters).toMatchObject({ rows: 1 });
+    expect(await storedText(key)).toBeNull();
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await storedText(key)).toBe('held exact bytes');
+    expect((await backupState(stub)).active).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_written');
+  });
+
+  it('holdDeadLetterBackup refuses a full store and a misrouted handoff', async () => {
+    const stream = uniqueStream('backup-full');
+    const stub = getStreamDOStub(env, stream);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('dead_letter_backup_counters', {
+        rows: 256,
+        bytes: 0,
+        conflicts: 0,
+        unpaged: 0,
+      });
+    });
+    const enqueuedAt = Date.now();
+    const messageId = crypto.randomUUID();
+    const key = deadLetterKey(stream, new Date(enqueuedAt), messageId);
+    const input = {
+      key,
+      owner: stream,
+      enqueuedAt,
+      messageId,
+      queue: 'kilo-audit-dlq',
+      bytes: bodyOf('too late'),
+      disposition: {
+        fate: 'waiting' as const,
+        reason: 'final_dlq_attempt',
+        attempts: 101,
+        final: true,
+        stream,
+        fromSeq: 1,
+        toSeq: 1,
+      },
+    };
+    await expect(stub.holdDeadLetterBackup(input)).resolves.toEqual({ kind: 'full' });
+    await expect(
+      stub.holdDeadLetterBackup({
+        ...input,
+        key: deadLetterKey(uniqueStream('other'), new Date(enqueuedAt), messageId),
+      })
+    ).resolves.toEqual({ kind: 'invalid' });
+    expect((await backupState(stub)).active).toEqual([]);
+  });
+
   it('never reads or replays a historical dead-letter object that no custody row names', async () => {
     const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);

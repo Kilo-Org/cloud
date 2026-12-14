@@ -2,11 +2,13 @@ import { putImmutableExact, deadLetterKey } from '../../relay/archive';
 import type { ArchiveBucket, ExactWriteStage } from '../../relay/archive';
 
 /**
- * Dead-letter backup custody left by a previous build: the exact raw bytes of a dead letter whose
- * create-only R2 write failed, held in its StreamDO's SQLite-backed store until R2 confirms them
- * under their immutable key. This lane now only drains rows already held: no new backup is
- * admitted, nothing reads or replays dead-letter objects already in R2, and every outcome is
- * logged rather than paged. It never decides a message's delivery, which stays with the queue.
+ * Dead-letter backup custody: the exact raw bytes of a dead letter whose create-only R2 write
+ * failed, held in its StreamDO's SQLite-backed store until R2 confirms them under their immutable
+ * key. Admission (`hold`) is re-enabled for one caller only: the queue's final DLQ attempt, when
+ * no sink has custody yet and the message will never be offered again. The queue still decides
+ * delivery (it acks only on a proven R2 write or a proven admission here); this lane only holds
+ * the bytes and drains them to R2 from the shared alarm. Nothing reads or replays dead-letter
+ * objects already in R2, and every outcome is logged rather than paged.
  */
 
 /** The StreamDO that holds bodies with no readable stream, and every refused batch. */
@@ -113,6 +115,17 @@ type BackupPageState = {
   sample: PageSample | null;
 };
 
+/**
+ * What one handoff proved: the row is durably held (`held`), the store is at a cap (`full`), the
+ * key already holds other bytes or a parked row (`conflict`), or the handoff itself is malformed
+ * (`invalid`). Only `held` lets the queue ack as preserved.
+ */
+export type DeadLetterBackupAdmission =
+  | { kind: 'held' }
+  | { kind: 'full' }
+  | { kind: 'conflict' }
+  | { kind: 'invalid' };
+
 export type BackupContext = {
   storage: DurableObjectStorage;
   bucket: ArchiveBucket;
@@ -201,6 +214,66 @@ async function rowIntact(ctx: BackupContext, key: string, row: BackupRow): Promi
   if (!belongsHere(ctx, row.owner, row.key, row.enqueuedAt, row.messageId)) return false;
   if (!(row.bytes instanceof Uint8Array) || row.bytes.byteLength !== row.size) return false;
   return (await sha256Bytes(row.bytes)) === row.digest;
+}
+
+/**
+ * Admits one dead letter into backup custody: verifies the handoff names this object and its own
+ * immutable key, refuses a key that already holds other bytes, enforces the row and byte caps,
+ * then writes the row, its due entry and the counters in one batch so the alarm drain finds
+ * exactly the held bytes. A repeated handoff of the same bytes is `held` again without
+ * double-charging the caps. Never writes to R2 itself; the drain owns that.
+ */
+export async function hold(
+  ctx: BackupContext,
+  input: DeadLetterBackupInput
+): Promise<DeadLetterBackupAdmission> {
+  if (
+    !(input.bytes instanceof Uint8Array) ||
+    input.bytes.byteLength > DEAD_LETTER_BACKUP_MAX_BODY_BYTES ||
+    !belongsHere(ctx, input.owner, input.key, input.enqueuedAt, input.messageId)
+  ) {
+    return { kind: 'invalid' };
+  }
+  const bytes = new Uint8Array(input.bytes.byteLength);
+  bytes.set(input.bytes);
+  const digest = await sha256Bytes(bytes);
+  const storage = ctx.storage;
+  if ((await storage.get(conflictKey(input.key))) !== undefined) return { kind: 'conflict' };
+  const existing = await storage.get<BackupRow>(rowKey(input.key));
+  if (existing !== undefined) {
+    return existing.digest === digest && (await rowIntact(ctx, input.key, existing))
+      ? { kind: 'held' }
+      : { kind: 'conflict' };
+  }
+  const counters = await readCounters(storage);
+  if (
+    counters.rows >= DEAD_LETTER_BACKUP_MAX_ROWS ||
+    counters.bytes + bytes.byteLength > DEAD_LETTER_BACKUP_MAX_BYTES
+  ) {
+    return { kind: 'full' };
+  }
+  const heldAt = Date.now();
+  const row: BackupRow = {
+    ...input,
+    bytes,
+    size: bytes.byteLength,
+    digest,
+    heldAt,
+    retry: { attempts: 0, notBefore: heldAt, stage: null, error: null, stuck: false },
+  };
+  if (row.owner !== null) await ctx.noteStream(row.owner);
+  await Promise.all([
+    storage.put<BackupRow>(rowKey(row.key), row),
+    storage.put<string>(dueKey(heldAt, row.key), row.key),
+    storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
+      rows: counters.rows + 1,
+      bytes: counters.bytes + row.size,
+      conflicts: counters.conflicts,
+      unpaged: counters.unpaged,
+    }),
+  ]);
+  console.log(JSON.stringify({ event: 'audit_relay.dead_letter_backup_held', ...logFields(row) }));
+  return { kind: 'held' };
 }
 
 function logFields(row: BackupRow) {

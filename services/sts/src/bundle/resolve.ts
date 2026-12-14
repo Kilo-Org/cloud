@@ -2,7 +2,7 @@ import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { ManagerEntry } from '../infisical/client';
 import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
-import type { BundleSecrets } from '../types';
+import type { BundleSecrets, RetainedSinceMap } from '../types';
 
 export type RefusedReference = { path: string; name: string; version: number };
 
@@ -84,8 +84,21 @@ export function acceptFolderRead(
   previous: FolderCopy | null,
   environmentSlug: string,
   targets: ReadonlyMap<string, ManagerEntry> | undefined,
-  aliasesByPath: ReadonlyMap<string, SecretAliases>
-): { copy: FolderCopy; newlyRefused: Array<RefusedReference & { keptLastGood: boolean }> } {
+  aliasesByPath: ReadonlyMap<string, SecretAliases>,
+  /** Retention clock for a last-good row retained for the first time on this read. */
+  nowMs: number = Date.now(),
+  /**
+   * Retention stamps from the previous copy, keyed by `path\nname`. They ride in a KV
+   * sidecar beside the sealed copy, never on its entries, so a sealed snapshot stays
+   * byte-compatible with a binary that predates retention tracking on rollback.
+   */
+  previousRetainedSince: RetainedSinceMap = {}
+): {
+  copy: FolderCopy;
+  newlyRefused: Array<RefusedReference & { keptLastGood: boolean }>;
+  /** Stamps for the rows this copy retains as last-good; a fresh canonical hit clears its key. */
+  retainedSince: RetainedSinceMap;
+} {
   let changed = false;
   let entries: ServedEntry[];
   let references: ReferenceRow[];
@@ -109,14 +122,15 @@ export function acceptFolderRead(
     }
   } else {
     references = read.references ?? [];
-    if (references.length === 0) return { copy: read, newlyRefused: [] };
+    if (references.length === 0) return { copy: read, newlyRefused: [], retainedSince: {} };
     const keys = new Set(references.map(entryKey));
     entries = read.entries.filter(entry => !keys.has(entryKey(entry)));
   }
 
   if (references.length === 0)
-    return { copy: { entries, references, refused: [] }, newlyRefused: [] };
+    return { copy: { entries, references, refused: [] }, newlyRefused: [], retainedSince: {} };
 
+  const retainedSince: Record<string, number> = {};
   const previousEntries = new Map(previous?.entries.map(entry => [entryKey(entry), entry]));
   const previousRefused = new Map(previous?.refused.map(entry => [entryKey(entry), entry.version]));
   const refused: RefusedReference[] = [];
@@ -141,8 +155,17 @@ export function acceptFolderRead(
     const wasRefused = previousRefused.get(key) === reference.version;
     if (canonical === undefined) {
       refused.push(reference);
-      if (lastGood !== undefined) entries.push(lastGood);
-      changed ||= lastGood !== prior;
+      if (lastGood !== undefined) {
+        // First retention stamps the sidecar entry; an already-retained row keeps its
+        // original stamp, and a copy sealed before tracking (no sidecar entry) counts as
+        // retained from this read, never as infinitely old. The entry itself is untouched,
+        // so an unchanged copy keeps its identity and needs no reseal for the stamp.
+        retainedSince[key] = previousRetainedSince[key] ?? nowMs;
+        entries.push(lastGood);
+        changed ||= lastGood !== prior;
+      } else {
+        changed ||= lastGood !== prior;
+      }
       if (!wasRefused) {
         changed = true;
         newlyRefused.push({ ...reference, keptLastGood: lastGood !== undefined });
@@ -153,6 +176,8 @@ export function acceptFolderRead(
       lastGood.version === canonical.version &&
       lastGood.value === canonical.value
     ) {
+      // A fresh canonical hit: the retained row serves identical content, but retention is
+      // over, so its sidecar stamp clears by its absence from the returned map.
       entries.push(lastGood);
       changed ||= wasRefused;
     } else {
@@ -170,6 +195,7 @@ export function acceptFolderRead(
   return {
     copy: !changed && !Array.isArray(read) ? read : { entries, references, refused },
     newlyRefused,
+    retainedSince,
   };
 }
 
@@ -251,9 +277,11 @@ export function resolveWorkloadSecrets(
   aliases: SecretAliases | undefined,
   localOnlySecrets?: readonly string[],
   index: (copy: FolderCopy) => FolderIndex = indexFolder,
-  sharedFolder?: string
-): { secrets: BundleSecrets; missing: string[] } {
-  if (names.length === 0) return { secrets: {}, missing: [] };
+  sharedFolder?: string,
+  /** Retention stamps keyed by folder entry (`path\nname`); served names report theirs by name. */
+  retainedSince: RetainedSinceMap = {}
+): { secrets: BundleSecrets; missing: string[]; retainedSince: RetainedSinceMap } {
+  if (names.length === 0) return { secrets: {}, missing: [], retainedSince: {} };
   const ownIndex = index(own);
   const { entries: ownEntries, requiredTargets } = ownIndex.get(ownPath) ?? EMPTY_PATH_INDEX;
   const group = sharedFolder === undefined ? undefined : ownIndex.get(sharedFolder);
@@ -261,6 +289,7 @@ export function resolveWorkloadSecrets(
   // exactly as an absent name is.
   const common = (index(shared).get('/shared') ?? EMPTY_PATH_INDEX).entries;
   const secrets: BundleSecrets = {};
+  const retainedByName: Record<string, number> = {};
   const missing: string[] = [];
   for (const name of names) {
     const local = ownEntries.get(name);
@@ -312,7 +341,9 @@ export function resolveWorkloadSecrets(
           ? {}
           : { aliasTarget: required }),
       };
+      const retainedAt = retainedSince[entryKey(entry)];
+      if (retainedAt !== undefined) retainedByName[name] = retainedAt;
     }
   }
-  return { secrets, missing };
+  return { secrets, missing, retainedSince: retainedByName };
 }

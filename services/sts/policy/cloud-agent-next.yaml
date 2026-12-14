@@ -50,8 +50,10 @@ scopes:
   - github-egress-rest:cloud-agent-next
   - uts:runtime-handle.issue
   - uts:runtime-handle.verify
-  # The `/v1` Sandbox API resolves a sandbox PAT at UTS over its own lookup route: the three
-  # `cloud-agent-next:sandboxes.v1.*` targets only. The gateway's inference lookup stays its own.
+  # Unified STS-authenticated PAT lookup (`POST /internal/pats/lookup`); UTS scopes the answer to
+  # `cloud-agent-next:sandboxes.v1.*` by caller workload. `uts:sandbox-pats.lookup` stays during
+  # expand-and-contract until Stage 4 retires `/internal/sandbox-pats/lookup`.
+  - uts:pats.lookup
   - uts:sandbox-pats.lookup
   - uts:preview-session.issue
   - uts:preview-session.verify

@@ -373,7 +373,13 @@ function lookupRoute<Store, Answer>(
   ctx: ExecutionContext,
   config: UtsConfig,
   store: (connectionString: string, ctx: ExecutionContext, target: PatLookupTarget) => Store,
-  lookup: (hash: string, store: Store, inFlightCap: number, targetKey: string) => Promise<Answer>
+  lookup: (
+    hash: string,
+    store: Store,
+    inFlightCap: number,
+    targetKey: string,
+    target: PatLookupTarget
+  ) => Promise<Answer>
 ): (hash: string, target: PatLookupTarget) => Promise<LookupAnswer<Answer>> {
   return async (hash, target) => {
     const binding = patStoreBinding(env);
@@ -384,7 +390,8 @@ function lookupRoute<Store, Answer>(
       hash,
       store(binding.connectionString, ctx, target),
       patLookupsInFlight(config),
-      patTargetKey(target)
+      patTargetKey(target),
+      target
     );
   };
 }
@@ -757,15 +764,22 @@ async function handleMintRequest(
     return await handleLookup(request, {
       environment: config.environment,
       callers: sandbox ? callers.sandboxPatLookupCallers : callers.patLookupCallers,
-      lookup: lookupRoute(env, ctx, config, identityStorePatLookup, (hash, store, cap, targetKey) =>
-        lookupPatHash(
-          hash,
-          store,
-          cap,
-          sandbox ? sandboxPatLookupLimiter : gatewayPatLookupLimiter,
-          undefined,
-          targetKey
-        )
+      lookup: lookupRoute(
+        env,
+        ctx,
+        config,
+        identityStorePatLookup,
+        (hash, store, cap, targetKey, target) =>
+          lookupPatHash(
+            hash,
+            store,
+            cap,
+            target.audience === 'cloud-agent-next'
+              ? sandboxPatLookupLimiter
+              : gatewayPatLookupLimiter,
+            undefined,
+            targetKey
+          )
       ),
       touch: patLastUsedTouch(env, ctx),
     });

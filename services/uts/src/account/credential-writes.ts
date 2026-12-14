@@ -113,9 +113,18 @@ async function recordCreate(
   kind: 'pat' | 'bot_key',
   row: z.infer<typeof CreatedRow>,
   gatePassId: string,
-  gateChecks: GateCheck[]
-): Promise<{ outcome: 'created'; id: string; createdAt: Date; expiresAt: Date }> {
+  gateChecks: GateCheck[],
+  ssoOrg?: string | null
+): Promise<{
+  outcome: 'created';
+  id: string;
+  createdAt: Date;
+  expiresAt: Date;
+  ssoOrg?: string | null;
+}> {
   const { environment, accountId, orgId, scope, grantId, lifetimeDays, tokenHash } = input;
+  const patScopes =
+    kind === 'pat' && 'scopes' in input && input.scopes !== undefined ? input.scopes : undefined;
   const ref = byteaParameter(tokenHash).toString('base64url', 0, 6);
   const expiresAt = new Date(row.expiresAt);
   const key = credentialCreatedKey(kind, row.id);
@@ -133,6 +142,8 @@ async function recordCreate(
       ...(kind === 'pat' ? { patRef: ref } : { botKeyRef: ref }),
       audience: scope.split(':', 1)[0],
       scope,
+      ...(patScopes === undefined ? {} : { scopes: [...patScopes] }),
+      ...(kind === 'pat' && ssoOrg ? { ssoOrg } : {}),
       expiresAt: expiresAt.toISOString().replace(/\.\d{3}Z$/, 'Z'),
       lifetimeDays,
       grantId,
@@ -146,7 +157,13 @@ async function recordCreate(
     insert into ${notices} (account_id, kind, audit_event_id, details)
     values (${accountId}, 'credential_created', ${eventId}, ${JSON.stringify(details)}::jsonb)
   `);
-  return { outcome: 'created', id: row.id, createdAt: new Date(row.createdAt), expiresAt };
+  return {
+    outcome: 'created',
+    id: row.id,
+    createdAt: new Date(row.createdAt),
+    expiresAt,
+    ...(kind === 'pat' ? { ssoOrg: ssoOrg ?? null } : {}),
+  };
 }
 
 export async function createPat(
@@ -205,14 +222,36 @@ export async function createPat(
     .from(pats)
     .where(and(eq(pats.accountId, accountId), gt(pats.createdAt, sql`now() - interval '1 hour'`)));
   if (recent.size >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
+  const patScopes = [
+    ...new Set(input.scopes && input.scopes.length > 0 ? input.scopes : [scope]),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const primaryScope = patScopes[0] ?? scope;
+  // Stamp WorkOS SSO provenance ONLY when `patAdmission` verified a live SSO authority for `orgId`
+  // via `proofMatches` above, so a session signed into Org A never stamps Org A's WorkOS ID onto
+  // a PAT bound to a non-SSO Org B.
+  const ssoOrganizationId =
+    authority !== null && orgId !== null ? held.selectedSsoOrganization : null;
+  const ssoConnectionId = authority !== null && orgId !== null ? held.selectedSsoConnection : null;
   const gatePassId = await insertPass(tx, accountId, held, 'pat_create', checks);
   const { rows } = await tx.execute(sql`
-    insert into ${pats} (account_id, org_id, name, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
-    values (${accountId}, ${orgId}, ${name}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
-      ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
+    insert into ${pats} (account_id, org_id, sso_organization_id, sso_connection_id, name,
+      token_hash, last_four, scope, scopes, audience, gate_pass_id, expires_at)
+    values (${accountId}, ${orgId}, ${ssoOrganizationId}, ${ssoConnectionId}, ${name},
+      ${byteaParameter(tokenHash)}, ${lastFour}, ${primaryScope},
+      ${`{${patScopes.join(',')}}`}::text[], ${primaryScope.split(':', 1)[0]},
+      ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
-  return recordCreate(tx, input, held, 'pat', CreatedRow.parse(rows[0]), gatePassId, checks);
+  return recordCreate(
+    tx,
+    { ...input, scope: primaryScope, scopes: [primaryScope, ...patScopes.slice(1)] },
+    held,
+    'pat',
+    CreatedRow.parse(rows[0]),
+    gatePassId,
+    checks,
+    ssoOrganizationId
+  );
 }
 
 export async function createBotKey(

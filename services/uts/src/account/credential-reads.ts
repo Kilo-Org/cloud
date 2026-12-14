@@ -171,7 +171,8 @@ export async function readPats(
     .select({
       pats: sql<unknown>`coalesce((select jsonb_agg(jsonb_build_object(
       'id', ${pats.id}, 'name', ${pats.name}, 'audience', ${pats.audience},
-      'scope', ${pats.scope}, 'org', ${pats.orgId}, 'last_four', ${pats.lastFour},
+      'scope', ${pats.scope}, 'scopes', coalesce(${pats.scopes}, ARRAY[${pats.scope}::text]), 'org', ${pats.orgId},
+      'sso_org', ${pats.ssoOrganizationId}, 'last_four', ${pats.lastFour},
       'created_at', ${pats.createdAt}, 'expires_at', ${pats.expiresAt}, 'last_used_at', ${pats.lastUsedAt}
     ) order by ${pats.createdAt} desc) from ${pats}
     where ${pats.accountId} = ${input.accountId} and ${pats.status} = 'active'

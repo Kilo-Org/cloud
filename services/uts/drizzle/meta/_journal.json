@@ -575,6 +575,20 @@
       "when": 1797276614285,
       "tag": "0081_subject_operations_fence_index",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797281400000,
+      "tag": "0082_pat_sso_and_scopes",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797281401000,
+      "tag": "0083_pat_sso_and_scopes_access",
+      "breakpoints": true
     }
   ]
 }

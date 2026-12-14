@@ -15,6 +15,7 @@ import {
   UTS_PATS_PATH,
   audienceOfScope,
   isSandboxV1Scope,
+  requestedPatScopes,
   sandboxV1AllowlistAdmits,
 } from '@kilocode/uts-contracts';
 import type { z } from 'zod';
@@ -206,17 +207,21 @@ async function newCredential(kind: SecretKind) {
 async function createPat(request: Request, caller: AccountCaller, deps: AccountDeps) {
   const body = await readJson(request, CreatePatRequestSchema);
   if (body.status === 'invalid') return body.response;
-  const { name, scope } = body.value;
+  const { name } = body.value;
+  const scopes = requestedPatScopes(body.value);
+  const primaryScope = scopes[0];
   const orgId = body.value.org ?? null;
   if (orgId !== caller.orgId) {
     return accountError('org_mismatch', 403, 'the token is bound to another organization');
   }
-  const refusal = scopeRefusal(scope, orgId, 'pat');
-  if (refusal !== null) return refusal;
+  for (const s of scopes) {
+    const refusal = scopeRefusal(s, orgId, 'pat');
+    if (refusal !== null) return refusal;
+  }
   // The `/v1` sandbox credentials are handed out only to a caller the rollout names, so a direct
   // UTS or CLI mint cannot open sandbox compute before the Worker serves it.
   if (
-    isSandboxV1Scope(scope) &&
+    scopes.some(isSandboxV1Scope) &&
     (deps.config.sandboxV1EnabledIds === undefined ||
       !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, caller.accountId, orgId))
   ) {
@@ -238,7 +243,8 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
       name,
       tokenHash: credential.hash,
       lastFour: credential.lastFour,
-      scope,
+      scope: primaryScope,
+      scopes,
       orgId,
       lifetimeDays: body.value.expires_in_days ?? UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
     })
@@ -270,9 +276,11 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
         id: result.id,
         token: credential.token,
         name,
-        audience: audienceOfScope(scope),
-        scope,
+        audience: audienceOfScope(primaryScope),
+        scope: primaryScope,
+        scopes: [...scopes],
         org: orgId,
+        sso_org: result.ssoOrg ?? null,
         last_four: credential.lastFour,
         created_at: result.createdAt.toISOString(),
         expires_at: result.expiresAt.toISOString(),

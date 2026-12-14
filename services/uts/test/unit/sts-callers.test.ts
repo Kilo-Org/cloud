@@ -409,7 +409,9 @@ describe('the PAT lookup HTTP boundary', () => {
           subject: row.accountId,
           audience,
           scope,
+          scopes: [scope],
           org: row.orgId,
+          ssoOrg: null,
           expiresAt: Math.floor(row.expiresAt.getTime() / 1000),
         },
       });
@@ -598,6 +600,40 @@ describe('the PAT lookup HTTP boundary', () => {
     expect(response.headers.get('retry-after')).toBe('60');
     const wrongMethod = new Request(request(token).url);
     expect((await handleRequest(wrongMethod, target, context)).headers.get('allow')).toBe('POST');
+  });
+
+  it('allows loopback HTTP on the unified PAT lookup route in development only', async () => {
+    const devToken = await stsToken('cloud-agent-next', UTS_PAT_LOOKUP_SCOPE, {
+      environment: 'development',
+    });
+    const prodToken = await stsToken('cloud-agent-next', UTS_PAT_LOOKUP_SCOPE, {
+      environment: 'production',
+    });
+    const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+    const loopback = (token: string) =>
+      new Request(`http://127.0.0.1:8800${UTS_PAT_LOOKUP_PATH}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ hash }),
+      });
+
+    const devResponse = await handlePatLookup(loopback(devToken), {
+      environment: 'development',
+      callers: callers('development').patLookupCallers,
+      lookup,
+    });
+    expect(devResponse.status).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    const prodResponse = await handlePatLookup(loopback(prodToken), {
+      ...productionLookup(),
+      lookup,
+    });
+    expect(prodResponse.status).toBe(400);
+    expect(lookup).toHaveBeenCalledTimes(1);
   });
 });
 

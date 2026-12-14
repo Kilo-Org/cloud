@@ -2023,8 +2023,7 @@ const OrganizationSettingsSchema = z.object({
     .array(OrganizationBrowserAllowedOriginSchema)
     .max(MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS)
     .optional(),
-  // Advanced policies. These apply only to an enterprise organization while the `gateway_settings`
-  // organization feature is enabled in the gateway configuration. A null or absent data_region
+  // Enterprise-only advanced policies. A null or absent data_region
   // routes Vercel AI Gateway requests globally; a set one also disables OpenRouter.
   disable_openrouter: z.boolean().optional(),
   data_region: OrganizationDataRegionSchema.nullable().optional(),
@@ -2032,7 +2031,7 @@ const OrganizationSettingsSchema = z.object({
   // lets members of that domain link sign-in methods other than SSO. Absent
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
-  // Enterprise-only advanced policy, independent of `gateway_settings`. Models new to the catalog
+  // Enterprise-only advanced policy. Models new to the catalog
   // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
   // instead, and the ones that become available to the organization are recorded in the audit log.
   // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.

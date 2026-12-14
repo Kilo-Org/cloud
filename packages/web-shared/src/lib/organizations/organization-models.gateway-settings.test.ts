@@ -3,8 +3,8 @@
  * (`kiloRouteIneligibleCandidates`, `canRouteToVercel`, `canRouteToVercelInRegion`,
  * `mapModelIdToVercel`, `resolveModelProviderAccess`, the gateway models cache projections and
  * the custom LLM catalog). Only the data boundary is mocked: the stored Vercel model list, the
- * `ai_gateway_config` and `custom_llm2` rows, the organization policy context and the organization
- * features. `organization-models.test.ts` mocks `kiloRouteIneligibleCandidates`, so it cannot
+ * `ai_gateway_config` and `custom_llm2` rows and the organization policy context.
+ * `organization-models.test.ts` mocks `kiloRouteIneligibleCandidates`, so it cannot
  * catch the two disagreeing.
  */
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
@@ -15,7 +15,6 @@ import type {
   OpenRouterCatalogModel,
   OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
-import type { OrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type {
   GatewayModelsSource,
   ListedGatewayModel,
@@ -28,21 +27,11 @@ import type {
 } from './organization-group-policy-context.server';
 import type * as Producer from './organization-models';
 
-const NO_FEATURES: OrganizationFeatures = {
-  byok_private_providers: [],
-  gateway_settings: [],
-  org_permission_policy: [],
-};
-const IN_FEATURE: OrganizationFeatures = { ...NO_FEATURES, gateway_settings: ['fixture-org'] };
-
 type CustomLlmFixture = { publicId: string; definition: CustomLlmDefinition };
 
 let mockContext: OrganizationGroupPolicyContext;
 let mockCatalog: OpenRouterModelsResponse;
-let mockFeatures: OrganizationFeatures = NO_FEATURES;
 let mockAutoEnabled = false;
-let mockColdDefault = false;
-let mockRefreshFailed = false;
 let mockVercelList: ListedGatewayModel[] | null = null;
 let mockVercelOverrides: unknown = null;
 let mockCustomLlms: CustomLlmFixture[] = [];
@@ -115,12 +104,6 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-auto-model', () =
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
   isNonTrialEnterpriseOrganization: async () => false,
-}));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/organization-features'),
-  getRuntimeOrganizationFeatures: async () => mockFeatures,
-  organizationFeaturesServedColdDefault: () => mockColdDefault,
-  organizationFeaturesRefreshFailed: () => mockRefreshFailed,
 }));
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok',
@@ -252,9 +235,6 @@ let producer: typeof Producer;
 
 beforeEach(async () => {
   jest.resetModules();
-  mockColdDefault = false;
-  mockRefreshFailed = false;
-  mockFeatures = IN_FEATURE;
   mockAutoEnabled = true;
   mockContext = {
     organization: organization(),
@@ -395,10 +375,10 @@ describe('getAvailableModelsForOrganization with the real gateway settings eligi
     ['an inference region', { data_region: 'eu' }],
     ['OpenRouter off', { disable_openrouter: true }],
   ] as const)(
-    'drops nothing when the organization is not in the gateway_settings feature (%s)',
+    'drops nothing after a downgrade to Teams with %s still saved',
     async (_name, settings) => {
       mockContext.organization.settings = settings;
-      mockFeatures = NO_FEATURES;
+      mockContext.organization.plan = 'teams';
 
       expect(await listedModelIds()).toEqual(UNFILTERED_IDS);
     }
@@ -406,15 +386,5 @@ describe('getAvailableModelsForOrganization with the real gateway settings eligi
 
   it('drops nothing when the organization leaves OpenRouter on and sets no region', async () => {
     expect(await listedModelIds()).toEqual(UNFILTERED_IDS);
-  });
-
-  it('fails closed when features served the cold default for a restricted organization', async () => {
-    mockContext.organization.settings = { data_region: 'eu' };
-    mockFeatures = NO_FEATURES;
-    mockColdDefault = true;
-
-    await expect(listedModelIds()).rejects.toMatchObject({
-      name: 'OrganizationFeaturesUnavailableError',
-    });
   });
 });

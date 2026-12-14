@@ -185,12 +185,6 @@ const PII_AND_SECRETS_REQUEST_ENTITIES = [
 ];
 import { ENKRYPT_MAX_SCAN_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import { ENKRYPT_SLICE_OVERLAP_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import {
-  DEFAULT_ORGANIZATION_FEATURES,
-  type OrganizationFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
-import type * as GatewayConfigModule from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { recordEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import {
@@ -357,17 +351,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-con
   };
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit');
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual<Record<string, unknown>>(
-    '@kilocode/web-shared/lib/ai-gateway/organization-features'
-  ),
-  getRuntimeOrganizationFeatures: jest.fn(
-    async () =>
-      jest.requireActual<typeof GatewayConfigModule>(
-        '@kilocode/web-shared/lib/ai-gateway/gateway-config'
-      ).DEFAULT_ORGANIZATION_FEATURES
-  ),
-}));
 jest.mock(
   '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server',
   () => ({
@@ -658,7 +641,6 @@ const mockedIsNonTrialEnterpriseOrganization = jest.mocked(isNonTrialEnterpriseO
 const mockedGetProviderSlugsForModel = jest.mocked(getProviderSlugsForModel);
 const mockedFindCustomLlm = jest.mocked(findCustomLlm);
 const mockedGetCustomLlmDataConsentDate = jest.mocked(getCustomLlmDataConsentDate);
-const mockedGetRuntimeOrganizationFeatures = jest.mocked(getRuntimeOrganizationFeatures);
 function mockCustomLlm(customLlm: CustomLlm) {
   mockedFindCustomLlm.mockResolvedValue(customLlm);
   jest.mocked(isCustomLlm).mockResolvedValue(true);
@@ -3684,13 +3666,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
     // route needs the inference provider cache to resolve.
     const VERCEL_MODEL = 'moonshotai/kimi-k2.5';
 
-    afterEach(() => {
-      mockedGetRuntimeOrganizationFeatures.mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
-    });
-
     function setOrganization(
       settings: OrganizationSettings,
-      features: Partial<OrganizationFeatures>,
       plan: OrganizationPlan | null = 'enterprise'
     ) {
       mockedGetUserFromAuth.mockResolvedValue({
@@ -3708,14 +3685,10 @@ describe('POST /api/v1/chat/completions request handling', () => {
         plan: plan ?? undefined,
       });
       mockedGetEffectiveModelDecision.mockResolvedValue({ allowed: true });
-      mockedGetRuntimeOrganizationFeatures.mockResolvedValue({
-        ...DEFAULT_ORGANIZATION_FEATURES,
-        ...features,
-      });
     }
 
-    it('rejects a request routed through a disabled OpenRouter gateway', async () => {
-      setOrganization({ disable_openrouter: true }, { gateway_settings: ['org-1'] });
+    it('rejects a request routed through disabled OpenRouter without a feature flag', async () => {
+      setOrganization({ disable_openrouter: true });
       mockedGetProvider.mockResolvedValue(
         providerResult({
           provider,
@@ -3737,16 +3710,6 @@ describe('POST /api/v1/chat/completions request handling', () => {
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     });
 
-    it('ignores a disabled gateway while the organization feature is off', async () => {
-      setOrganization({ disable_openrouter: true }, {});
-
-      const { handleLlmProxyRequest } = await import('./llm-proxy');
-      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
-
-      expect(response.status).toBe(200);
-      expect(mockedUpstreamRequest).toHaveBeenCalled();
-    });
-
     it.each([
       ['custom', 'https://openrouter.ai/api/v1', { disable_openrouter: true }, 'OpenRouter'],
       ['custom-public', 'https://api.openrouter.ai/v1', { disable_openrouter: true }, 'OpenRouter'],
@@ -3759,7 +3722,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     ] as const)(
       'rejects a %s provider targeting the disabled gateway at %s',
       async (type, apiUrl, settings, gatewayName) => {
-        setOrganization(settings, { gateway_settings: ['org-1'] });
+        setOrganization(settings);
         mockedGetProvider.mockResolvedValue(
           providerResult({
             provider: { ...provider, type, apiUrl },
@@ -3787,7 +3750,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     ] as const)(
       'checks the effective upstream URL for %s with overrides %j',
       async (apiUrl, apiUrlOverrides, expectedStatus) => {
-        setOrganization({ disable_openrouter: true }, { gateway_settings: ['org-1'] });
+        setOrganization({ disable_openrouter: true });
         mockedGetProvider.mockResolvedValue(
           providerResult({
             provider: { ...provider, type: 'custom', apiUrl, apiUrlOverrides },
@@ -3805,34 +3768,30 @@ describe('POST /api/v1/chat/completions request handling', () => {
     );
 
     it.each([
-      ['https://openrouter.ai.attacker.example/v1', { disable_openrouter: true }, ['org-1']],
-      ['https://notopenrouter.ai/v1', { disable_openrouter: true }, ['org-1']],
-      ['https://openrouter.ai@api.example.com/v1', { disable_openrouter: true }, ['org-1']],
-      ['https://ai-gateway.vercel.sh/v1', { disable_openrouter: true }, ['org-1']],
-      ['https://openrouter.ai/api/v1', {}, ['org-1']],
-      ['https://openrouter.ai/api/v1', { disable_openrouter: true }, []],
-    ] as const)(
-      'allows a custom provider at %s with settings %j and feature organizations %j',
-      async (apiUrl, settings, organizationIds) => {
-        setOrganization(settings, { gateway_settings: [...organizationIds] });
-        mockedGetProvider.mockResolvedValue(
-          providerResult({
-            provider: { ...provider, type: 'custom', apiUrl },
-            userByok: null,
-            isFree: false,
-            bypassAccessCheck: true,
-          })
-        );
+      ['https://openrouter.ai.attacker.example/v1', { disable_openrouter: true }],
+      ['https://notopenrouter.ai/v1', { disable_openrouter: true }],
+      ['https://openrouter.ai@api.example.com/v1', { disable_openrouter: true }],
+      ['https://ai-gateway.vercel.sh/v1', { disable_openrouter: true }],
+      ['https://openrouter.ai/api/v1', {}],
+    ] as const)('allows a custom provider at %s with settings %j', async (apiUrl, settings) => {
+      setOrganization(settings);
+      mockedGetProvider.mockResolvedValue(
+        providerResult({
+          provider: { ...provider, type: 'custom', apiUrl },
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: true,
+        })
+      );
 
-        const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
 
-        expect(response.status).toBe(200);
-        expect(mockedUpstreamRequest).toHaveBeenCalled();
-      }
-    );
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest).toHaveBeenCalled();
+    });
 
     it('pins Vercel AI Gateway requests to the data region', async () => {
-      setOrganization({ data_region: 'jp' }, { gateway_settings: ['org-1'] });
+      setOrganization({ data_region: 'jp' });
       mockedGetProvider.mockResolvedValue(
         providerResult({
           provider: vercelProvider,
@@ -3854,7 +3813,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
 
     it('rejects a Kilo OpenRouter route when a data region is set', async () => {
-      setOrganization({ data_region: 'eu' }, { gateway_settings: ['org-1'] });
+      setOrganization({ data_region: 'eu' });
       mockedGetProvider.mockResolvedValue(
         providerResult({
           provider,
@@ -3877,7 +3836,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
 
     it('rejects a custom provider route when a data region is set', async () => {
-      setOrganization({ data_region: 'eu' }, { gateway_settings: ['org-1'] });
+      setOrganization({ data_region: 'eu' });
       mockedGetProvider.mockResolvedValue(
         providerResult({
           provider: { ...provider, type: 'custom', apiUrl: 'https://api.example.com/v1' },
@@ -3894,7 +3853,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
 
     it('serves a request on the user’s own OpenRouter key while OpenRouter is disabled', async () => {
-      setOrganization({ disable_openrouter: true }, { gateway_settings: ['org-1'] });
+      setOrganization({ disable_openrouter: true });
       mockedGetProvider.mockResolvedValue(
         providerResult({
           provider: { ...provider, apiKey: 'sk-user-openrouter' },
@@ -3911,7 +3870,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
 
     it('serves a request on the user’s own OpenRouter key when a data region is set', async () => {
-      setOrganization({ data_region: 'eu' }, { gateway_settings: ['org-1'] });
+      setOrganization({ data_region: 'eu' });
       mockedGetProvider.mockResolvedValue(
         providerResult({
           provider: { ...provider, apiKey: 'sk-user-openrouter' },
@@ -3931,7 +3890,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
 
     it('does not pin a Vercel route carrying the user’s provider key to the data region', async () => {
-      setOrganization({ data_region: 'jp' }, { gateway_settings: ['org-1'] });
+      setOrganization({ data_region: 'jp' });
       mockedGetProvider.mockResolvedValue(
         providerResult({
           provider: vercelProvider,
@@ -3952,7 +3911,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
 
     it('does not pin a Vercel route carrying the user’s Vercel AI Gateway key to the data region', async () => {
-      setOrganization({ data_region: 'jp' }, { gateway_settings: ['org-1'] });
+      setOrganization({ data_region: 'jp' });
       mockedGetProvider.mockResolvedValue(
         providerResult({
           provider: { ...vercelProvider, apiKey: 'sk-user-vercel' },
@@ -3975,11 +3934,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     it.each(['teams', null] as const)(
       'ignores the settings of an organization whose plan is %s',
       async plan => {
-        setOrganization(
-          { disable_openrouter: true, data_region: 'eu' },
-          { gateway_settings: ['org-1'] },
-          plan
-        );
+        setOrganization({ disable_openrouter: true, data_region: 'eu' }, plan);
         mockedGetProvider.mockResolvedValue(
           providerResult({
             provider,
@@ -4003,7 +3958,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     );
 
     it('does not pin a Vercel route of a non-enterprise organization to the data region', async () => {
-      setOrganization({ data_region: 'jp' }, { gateway_settings: ['org-1'] }, 'teams');
+      setOrganization({ data_region: 'jp' }, 'teams');
       mockedGetProvider.mockResolvedValue(
         providerResult({
           provider: vercelProvider,
@@ -4022,6 +3977,34 @@ describe('POST /api/v1/chat/completions request handling', () => {
       ).toBeUndefined();
     });
 
+    it('does not apply organization gateway settings to a personal account', async () => {
+      setUserAuth();
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance: 1000,
+        settings: { disable_openrouter: true, data_region: 'eu' },
+        plan: 'enterprise',
+      });
+      mockedGetProvider.mockResolvedValue(
+        providerResult({
+          provider,
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+        })
+      );
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+
+      expect(response.status).toBe(200);
+      expect(mockedGetProvider).toHaveBeenCalledWith(
+        expect.objectContaining({ openRouterDisabled: false })
+      );
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].provider.apiUrl).toBe(
+        'https://openrouter.ai/api/v1'
+      );
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].inference_region).toBeNull();
+    });
+
     it.each([
       ['a disabled OpenRouter', { disable_openrouter: true }, true],
       ['a data region', { data_region: 'eu' }, true],
@@ -4029,7 +4012,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     ] as const)(
       'asks routing to bypass the Vercel opt-out list with %s: %s',
       async (_name, settings, expected) => {
-        setOrganization(settings, { gateway_settings: ['org-1'] });
+        setOrganization(settings);
         mockedGetProvider.mockResolvedValue(
           providerResult({
             provider: vercelProvider,
@@ -8237,31 +8220,21 @@ describe('auto routing with organization gateway settings', () => {
     } as never;
   }
 
-  function setOrganization(
-    settings: OrganizationSettings,
-    features: Partial<OrganizationFeatures>,
-    plan: OrganizationPlan = 'enterprise'
-  ) {
+  function setOrganization(settings: OrganizationSettings, plan: OrganizationPlan = 'enterprise') {
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: 'user-123', google_user_email: 'test@example.com', microdollars_used: 0 } as User,
       authFailedResponse: null,
       organizationId: 'org-1',
     });
     mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 1000, settings, plan });
-    mockedGetRuntimeOrganizationFeatures.mockResolvedValue({
-      ...DEFAULT_ORGANIZATION_FEATURES,
-      ...features,
-    });
   }
 
-  const regionEnabled = () =>
-    setOrganization({ data_region: 'eu' }, { gateway_settings: ['org-1'] });
+  const regionEnabled = () => setOrganization({ data_region: 'eu' });
 
   beforeEach(() => {
     jest.clearAllMocks();
     mockedGetStoredByokKeys.mockResolvedValue(storedKeys([]));
     setUserAuth();
-    mockedGetRuntimeOrganizationFeatures.mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     mockedGetProvider.mockResolvedValue(
       providerResult({
         provider: vercelProvider,
@@ -8318,7 +8291,6 @@ describe('auto routing with organization gateway settings', () => {
   });
 
   afterEach(() => {
-    mockedGetRuntimeOrganizationFeatures.mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     jest.mocked(evaluateEffectiveModelAccessPolicy).mockReturnValue({} as never);
   });
 
@@ -8356,10 +8328,7 @@ describe('auto routing with organization gateway settings', () => {
   });
 
   it('adds region denials to the policy and privacy denials', async () => {
-    setOrganization(
-      { data_region: 'eu', data_collection: 'deny' },
-      { gateway_settings: ['org-1'] }
-    );
+    setOrganization({ data_region: 'eu', data_collection: 'deny' });
     mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(['openai/gpt-4o']);
     mockedCollectDataCollectionRequiredAutoRoutingModelIds.mockResolvedValue([
       'meta/muse-spark-1.3-contributor',
@@ -8625,7 +8594,7 @@ describe('auto routing with organization gateway settings', () => {
     it.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
       'is served for %s without a region check when the organization has no region',
       async autoModel => {
-        setOrganization({}, { gateway_settings: ['org-1'] });
+        setOrganization({});
         mockedGetProvider.mockResolvedValue(
           providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
         );
@@ -8651,7 +8620,7 @@ describe('auto routing with organization gateway settings', () => {
   describe('the routing the region check evaluates', () => {
     it('is the request’s own: its API, provider object, settings and privacy', async () => {
       const settings = { data_region: 'eu', data_collection: 'deny' } as const;
-      setOrganization(settings, { gateway_settings: ['org-1'] });
+      setOrganization(settings);
 
       await handleLlmProxyRequest(
         makeRequest(
@@ -8934,8 +8903,7 @@ describe('auto routing with organization gateway settings', () => {
   });
 
   describe('with OpenRouter off and no region', () => {
-    const openRouterOff = () =>
-      setOrganization({ disable_openrouter: true }, { gateway_settings: ['org-1'] });
+    const openRouterOff = () => setOrganization({ disable_openrouter: true });
 
     beforeEach(() => {
       openRouterOff();
@@ -9034,10 +9002,7 @@ describe('auto routing with organization gateway settings', () => {
     });
 
     it('still names a region when the settings set one as well', async () => {
-      setOrganization(
-        { disable_openrouter: true, data_region: 'jp' },
-        { gateway_settings: ['org-1'] }
-      );
+      setOrganization({ disable_openrouter: true, data_region: 'jp' });
 
       await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
 
@@ -9046,28 +9011,26 @@ describe('auto routing with organization gateway settings', () => {
   });
 
   describe.each([
-    ['the gateway settings feature is off', () => setOrganization({ data_region: 'eu' }, {})],
     [
-      'the gateway settings feature is off and OpenRouter is disabled',
-      () => setOrganization({ disable_openrouter: true }, {}),
+      'the organization is on the teams plan',
+      () => setOrganization({ disable_openrouter: true, data_region: 'eu' }, 'teams'),
     ],
     [
-      'the organization is not on the enterprise plan',
-      () => setOrganization({ data_region: 'eu' }, { gateway_settings: ['org-1'] }, 'teams'),
+      'the enterprise organization leaves OpenRouter on and sets no region',
+      () => setOrganization({ disable_openrouter: false }),
     ],
+    ['the enterprise organization sets neither OpenRouter nor a region', () => setOrganization({})],
     [
-      'the organization is not on the enterprise plan and OpenRouter is disabled',
-      () => setOrganization({ disable_openrouter: true }, { gateway_settings: ['org-1'] }, 'teams'),
+      'the caller is an individual account with advanced settings',
+      () => {
+        setUserAuth();
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({
+          balance: 1000,
+          settings: { disable_openrouter: true, data_region: 'eu' },
+          plan: 'enterprise',
+        });
+      },
     ],
-    [
-      'the organization leaves OpenRouter on and sets no region',
-      () => setOrganization({ disable_openrouter: false }, { gateway_settings: ['org-1'] }),
-    ],
-    [
-      'the organization sets neither OpenRouter nor a region',
-      () => setOrganization({}, { gateway_settings: ['org-1'] }),
-    ],
-    ['the caller has no organization', () => setUserAuth()],
   ])('when %s', (_name, configure) => {
     beforeEach(() => {
       configure();

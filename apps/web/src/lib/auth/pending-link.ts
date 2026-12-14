@@ -45,20 +45,31 @@ export type PendingLinkResult =
   | { status: 'linked'; provider: AuthProviderId }
   | { status: 'failed'; reason: PendingLinkFailureReason };
 
-export type PendingLinkSummary = {
+type PendingLinkSummaryBase = {
   provider: AuthProviderId;
-  /** The email address of the identity being attached. */
+  /** The email address of the identity being attached (the caller's own claim). */
   email: string;
   displayName: string | null;
-  /** The primary address of the account the identity attaches to. */
-  accountEmail: string;
-  methods: AuthProviderId[];
   emailCode: boolean;
   expiresAt: string;
   kind: PendingAuthLink['kind'];
   callbackPath: string | null;
   kiloUserId: string;
 };
+
+/**
+ * Pre-proof, the caller has not shown they own the target account, so the
+ * summary names only the identity being attached: no `accountEmail`, no
+ * `methods` of the target account leak to whoever holds the pending-link secret.
+ */
+export type PendingLinkSummary =
+  | (PendingLinkSummaryBase & { proven: false })
+  | (PendingLinkSummaryBase & {
+      proven: true;
+      /** The primary address of the account the identity attaches to. */
+      accountEmail: string;
+      methods: AuthProviderId[];
+    });
 
 const secretSchema = z.string().trim().min(1).max(512);
 
@@ -230,19 +241,29 @@ export function pendingLinkIdentity(row: PendingAuthLink): CreateOrUpdateUserArg
   };
 }
 
-export async function summarizePendingLink(row: PendingAuthLink): Promise<PendingLinkSummary> {
-  const account = await findUserById(row.kilo_user_id);
-  return {
+export async function summarizePendingLink(
+  row: PendingAuthLink,
+  proven: boolean
+): Promise<PendingLinkSummary> {
+  const base: PendingLinkSummaryBase = {
     provider: row.provider,
     email: row.email,
     displayName: row.display_name,
-    accountEmail: account?.google_user_email ?? row.email,
-    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
     emailCode: row.email_code_allowed,
     expiresAt: new Date(row.expires_at).toISOString(),
     kind: row.kind,
     callbackPath: row.callback_path,
     kiloUserId: row.kilo_user_id,
+  };
+  if (!proven) {
+    return { ...base, proven: false };
+  }
+  const account = await findUserById(row.kilo_user_id);
+  return {
+    ...base,
+    proven: true,
+    accountEmail: account?.google_user_email ?? row.email,
+    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
   };
 }
 

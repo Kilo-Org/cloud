@@ -8,11 +8,7 @@ import {
   resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import {
-  providerOptionsNotSupportedResponse,
-  temporarilyUnavailableResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { providerOptionsNotSupportedResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { inferenceProvidersNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   credentialUnreadableResponse,
@@ -35,9 +31,11 @@ import {
   organizationProviderPreferences,
   paidUsageRejection,
   resolveGatewayCaller,
-  resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
-import { getRouteInferenceRegion } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
+import {
+  getOrganizationGatewaySettings,
+  getRouteInferenceRegion,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { resolveEmbeddingOrDecisionRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
@@ -234,19 +232,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     organizationBot
   );
   const { balance, settings, plan, payer } = account;
-  let gatewaySettings;
-  try {
-    gatewaySettings = await resolveOrganizationGatewaySettings({
-      organizationId,
-      plan,
-      settings,
-    });
-  } catch (error) {
-    if (error instanceof OrganizationFeaturesUnavailableError) {
-      return temporarilyUnavailableResponse();
-    }
-    throw error;
-  }
+  const gatewaySettings = getOrganizationGatewaySettings({ id: organizationId, plan, settings });
   // The member's provider routes decide which of the owner's keys may serve the request.
   const organizationDecision = organizationId
     ? organizationBot

@@ -47,7 +47,6 @@ import {
   type AutoFreeStickiness,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { getOpenRouterChatModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import {
   isVercelModel,
   isVercelRoutingEnabledForModel,
@@ -419,8 +418,7 @@ export async function resolveAutoModel(
     if (params.efficientDecision) {
       try {
         decision = await params.efficientDecision();
-      } catch (error) {
-        if (error instanceof OrganizationFeaturesUnavailableError) throw error;
+      } catch {
         return { kind: 'auto_routing_unavailable' };
       }
     }
@@ -444,8 +442,7 @@ export async function resolveAutoModel(
     let decision: AutoRoutingDecision | null = null;
     try {
       decision = await params.frontierDecision();
-    } catch (error) {
-      if (error instanceof OrganizationFeaturesUnavailableError) throw error;
+    } catch {
       return { kind: 'auto_routing_unavailable' };
     }
     if (decision && !isVirtualAutoModelId(decision.model)) {

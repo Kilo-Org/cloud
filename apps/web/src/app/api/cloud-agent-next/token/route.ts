@@ -14,12 +14,14 @@ import {
 } from '@/lib/auth/resource-delegation';
 
 const operationSchema = z.literal('sessions.read');
-const legacyRequestSchema = z.object({ organizationId: z.uuid().optional() }).strict();
 /** A mixed-case organization id is canonicalized before it is validated. */
 const canonicalOrganizationIdSchema = z
   .string()
   .transform(value => value.toLowerCase())
   .pipe(z.uuid());
+const legacyRequestSchema = z
+  .object({ organizationId: canonicalOrganizationIdSchema.optional() })
+  .strict();
 const utsRequestSchema = z
   .object({ organizationId: canonicalOrganizationIdSchema.optional(), operation: operationSchema })
   .strict();
@@ -156,7 +158,12 @@ async function postLegacyTokenHandler(request: Request) {
   if (!input.success) {
     return errorResponse(400, 'Expected an object with an optional organizationId');
   }
-  if (organizationId && input.data.organizationId && input.data.organizationId !== organizationId) {
+  const canonicalHeaderOrganizationId = organizationId?.toLowerCase();
+  if (
+    canonicalHeaderOrganizationId &&
+    input.data.organizationId &&
+    input.data.organizationId !== canonicalHeaderOrganizationId
+  ) {
     return errorResponse(400, 'organizationId does not match the organization header');
   }
 
@@ -169,7 +176,7 @@ async function postLegacyTokenHandler(request: Request) {
   try {
     const { token, expiresAt } = await createControlTokenForRequest(user, 'cloud-agent-next', {
       headers: request.headers,
-      organizationId: input.data.organizationId ?? organizationId,
+      organizationId: input.data.organizationId ?? canonicalHeaderOrganizationId,
       tokenSource: 'cloud-agent',
       expiresIn: 15 * 60,
     });

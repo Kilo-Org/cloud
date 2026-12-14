@@ -4,10 +4,8 @@ import {
   mutateOrganizationSettings,
   setOrganizationRecommendationsDigestEnabled,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import type {
-  OrganizationPlan,
-  OrganizationSettings,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { Organization } from '@kilocode/db/schema';
+import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
@@ -49,10 +47,7 @@ import {
   type OrganizationBrowserPolicy,
 } from '@/lib/organizations/browser-policy';
 import { isLocalSessionSyncPolicyAvailable } from '@/lib/organizations/local-session-sync-policy';
-import {
-  isOrganizationFeatureEnabled,
-  readOrganizationFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { toClientOrganizationSettings } from '@/lib/organizations/client-organization';
 import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { getModelGateways } from '@kilocode/web-shared/lib/ai-gateway/providers/model-gateway-availability';
@@ -427,7 +422,7 @@ const KiloByokOnlyProviderRulesResponseSchema = z.object({
 });
 
 const GatewaySettingsResponseSchema = z.object({
-  /** Whether the `gateway_settings` feature makes the OpenRouter and region policies available. */
+  /** Existing web and mobile clients check this before showing the gateway controls. */
   available: z.boolean(),
   disable_openrouter: z.boolean(),
   data_region: OrganizationDataRegionSchema.nullable(),
@@ -442,17 +437,17 @@ const ModelGatewayAvailabilityResponseSchema = z.object({
   gateways: z.array(z.enum(['vercel', 'openrouter', 'direct'])),
 });
 
-/**
- * The advanced gateway policies are an enterprise feature, rolled out per organization through the
- * `gateway_settings` organization feature. The gateway ignores them on any other plan.
- */
-async function isGatewaySettingsAvailable(organizationId: string, plan: OrganizationPlan) {
-  if (plan !== 'enterprise') return false;
-  return isOrganizationFeatureEnabled(
-    await readOrganizationFeatures(db),
-    'gateway_settings',
-    organizationId
-  );
+function requireAdvancedPolicies(organization: Organization | null) {
+  if (!organization || organization.deleted_at) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+  if (organization.plan !== 'enterprise') {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Advanced policies are not available for this organization.',
+    });
+  }
+  return organization.settings;
 }
 
 function createGatewaySettingsDiffMessage(
@@ -495,11 +490,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
       if (!organization) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
+      const settings = toClientOrganizationSettings(organization.plan, organization.settings);
       return {
-        available: await isGatewaySettingsAvailable(input.organizationId, organization.plan),
-        disable_openrouter: organization.settings.disable_openrouter ?? false,
-        data_region: organization.settings.data_region ?? null,
-        disable_new_models: organization.settings.disable_new_models ?? false,
+        available: organization.plan === 'enterprise',
+        disable_openrouter: settings.disable_openrouter ?? false,
+        data_region: settings.data_region ?? null,
+        disable_new_models: settings.disable_new_models ?? false,
       };
     }),
 
@@ -507,16 +503,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .input(OrganizationIdInputSchema.extend({ modelId: z.string().min(1) }))
     .output(ModelGatewayAvailabilityResponseSchema)
     .query(async ({ input }) => {
-      const organization = await getOrganizationById(input.organizationId);
-      if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-      if (!(await isGatewaySettingsAvailable(input.organizationId, organization.plan))) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Advanced policies are not available for this organization.',
-        });
-      }
+      requireAdvancedPolicies(await getOrganizationById(input.organizationId));
       return { gateways: await getModelGateways(input.modelId) };
     }),
 
@@ -526,24 +513,13 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_openrouter, data_region } = input;
-      const organization = await getOrganizationById(organizationId);
-      if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-      if (!(await isGatewaySettingsAvailable(organizationId, organization.plan))) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Advanced policies are not available for this organization.',
-        });
-      }
-
       const updatedSettings = await db.transaction(async tx => {
         let previousSettings: OrganizationSettings = {};
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
-            previousSettings = organization.settings;
-            const settingsUpdate: OrganizationSettings = { ...organization.settings };
+            previousSettings = requireAdvancedPolicies(organization);
+            const settingsUpdate: OrganizationSettings = { ...previousSettings };
             if (disable_openrouter !== undefined) {
               settingsUpdate.disable_openrouter = disable_openrouter;
             }
@@ -586,8 +562,6 @@ export const organizationsSettingsRouter = createTRPCRouter({
       return { settings: updatedSettings };
     }),
 
-  // Unlike the gateway policies above, this policy is available to every enterprise
-  // organization, whether or not the `gateway_settings` feature is enabled for it.
   updateNewModelsPolicy: organizationAdminMutationProcedure
     .input(UpdateNewModelsPolicyInputSchema)
     .output(SettingsResponseSchema)
@@ -600,14 +574,8 @@ export const organizationsSettingsRouter = createTRPCRouter({
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
-            if (organization.plan !== 'enterprise') {
-              throw new TRPCError({
-                code: 'FORBIDDEN',
-                message: 'Advanced policies are not available for this organization.',
-              });
-            }
-            previousSettings = organization.settings;
-            return { ...organization.settings, disable_new_models };
+            previousSettings = requireAdvancedPolicies(organization);
+            return { ...previousSettings, disable_new_models };
           },
           tx
         );
@@ -1096,7 +1064,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       });
 
       return {
-        settings: updatedSettings,
+        settings: toClientOrganizationSettings(existingOrg.plan, updatedSettings),
       };
     }),
 
@@ -1154,7 +1122,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       });
 
       return {
-        settings: updatedSettings,
+        settings: toClientOrganizationSettings(existingOrg.plan, updatedSettings),
       };
     }),
 
@@ -1226,7 +1194,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       });
 
       return {
-        settings: updatedSettings,
+        settings: toClientOrganizationSettings(existingOrg.plan, updatedSettings),
       };
     }),
 

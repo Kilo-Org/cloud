@@ -52,6 +52,7 @@ import type {
 } from '@/lib/session-ingest-client';
 import { SessionIngestUnavailableError } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
+import type * as ResourceDelegation from '@/lib/auth/resource-delegation';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -3371,6 +3372,30 @@ describe('cli-sessions-v2-router', () => {
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
       ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
     });
+
+    it.each([
+      [403, 'FORBIDDEN', 'This organization requires SSO sign-in'],
+      [503, 'SERVICE_UNAVAILABLE', 'Organization SSO policy is unavailable'],
+    ] as const)(
+      'propagates %s %s from createControlTokenForRequest without converting to INTERNAL_SERVER_ERROR',
+      async (status, code, message) => {
+        await insertWorkspaceSession();
+        const { TypedResourceDelegationError } = jest.requireActual<typeof ResourceDelegation>(
+          '@/lib/auth/resource-delegation'
+        );
+        const delegationError = new TypedResourceDelegationError(
+          status,
+          status === 403 ? 'FORBIDDEN' : 'MIGRATION_UNAVAILABLE',
+          message
+        );
+        jest.mocked(createControlTokenForRequest).mockRejectedValueOnce(delegationError);
+        const caller = await createCallerForUser(regularUser.id);
+        await expect(
+          caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+        ).rejects.toMatchObject({ code, message });
+        expect(mockGetSessionIfPresent).not.toHaveBeenCalled();
+      }
+    );
 
     it('checks ownership before reading runtime state', async () => {
       await insertWorkspaceSession();

@@ -1565,7 +1565,97 @@ type SessionHistoryRead = {
   history: KiloSdkMessageHistory | null;
   outcome: SessionHistoryReadOutcome;
   invalidDataStage?: 'history_do_read' | 'history_page_contract';
+  contractIssues?: string[];
 };
+
+/** Bounded structural diagnostics for one history contract rejection. */
+export const MAX_HISTORY_CONTRACT_ISSUES = 5;
+
+function formatHistoryContractPath(path: readonly PropertyKey[]): string {
+  if (path.length === 0) return '$';
+  let formatted = '';
+  for (const segment of path) {
+    if (typeof segment === 'number') {
+      formatted = formatted === '' ? '[]' : `${formatted}[]`;
+    } else {
+      formatted = formatted === '' ? String(segment) : `${formatted}.${String(segment)}`;
+    }
+  }
+  return formatted;
+}
+
+function historyContractBranchDepth(issues: readonly z.core.$ZodIssue[]): number {
+  let depth = 0;
+  for (const issue of issues) {
+    let issueDepth = issue.path.length;
+    if (issue.code === 'invalid_union' && issue.errors.length > 0) {
+      issueDepth += Math.max(...issue.errors.map(branch => historyContractBranchDepth(branch)));
+    }
+    depth = Math.max(depth, issueDepth);
+  }
+  return depth;
+}
+
+function deepestHistoryContractBranch(
+  branches: readonly (readonly z.core.$ZodIssue[])[]
+): readonly z.core.$ZodIssue[] {
+  let best: readonly z.core.$ZodIssue[] = [];
+  let bestDepth = -1;
+  for (const branch of branches) {
+    const depth = historyContractBranchDepth(branch);
+    if (depth > bestDepth) {
+      best = branch;
+      bestDepth = depth;
+    }
+  }
+  return best;
+}
+
+/**
+ * Structural-only summary of contract issues: masked path plus Zod code.
+ * Issue messages, inputs and expected/received values never enter the
+ * summary, so no stored content can leak into the log. Zod union branch
+ * issue paths are relative to the union, so the union's own path prefixes
+ * the chosen branch; the deepest branch wins, earliest on a tie.
+ */
+export function summarizeHistoryContractIssues(issues: readonly z.core.$ZodIssue[]): string[] {
+  const seen = new Set<string>();
+  const summarized: string[] = [];
+  const visit = (current: readonly z.core.$ZodIssue[], prefix: readonly PropertyKey[]): void => {
+    for (const issue of current) {
+      if (summarized.length >= MAX_HISTORY_CONTRACT_ISSUES) return;
+      const path = [...prefix, ...issue.path];
+      if (issue.code === 'invalid_union' && issue.errors.length > 0) {
+        visit(deepestHistoryContractBranch(issue.errors), path);
+        continue;
+      }
+      const entry = `${formatHistoryContractPath(path)}:${issue.code}`;
+      if (!seen.has(entry)) {
+        seen.add(entry);
+        summarized.push(entry);
+      }
+    }
+  };
+  visit(issues, []);
+  return summarized;
+}
+
+/**
+ * `persistedKiloSdkMessageHistorySchema` is a union whose page branch is
+ * first, so a page-shaped rejection arrives as one `invalid_union` issue
+ * wrapping every branch. The caller already knows the body is page-shaped,
+ * so branch zero carries the actual page field paths.
+ */
+function summarizeHistoryPageContractIssues(issues: readonly z.core.$ZodIssue[]): string[] {
+  if (issues.length === 1) {
+    const [first] = issues;
+    if (first && first.code === 'invalid_union' && first.errors.length > 0) {
+      const [pageBranch] = first.errors;
+      if (pageBranch) return summarizeHistoryContractIssues(pageBranch);
+    }
+  }
+  return summarizeHistoryContractIssues(issues);
+}
 
 /**
  * The read did not answer, so nothing is known about the stored page: a retry
@@ -1619,13 +1709,14 @@ function classifyHistoryRead(rawHistory: unknown): SessionHistoryRead {
       ...(outcome === 'invalid_data' && { invalidDataStage: 'history_do_read' }),
     };
   }
-  return isPageShapedHistory(rawHistory)
-    ? {
-        history: { kind: 'invalid_data' },
-        outcome: 'invalid_data',
-        invalidDataStage: 'history_page_contract',
-      }
-    : TRANSIENT_HISTORY_READ;
+  if (!isPageShapedHistory(rawHistory)) return TRANSIENT_HISTORY_READ;
+  const contractIssues = summarizeHistoryPageContractIssues(parsed.error.issues);
+  return {
+    history: { kind: 'invalid_data' },
+    outcome: 'invalid_data',
+    invalidDataStage: 'history_page_contract',
+    ...(contractIssues.length > 0 && { contractIssues }),
+  };
 }
 
 /**
@@ -1818,6 +1909,7 @@ api.get('/session/:sessionId/messages', async c => {
     hasCursor: inputParse.data.before !== undefined,
     outcome,
     ...(read !== 'transient' && read.invalidDataStage && { stage: read.invalidDataStage }),
+    ...(read !== 'transient' && read.contractIssues ? { contractIssues: read.contractIssues } : {}),
     messageCount: page?.messages.length ?? 0,
     omittedItemCount: page?.omittedItemCount ?? 0,
     hasNextCursor: page ? page.nextCursor !== null : false,

@@ -9,13 +9,20 @@ import { testSts } from '../sts-test-fixture';
 import { DrizzleQueryError, SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
+import { z } from 'zod';
 import {
   getSessionShareExpiresAt,
   sessionShareDurationSchema,
 } from '@kilocode/session-ingest-contracts';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
-import { api, SESSION_DELETE_CLEANUP_BUDGET_MS, SESSION_DELETE_CONFIRM_BUDGET_MS } from './api';
+import {
+  api,
+  MAX_HISTORY_CONTRACT_ISSUES,
+  summarizeHistoryContractIssues,
+  SESSION_DELETE_CLEANUP_BUDGET_MS,
+  SESSION_DELETE_CONFIRM_BUDGET_MS,
+} from './api';
 
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class {},
@@ -3236,9 +3243,143 @@ describe('api routes', () => {
     expect(await res.json()).toMatchObject({ success: true, history: { kind: 'invalid_data' } });
     expect(readKiloSdkMessages).toHaveBeenCalledTimes(2);
     expect(log).toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: 'invalid_data', stage: 'history_page_contract' })
+      expect.objectContaining({
+        outcome: 'invalid_data',
+        stage: 'history_page_contract',
+        contractIssues: ['nextCursor:invalid_type'],
+      })
     );
     log.mockRestore();
+  });
+
+  it('logs structural contractIssues for a bad field inside messages, without leaking values', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
+
+    const readKiloSdkMessages = vi.fn(async () => ({
+      messages: [
+        {
+          info: {
+            id: 'msg_user_01',
+            sessionID: 'ses_12345678901234567890123456',
+            role: 'user',
+            time: { created: 1761000000100 },
+            agent: 'build',
+            // A string where the contract requires the model object.
+            model: 'do-not-log-model-value',
+          },
+          parts: [
+            {
+              id: 'prt_user_01',
+              sessionID: 'ses_12345678901234567890123456',
+              messageID: 'msg_user_01',
+              type: 'text',
+              text: 'do-not-log-part-text',
+            },
+          ],
+        },
+      ],
+      nextCursor: null,
+      omittedItemCount: 0,
+    }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
+        method: 'GET',
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ success: true, history: { kind: 'invalid_data' } });
+    expect(readKiloSdkMessages).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'kilo_sdk_history_read',
+        outcome: 'invalid_data',
+        stage: 'history_page_contract',
+        contractIssues: ['messages[].info.model:invalid_type'],
+      })
+    );
+    const logged = JSON.stringify(log.mock.calls);
+    expect(logged).not.toContain('do-not-log-model-value');
+    expect(logged).not.toContain('do-not-log-part-text');
+    log.mockRestore();
+  });
+
+  describe('summarizeHistoryContractIssues', () => {
+    it('masks numeric path segments and deduplicates identical entries', () => {
+      const schema = z.object({
+        messages: z.array(
+          z.object({
+            info: z.object({ model: z.object({ providerID: z.string(), modelID: z.string() }) }),
+          })
+        ),
+      });
+      const parsed = schema.safeParse({
+        messages: [{ info: { model: 'do-not-log-model-value' } }, { info: { model: 42 } }],
+      });
+      if (parsed.success) throw new Error('expected the fixture to fail the schema');
+      expect(
+        summarizeHistoryContractIssues([...parsed.error.issues, ...parsed.error.issues])
+      ).toEqual(['messages[].info.model:invalid_type']);
+    });
+
+    it('caps the summary at five entries in order', () => {
+      const schema = z.object({
+        a: z.number(),
+        b: z.number(),
+        c: z.number(),
+        d: z.number(),
+        e: z.number(),
+        f: z.number(),
+        g: z.number(),
+      });
+      const parsed = schema.safeParse({ a: 'x', b: 'x', c: 'x', d: 'x', e: 'x', f: 'x', g: 'x' });
+      if (parsed.success) throw new Error('expected the fixture to fail the schema');
+      const summarized = summarizeHistoryContractIssues(parsed.error.issues);
+      expect(summarized).toHaveLength(MAX_HISTORY_CONTRACT_ISSUES);
+      expect(summarized).toEqual([
+        'a:invalid_type',
+        'b:invalid_type',
+        'c:invalid_type',
+        'd:invalid_type',
+        'e:invalid_type',
+      ]);
+    });
+
+    it('prefixes the deepest union branch and renders an empty path as $', () => {
+      const schema = z.object({
+        wrapper: z.union([
+          z.object({
+            kind: z.literal('page'),
+            messages: z.array(
+              z.object({
+                info: z.object({
+                  model: z.object({ providerID: z.string() }),
+                }),
+              })
+            ),
+          }),
+          z.object({ kind: z.literal('failure'), phase: z.number() }),
+        ]),
+      });
+      const parsed = schema.safeParse({
+        wrapper: { kind: 'other', messages: [{ info: { model: 42 } }], phase: 'x' },
+      });
+      if (parsed.success) throw new Error('expected the fixture to fail the schema');
+      expect(summarizeHistoryContractIssues(parsed.error.issues)).toEqual([
+        'wrapper.kind:invalid_value',
+        'wrapper.messages[].info.model:invalid_type',
+      ]);
+
+      const root = z.string().safeParse(42);
+      if (root.success) throw new Error('expected the fixture to fail the schema');
+      expect(summarizeHistoryContractIssues(root.error.issues)).toEqual(['$:invalid_type']);
+    });
   });
 
   it('serves the page when the same read answers it on the confirming read', async () => {
@@ -3353,6 +3494,7 @@ describe('api routes', () => {
           hasNextCursor: false,
         })
       );
+      expect(log.mock.calls.at(-1)?.[0]).not.toHaveProperty('contractIssues');
       log.mockRestore();
     });
 

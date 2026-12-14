@@ -104,6 +104,33 @@ export async function assertAuthorityVersionFence(
   if (await authorityVersionFenced(tx, subject, authorityVersion)) orgAuthorityUnavailable();
 }
 
+/**
+ * The full fence for a caller holding only a membership read's `authorityVersion` (no
+ * `OrgAuthorityAnswer`): the prepared-hold check under the shared subject lock, plus the
+ * version check. Throws retryable, exactly as `assertAuthorityFence` does.
+ */
+export async function assertMembershipAuthorityFence(
+  tx: UtsDb,
+  subject: string,
+  authorityVersion: number | undefined
+) {
+  if (await subjectAuthorityHeld(tx, subject)) orgAuthorityUnavailable();
+  await assertAuthorityVersionFence(tx, subject, authorityVersion);
+}
+
+/**
+ * The read-only form of `assertMembershipAuthorityFence`: `true` when the subject is held or a
+ * newer subject operation fences the membership read's version. Never throws.
+ */
+export async function membershipAuthorityFenced(
+  tx: UtsDb,
+  subject: string,
+  authorityVersion: number | undefined
+): Promise<boolean> {
+  if (await subjectAuthorityHeld(tx, subject)) return true;
+  return authorityVersionFenced(tx, subject, authorityVersion);
+}
+
 async function authorityVersionFenced(
   tx: UtsDb,
   subject: string,

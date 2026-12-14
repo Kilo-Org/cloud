@@ -156,7 +156,9 @@ export function worktreeGrant(
       .where(eq(retired.id, grantId));
     if (revoked !== undefined) return null;
     await lockSubject(tx, ownerId);
-    if (action === 'issue') await assertAuthorityFence(tx, ownerId, authority);
+    // Both non-revoke actions mint: `renew` returns a result the caller signs into a fresh
+    // org-scoped runtime token, so it fences the prefetched answer exactly as `issue` does.
+    await assertAuthorityFence(tx, ownerId, authority);
     if (action === 'issue') {
       if (source === null) return null;
       const deadline = await browserDeadline(

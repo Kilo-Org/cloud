@@ -134,6 +134,9 @@ async function issue(
     if (orgId !== null) {
       authorityForBoundRow(orgId, authority);
       await lockSelectedOrgAuthority(tx, grant.accountId, authority);
+    } else {
+      // Personal scoped ticket: the subject-wide prepared-hold fence still applies.
+      await lockSelectedOrgAuthority(tx, grant.accountId);
     }
     if (
       !selectedOrgAuthorityIsCurrent(authority, proof) ||
@@ -145,6 +148,10 @@ async function issue(
       authorityForBoundRow(grant.orgId, authority);
       await lockSelectedOrgAuthority(tx, grant.accountId, authority);
       if (!selectedOrgAuthorityIsCurrent(authority, proof)) return { outcome: 'invalid_grant' };
+    } else {
+      // Personal ticket: the grant/account snapshot above is unlocked, so run the subject-wide
+      // prepared-hold fence (shared subject lock) before the insert, as redeem does.
+      await lockSelectedOrgAuthority(tx, grant.accountId);
     }
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
       return { outcome: 'invalid_target' };

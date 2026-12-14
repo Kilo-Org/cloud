@@ -29,10 +29,12 @@ import { lockSubject } from '../subjects/authority-locks';
 import {
   assertAuthorityFence,
   authorityAnswerFenced,
+  membershipAuthorityFenced,
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
   selectedOrgAuthorityIsCurrent,
+  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
 import {
   admitWorkflowAuthorizer,
@@ -223,6 +225,7 @@ async function liveSource(
   }
   const [current] = await query.for('share', { of: grant });
   if (current === undefined) return null;
+  if (await subjectAuthorityHeld(tx, current.authorizer)) return null;
   if (current.orgId !== null && (await authorityAnswerFenced(tx, current.authorizer, authority)))
     return null;
   return authorityAdmits(current, authority, rule, exchange !== undefined) ? current : null;
@@ -352,7 +355,19 @@ export function workSources(
                 .select({ id: accounts.id })
                 .from(accounts)
                 .where(and(eq(accounts.id, webhookBot(orgId)), eq(accounts.status, 'active')));
-              if (bot === undefined || !membershipAdmits(botMembership))
+              // The bot is the subject this grant acts as: fence its prefetched membership
+              // (prepared hold or a newer subject operation) as well as the authorizer's.
+              if (
+                bot === undefined ||
+                !membershipAdmits(botMembership) ||
+                (await membershipAuthorityFenced(
+                  tx,
+                  webhookBot(orgId),
+                  botMembership === null || botMembership.kind === 'unavailable'
+                    ? undefined
+                    : botMembership.authorityVersion
+                ))
+              )
                 return { outcome: 'org_denied' };
             }
           }
@@ -507,6 +522,19 @@ export function workSources(
             const effectiveSubject =
               source.principal === 'webhook_bot' ? webhookBot(orgId) : resolvedSubject;
             if (effectiveSubject === null) return { outcome: 'resolve_principal', org_id: orgId };
+            // The token's subject is reassigned to this effective subject, so fence its
+            // prefetched membership here (shared subject lock + prepared hold + version), not
+            // only the authorizer fenced in `liveSource`.
+            if (
+              await membershipAuthorityFenced(
+                tx,
+                effectiveSubject,
+                membership === null || membership.kind === 'unavailable'
+                  ? undefined
+                  : membership.authorityVersion
+              )
+            )
+              return { outcome: 'invalid_grant' };
             const [eligible] = await tx
               .select({ id: accounts.id })
               .from(accounts)

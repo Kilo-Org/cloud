@@ -119,7 +119,10 @@ export async function refreshFirstParty(
   // revocation answers retryable instead of queueing): liveness decided from an unlocked
   // snapshot could still mint after that revocation commits.
   const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'no_wait');
-  if (grant && grant.orgId !== null)
+  // Fence org-bound grants and silent-org mints alike: a personal grant presenting a requested
+  // organization mints from that prefetched requested-org answer, so it needs the same version
+  // check as a grant already bound to an organization.
+  if (grant && (grant.orgId !== null || (input.requestedOrgId ?? null) !== null))
     await assertAuthorityVersionFence(
       tx,
       grant.accountId,

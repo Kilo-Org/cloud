@@ -999,18 +999,17 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
     ]);
 
     // NextAuth browser session signed through source SSO org admits direct and inherited child org,
-    // including uppercase UUID inputs.
+    // including uppercase UUID inputs, and signs canonical lowercase organizationId into control tokens.
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: current,
       authFailedResponse: null,
       ssoSourceOrganizationId: parent.id.toUpperCase(),
     });
-    await expect(
-      getResourceDelegationAuthority(current, {
-        headers: new Headers(),
-        organizationId: child.id.toUpperCase(),
-      })
-    ).resolves.toMatchObject({ credentialKind: 'human-api', user: { id: current.id } });
+    const issued = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: new Headers(),
+      organizationId: child.id.toUpperCase(),
+    });
+    expect(jwt.decode(issued.token)).toMatchObject({ organizationId: child.id });
 
     // UTS browser session carrying WorkOS org admits SSO org even without ssoSourceOrganizationId.
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({

@@ -435,7 +435,7 @@ async function createModernControlToken(
     tokenPurpose: authority.credentialKind,
     credentialExchange: false,
     extra: {
-      organizationId: options?.organizationId ?? authority.organizationId,
+      organizationId: (options?.organizationId ?? authority.organizationId)?.toLowerCase(),
       tokenSource: options?.tokenSource ?? authority.tokenSource,
       deviceSessionId: authority.deviceSessionId,
       botId: options?.extra?.botId,

@@ -126,9 +126,13 @@ export async function authenticateUtsHomeWidget(
       knownExistingUser: { google_user_email: user.google_user_email },
     });
     if (!eligibility.ok) {
+      if (eligibility.status === 503) {
+        throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
+      }
       const domain = getLowerDomainFromEmail(user.google_user_email);
       const authority = domain ? await resolveSsoAuthorityForDomain(domain) : null;
       const ssoProven =
+        eligibility.status === 403 &&
         eligibility.errorCode === 'SSO_ERROR' &&
         authority?.status === 'required' &&
         amrSatisfiesSso(parsed.data.amr) &&

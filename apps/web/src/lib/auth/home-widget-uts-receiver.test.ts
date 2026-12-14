@@ -207,6 +207,25 @@ describe('UTS Home widget receipt', () => {
     });
   });
 
+  it('returns SERVICE_UNAVAILABLE for a personal widget when WorkOS domain authority is unresolved (503)', async () => {
+    verifyAs({ org: undefined, amr: ['sso'] }, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 503,
+      errorCode: 'SSO_ERROR',
+    });
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: 'org-bound',
+    });
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
   it('denies a personal widget for an SSO-required domain without SSO provenance', async () => {
     verifyAs({ org: undefined }, null);
     mockEligibility.mockResolvedValue({

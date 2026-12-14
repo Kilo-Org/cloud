@@ -795,6 +795,39 @@ async function resolveTerminalOwner(
   return undefined;
 }
 
+/**
+ * The owner a retry mints its workflow token for. Dispatch attributes an organization
+ * review to the code-review bot user, or to the integration's requester when the
+ * organization has no bot user. The terminal resolver answers canDispatch=false in that
+ * second case because the other callers must not dispatch, so the retry resolves the
+ * dispatch rule here without changing that resolver.
+ */
+async function resolveRetryWorkflowOwner(review: CloudAgentCodeReview): Promise<Owner | undefined> {
+  if (review.owned_by_organization_id) {
+    const organizationId = review.owned_by_organization_id;
+    const botUserId = await getBotUserId(organizationId, 'code-review');
+    if (botUserId) {
+      return { type: 'org', id: organizationId, userId: botUserId };
+    }
+
+    // Only the review owner's own integration may name the requester.
+    const integration = await resolveReviewProviderIntegration(review, {
+      type: 'org',
+      id: organizationId,
+    });
+    const requesterUserId = integration?.kilo_requester_user_id;
+    if (!requesterUserId) return undefined;
+
+    return { type: 'org', id: organizationId, userId: requesterUserId };
+  }
+
+  if (review.owned_by_user_id) {
+    return { type: 'user', id: review.owned_by_user_id, userId: review.owned_by_user_id };
+  }
+
+  return undefined;
+}
+
 const GITHUB_COMMENT_MAX_CHARACTERS = 65_536;
 const MODEL_NOT_FOUND_CHECK_TITLE = 'Selected model is no longer available';
 const MODEL_NOT_FOUND_STATUS_SUMMARY = `The review did not run because the selected model is no longer available. Choose another model in Kilo Code review settings: ${MODEL_NOT_FOUND_SUMMARY_URL}`;
@@ -1980,7 +2013,13 @@ export async function POST(
     );
 
     let terminalOwnerResolution: TerminalOwnerResolution | undefined;
+    // After an owner lookup fails for this callback, later lookups answer undefined
+    // instead of retrying the failing dependency. The callers already handle a
+    // missing resolution, and the callback must still reach the gate and check
+    // publication rather than throw and be treated as a stale redelivery.
+    let terminalOwnerResolutionUnavailable = false;
     const getTerminalOwnerResolution = async () => {
+      if (terminalOwnerResolutionUnavailable) return undefined;
       terminalOwnerResolution ??= await resolveTerminalOwner(review, reviewId);
       return terminalOwnerResolution;
     };
@@ -2070,7 +2109,13 @@ export async function POST(
 
               // A thrown owner lookup must take the same no-token path as a missing
               // owner or a failed mint: no dispatch, and a known reason on the review.
-              const retryOwner = await getTerminalOwnerResolution().catch((error: unknown) => {
+              // The failure also stops later lookups for this callback, so the gate and
+              // check publication still run.
+              let retryOwner: Owner | undefined;
+              try {
+                retryOwner = await resolveRetryWorkflowOwner(review);
+              } catch (error) {
+                terminalOwnerResolutionUnavailable = true;
                 warnExceptInTest(
                   '[code-review-status] Retry owner lookup failed; retry not dispatched',
                   {
@@ -2079,12 +2124,11 @@ export async function POST(
                     error: error instanceof Error ? error.message : String(error),
                   }
                 );
-                return undefined;
-              });
-              const retryAuthToken =
-                retryOwner?.canDispatch === true
-                  ? await mintRetryWorkflowToken(reviewId, retryOwner.owner)
-                  : null;
+                retryOwner = undefined;
+              }
+              const retryAuthToken = retryOwner
+                ? await mintRetryWorkflowToken(reviewId, retryOwner)
+                : null;
 
               if (!retryAuthToken) {
                 // A retry started with the original dispatch token fails at
@@ -2104,7 +2148,7 @@ export async function POST(
                   reviewId,
                   failedAttemptId: attempt.id,
                   retryAttemptId: retryAttempt.id,
-                  ownerResolved: retryOwner?.canDispatch === true,
+                  ownerResolved: retryOwner !== undefined,
                 });
               } else {
                 const retryResult = await codeReviewWorkerClient.retryReviewFresh(reviewId, {

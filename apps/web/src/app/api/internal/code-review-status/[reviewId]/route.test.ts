@@ -4406,10 +4406,15 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         cachedTokens: 0,
         totalCostMusd: 0,
       });
-      // The organisation bot lookup fails once; the later dispatch check reads it again.
-      mockGetBotUserId
-        .mockRejectedValueOnce(new Error('bot lookup unavailable'))
-        .mockResolvedValue(null);
+      // The organisation bot lookup keeps failing, and the review must still reach
+      // the gate and check publication.
+      mockGetBotUserId.mockRejectedValue(new Error('bot lookup unavailable'));
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
 
       const response = await POST(
         makeRequest({
@@ -4444,6 +4449,74 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         REVIEW_ID,
         'failed',
         expect.objectContaining({ terminalReason: 'sandbox_error' })
+      );
+      // The failing lookup must not stop the check publication.
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        12345,
+        expect.objectContaining({
+          conclusion: 'failure',
+          output: expect.objectContaining({ title: 'Kilo Code Review failed' }),
+        }),
+        'standard'
+      );
+    });
+
+    it('mints the retry token for the integration requester when the organization has no bot', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-requester-retry',
+        cliSessionId: 'ses_requester_retry',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          status: 'running',
+          session_id: retryFlow.sessionId,
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+      // Dispatch attributes this organization's reviews to the integration requester
+      // when the code-review bot user does not exist yet.
+      mockGetBotUserId.mockResolvedValue(null);
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+          kilo_requester_user_id: 'requester-1',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
+      expect(mockMintRetryWorkflowToken).toHaveBeenCalledWith(REVIEW_ID, {
+        type: 'org',
+        id: '123e4567-e89b-12d3-a456-426614174099',
+        userId: 'requester-1',
+      });
+      expect(mockRetryReviewFresh).toHaveBeenCalledWith(
+        REVIEW_ID,
+        expect.objectContaining({ authToken: 'retry-workflow-token' })
       );
     });
 

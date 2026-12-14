@@ -20,18 +20,26 @@ const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|mdx)$/;
 const NON_PROD_FILE =
   /(?:^|\/)(?:test|tests|__tests__|__mocks__|fixtures|stories)\/|\.(?:test|spec|stories|d)\.[^/]+$/;
 
-// Match any string/template literal in `from`, `import(...)`, or `require(...)`,
-// then decode JS string escapes so escaped specifiers cannot bypass the guard.
+// Match static, side-effect, dynamic `import(...)`, and `require(...)` specifiers,
+// then decode JS string escapes (\xHH, \uHHHH, \u{...}, etc.). Zero-dependency so
+// this guard runs inside the no-install `plugin-contract` CI job.
 const MODULE_SPECIFIER_RE =
-  /\b(?:from\s*|(?:import|require)\s*\(\s*)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+  /\b(?:from\s+|import\s+|(?:import|require)\s*\(\s*)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 const DIRECT_CALL_RE = /\bcheckRateLimit\s*\(/g;
 
 function decodeJsStringLiteral(raw) {
-  try {
-    return JSON.parse(`"${raw.replace(/\\'/g, "'").replace(/(?<!\\)"/g, '\\"')}"`);
-  } catch {
-    return raw;
-  }
+  return raw.replace(
+    /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))/g,
+    (_, braceHex, uHex, xHex, ch) => {
+      if (braceHex) return String.fromCodePoint(parseInt(braceHex, 16));
+      if (uHex) return String.fromCharCode(parseInt(uHex, 16));
+      if (xHex) return String.fromCharCode(parseInt(xHex, 16));
+      if (ch === 'n') return '\n';
+      if (ch === 'r') return '\r';
+      if (ch === 't') return '\t';
+      return ch;
+    }
+  );
 }
 
 // Strips // and /* */ comments while preserving string literals and line numbers.

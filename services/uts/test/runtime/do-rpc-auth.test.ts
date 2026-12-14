@@ -159,7 +159,10 @@ describe('do rpc auth: signer', () => {
     const crossEnvironment: DoRpcTarget = {
       class: UTS_SIGNER_DO_CLASS,
       method: 'sign',
-      object: signerRpcIdentity({ environment: 'production', jurisdiction: 'eu' }, SIGNER),
+      object: signerRpcIdentity(
+        { environment: 'production', jurisdiction: config.jurisdiction },
+        SIGNER
+      ),
     };
     await expect(signer().sign(claims(), token(PRIMARY, crossEnvironment))).resolves.toEqual({
       status: 'refused',

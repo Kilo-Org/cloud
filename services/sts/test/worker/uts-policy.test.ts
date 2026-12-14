@@ -31,6 +31,7 @@ const UTS_SECRETS = [
 ];
 const RUNTIME_PEPPER = 'UTS_RUNTIME_DELEGATION_PEPPER';
 const CLIENT_GEO_HASH_KEY = 'CLIENT_GEO_HASH_KEY';
+const DO_RPC_HMAC_KEYS = ['UTS_DO_RPC_HMAC_KEY', 'UTS_DO_RPC_HMAC_KEY_PREVIOUS'] as const;
 /**
  * The production aliases this Worker reads instead of a second copy: each local name references
  * the one canonical row /shared holds, which the web app reads too.
@@ -62,7 +63,7 @@ describe('the uts policy', () => {
       workload: 'uts',
       environments: ['production'],
       identity: { kind: 'worker-binding' },
-      secrets: [...UTS_SECRETS, CLIENT_GEO_HASH_KEY, RUNTIME_PEPPER],
+      secrets: [...UTS_SECRETS, CLIENT_GEO_HASH_KEY, ...DO_RPC_HMAC_KEYS, RUNTIME_PEPPER],
       audiences: ['web'],
       scopes: [
         'web:security-analysis.principal.resolve',

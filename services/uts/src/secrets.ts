@@ -31,8 +31,8 @@ export const UTS_SECRET_NAMES = [
   'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
   'UTS_RUNTIME_DELEGATION_PEPPER',
   'CLIENT_GEO_HASH_KEY',
-  // The privileged-DO RPC caller-auth keys (src/dos/rpc-auth.ts). Read as optional bundle values:
-  // until the `uts` policy grants them and the manager holds values, both read absent and DO RPC
+  // The privileged-DO RPC caller-auth keys (src/dos/rpc-auth.ts), granted by the `uts` STS policy.
+  // Read as optional bundle values: until the manager holds values, both read absent and DO RPC
   // rides its legacy dual-accept path, so boot and every request keep working unprovisioned.
   'UTS_DO_RPC_HMAC_KEY',
   'UTS_DO_RPC_HMAC_KEY_PREVIOUS',

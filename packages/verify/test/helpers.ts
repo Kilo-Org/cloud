@@ -241,6 +241,8 @@ export type FakeFeed = {
   sharded: boolean;
   /** Serve wrong bytes for every shard hash. */
   tamperShard: boolean;
+  /** Real delay per `source.list` call, so a test can tell parallel fetches from sequential. */
+  listDelayMs: number;
   mode: SourceMode;
   gate: Gate | null;
   /** Head fetches. */
@@ -308,6 +310,7 @@ export function fakeFeed(signer: Issuer): FakeFeed {
     tamperList: false,
     sharded: false,
     tamperShard: false,
+    listDelayMs: 0,
     mode: 'ok',
     gate: null,
     calls: 0,
@@ -355,6 +358,11 @@ export function fakeFeed(signer: Issuer): FakeFeed {
       async list(hash) {
         fake.listsSent++;
         fake.listFetches.push(hash);
+        if (fake.listDelayMs > 0) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, fake.listDelayMs);
+          await promise;
+        }
         const bytes = served.get(hash);
         if (bytes === undefined) throw new Error('unknown list hash');
         return fake.tamperList || (fake.tamperShard && fake.shardHashes.includes(hash))

@@ -248,7 +248,11 @@ export class FeedLedger {
       if (now - old.replacedAt >= FEED_LIST_KEEP_MS) continue;
       if (old.listHash === hash.data) {
         old.whole ??= mergeSerializedShards(old.shards);
-        return old.whole;
+        const whole = old.whole;
+        // Caching the rebuilt whole counts toward the bound: re-enforce it now, evicting the
+        // oldest generations, so retained memory stays at most FEED_MAX_OLD_LIST_BYTES.
+        this.#pruneOldLists();
+        return whole;
       }
       const oldShard = old.shards.find(held => held.hash === hash.data);
       if (oldShard !== undefined) return oldShard;
@@ -294,18 +298,27 @@ export class FeedLedger {
     return { status: 'signed', head: signed };
   }
 
+  /** Drops the oldest replaced generations until their retained bytes fit the memory bound. */
+  #pruneOldLists(): void {
+    let bytes = this.#oldLists.reduce((total, old) => total + oldListBytes(old), 0);
+    while (bytes > FEED_MAX_OLD_LIST_BYTES && this.#oldLists.length > 0) {
+      const dropped = this.#oldLists.pop();
+      bytes -= dropped === undefined ? 0 : oldListBytes(dropped);
+    }
+  }
+
   #rebuildList(now: number): boolean {
     const list = serializeList(this.#entries.values());
     if (list.hash === this.#list.hash) return false;
     const shards = serializeShards(this.#entries.values(), FEED_SHARD_COUNT);
-    const replaced: OldList = { shards: this.#shards, listHash: this.#list.hash, replacedAt: now };
-    const kept = [replaced, ...this.#oldLists];
-    let bytes = kept.reduce((total, old) => total + oldListBytes(old), 0);
-    while (bytes > FEED_MAX_OLD_LIST_BYTES && kept.length > 0) {
-      const dropped = kept.pop();
-      bytes -= dropped === undefined ? 0 : oldListBytes(dropped);
+    // The shards must union to exactly the whole list they are signed beside: refuse a rebuild
+    // whose shard union disagrees with the whole hash rather than serve an inconsistent head.
+    if (mergeSerializedShards(shards).hash !== list.hash) {
+      throw new Error('shard union does not match the whole list hash');
     }
-    this.#oldLists = kept;
+    const replaced: OldList = { shards: this.#shards, listHash: this.#list.hash, replacedAt: now };
+    this.#oldLists = [replaced, ...this.#oldLists];
+    this.#pruneOldLists();
     this.#list = list;
     this.#shards = shards;
     return true;

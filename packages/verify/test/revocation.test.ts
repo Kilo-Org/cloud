@@ -790,13 +790,29 @@ describe('sharded heads', () => {
     feed.rev = 1;
     feed.list = {
       ...emptyList(),
+      revokedBefore: new Map([
+        ['subject-1', 100],
+        ['subject-2', 200],
+      ]),
       revokedSids: new Set(['grant-1', 'grant-2', 'grant-3']),
+      revokedKids: new Set(['kid-1', 'kid-2']),
+      revokedPatIds: new Set(['pat-1', 'pat-2']),
+      blockedAccounts: new Set(['account-1', 'account-2']),
     };
     const first = await revocation.read(newCallScope(), true);
     if (first.status !== 'ok') throw new Error(first.status);
+    // Every field survives the shard union, including each subject's largest time.
+    expect(first.list.revokedBefore.get('subject-1')).toBe(100);
+    expect(first.list.revokedBefore.get('subject-2')).toBe(200);
     expect(first.list.revokedSids.has('grant-1')).toBe(true);
     expect(first.list.revokedSids.has('grant-2')).toBe(true);
     expect(first.list.revokedSids.has('grant-3')).toBe(true);
+    expect(first.list.revokedKids.has('kid-1')).toBe(true);
+    expect(first.list.revokedKids.has('kid-2')).toBe(true);
+    expect(first.list.revokedPatIds.has('pat-1')).toBe(true);
+    expect(first.list.revokedPatIds.has('pat-2')).toBe(true);
+    expect(first.list.blockedAccounts.has('account-1')).toBe(true);
+    expect(first.list.blockedAccounts.has('account-2')).toBe(true);
     expect(feed.shardHashes).toHaveLength(FEED_SHARD_COUNT);
     // Multiple non-empty shards + shared empty shards (each distinct hash fetched once, never wholeHash).
     expect(new Set(feed.shardHashes).size).toBeGreaterThanOrEqual(3);
@@ -809,16 +825,47 @@ describe('sharded heads', () => {
     feed.rev = 2;
     feed.list = {
       ...emptyList(),
+      revokedBefore: new Map([
+        ['subject-1', 100],
+        ['subject-2', 200],
+      ]),
       revokedSids: new Set(['grant-1', 'grant-2', 'grant-3', 'grant-4']),
+      revokedKids: new Set(['kid-1', 'kid-2']),
+      revokedPatIds: new Set(['pat-1', 'pat-2']),
+      blockedAccounts: new Set(['account-1', 'account-2']),
     };
     advance(2_000);
     const second = await revocation.read(newCallScope(), true);
     if (second.status !== 'ok') throw new Error(second.status);
     expect(second.list.revokedSids.has('grant-1')).toBe(true);
     expect(second.list.revokedSids.has('grant-4')).toBe(true);
+    expect(second.list.revokedBefore.get('subject-2')).toBe(200);
+    expect(second.list.revokedKids.has('kid-1')).toBe(true);
+    expect(second.list.revokedPatIds.has('pat-2')).toBe(true);
+    expect(second.list.blockedAccounts.has('account-1')).toBe(true);
     expect(feed.listFetches.length).toBeLessThanOrEqual(1);
     expect(feed.listFetches.every(hash => feed.shardHashes.includes(hash))).toBe(true);
     expect(feed.listFetches).not.toContain(feed.wholeHash);
+
+    // A removal leaves the union: dropping one entry per field drops it from the held list.
+    feed.rev = 3;
+    feed.list = {
+      ...emptyList(),
+      revokedBefore: new Map([['subject-1', 100]]),
+      revokedSids: new Set(['grant-2', 'grant-3', 'grant-4']),
+      revokedKids: new Set(['kid-2']),
+      revokedPatIds: new Set(['pat-2']),
+      blockedAccounts: new Set(['account-2']),
+    };
+    advance(2_000);
+    const third = await revocation.read(newCallScope(), true);
+    if (third.status !== 'ok') throw new Error(third.status);
+    expect(third.list.revokedBefore.has('subject-2')).toBe(false);
+    expect(third.list.revokedSids.has('grant-1')).toBe(false);
+    expect(third.list.revokedKids.has('kid-1')).toBe(false);
+    expect(third.list.revokedPatIds.has('pat-1')).toBe(false);
+    expect(third.list.blockedAccounts.has('account-1')).toBe(false);
+    expect(third.list.revokedSids.has('grant-4')).toBe(true);
   });
 
   it('refuses a tampered shard body and keeps the held list', async () => {
@@ -836,6 +883,87 @@ describe('sharded heads', () => {
     if (held.status !== 'ok') throw new Error(held.status);
     expect(held.list.revokedSids.has('grant-1')).toBe(true);
     expect(held.list.revokedSids.has('grant-3')).toBe(false);
+  });
+
+  it('fetches distinct shards in parallel under one shared stage deadline', async () => {
+    const { feed, revocation } = await shardFeed();
+    feed.sharded = true;
+    feed.rev = 1;
+    feed.list = {
+      ...emptyList(),
+      revokedSids: new Set(Array.from({ length: 200 }, (_, index) => `grant-${index}`)),
+    };
+    feed.listDelayMs = 200;
+    const startedAt = performance.now();
+    const first = await revocation.read(newCallScope(), true);
+    const elapsedMs = performance.now() - startedAt;
+    if (first.status !== 'ok') throw new Error(first.status);
+    const distinct = new Set(feed.shardHashes).size;
+    expect(distinct).toBeGreaterThanOrEqual(8);
+    expect(feed.listFetches).toHaveLength(distinct);
+    // Parallel: ~one 200 ms delay, not one per distinct shard (16 x 200 ms sequential).
+    expect(elapsedMs).toBeLessThan(1_200);
+    expect(elapsedMs).toBeLessThan(FEED_FETCH_TIMEOUT_MS);
+  });
+
+  it('keeps a whole-list copy when a sharded head names the same listHash', async () => {
+    const { feed, revocation } = await shardFeed();
+    feed.rev = 1;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    expect(await revocation.read(newCallScope(), true)).toMatchObject({ status: 'ok' });
+    expect(feed.listFetches).toEqual([feed.wholeHash]);
+
+    // The producer starts signing shards for the unchanged list: no shard is fetched, because
+    // the held list already hash-verified under this same listHash.
+    feed.listFetches.length = 0;
+    feed.sharded = true;
+    advance(2_000);
+    const sharded = await revocation.read(newCallScope(), true);
+    if (sharded.status !== 'ok') throw new Error(sharded.status);
+    expect(sharded.list.revokedSids.has('grant-1')).toBe(true);
+    expect(feed.listFetches).toEqual([]);
+  });
+
+  it('retains hash-verified shards across a failed attempt', async () => {
+    const { feed, revocation } = await shardFeed();
+    feed.sharded = true;
+    feed.rev = 1;
+    feed.list = {
+      ...emptyList(),
+      revokedSids: new Set(Array.from({ length: 200 }, (_, index) => `grant-${index}`)),
+    };
+    const originalList = feed.source.list.bind(feed.source);
+    const attempts: string[] = [];
+    const completed: string[] = [];
+    let failHash: string | null = null;
+    let calls = 0;
+    let failuresLeft = 1;
+    feed.source.list = async (hash, signal) => {
+      attempts.push(hash);
+      calls += 1;
+      if (calls === 3) failHash = hash;
+      if (hash === failHash && failuresLeft > 0) {
+        failuresLeft -= 1;
+        throw new Error('transient shard failure');
+      }
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 20);
+      await promise;
+      const bytes = await originalList(hash, signal);
+      completed.push(hash);
+      return bytes;
+    };
+    expect(await revocation.read(newCallScope(), true)).toMatchObject({ status: 'unavailable' });
+    // Let the shards that raced the failure finish and populate the retained cache.
+    await vi.waitFor(() => expect(completed.length).toBeGreaterThanOrEqual(2));
+    expect(failHash).not.toBeNull();
+
+    // The retry fetches only the shard that failed, reusing every retained shard by hash.
+    attempts.length = 0;
+    advance(FEED_RETRY_MS + 1_000);
+    const retried = await revocation.read(newCallScope(), true);
+    if (retried.status !== 'ok') throw new Error(retried.status);
+    expect(attempts).toEqual([failHash]);
   });
 
   it('uses the whole-list path for a head without shards, before and after a sharded head', async () => {

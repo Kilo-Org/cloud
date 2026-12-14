@@ -208,7 +208,13 @@ describe('feed objects', () => {
     await runInDurableObject(feedStub(0), async (instance: UtsFeedDO) => {
       const signed = vi.spyOn(FeedLedger.prototype, 'head').mockResolvedValue({
         status: 'signed',
-        head: { compact: 'headcompact', listHash: 'A'.repeat(43), issuedAt: 123, rev: 0 },
+        head: {
+          compact: 'headcompact',
+          listHash: 'A'.repeat(43),
+          issuedAt: 123,
+          rev: 0,
+          shards: Array.from({ length: FEED_SHARD_COUNT }, () => 'A'.repeat(43)),
+        },
       });
       const listed = vi.spyOn(FeedLedger.prototype, 'list').mockReturnValue({
         text: oversized,

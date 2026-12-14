@@ -251,6 +251,20 @@ export function createRevocationFeed(
   let failure: Failure | null = null;
   const waiters = new WaiterGate();
   let nextAttemptId = 1;
+  // Hash-verified shard lists kept across attempts, keyed by their signed hash, so a transient
+  // failure on one shard does not force refetching the shards already verified in this attempt
+  // or held from the previous copy. Bounded: the oldest entry leaves past the cap.
+  const shardCache = new Map<string, RevocationList>();
+  const MAX_CACHED_SHARDS = 32;
+  function cacheShard(hash: string, parsed: RevocationList): void {
+    shardCache.delete(hash);
+    shardCache.set(hash, parsed);
+    while (shardCache.size > MAX_CACHED_SHARDS) {
+      const oldest = shardCache.keys().next().value;
+      if (oldest === undefined) break;
+      shardCache.delete(oldest);
+    }
+  }
 
   /**
    * Records `done` as failed: past its timeout, answered with an error or a head that does not
@@ -297,6 +311,16 @@ export function createRevocationFeed(
         if (candidateRev < heldRev) return false;
         if (candidateRev === heldRev) {
           if (opened.head.listHash === copy.head.listHash) {
+            // Both heads carry shards over the same list at the same rev: a divergent shard
+            // array is not the same head, however fresh its `iat`.
+            if (
+              copy.head.shards !== undefined &&
+              opened.head.shards !== undefined &&
+              (copy.head.shards.length !== opened.head.shards.length ||
+                copy.head.shards.some((hash, index) => hash !== opened.head.shards?.[index]))
+            ) {
+              return false;
+            }
             if (opened.head.issuedAt < copy.head.issuedAt) return false;
           } else if (opened.head.issuedAt <= copy.head.issuedAt) {
             return false;
@@ -344,43 +368,53 @@ export function createRevocationFeed(
           // the next attempt re-reads the head and retries the shard stage.
           const heldHashes = held?.head.shards;
           const heldShards = held?.shards;
-          if (
-            held !== null &&
-            held.head.listHash === head.listHash &&
-            heldHashes !== undefined &&
-            heldShards !== undefined &&
-            heldHashes.every((hash, index) => hash === head.shards?.[index])
-          ) {
+          if (held !== null && held.head.listHash === head.listHash) {
+            // The held list already hash-verified under this same `listHash`: keep it even when
+            // it arrived via the whole-list path (bootstrap, or a pre-shard head) and holds no
+            // parsed shards. Only shards matching the head shard-for-shard carry forward, so
+            // the next changed head can reuse them; a divergent array is dropped, not fetched.
             list = held.list;
-            shards = heldShards;
-          } else {
-            started.deadlineAt = Date.now() + FEED_FETCH_TIMEOUT_MS;
-            const fetched = new Map<string, RevocationList>();
-            const resolved: RevocationList[] = [];
-            for (let index = 0; index < head.shards.length; index += 1) {
-              const shardHash = head.shards[index];
-              if (shardHash === undefined) throw new Error('signed head names a missing shard');
-              const reuse = heldHashes?.[index] === shardHash ? heldShards?.[index] : undefined;
-              if (reuse !== undefined) {
-                resolved[index] = reuse;
-                continue;
-              }
-              const already = fetched.get(shardHash);
-              if (already !== undefined) {
-                resolved[index] = already;
-                continue;
-              }
-              const parsed = await parseRevocationList(
-                shardHash,
-                await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, signal =>
-                  source.list(shardHash, signal)
-                )
-              );
-              fetched.set(shardHash, parsed);
-              resolved[index] = parsed;
+            if (
+              heldHashes !== undefined &&
+              heldShards !== undefined &&
+              heldHashes.every((hash, index) => hash === head.shards?.[index])
+            ) {
+              shards = heldShards;
             }
-            shards = resolved;
-            list = unionLists(resolved);
+          } else {
+            // One deadline for the whole shard stage: every distinct shard fetches in parallel
+            // under a single shared timeout, so a cold verifier pays one stage budget (2.5 s),
+            // not one per shard, and `started.deadlineAt` never resets mid-stage.
+            started.deadlineAt = Date.now() + FEED_FETCH_TIMEOUT_MS;
+            // Seed the cross-attempt cache from every held shard by hash (not only same-index):
+            // hash equality already guarantees identical content.
+            if (heldHashes !== undefined && heldShards !== undefined) {
+              for (let index = 0; index < heldHashes.length; index += 1) {
+                const hash = heldHashes[index];
+                const parsed = heldShards[index];
+                if (hash !== undefined && parsed !== undefined) cacheShard(hash, parsed);
+              }
+            }
+            const headShards = head.shards;
+            const distinct = [...new Set(headShards)];
+            shards = await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, async signal => {
+              await Promise.all(
+                distinct.map(async shardHash => {
+                  if (shardCache.has(shardHash)) return;
+                  const parsed = await parseRevocationList(
+                    shardHash,
+                    await source.list(shardHash, signal)
+                  );
+                  cacheShard(shardHash, parsed);
+                })
+              );
+              return headShards.map(shardHash => {
+                const parsed = shardCache.get(shardHash);
+                if (parsed === undefined) throw new Error('signed head names a missing shard');
+                return parsed;
+              });
+            });
+            list = unionLists(shards);
           }
         } else if (held !== null && held.head.listHash === head.listHash) {
           list = held.list;

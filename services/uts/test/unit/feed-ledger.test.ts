@@ -469,7 +469,9 @@ describe('shards', () => {
       const served = ledger.list(shard.hash, T0);
       expect(served?.text).toBe(shard.text);
       expect(
-        served === null ? null : await feedListHash(new TextEncoder().encode(served.text))
+        served === null
+          ? null
+          : await feedListHash(new Uint8Array(new TextEncoder().encode(served.text)))
       ).toBe(shard.hash);
     }
     expect(ledger.list(head.listHash, T0)?.hash).toBe(head.listHash);
@@ -503,5 +505,22 @@ describe('shards', () => {
     expect(ledger.list(nonEmpty.hash, replacedAt)?.text).toBe(nonEmpty.text);
     expect(ledger.list(whole.hash, replacedAt + FEED_LIST_KEEP_MS)).toBeNull();
     expect(ledger.list(nonEmpty.hash, replacedAt + FEED_LIST_KEEP_MS)).toBeNull();
+  });
+
+  it('keeps retained old-list bytes bounded after a legacy whole-list read', () => {
+    // One generation whose shards alone sit under the cap but whose shards plus its rebuilt
+    // whole list exceed it: serving the whole list must evict it rather than double-count.
+    const initial = Array.from({ length: 5_000 }, (_, index) =>
+      grant(`g-${index}-${'x'.repeat(2_000)}`)
+    );
+    const ledger = backfilled(initial, T0);
+    const whole = serializeList(initial);
+    expect(whole.bytes).toBeGreaterThan(FEED_MAX_OLD_LIST_BYTES / 2);
+    expect(whole.bytes).toBeLessThan(FEED_MAX_OLD_LIST_BYTES);
+    const replacedAt = T0 + 100;
+    ledger.take([grant('g-new')], replacedAt);
+    expect(ledger.list(whole.hash, replacedAt)?.hash).toBe(whole.hash);
+    // The rebuilt whole was cached and the cap re-enforced: the generation no longer retained.
+    expect(ledger.list(whole.hash, replacedAt)).toBeNull();
   });
 });

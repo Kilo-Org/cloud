@@ -114,14 +114,16 @@ function ruleMatchesBaseApiId(liveRule, apiId, exemptKeyPrefixes = []) {
     const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
     const hasPositiveApiId = conditions.some(
       c =>
+        c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true
+    );
+    if (!hasPositiveApiId) return false;
+    return conditions.every(c => {
+      if (
         c?.type === 'rate_limit_api_id' &&
         c?.op === 'eq' &&
         c?.value === apiId &&
         c?.neg !== true
-    );
-    if (!hasPositiveApiId) return false;
-    return conditions.every(c => {
-      if (c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true) {
+      ) {
         return true;
       }
       return (
@@ -368,7 +370,9 @@ function runSync(flags) {
       }
       return 1;
     }
-    console.log(`[firewall-sync] ${project}: all ${projectEntry.rules.length} active base rules match contract.`);
+    console.log(
+      `[firewall-sync] ${project}: all ${projectEntry.rules.length} active base rules match contract.`
+    );
     return 0;
   }
 

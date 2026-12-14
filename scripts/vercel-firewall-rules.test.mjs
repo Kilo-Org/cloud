@@ -52,10 +52,10 @@ test('passes when active base rule matches contract (including negated prefix ex
       },
     ],
   });
-  const declared = evaluateProjectFirewallRules(
-    [{ ...SAMPLE_RULE, exemptKeyPrefixes: ['bot:'] }],
-    { firewallEnabled: true, rules: [baseWithNegatedExemption] }
-  );
+  const declared = evaluateProjectFirewallRules([{ ...SAMPLE_RULE, exemptKeyPrefixes: ['bot:'] }], {
+    firewallEnabled: true,
+    rules: [baseWithNegatedExemption],
+  });
   assert.equal(declared.ok, true);
   assert.deepEqual(declared.errors, []);
   assert.deepEqual(declared.warnings, []);

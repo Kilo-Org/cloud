@@ -11,6 +11,14 @@ describe('apps/web/vercel.json schedules', () => {
     expect(schedules.filter(schedule => schedule.requestMethod !== 'GET')).toEqual([]);
   });
 
+  it('runs the realtime-close drainer every minute', () => {
+    expect(vercelConfig.schedules['dispatch-device-session-realtime-closes']).toEqual({
+      schedule: '* * * * *',
+      path: '/api/cron/dispatch-device-session-realtime-closes',
+      requestMethod: 'GET',
+    });
+  });
+
   it('schedules each path once', () => {
     const paths = schedules.map(schedule => schedule.path);
 

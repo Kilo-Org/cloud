@@ -1,3 +1,4 @@
+import { STS_UTS_KEYS_REVOKE_KID } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsSignerIndexSchema, UtsTokenKidSchema } from './jwks';
 
@@ -14,7 +15,7 @@ import { UtsSignerIndexSchema, UtsTokenKidSchema } from './jwks';
 export const UTS_KEYS_REVOKE_KID_PATH = '/internal/keys/revoke-kid';
 
 /** The one STS scope of the route; its audience is `uts` (`UTS_INTERNAL_AUDIENCE`). */
-export const UTS_KEYS_REVOKE_KID_SCOPE = 'uts:keys.revoke-kid';
+export const UTS_KEYS_REVOKE_KID_SCOPE = STS_UTS_KEYS_REVOKE_KID.scope;
 
 /**
  * The staff list the scope's subjects name (design 4.3). STS decides who may mint the scope; the

@@ -1,4 +1,4 @@
-import { UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
+import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
@@ -45,7 +45,7 @@ async function auditEnd(
     activity: 2,
     accountId: named.accountId,
     attributes: {
-      ...(web ? { clientId: 'kilo-web' } : {}),
+      ...(web ? { clientId: KILO_WEB_CLIENT_ID } : {}),
       sessionKind: 'browser',
       sessionId: named.id,
       reason: 'sign_out',
@@ -217,7 +217,7 @@ export async function revokeWebDevice(
       activity: 2,
       accountId: caller.accountId,
       attributes: {
-        clientId: 'kilo-web',
+        clientId: KILO_WEB_CLIENT_ID,
         clientKind: 'first_party',
         grantIds: ended,
         sessionId: caller.id,
@@ -241,7 +241,7 @@ export async function revokeWebDevice(
       activity: 2,
       accountId: caller.accountId,
       attributes: {
-        clientId: 'kilo-web',
+        clientId: KILO_WEB_CLIENT_ID,
         clientKind: 'confidential_web',
         grantIds: [endedWorkflow.id],
         sessionId: caller.id,
@@ -313,7 +313,7 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
             sql`EXISTS (SELECT 1 FROM ${refreshGrants} rg WHERE rg.id = CASE
               WHEN ${revocations.kind} = 'grant' AND ${revocations.subjectId} ~ ${UUID_TEXT}
               THEN ${revocations.subjectId}::uuid END
-              AND rg.account_id = ${subject} AND rg.client_id = 'kilo-web' AND rg.status = 'revoked')`
+              AND rg.account_id = ${subject} AND rg.client_id = ${KILO_WEB_CLIENT_ID} AND rg.status = 'revoked')`
           )
         )
       )
@@ -397,7 +397,9 @@ async function endSubjectSessionGrants(
       and(
         eq(refreshGrants.accountId, subject),
         eq(refreshGrants.status, 'active'),
-        browser ? eq(refreshGrants.clientId, 'kilo-web') : ne(refreshGrants.clientId, 'kilo-web')
+        browser
+          ? eq(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
+          : ne(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
       )
     );
   let ended = 0;

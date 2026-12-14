@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import type { NextAuthOptions } from 'next-auth';
 import type { NextRequest } from 'next/server';
+import { UTS_BROWSER_HANDOFF_PROOF_SECONDS } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import {
   browserSessionResponse,
@@ -32,7 +33,11 @@ import {
   type BrowserAuthorityRead,
   type OpenAiConnectSessionProof,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserSessionPepperBinding,
+  cookieValues,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   getBrowserSessionState,
@@ -56,7 +61,7 @@ export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
 export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') ? '__Secure-' : ''}next-auth.pkce.code_verifier`;
 
 const OAUTH_LIFETIME_SECONDS = 600;
-const PROOF_LIFETIME_SECONDS = 120;
+const PROOF_LIFETIME_SECONDS = UTS_BROWSER_HANDOFF_PROOF_SECONDS;
 const oauthProviders = z.enum([
   'apple',
   'google',
@@ -187,6 +192,70 @@ export async function consumeWorkOsProvenanceReceipt(
   );
   if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
   const parsed = workosProvenanceSchema.safeParse(row.facts);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The recovery-generation binding a parked proof carries on a sibling
+ * continuation: the account pepper binding observed at park time, when the
+ * park already named an existing account. At settlement the binding is
+ * compared against a fresh primary read, so a pepper rotation between park
+ * and complete (a sign-out everywhere, a block, account recovery) refuses
+ * the parked proof instead of publishing a session under the old generation.
+ */
+export const recoveryBindingSchema = z.strictObject({
+  pepperBinding: z.string().min(1),
+});
+
+export type RecoveryBinding = z.infer<typeof recoveryBindingSchema>;
+
+/**
+ * Domain-separates the recovery-binding receipt's proof from the main proof,
+ * the same way the WorkOS provenance receipt is separated: keyed by the main
+ * proof's stored hash, so only a caller holding the already-read main row
+ * can name it.
+ */
+export function recoveryBindingProofHash(proofHash: string): string {
+  return createHash('sha256')
+    .update('kilo-web:recovery-binding:v1\0')
+    .update(proofHash)
+    .digest('hex');
+}
+
+/**
+ * Non-destructively reads the sibling recovery-binding receipt for a parked
+ * proof. Returns null when the receipt is absent, mismatched, or carries
+ * anything other than the pepper binding.
+ */
+export async function readRecoveryBindingReceipt(
+  proofHash: string,
+  bindingHash: string,
+  generation: string
+): Promise<RecoveryBinding | null> {
+  const row = await readBrowserContinuation(recoveryBindingProofHash(proofHash), 'legacy_sign_in');
+  if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
+  const parsed = recoveryBindingSchema.safeParse(row.facts);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Consumes the sibling recovery-binding receipt for a parked proof and
+ * returns the pepper binding captured at park time. Returns null when the
+ * receipt is absent, already spent, mismatched, or malformed.
+ */
+export async function consumeRecoveryBindingReceipt(
+  proofHash: string,
+  bindingHash: string,
+  generation: string
+): Promise<RecoveryBinding | null> {
+  const row = await deleteBrowserContinuation(
+    recoveryBindingProofHash(proofHash),
+    bindingHash,
+    generation,
+    'legacy_sign_in'
+  );
+  if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
+  const parsed = recoveryBindingSchema.safeParse(row.facts);
   return parsed.success ? parsed.data : null;
 }
 
@@ -325,6 +394,31 @@ export async function parkLegacyBrowserVerification(
         },
         PROOF_LIFETIME_SECONDS
       );
+    } catch {
+      return null;
+    }
+  }
+  if (userId !== null) {
+    // The park named an existing account: capture its current pepper binding
+    // on a sibling receipt, keyed like the WorkOS receipt, so settlement can
+    // refuse a proof whose generation was rotated while it was parked. A
+    // failure here parks nothing the caller can reach, like the receipt above.
+    try {
+      const pepper = await readWebSessionPepper(userId);
+      if (
+        !(await storeBrowserContinuation(
+          recoveryBindingProofHash(createHash('sha256').update(proof).digest('hex')),
+          original,
+          {
+            kind: 'legacy_sign_in',
+            facts: { pepperBinding: browserSessionPepperBinding(pepper) },
+            user_id: userId,
+          },
+          PROOF_LIFETIME_SECONDS
+        ))
+      ) {
+        return null;
+      }
     } catch {
       return null;
     }

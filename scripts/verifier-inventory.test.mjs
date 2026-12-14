@@ -502,6 +502,12 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
   },
+  'services/sts/src/dos/capability-auth.ts': {
+    reason:
+      'STS internal Durable Object RPC capability: STS verifies an HMAC token it mints itself for its own same-Worker object calls, keyed by its own Worker secret; not an inbound Kilo API credential accepted by a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: ['crypto.subtle.timingSafeEqual(expected, presentedBytes)'],
+  },
   'services/sts/src/dos/TokenKeySetDO.ts': {
     reason:
       'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
@@ -569,9 +575,10 @@ const EXCEPTIONS = {
   },
   'services/uts/src/account/bearer.ts': {
     reason:
-      'UTS, the issuer (design section 5): its account API and the broker exchange check the access tokens UTS itself signs, under its own signer keys; not a phase 4 verifier',
-    signals: { primitive: 1, 'auth-library-import': 1 },
+      'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',
+    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
     pins: [
+      "import { PAT_PREFIX } from '@kilocode/verify/pat-format';",
       'typ: UTS_ACCESS_TOKEN_TYPE',
       'issuer: config.endpoints.issuer',
       'claims.data.aud !== audience',

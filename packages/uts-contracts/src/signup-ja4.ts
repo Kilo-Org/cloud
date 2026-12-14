@@ -1,3 +1,4 @@
+import { STS_UTS_SIGNUP_JA4_WRITE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 
 /**
@@ -11,7 +12,7 @@ import { z } from 'zod';
 export const UTS_SIGNUP_JA4_PATH = '/internal/signup-ja4';
 
 /** Exact STS scope for `POST /internal/signup-ja4`; audience is `uts`, workload `web` only. */
-export const UTS_SIGNUP_JA4_SCOPE = 'uts:signup-ja4.write';
+export const UTS_SIGNUP_JA4_SCOPE = STS_UTS_SIGNUP_JA4_WRITE.scope;
 
 /** Hard byte cap on the JSON request body. */
 export const UTS_SIGNUP_JA4_MAX_BODY_BYTES = 512;

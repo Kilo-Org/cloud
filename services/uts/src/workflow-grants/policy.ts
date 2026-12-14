@@ -1,4 +1,6 @@
 import {
+  UTS_WORKFLOW_GRANT_MAX_SCOPES,
+  UtsAudienceSchema,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsScopeSchema,
@@ -26,14 +28,11 @@ import type { ScopeRegistry } from '../scopes/policy';
  *   lists `kilo-web`), and appears once.
  */
 
-/** An STS workload name, as STS policy files spell it. */
-const WorkloadSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
-
 export const WorkflowTokenPolicySchema = z.strictObject({
   /** The calling workload: the STS token's `client_id`, and the grant's `requesting_workload`. */
-  workload: WorkloadSchema,
+  workload: UtsAudienceSchema,
   purpose: UtsWorkflowPurposeSchema,
-  scopes: z.array(UtsScopeSchema).min(1).max(8),
+  scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
 });
 export type WorkflowTokenPolicy = z.infer<typeof WorkflowTokenPolicySchema>;
 

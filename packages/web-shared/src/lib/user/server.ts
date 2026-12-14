@@ -89,7 +89,10 @@ import type {
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import { z } from 'zod';
 import { v5 as uuidv5 } from 'uuid';
-import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  isWebSessionCurrent,
+  isWebSessionRevoked,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   browserSessionCookieNames,
   browserSessionReadEpoch,
@@ -743,6 +746,9 @@ async function resolveScopedBrowserSession(
   ) {
     return ended();
   }
+  // A local sign-out revoked this exact legacy session: a copied JWT must not resolve again,
+  // while the account's other sessions (different ids) stay live.
+  if (await isWebSessionRevoked(token.data.webSessionId)) return ended();
   const auth = await validateUserAuthorization({
     kiloUserId: current.user_id,
     user,
@@ -2526,6 +2532,12 @@ async function resolveNextAuthSession(
 
   if (!isWebSessionCurrent(session.webSessionPepper, user))
     return browserSignedOut(authError(401, 'Reauthentication required', maybeKiloUserId));
+
+  // A local sign-out revoked this exact legacy session: a copied JWT must not resolve again.
+  // Pre-claim tokens without a webSessionId name no session to revoke and skip the check.
+  if (session.webSessionId && (await isWebSessionRevoked(session.webSessionId))) {
+    return browserSignedOut(authError(401, 'Reauthentication required', maybeKiloUserId));
+  }
 
   const auth = await validateUserAuthorization({
     kiloUserId: maybeKiloUserId,

@@ -32,6 +32,9 @@ jest.mock('@/lib/integrations/github/install-state', () => ({
 jest.mock('@kilocode/web-shared/lib/admin/step-up-store', () => ({
   cleanupExpiredSessionStepUpRows: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
+  cleanupExpiredWebSessionRevocations: jest.fn(),
+}));
 jest.mock('@/lib/app-shell/handoff-token', () => ({
   cleanupExpiredAppShellHandoffTokens: jest.fn(),
 }));
@@ -52,6 +55,7 @@ import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
 import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { cleanupExpiredWebSessionRevocations } from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
@@ -106,6 +110,7 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     jest.mocked(cleanupExpiredAccessCodes).mockResolvedValue(3);
     jest.mocked(cleanupExpiredInstallStates).mockResolvedValue(4);
     jest.mocked(cleanupExpiredSessionStepUpRows).mockResolvedValue({ challenges: 8, proofs: 9 });
+    jest.mocked(cleanupExpiredWebSessionRevocations).mockResolvedValue(12);
     jest.mocked(cleanupExpiredAppShellHandoffTokens).mockResolvedValue(10);
 
     const response = await GET(
@@ -116,6 +121,7 @@ describe('GET /api/cron/cleanup-device-auth', () => {
 
     expect(response.status).toBe(200);
     expect(cleanupExpiredBrowserAuthorityRows).toHaveBeenCalledTimes(1);
+    expect(cleanupExpiredWebSessionRevocations).toHaveBeenCalledTimes(1);
     expect(sweep).toHaveBeenCalledTimes(1);
     expect(jest.mocked(reportDesktopPollProvenanceFailure).mock.calls).toEqual(
       fails ? [['sweep']] : []
@@ -134,6 +140,7 @@ describe('GET /api/cron/cleanup-device-auth', () => {
       deleted_app_shell_handoff_token_count: 10,
       deleted_step_up_challenge_count: 8,
       deleted_step_up_proof_count: 9,
+      deleted_revoked_web_session_count: 12,
     });
   });
 

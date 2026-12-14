@@ -161,6 +161,8 @@ The process is `kilocode-control-plane-wrapper.js`, started by `kilocode-control
 
 Cold agent board reads emit `control.request` records with `boardRead`: `startup_retry`, `recovered`, `unsupported`, `readiness_failed`, or `retry_failed`. An abort while reading the first HTTP 400 error type emits `initial_discriminator_aborted`. Warm reads do not emit these records. After a new batch is stored, the Worker logs these outcomes with `logTag: agent_board_startup`. It logs only the outcome, elapsed time, validated session ID, and authorized sandbox ID. In Axiom, count the Worker records by `boardRead`. Buffer pressure or abrupt shutdown before upload can lose records.
 
+An expired quiet drain (the turn settles as `completion_quiet_drain`) emits one `session.execution` record with `status` `ok`, `timeout`, `error`, or `unavailable`. An `ok` record also carries the bounded counts `runningJobs`, `shellJobs`, `subagentJobs`, `sessionsInTree`, `waits`, and `atLimit`. After a new batch is stored, the Worker logs these records with `logTag: quiet_drain_inventory`, the turn's `sessionId`, `kiloSessionId`, `messageId`, optional `attemptId`, and the authorized `sandboxId`. In Axiom, count the `completion_quiet_drain` background kinds from these records. Buffer pressure or abrupt shutdown before upload can lose records.
+
 The same file uploader includes the wrapper log and native logs in one `files.tar.gz` archive.
 It scans `.local/share/kilo/log` and `.local/share/kilo2/log` beneath each runtime home.
 Homes can use `/home/<home>` or the older `/tmp/kilo-worktrees/<home>` layout.

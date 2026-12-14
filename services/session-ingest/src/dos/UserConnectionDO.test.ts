@@ -678,6 +678,88 @@ describe('UTS CLI relay authorization', () => {
       vi.mocked(getWorkerDb).mockReset();
     }
   });
+
+  it('names the retirement fence failure that forced the viewer resync', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const cli = createMockWs(['cli'], {
+      role: 'cli',
+      connectionId: 'cli-1',
+      kiloUserId: 'usr_1',
+      sessions: [],
+    });
+    mockCtx.addSocket(cli);
+    const viewer = addWebSocket(mockCtx, 'viewer', ['alpha']);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      relayFence.send.mockRejectedValueOnce(
+        Object.assign(new Error('Failed query: select 1'), {
+          name: 'DrizzleQueryError',
+          cause: { code: '58000' },
+        })
+      );
+
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'alpha',
+          event: 'message.updated',
+          data: { id: 'dropped' },
+        })
+      );
+
+      expect(allSent(viewer).filter(message => message.type === 'event')).toEqual([]);
+      expect(viewer.close).toHaveBeenCalledWith(1012, 'session stream resync required');
+      // The line keeps its message for the monitor and now names the operation and the fault.
+      expect(error).toHaveBeenCalledWith('Unable to relay live events; viewers must resync', {
+        operation: 'relay_retirement_fence',
+        errorClass: 'DrizzleQueryError',
+        sqlState: '58000',
+        reason: 'driver_error',
+      });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('names a failed viewer write apart from a database failure', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const cli = createMockWs(['cli'], {
+      role: 'cli',
+      connectionId: 'cli-1',
+      kiloUserId: 'usr_1',
+      sessions: [],
+    });
+    mockCtx.addSocket(cli);
+    const viewer = addWebSocket(mockCtx, 'viewer', ['alpha']);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const send = vi.spyOn(viewer, 'send').mockImplementationOnce(() => {
+      throw new Error('socket is not open');
+    });
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'alpha',
+          event: 'message.updated',
+          data: { id: 'undelivered' },
+        })
+      );
+
+      // A released frame that a socket rejects is not a database fault, and the
+      // viewer still has to resync because the frame is gone.
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(viewer.close).toHaveBeenCalledWith(1012, 'session stream resync required');
+      expect(error).toHaveBeenCalledWith('Unable to relay live events; viewers must resync', {
+        operation: 'relay_frame_delivery',
+        errorClass: 'Error',
+      });
+    } finally {
+      send.mockRestore();
+      error.mockRestore();
+    }
+  });
 });
 
 /** Route the `create_session` organization check to a member or a non-member. */

@@ -5,23 +5,115 @@ import {
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from './internal-read-proxy';
+import {
+  STS_GITHUB_EGRESS_GIT_AUDIENCE,
+  STS_GITHUB_EGRESS_GIT_SCOPES,
+  STS_GITHUB_EGRESS_REST_AUDIENCE,
+  STS_GITHUB_EGRESS_REST_SCOPES,
+  STS_SECRET_CRUD,
+  STS_UTS_ACCOUNTS_IMPORT,
+  STS_UTS_ACCOUNTS_READ,
+  STS_UTS_API_CREDENTIALS_REVOKE,
+  STS_UTS_AUTHORITY_SYNC,
+  STS_UTS_BOT_KEY_LOOKUP,
+  STS_UTS_BOT_TOKEN_MINT,
+  STS_UTS_BROWSER_SESSIONS_END,
+  STS_UTS_CI_BOT_ACCOUNT_PROVISION,
+  STS_UTS_DELEGATION_RENEW,
+  STS_UTS_DEVICE_SESSIONS_END,
+  STS_UTS_DISCORD_STREAM_ISSUE,
+  STS_UTS_DISCORD_STREAM_REDEEM,
+  STS_UTS_DISCORD_STREAM_REGISTER,
+  STS_UTS_FEED_REVOCATION_READ,
+  STS_UTS_FEED_WIDGET_READ,
+  STS_UTS_GRANTS_LIVE_READ,
+  STS_UTS_KEYS_REVOKE_KID,
+  STS_UTS_PAT_LOOKUP,
+  STS_UTS_PREVIEW_SESSION_ISSUE,
+  STS_UTS_PREVIEW_SESSION_VERIFY,
+  STS_UTS_RECOVERY_CLEAR,
+  STS_UTS_RUNTIME_HANDLE_ISSUE,
+  STS_UTS_RUNTIME_HANDLE_VERIFY,
+  STS_UTS_SANDBOX_GRANT_ISSUE,
+  STS_UTS_SANDBOX_PAT_LOOKUP,
+  STS_UTS_SANDBOX_TOKEN_MINT,
+  STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
+  STS_UTS_SIGNUP_JA4_WRITE,
+  STS_UTS_SUBJECTS_REVOKE,
+  STS_UTS_TOKEN_EXCHANGE,
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
+  STS_UTS_WORK_GRANT_DERIVE,
+  STS_UTS_WORK_GRANT_REVOKE,
+  STS_UTS_WORK_GRANT_RUNTIME,
+  STS_WEB_BOT_LINK_VALIDATE,
+  STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE,
+  STS_WEB_SECURITY_ANALYSIS_PRINCIPAL_RESOLVE,
+  STS_WEB_UTS_ORGS_LIST,
+  STS_WEB_UTS_SIGN_IN_CREATE,
+  STS_WEB_UTS_SIGN_IN_RESOLVE,
+  STS_WEB_UTS_SSO_RESOLVE,
+  STS_WEB_WORK_GRANT_LINK_VALIDATE,
+  USAGE_INGEST_CANARY_TOKEN,
+  WEB_CANARY_TOKEN,
+  stsScope,
+} from './service-names';
+
+export {
+  STS_GITHUB_EGRESS_GIT_AUDIENCE,
+  STS_GITHUB_EGRESS_GIT_SCOPES,
+  STS_GITHUB_EGRESS_REST_AUDIENCE,
+  STS_GITHUB_EGRESS_REST_SCOPES,
+  STS_UTS_ACCOUNTS_IMPORT,
+  STS_UTS_ACCOUNTS_READ,
+  STS_UTS_API_CREDENTIALS_REVOKE,
+  STS_UTS_AUTHORITY_SYNC,
+  STS_UTS_BOT_KEY_LOOKUP,
+  STS_UTS_BOT_TOKEN_MINT,
+  STS_UTS_BROWSER_SESSIONS_END,
+  STS_UTS_CI_BOT_ACCOUNT_PROVISION,
+  STS_UTS_DELEGATION_RENEW,
+  STS_UTS_DEVICE_SESSIONS_END,
+  STS_UTS_DISCORD_STREAM_ISSUE,
+  STS_UTS_DISCORD_STREAM_REDEEM,
+  STS_UTS_DISCORD_STREAM_REGISTER,
+  STS_UTS_FEED_REVOCATION_READ,
+  STS_UTS_FEED_WIDGET_READ,
+  STS_UTS_GRANTS_LIVE_READ,
+  STS_UTS_KEYS_REVOKE_KID,
+  STS_UTS_PAT_LOOKUP,
+  STS_UTS_PREVIEW_SESSION_ISSUE,
+  STS_UTS_PREVIEW_SESSION_VERIFY,
+  STS_UTS_RECOVERY_CLEAR,
+  STS_UTS_RUNTIME_HANDLE_ISSUE,
+  STS_UTS_RUNTIME_HANDLE_VERIFY,
+  STS_UTS_SANDBOX_GRANT_ISSUE,
+  STS_UTS_SANDBOX_PAT_LOOKUP,
+  STS_UTS_SANDBOX_TOKEN_MINT,
+  STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
+  STS_UTS_SIGNUP_JA4_WRITE,
+  STS_UTS_SUBJECTS_REVOKE,
+  STS_UTS_TOKEN_EXCHANGE,
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
+  STS_UTS_WORK_GRANT_DERIVE,
+  STS_UTS_WORK_GRANT_REVOKE,
+  STS_UTS_WORK_GRANT_RUNTIME,
+  STS_WEB_BOT_LINK_VALIDATE,
+  STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE,
+  STS_WEB_SECURITY_ANALYSIS_PRINCIPAL_RESOLVE,
+  STS_WEB_UTS_ORGS_LIST,
+  STS_WEB_UTS_SIGN_IN_CREATE,
+  STS_WEB_UTS_SIGN_IN_RESOLVE,
+  STS_WEB_UTS_SSO_RESOLVE,
+  STS_WEB_WORK_GRANT_LINK_VALIDATE,
+};
 
 /**
  * STS service-token scopes by audience (design 5.3 scope model, 6.3 default deny). STS mints, and
  * a verifier accepts, an STS token only for a scope listed under its own audience here.
  */
 export type StsScopeRegistry = Readonly<Record<string, { readonly scopes: readonly string[] }>>;
-
-/**
- * One STS scope with its audience: the scope is always `<audience>:<name>`, so a constant cannot
- * name a scope of another audience.
- */
-function stsScope<A extends string, S extends string>(
-  audience: A,
-  name: S
-): { readonly audience: A; readonly scope: `${A}:${S}` } {
-  return { audience, scope: `${audience}:${name}` };
-}
 
 /**
  * The STS canary's denied probe: a scope no policy can ever grant. The web app's canary route asks
@@ -221,12 +313,6 @@ export const STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH = stsScope(
  * may send it.
  */
 export const STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE = stsScope('web', 'cloud-agent-bot.authorize');
-
-/**
- * The AI gateway, Cloud Agent and UTS ask the web app to validate a bot link
- * (`/api/internal/work-grants/validate-bot-link`).
- */
-export const STS_WEB_BOT_LINK_VALIDATE = stsScope('web', 'bot-link.validate');
 
 /**
  * Cloud Agent calls back the web app when a bot session ends
@@ -752,93 +838,6 @@ export const WEB_HEALTH_OUTCOME_HEADER = 'x-kilo-health-outcome';
 export type WebHealthOutcome = 'healthy' | 'unhealthy' | 'indeterminate';
 
 /**
- * The web app imports one explicitly approved app account into UTS
- * (`POST /internal/accounts/import`, `packages/uts-contracts` `UTS_ACCOUNT_IMPORT_SCOPE`). Only
- * the production `web` workload is granted it (D151); UTS checks the workload again.
- */
-export const STS_UTS_ACCOUNTS_IMPORT = stsScope('uts', 'accounts.import');
-
-/**
- * The web app asks UTS whether one app account exists (`POST /internal/accounts/check`), the
- * read beside the import. Only the production `web` workload is granted it (D151).
- */
-export const STS_UTS_ACCOUNTS_READ = stsScope('uts', 'accounts.read');
-
-/**
- * The notifications Worker asks UTS which mobile delivery registrations' grants are live
- * (`POST /internal/grants/live`) before it sends to one, and the web app asks before a
- * registration replaces another account's row. Only the production `notifications` and `web`
- * workloads are granted it; UTS checks the workload again.
- */
-export const STS_UTS_GRANTS_LIVE_READ = stsScope('uts', 'grants.live.read');
-
-/**
- * The web admin console removes one UTS signing key
- * (`POST /internal/keys/revoke-kid`, design 5.7) after a passkey step-up. Only the production
- * `web` workload is granted it; UTS checks the workload, the scope and the environment again.
- */
-export const STS_UTS_KEYS_REVOKE_KID = stsScope('uts', 'keys.revoke-kid');
-
-/**
- * The web admin console lifts one account's credential-recovery quarantine
- * (`POST /internal/recovery/clear`, 0051) after the admin console's target-bound passkey step-up.
- * Only the production `web` workload is granted it; UTS checks the workload, the scope and the
- * environment again.
- */
-export const STS_UTS_RECOVERY_CLEAR = stsScope('uts', 'recovery.clear');
-/**
- * The web app registers the browser's Vercel JA4 fingerprint for one `kilo-web` authorization
- * transaction (`POST /internal/signup-ja4`, `UTS_SIGNUP_JA4_SCOPE`) before redirecting to UTS.
- * Only the exact production `web` deployment holds this grant.
- */
-export const STS_UTS_SIGNUP_JA4_WRITE = stsScope('uts', 'signup-ja4.write');
-
-/**
- * A verifier asks the UTS feed Worker for widget-grant revocation status
- * (`FeedReader.widgetRevocations`, `UTS_FEED_WIDGET_SCOPE` in
- * `@kilocode/uts-contracts`). Registered under the `uts-feed` audience so STS can mint
- * widget-revocation tokens; workload grants are separate.
- */
-export const STS_UTS_FEED_WIDGET_READ = stsScope('uts-feed', 'widget-revocations.read');
-
-/** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
-export const STS_UTS_PAT_LOOKUP = stsScope('uts', 'pats.lookup');
-/** Hash-only org bot key lookup on the UTS issuer; workload grants are separate. */
-export const STS_UTS_BOT_KEY_LOOKUP = stsScope('uts', 'bot-keys.lookup');
-/**
- * Hash-only lookup of a `/v1` Sandbox API PAT on the UTS issuer. The Cloud Agent workload grants
- * it, and the route answers only the three `cloud-agent-next:sandboxes.v1.*` targets, so that
- * workload never resolves an inference PAT and the gateway never reaches the sandbox route.
- */
-export const STS_UTS_SANDBOX_PAT_LOOKUP = stsScope('uts', 'sandbox-pats.lookup');
-export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = stsScope(
-  'uts',
-  'selected-organization-grants.current'
-);
-
-/**
- * The Cloud Agent workload issues one sandbox grant at launch
- * (`POST /internal/sandbox-grants`, `packages/uts-contracts` `UTS_SANDBOX_GRANT_ISSUE_SCOPE`).
- * Registered so a policy can grant it; no shipped policy grants it yet.
- */
-export const STS_UTS_SANDBOX_GRANT_ISSUE = stsScope('uts', 'sandbox-grant.issue');
-
-/**
- * The same workload's sandbox broker mints one token per destination scope
- * (`POST /internal/sandbox-tokens`, `UTS_SANDBOX_TOKEN_MINT_SCOPE`). Registered so a policy can
- * grant it; no shipped policy grants it yet.
- */
-export const STS_UTS_SANDBOX_TOKEN_MINT = stsScope('uts', 'sandbox-token.mint');
-
-export const STS_UTS_RUNTIME_HANDLE_ISSUE = stsScope('uts', 'runtime-handle.issue');
-
-export const STS_UTS_RUNTIME_HANDLE_VERIFY = stsScope('uts', 'runtime-handle.verify');
-
-export const STS_UTS_PREVIEW_SESSION_ISSUE = stsScope('uts', 'preview-session.issue');
-
-export const STS_UTS_PREVIEW_SESSION_VERIFY = stsScope('uts', 'preview-session.verify');
-
-/**
  * The pages-dev Worker exchanges a sign-in code at the web app's `/api/pages-auth/exchange` with a
  * scoped token instead of the shared deployment secret. Only the `pages-dev` workload may send it.
  */
@@ -888,7 +887,7 @@ export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = stsScope(
  * first-use order, listing each scope once (two git-token-service routes share a read scope).
  */
 const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
-  { audience: 'web', scope: 'web:sts.canary' },
+  WEB_CANARY_TOKEN,
   STS_USAGE_RECORD,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
@@ -908,14 +907,14 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE,
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
-  { audience: 'web', scope: 'web:security-analysis.principal.resolve' },
-  { audience: 'web', scope: 'web:work-grant-link.validate' },
-  { audience: 'web', scope: 'web:cloud-agent-automation.authorize' },
+  STS_WEB_SECURITY_ANALYSIS_PRINCIPAL_RESOLVE,
+  STS_WEB_WORK_GRANT_LINK_VALIDATE,
+  STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE,
   STS_WEB_BOT_LINK_VALIDATE,
-  { audience: 'web', scope: 'web:uts-sign-in.resolve' },
-  { audience: 'web', scope: 'web:uts-sign-in.create' },
-  { audience: 'web', scope: 'web:uts-sso.resolve' },
-  { audience: 'web', scope: 'web:uts-orgs.list' },
+  STS_WEB_UTS_SIGN_IN_RESOLVE,
+  STS_WEB_UTS_SIGN_IN_CREATE,
+  STS_WEB_UTS_SSO_RESOLVE,
+  STS_WEB_UTS_ORGS_LIST,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
@@ -926,31 +925,31 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_WEB_PAGES_AUTH_EXCHANGE,
   STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
-  { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' },
+  USAGE_INGEST_CANARY_TOKEN,
   STS_USAGE_PUBLISH,
   STS_CREDENTIAL_ISSUANCE_PUBLISH,
   STS_DENIED_PROBE,
-  { audience: 'uts-feed', scope: 'uts-feed:revocation.read' },
+  STS_UTS_FEED_REVOCATION_READ,
   STS_UTS_FEED_WIDGET_READ,
-  { audience: 'uts', scope: 'uts:authority.sync' },
-  { audience: 'uts', scope: 'uts:subjects.revoke' },
-  { audience: 'uts', scope: 'uts:browser-sessions.end' },
-  { audience: 'uts', scope: 'uts:device-sessions.end' },
-  { audience: 'uts', scope: 'uts:api-credentials.revoke' },
-  { audience: 'uts', scope: 'uts:token-exchange' },
-  { audience: 'uts', scope: 'uts:delegation-renew' },
-  { audience: 'uts', scope: 'uts:bot-token.mint' },
-  { audience: 'uts', scope: 'uts:ci-bot-account.provision' },
-  { audience: 'uts', scope: 'uts:workflow-token.mint' },
-  { audience: 'uts', scope: 'uts:workflow-grant.migrate-git-forge' },
+  STS_UTS_AUTHORITY_SYNC,
+  STS_UTS_SUBJECTS_REVOKE,
+  STS_UTS_BROWSER_SESSIONS_END,
+  STS_UTS_DEVICE_SESSIONS_END,
+  STS_UTS_API_CREDENTIALS_REVOKE,
+  STS_UTS_TOKEN_EXCHANGE,
+  STS_UTS_DELEGATION_RENEW,
+  STS_UTS_BOT_TOKEN_MINT,
+  STS_UTS_CI_BOT_ACCOUNT_PROVISION,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
   STS_UTS_KEYS_REVOKE_KID,
   STS_UTS_RECOVERY_CLEAR,
-  { audience: 'uts', scope: 'uts:work-grant.revoke' },
-  { audience: 'uts', scope: 'uts:work-grant.derive' },
-  { audience: 'uts', scope: 'uts:work-grant.runtime' },
-  { audience: 'uts', scope: 'uts:discord-stream.register' },
-  { audience: 'uts', scope: 'uts:discord-stream.issue' },
-  { audience: 'uts', scope: 'uts:discord-stream.redeem' },
+  STS_UTS_WORK_GRANT_REVOKE,
+  STS_UTS_WORK_GRANT_DERIVE,
+  STS_UTS_WORK_GRANT_RUNTIME,
+  STS_UTS_DISCORD_STREAM_REGISTER,
+  STS_UTS_DISCORD_STREAM_ISSUE,
+  STS_UTS_DISCORD_STREAM_REDEEM,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_GRANTS_LIVE_READ,
@@ -978,15 +977,8 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_GITHUB_APP_RELAY_STS_MINT,
   // One scope per caller of the GitHub egress, `<audience>:<caller>`. These are the v1
   // installation-token callers; a workload may mint one only after its STS policy grants it.
-  { audience: 'github-egress-rest', scope: 'github-egress-rest:git-token-service' },
-  { audience: 'github-egress-rest', scope: 'github-egress-rest:cloud-agent-next' },
-  { audience: 'github-egress-rest', scope: 'github-egress-rest:web' },
-  { audience: 'github-egress-rest', scope: 'github-egress-rest:cloudflare-security-sync' },
-  { audience: 'github-egress-rest', scope: 'github-egress-rest:security-auto-analysis' },
-  { audience: 'github-egress-git', scope: 'github-egress-git:git-token-service' },
-  { audience: 'github-egress-git', scope: 'github-egress-git:web' },
-  { audience: 'github-egress-git', scope: 'github-egress-git:cloudflare-security-sync' },
-  { audience: 'github-egress-git', scope: 'github-egress-git:security-auto-analysis' },
+  ...STS_GITHUB_EGRESS_REST_SCOPES,
+  ...STS_GITHUB_EGRESS_GIT_SCOPES,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_USAGE_WRITE,
   STS_BOUNCER_SIGNUP_DECIDE,
@@ -1048,7 +1040,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD,
   // STS's own internal secret-CRUD routes (`secret-crud.ts`); only the `web` workload's
   // production grant may mint it, and STS verifies the token on those routes itself.
-  { audience: 'sts', scope: 'sts:secret-crud' },
+  STS_SECRET_CRUD,
   // Internal Read Proxy (`services/internal-read-proxy`): admin read-replica token management
   // and demotion revocation; granted to `web` in production only.
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,

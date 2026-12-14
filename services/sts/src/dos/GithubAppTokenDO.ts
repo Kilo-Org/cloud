@@ -58,7 +58,8 @@ import {
   retryAfterSeconds,
   runKey,
 } from './common';
-import { getTokenSignerStub, pickTokenSignerShard } from './stubs';
+import { doCapabilityRefused, mintDoCapability } from './capability-auth';
+import { getTokenSignerStub, pickTokenSignerShard, tokenSignerObjectName } from './stubs';
 
 type GithubAppTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -293,7 +294,21 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    * the limits together. Never retried by STS: a GitHub call whose answer was lost may have made a
    * token, which expires within the hour.
    */
-  async mint(raw: GithubAppTokenMintRequest): Promise<GithubAppTokenMintResult> {
+  async mint(
+    raw: GithubAppTokenMintRequest,
+    capability?: string
+  ): Promise<GithubAppTokenMintResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'GithubAppTokenDO',
+        'mint',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = GithubAppTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     const { caller } = input;
@@ -728,22 +743,31 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   }
 
   async #mintRelayToken(): Promise<string | null> {
+    const shard = pickTokenSignerShard();
     const outcome = await callWithDeadline(
       async () =>
-        await getTokenSignerStub(this.env, this.#config, pickTokenSignerShard()).mint({
-          environment: this.#config.environment,
-          workload: STS_INTERNAL_WORKLOAD,
-          identity: STS_INTERNAL_IDENTITY,
-          attestationExp: null,
-          request: {
-            tokens: [
-              {
-                audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
-                scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
-              },
-            ],
+        await getTokenSignerStub(this.env, this.#config, shard).mint(
+          {
+            environment: this.#config.environment,
+            workload: STS_INTERNAL_WORKLOAD,
+            identity: STS_INTERNAL_IDENTITY,
+            attestationExp: null,
+            request: {
+              tokens: [
+                {
+                  audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
+                  scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
+                },
+              ],
+            },
           },
-        }),
+          await mintDoCapability(
+            this.env,
+            'TokenSignerDO',
+            'mint',
+            tokenSignerObjectName(this.#config, shard)
+          )
+        ),
       TOKEN_SIGNER_DEADLINE_MS
     );
     if (outcome.status !== 'answered' || outcome.value.status !== 'signed') {

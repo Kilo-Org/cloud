@@ -1,3 +1,10 @@
+import {
+  SECRET_CRUD_APPROVAL_ACTIONS,
+  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
+  STS_SECRET_CRUD_APPROVE,
+  STS_UTS_RECOVERY_CLEAR,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
 import {
@@ -33,11 +40,14 @@ export const FirstPartyRefreshTokenSchema = z
     )
   );
 
+export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
+export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
+
 /** A service that accepts tokens, such as `gateway`: the one value of a token's `aud`. */
-export const UtsAudienceSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
+export const UtsAudienceSchema = z.string().regex(UTS_SERVICE_NAME_PATTERN);
 
 /** One permission on one service, `<audience>:<permission>`, such as `gateway:models.read`. */
-export const UtsScopeSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/);
+export const UtsScopeSchema = z.string().regex(UTS_SCOPE_PATTERN);
 
 /** Longest procedure target the exchange accepts: far above the longest catalog path. */
 export const UTS_PROCEDURE_TARGET_MAX_LENGTH = 200;
@@ -134,13 +144,27 @@ const UtsAccessTokenClaimShape = {
   grant_exp: NumericDateSchema.optional(),
   grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   cloud_session: z.string().min(1).max(255).optional(),
-  /** The signed STS secret-CRUD approval binding; only on an approve-scope token. */
+  /**
+   * The signed approval-decision binding: an STS secret-CRUD decision, only on an
+   * approve-scope token, or one credential-recovery clear, only on a `uts:recovery.clear`
+   * token and bound to that clear's exact subject and operation id.
+   */
   decision_binding: z
-    .strictObject({
-      action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
-      request_id: z.uuid(),
-      nonce: z.string().min(32).max(128),
-    })
+    .discriminatedUnion('action', [
+      z.strictObject({
+        action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
+        request_id: z.uuid(),
+        nonce: z
+          .string()
+          .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+          .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
+      }),
+      z.strictObject({
+        action: z.literal('recovery_clear'),
+        subject: z.string().min(1),
+        operation_id: z.string().min(1),
+      }),
+    ])
     .optional(),
   auth_time: NumericDateSchema.optional(),
   amr: z.array(z.string().min(1)).min(1).max(8).optional(),
@@ -191,8 +215,13 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
     .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
     .refine(
       claims =>
-        (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
-      'a decision binding belongs exactly to the secret-crud approve scope'
+        claims.scope === STS_SECRET_CRUD_APPROVE.scope
+          ? claims.decision_binding !== undefined &&
+            claims.decision_binding.action !== 'recovery_clear'
+          : claims.decision_binding === undefined ||
+            (claims.decision_binding.action === 'recovery_clear' &&
+              claims.scope === STS_UTS_RECOVERY_CLEAR.scope),
+      'a decision binding belongs exactly to its own decision scope'
     )
     .refine(
       isValidRuntimeDelegationClaim,
@@ -204,6 +233,9 @@ export const UtsAccessTokenClaimsSchema = withUtsAccessTokenRefinements(
   z.strictObject(UtsAccessTokenClaimShape)
 );
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;
+
+/** The signed approval-decision binding a token can carry (`decision_binding`). */
+export type UtsDecisionBinding = NonNullable<UtsAccessTokenClaims['decision_binding']>;
 
 /**
  * Forward-compatible client decoder for UTS access tokens (mobile, browser extension). Enforces

@@ -9,6 +9,14 @@ import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getSignerDOStub, SignerDO } from '../src/dos/SignerDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { getVerifierCoordinatorStub, getVerifierDOStub, VerifierDO } from '../src/dos/VerifierDO';
+import {
+  auditDoJurisdiction,
+  auditRegistryNs,
+  auditSignerNs,
+  auditStreamNs,
+  auditVerifierNs,
+  type Env,
+} from '../src/env';
 import { env, uniqueStream } from './helpers';
 
 const PUBLIC_KEY = {
@@ -37,6 +45,178 @@ it('stub helpers name the same objects as the idFromName routing they replaced',
   expect(getVerifierCoordinatorStub(env).id.equals(env.AUDIT_VERIFIER.idFromName('verifier'))).toBe(
     true
   );
+});
+
+/** A namespace that records how it was opened; its `'eu'` view returns real matching ids when backed by `realNs`. */
+function recordingNamespace(realNs?: { idFromName(name: string): DurableObjectId }) {
+  const calls = {
+    jurisdiction: [] as string[],
+    getByName: [] as string[],
+    idFromName: [] as string[],
+  };
+  const eu = {
+    idFromName(name: string) {
+      calls.idFromName.push(name);
+      return realNs ? realNs.idFromName(name) : { equals: () => true };
+    },
+    getByName(name: string) {
+      calls.getByName.push(name);
+      return {
+        jurisdiction: 'eu',
+        name,
+        resumeLegacyDrain: async () => undefined,
+        legacyFloor: async () => 0,
+        noteCustodyStream: async () => undefined,
+        custodyCounts: async () => ({ hotCopyParked: 0, axiomOwed: 0 }),
+        publicKeys: async () => [],
+        holeCustody: async () => ({ unresolvedHoles: 0, complete: false }),
+      };
+    },
+  };
+  const base = {
+    idFromName(name: string) {
+      calls.idFromName.push(name);
+      return realNs ? realNs.idFromName(`base-mismatch:${name}`) : { equals: () => false };
+    },
+    getByName(name: string) {
+      calls.getByName.push(name);
+      return { jurisdiction: 'base', name };
+    },
+    jurisdiction(next: string) {
+      calls.jurisdiction.push(next);
+      return eu;
+    },
+  };
+  return { base, eu, calls };
+}
+
+function euEnv(overrides: Record<string, unknown>): Env {
+  return { ...env, AUDIT_DO_JURISDICTION: 'eu', ...overrides } as unknown as Env;
+}
+
+it('unset, empty, and none jurisdictions return the exact base namespaces with identical ids', () => {
+  const stream = uniqueStream('jurisdiction-none');
+  for (const value of [undefined, '', 'none'] as const) {
+    const candidate = { ...env, AUDIT_DO_JURISDICTION: value };
+    expect(auditDoJurisdiction(candidate)).toBe('none');
+    expect(auditStreamNs(candidate)).toBe(env.AUDIT_STREAM);
+    expect(auditRegistryNs(candidate)).toBe(env.AUDIT_REGISTRY);
+    expect(auditSignerNs(candidate)).toBe(env.AUDIT_SIGNER);
+    expect(auditVerifierNs(candidate)).toBe(env.AUDIT_VERIFIER);
+    expect(getStreamDOStub(candidate, stream).id.equals(env.AUDIT_STREAM.idFromName(stream))).toBe(
+      true
+    );
+    expect(getRegistryDOStub(candidate).id.equals(env.AUDIT_REGISTRY.idFromName('registry'))).toBe(
+      true
+    );
+    expect(
+      getSignerDOStub(candidate).id.equals(env.AUDIT_SIGNER.idFromName('checkpoint-signer'))
+    ).toBe(true);
+    expect(
+      getVerifierDOStub(candidate, stream).id.equals(
+        env.AUDIT_VERIFIER.idFromName(`holes:${stream}`)
+      )
+    ).toBe(true);
+    expect(
+      getVerifierCoordinatorStub(candidate).id.equals(env.AUDIT_VERIFIER.idFromName('verifier'))
+    ).toBe(true);
+  }
+});
+
+it('eu jurisdiction opens every namespace through jurisdiction(eu) for stub routing', () => {
+  const streamNs = recordingNamespace();
+  const registryNs = recordingNamespace();
+  const signerNs = recordingNamespace();
+  const verifierNs = recordingNamespace();
+  const candidate = euEnv({
+    AUDIT_STREAM: streamNs.base,
+    AUDIT_REGISTRY: registryNs.base,
+    AUDIT_SIGNER: signerNs.base,
+    AUDIT_VERIFIER: verifierNs.base,
+  });
+  expect(auditDoJurisdiction(candidate)).toBe('eu');
+  expect(auditStreamNs(candidate)).toBe(streamNs.eu);
+  expect(auditRegistryNs(candidate)).toBe(registryNs.eu);
+  expect(auditSignerNs(candidate)).toBe(signerNs.eu);
+  expect(auditVerifierNs(candidate)).toBe(verifierNs.eu);
+
+  const stream = uniqueStream('jurisdiction-eu');
+  expect(getStreamDOStub(candidate, stream)).toMatchObject({ jurisdiction: 'eu', name: stream });
+  expect(getRegistryDOStub(candidate)).toMatchObject({ jurisdiction: 'eu', name: 'registry' });
+  expect(getSignerDOStub(candidate)).toMatchObject({
+    jurisdiction: 'eu',
+    name: 'checkpoint-signer',
+  });
+  expect(getVerifierDOStub(candidate, stream)).toMatchObject({
+    jurisdiction: 'eu',
+    name: `holes:${stream}`,
+  });
+  expect(getVerifierCoordinatorStub(candidate)).toMatchObject({
+    jurisdiction: 'eu',
+    name: 'verifier',
+  });
+  for (const ns of [streamNs, registryNs, signerNs, verifierNs]) {
+    expect(ns.calls.jurisdiction).toContain('eu');
+  }
+});
+
+it('eu jurisdiction routes the VerifierDO identity guard through the eu sub-namespace', async () => {
+  const stream = uniqueStream('jurisdiction-eu-verifier');
+  const verifierNs = recordingNamespace(env.AUDIT_VERIFIER);
+  const stub = getVerifierDOStub(env, stream);
+  await runInDurableObject(stub, async instance => {
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: euEnv({
+        AUDIT_VERIFIER: verifierNs.base,
+        AUDIT_STREAM: recordingNamespace().base,
+        AUDIT_REGISTRY: recordingNamespace().base,
+      }),
+    });
+    try {
+      await instance.check(stream);
+    } finally {
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+  });
+  expect(verifierNs.calls.jurisdiction).toEqual(['eu']);
+  expect(verifierNs.calls.idFromName).toEqual([`holes:${stream}`]);
+});
+
+it('eu jurisdiction routes the StreamDO ownsStream guard through the eu sub-namespace', async () => {
+  const stream = uniqueStream('jurisdiction-eu-stream');
+  const streamNs = recordingNamespace(env.AUDIT_STREAM);
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async (instance, state) => {
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: euEnv({
+        AUDIT_STREAM: streamNs.base,
+        AUDIT_REGISTRY: recordingNamespace().base,
+      }),
+    });
+    try {
+      await instance.resumeLegacyDrain(stream);
+    } finally {
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+    expect(await state.storage.get('legacy_stream')).toBe(stream);
+  });
+  expect(streamNs.calls.jurisdiction.length).toBeGreaterThan(0);
+  expect(streamNs.calls.jurisdiction.every(next => next === 'eu')).toBe(true);
+  expect(streamNs.calls.idFromName).toContain(stream);
+});
+
+it('invalid AUDIT_DO_JURISDICTION values fail closed', () => {
+  for (const value of ['us', 'EU', 'europe', ' none']) {
+    const candidate = { ...env, AUDIT_DO_JURISDICTION: value };
+    expect(() => auditDoJurisdiction(candidate)).toThrow('invalid AUDIT_DO_JURISDICTION');
+    expect(() => auditStreamNs(candidate)).toThrow('invalid AUDIT_DO_JURISDICTION');
+    expect(() => auditRegistryNs(candidate)).toThrow('invalid AUDIT_DO_JURISDICTION');
+    expect(() => auditSignerNs(candidate)).toThrow('invalid AUDIT_DO_JURISDICTION');
+    expect(() => auditVerifierNs(candidate)).toThrow('invalid AUDIT_DO_JURISDICTION');
+    expect(() => getRegistryDOStub(candidate)).toThrow('invalid AUDIT_DO_JURISDICTION');
+  }
 });
 
 it('coordinator helper reaches the stored sweep cursor of the existing coordinator object', async () => {

@@ -19,6 +19,7 @@ import { cleanupExpiredDeviceRefreshTokens } from '@/lib/auth/device-sessions';
 import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
 import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { cleanupExpiredWebSessionRevocations } from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -103,6 +104,12 @@ export async function GET(request: Request) {
       `Cleaned up ${stepUpDeleted.challenges} expired step-up challenges and ${stepUpDeleted.proofs} proofs`
     );
 
+    const revokedSessionsDeleted = await cleanupExpiredWebSessionRevocations();
+    sentryLogger(
+      'cron',
+      'info'
+    )(`Cleaned up ${revokedSessionsDeleted} expired revoked web sessions`);
+
     try {
       await cleanupExpiredDesktopPollTokenProvenance();
     } catch {
@@ -125,6 +132,7 @@ export async function GET(request: Request) {
         deleted_app_shell_handoff_token_count: handoffTokensDeleted,
         deleted_step_up_challenge_count: stepUpDeleted.challenges,
         deleted_step_up_proof_count: stepUpDeleted.proofs,
+        deleted_revoked_web_session_count: revokedSessionsDeleted,
       })
     );
 
@@ -142,6 +150,7 @@ export async function GET(request: Request) {
       handoffTokensDeleted,
       stepUpChallengesDeleted: stepUpDeleted.challenges,
       stepUpProofsDeleted: stepUpDeleted.proofs,
+      revokedWebSessionsDeleted: revokedSessionsDeleted,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {

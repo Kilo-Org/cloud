@@ -40,12 +40,14 @@ const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
 const mockCountAdmissionCondition = jest.mocked(countAdmissionCondition);
 const mockReportAttestedKeyCollision = jest.mocked(reportAttestedKeyCollision);
 
+const VALID_KEY_ID = 'A'.repeat(43);
+
 const VALID_ADMISSION = {
   platform: 'ios',
   kind: 'attestation',
   challenge: 'challenge-abc',
   payload: 'attestation-payload',
-  keyId: 'key-abc',
+  keyId: VALID_KEY_ID,
 } as const;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -78,7 +80,7 @@ describe('POST /api/auth/native/otp', () => {
     mockVerifyAdmissionAsync.mockResolvedValue({
       ok: true,
       platform: 'ios',
-      keyId: 'key-abc',
+      keyId: VALID_KEY_ID,
     });
   });
 
@@ -98,7 +100,7 @@ describe('POST /api/auth/native/otp', () => {
       kind: 'attestation',
       challenge: 'challenge-abc',
       payload: 'attestation-payload',
-      keyId: 'key-abc',
+      keyId: VALID_KEY_ID,
     });
     expect(mockCountAdmissionCondition).not.toHaveBeenCalledWith('native_otp_without_admission');
     expect(mockCreateSignInCode).toHaveBeenCalledWith('user@example.com');

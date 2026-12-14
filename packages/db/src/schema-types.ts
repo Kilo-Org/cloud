@@ -1964,15 +1964,11 @@ const OrganizationSettingsSchema = z.object({
 
   // The sorted, normalized ids of the current models catalog an enterprise organization may use,
   // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
-  // whatever `disable_new_models` says. Trusted only when `model_allow_list_version` is set;
-  // otherwise it is not initialized yet and `model_deny_list` applies. See
+  // whatever `disable_new_models` says. An empty list admits no catalog models. Only a missing
+  // list is uninitialized and falls back to `model_deny_list`. See
   // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
   // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
-  // Marker for `model_allow_list`. The key was used before, with different semantics, by a
-  // feature removed in April 2026, so some organizations still carry stale values. Every writer
-  // of `model_allow_list` sets this in the same write; an unmarked list is overwritten.
-  model_allow_list_version: z.literal(1).optional(),
 
   default_model: z.string().optional(),
   org_auto_model: OrganizationAutoModelSettingsSchema.optional(),

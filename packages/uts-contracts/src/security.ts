@@ -119,17 +119,23 @@ export const SecurityCredentialsSchema = z.strictObject({
   ),
 });
 
+/** Delivery rounds a notice gets at most (design 5.13). */
+export const UTS_NOTICE_DELIVERY_MAX_ROUNDS = 3;
+
+/** How one channel attempt of a notice can end. */
+export const UTS_NOTICE_ATTEMPT_OUTCOMES = [
+  'sent',
+  'no_target',
+  'not_configured',
+  'retryable_failure',
+  'permanent_failure',
+] as const;
+
 /** One channel tried for a notice: push, then email, in each delivery round. */
 export const SecurityNoticeAttemptSchema = z.strictObject({
-  round: z.number().int().min(1).max(3),
+  round: z.number().int().min(1).max(UTS_NOTICE_DELIVERY_MAX_ROUNDS),
   channel: z.enum(['push', 'email']),
-  outcome: z.enum([
-    'sent',
-    'no_target',
-    'not_configured',
-    'retryable_failure',
-    'permanent_failure',
-  ]),
+  outcome: z.enum(UTS_NOTICE_ATTEMPT_OUTCOMES),
   attempted_at: Timestamp,
 });
 

@@ -9,7 +9,8 @@ import {
   logUnenrolledGitForgeFallback,
   mintGitForgeToken,
 } from '../git-forge-grants';
-import { GITHUB_USER_TOKEN_SCOPE, resolveGitHubForgeGrant } from './forge-grant';
+import { GITHUB_USER_TOKEN_SCOPE } from '@kilocode/uts-contracts';
+import { resolveGitHubForgeGrant } from './forge-grant';
 
 export const GitHubUserAccessTokenOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('fetch') }).strict(),

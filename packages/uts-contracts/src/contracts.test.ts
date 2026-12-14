@@ -1936,6 +1936,66 @@ describe('client vs server UTS access-token claim schemas', () => {
     });
   });
 
+  it('accepts a recovery_clear decision binding only on the recovery-clear scope with its exact target fields', () => {
+    const recovery = {
+      ...baseClaims,
+      aud: 'uts',
+      client_id: 'kilo-web',
+      scope: 'uts:recovery.clear',
+    };
+    const binding = { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' };
+    expect(UtsAccessTokenClaimsSchema.safeParse(recovery).success).toBe(true);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...recovery, decision_binding: binding }).success
+    ).toBe(true);
+    for (const decision_binding of [
+      { ...binding, subject: '' },
+      { ...binding, operation_id: '' },
+      { action: 'recovery_clear', subject: 'user-1' },
+      { ...binding, request_id: '00000000-0000-4000-8000-000000000009' },
+      {
+        action: 'secret_crud_approve',
+        request_id: '00000000-0000-4000-8000-000000000009',
+        nonce: 'n'.repeat(32),
+      },
+    ]) {
+      expect(UtsAccessTokenClaimsSchema.safeParse({ ...recovery, decision_binding }).success).toBe(
+        false
+      );
+    }
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: binding }).success
+    ).toBe(false);
+  });
+
+  it('keeps the secret-CRUD decision binding exactly on the approve scope', () => {
+    const approve = {
+      ...baseClaims,
+      aud: 'sts',
+      client_id: 'kilo-web',
+      scope: 'sts:secret-crud.approve',
+    };
+    const secretBinding = {
+      action: 'secret_crud_approve',
+      request_id: '00000000-0000-4000-8000-000000000009',
+      nonce: 'n'.repeat(32),
+    };
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...approve, decision_binding: secretBinding }).success
+    ).toBe(true);
+    expect(UtsAccessTokenClaimsSchema.safeParse(approve).success).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...approve,
+        decision_binding: { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
+      }).success
+    ).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: secretBinding })
+        .success
+    ).toBe(false);
+  });
+
   it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
     expect(UtsAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
     expect(UtsClientAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);

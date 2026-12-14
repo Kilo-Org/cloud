@@ -579,7 +579,8 @@ export const codeReviewRouter = createTRPCRouter({
           const cancelResult = await codeReviewWorkerClient.cancelReview(
             input.reviewId,
             'Cancelled by user',
-            latestAttempt?.id
+            latestAttempt?.id,
+            'user_cancelled'
           );
           if (!cancelResult.success && review.status === 'queued' && !review.session_id) {
             logExceptInTest(

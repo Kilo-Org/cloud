@@ -66,8 +66,9 @@ import {
   type RetainedSinceMap,
   type VersionedWorkloadBundle,
 } from '../types';
+import { doCapabilityRefused, mintDoCapability } from './capability-auth';
 import { ensureSchemaVersion, errorName } from './common';
-import { getBundleId, getRefresherStub } from './stubs';
+import { bundleObjectName, getBundleId, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type BundleRow = typeof schema.bundle.$inferSelect;
@@ -344,11 +345,23 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
-  secretCrudDeliveryTail(
+  async secretCrudDeliveryTail(
     key: string,
     sinceMs: number,
-    ownFolderOnly = false
-  ): DeliveryTail & { producerLastEventAt: number | null } {
+    ownFolderOnly = false,
+    capability?: string
+  ): Promise<DeliveryTail & { producerLastEventAt: number | null }> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'BundleDO',
+        'secretCrudDeliveryTail',
+        this.ctx.id.name ?? '',
+        capability
+      )
+    ) {
+      throw new Error('sts do capability refused');
+    }
     const kv = this.ctx.storage.kv;
     const tail = this.#audit.deliveryTailIndexed(kv, key, sinceMs, ownFolderOnly);
     // Stamped on every delivery append and never pruned with the audit rows, so an
@@ -373,9 +386,21 @@ export class BundleDO extends DurableObject<Env> {
     environment: string,
     request: BundleRequest,
     run: GithubRun | null = null,
-    identityDigest?: string
+    identityDigest?: string,
+    capability?: string
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
+    const ownName = this.ctx.id.name ?? '';
+    if (
+      bundleObjectName(this.#config.environment, target.workload) !== ownName ||
+      (await doCapabilityRefused(this.env, 'BundleDO', 'getBundle', ownName, capability))
+    ) {
+      return {
+        status: 'unavailable',
+        reason: 'internal',
+        retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
+      };
+    }
     const ifNoneMatch = BundleRequestSchema.parse(request).ifNoneMatch;
     // RPC hands over whatever the caller sent; the broker sends a verified token's run, so
     // anything else is a bug, refused before it can reach the delivery row. The common null
@@ -605,9 +630,17 @@ export class BundleDO extends DurableObject<Env> {
    */
   async putBundleV2(
     raw: VersionedWorkloadBundle,
-    retainedSinceRaw?: unknown
+    retainedSinceRaw?: unknown,
+    capability?: string
   ): Promise<PutBundleResult> {
     const bundle = VersionedWorkloadBundleSchema.parse(raw);
+    const ownName = this.ctx.id.name ?? '';
+    if (
+      bundleObjectName(this.#config.environment, bundle.workload) !== ownName ||
+      (await doCapabilityRefused(this.env, 'BundleDO', 'putBundleV2', ownName, capability))
+    ) {
+      return { status: 'mismatch' };
+    }
     return await this.#putBundle(bundle, retainedSinceOf(retainedSinceRaw));
   }
 
@@ -621,9 +654,17 @@ export class BundleDO extends DurableObject<Env> {
    */
   async touchBundleV2(
     raw: TouchBundleV2Input,
-    retainedSinceRaw?: unknown
+    retainedSinceRaw?: unknown,
+    capability?: string
   ): Promise<TouchBundleV2Result> {
     const input = TouchBundleV2InputSchema.parse(raw);
+    const ownName = this.ctx.id.name ?? '';
+    if (
+      bundleObjectName(this.#config.environment, input.workload) !== ownName ||
+      (await doCapabilityRefused(this.env, 'BundleDO', 'touchBundleV2', ownName, capability))
+    ) {
+      return { status: 'miss' };
+    }
     const retainedSince = retainedSinceOf(retainedSinceRaw);
     // A touch is proof the refresher's alarm loop is pushing: it stamps the check the
     // same way a full push does, so the periodic `ensureStarted` RPC can stay rare.
@@ -773,11 +814,17 @@ export class BundleDO extends DurableObject<Env> {
     if (now - this.#refresherCheckedAt < REFRESHER_CHECK_INTERVAL_MS) return;
     this.#refresherCheckedAt = now;
     this.ctx.waitUntil(
-      getRefresherStub(this.env, this.#config)
-        .ensureStarted()
-        .catch((error: unknown) => {
-          console.warn('sts: refresher check failed', { reason: errorName(error) });
-        })
+      (async () => {
+        const capability = await mintDoCapability(
+          this.env,
+          'RefresherDO',
+          'ensureStarted',
+          this.#config.environment
+        );
+        await getRefresherStub(this.env, this.#config).ensureStarted(capability);
+      })().catch((error: unknown) => {
+        console.warn('sts: refresher check failed', { reason: errorName(error) });
+      })
     );
   }
 
@@ -800,10 +847,16 @@ export class BundleDO extends DurableObject<Env> {
       const request = { workload, fillId };
       const deadlineAt = now + BUNDLE_OBJECT_DEADLINE_MS;
       const fill = await withCallScope({ deadlineAt }, async () => {
+        const capability = await mintDoCapability(
+          this.env,
+          'RefresherDO',
+          'buildBundleV2',
+          this.#config.environment
+        );
         const result = await plainRpcResult(
           getRefresherStub(this.env, this.#config, {
             retry: stubRetryForDeadline(deadlineAt),
-          }).buildBundleV2(request)
+          }).buildBundleV2(request, capability)
         );
         return result.status === 'built'
           ? { bundle: result.bundle, retainedSince: result.retainedSince }

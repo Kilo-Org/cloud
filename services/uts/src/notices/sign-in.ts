@@ -9,6 +9,7 @@ import {
   type refreshGrants,
   signIns,
 } from '../db/schema';
+import { KNOWN_SIGN_IN_CONTEXT_DAYS } from './store';
 
 type SignIn = Pick<
   typeof signIns.$inferSelect,
@@ -50,7 +51,7 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
       VALUES (${accountId}, ${deviceKey}, now(), now())
       ON CONFLICT (account_id, device_key) DO UPDATE SET
         last_seen_at = now(),
-        first_seen_at = CASE WHEN known.last_seen_at < now() - interval '90 days'
+        first_seen_at = CASE WHEN known.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
           THEN now() ELSE known.first_seen_at END
       RETURNING first_seen_at = now() AS fresh
     `);
@@ -65,7 +66,7 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
       VALUES (${accountId}, ${baseline.network_key}, now(), now())
       ON CONFLICT (account_id, network_key) DO UPDATE SET
         last_seen_at = now(),
-        first_seen_at = CASE WHEN known.last_seen_at < now() - interval '90 days'
+        first_seen_at = CASE WHEN known.last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
           THEN now() ELSE known.first_seen_at END
       RETURNING first_seen_at = now() AS fresh
     `);

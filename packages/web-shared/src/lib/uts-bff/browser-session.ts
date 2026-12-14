@@ -5,6 +5,7 @@ import {
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+  UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
   UtsAccessTokenClaimsSchema,
@@ -79,7 +80,7 @@ const TRANSACTION_LIFETIME_SECONDS = 600;
 /** UTS moves the idle clock at most every 5 minutes; the BFF asks at most every 10. */
 const TOUCH_AFTER_SECONDS = 10 * 60;
 /** Design 5.3: a browser session lives 14 days idle. */
-const IDLE_LIFETIME_SECONDS = 14 * 24 * 60 * 60;
+const IDLE_LIFETIME_SECONDS = UTS_BROWSER_SESSION_IDLE_SECONDS;
 
 const RandomValueSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const PepperBindingSchema = z.union([z.literal('none'), RandomValueSchema]);

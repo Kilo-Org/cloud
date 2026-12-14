@@ -1,6 +1,7 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
+import { auditRegistryNs, auditStreamNs, auditVerifierNs } from '../env';
 import { ARCHIVE_PREFIX } from '../relay/archive';
 import { legacyFloorOverride } from './legacy-floor';
 
@@ -127,7 +128,7 @@ export class AckConflictError extends Error {
  * batch (R2 create-only + Axiom at-least-once make that safe) until the note lands.
  */
 export async function noteAxiomAcked(
-  env: Pick<Env, 'AUDIT_REGISTRY'>,
+  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'>,
   stream: string,
   fromSeq: number,
   toSeq: number,
@@ -148,7 +149,7 @@ export async function noteAxiomAcked(
  * reporting it clean by omission.
  */
 export async function noteCustodyStream(
-  env: Pick<Env, 'AUDIT_REGISTRY'>,
+  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'>,
   stream: string
 ): Promise<void> {
   await getRegistryDOStub(env).noteCustodyStream(stream);
@@ -499,10 +500,10 @@ export class RegistryDO extends DurableObject<Env> {
       const wave = ordered.slice(at, at + 8);
       const results = await Promise.all(
         wave.map(async stream => {
-          const verifier = this.env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+          const verifier = auditVerifierNs(this.env).getByName(`holes:${stream}`);
           await verifier.check(stream);
           const [counts, holes] = await Promise.all([
-            this.env.AUDIT_STREAM.getByName(stream).custodyCounts(),
+            auditStreamNs(this.env).getByName(stream).custodyCounts(),
             verifier.holeCustody(),
           ]);
           return { stream, counts, holes };
@@ -761,6 +762,8 @@ export class RegistryDO extends DurableObject<Env> {
   }
 }
 
-export function getRegistryDOStub(env: Pick<Env, 'AUDIT_REGISTRY'>): DurableObjectStub<RegistryDO> {
-  return env.AUDIT_REGISTRY.getByName('registry');
+export function getRegistryDOStub(
+  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'>
+): DurableObjectStub<RegistryDO> {
+  return auditRegistryNs(env).getByName('registry');
 }

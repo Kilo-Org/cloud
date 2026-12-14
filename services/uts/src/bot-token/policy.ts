@@ -8,6 +8,7 @@ import {
   UTS_ACCOUNT_AUDIENCE,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
+  UtsAudienceSchema,
   UtsBotAccountSchema,
   UtsScopeSchema,
   type UtsScopeEntry,
@@ -38,12 +39,9 @@ import {
  *   credential, belongs to no staff list and is not a UTS account API scope.
  */
 
-/** An STS workload name, as STS policy files spell it. */
-const WorkloadSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
-
 export const BotTokenPolicySchema = z.strictObject({
   /** The calling workload: the STS token's `client_id`, and the bot token's `client_id` and `req`. */
-  workload: WorkloadSchema,
+  workload: UtsAudienceSchema,
   /** The internal bot account every token of the policy names in `sub`. */
   account: UtsBotAccountSchema,
   /** The organization the bot acts in: the token's `org`, checked against its membership. */

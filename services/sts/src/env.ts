@@ -1,4 +1,9 @@
-import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  MANAGER_AUTH_PATH,
+  MANAGER_JWKS_PATH,
+  StsEnvironmentSchema,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import {
@@ -323,6 +328,15 @@ export type Env = z.input<typeof EnvVarsSchema> & {
   STS_BUILD_GIT_SHA?: string;
   /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
   JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
+  /**
+   * STS's own Worker secret keying internal Durable Object RPC capability tokens
+   * (`dos/capability-auth.ts`). Absent until provisioned; the previous key verifies only,
+   * during a rotation. Never an Infisical bundle value: no workload may read it.
+   */
+  STS_DO_CAPABILITY_KEY?: string;
+  STS_DO_CAPABILITY_KEY_PREVIOUS?: string;
+  /** `dual-accept` only during a rollout soak; absent means `enforce` once a key exists. */
+  STS_DO_CAPABILITY_MODE?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
   STS_REFRESHER_DO: DurableObjectNamespace<RefresherDO>;
   STS_SIGNER_DO: DurableObjectNamespace<SignerDO>;
@@ -343,9 +357,7 @@ export type Env = z.input<typeof EnvVarsSchema> & {
   AUDIT_QUEUE: Queue;
 };
 
-/** Path under `STS_ISSUER` that publishes the manager login key set. */
-export const MANAGER_AUTH_PATH = '/manager-auth';
-export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
+export { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH };
 
 /** The manager config one identity logs in with; its subject names the principal that signs. */
 function managerConfig(

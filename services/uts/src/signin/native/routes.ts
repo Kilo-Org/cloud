@@ -9,6 +9,7 @@ import {
   UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
   UTS_NATIVE_SIGNIN_TOKEN_PATH,
+  UTS_MAX_TOKENS_PER_CALL,
   UTS_SIGNED_IN_PATH,
   UtsNativeChallengeRequestSchema,
   UtsNativeEmailStartRequestSchema,
@@ -349,7 +350,7 @@ export function scopeRefusal(
     return refusal('invalid_scope', 'a requested scope needs an organization');
   }
   let audiences = [...new Set(scopes.map(audienceOfScope))];
-  if (audiences.length > 8)
+  if (audiences.length > UTS_MAX_TOKENS_PER_CALL)
     return refusal('invalid_target', 'the request names too many audiences');
   if (body.resource !== undefined && body.resource.length > 0) {
     const named = audiencesOfResources(body.resource, deps.config.environment);

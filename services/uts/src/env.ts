@@ -21,6 +21,7 @@ import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
 import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
+import { DEFAULT_ROTATION_PERIOD_MS } from './rotation/config';
 
 const HostSchema = z
   .string()
@@ -151,9 +152,6 @@ const EnvVarsSchema = z
         vars.LOGIN_ROTATION_PERIOD_SECONDS === undefined),
     'only development names a Cloudflare API stand-in or a rotation period'
   );
-
-/** 30 days, the period of a deployed rotation, and of development unless it names its own. */
-const DEFAULT_ROTATION_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Design 3: at most 100 PAT lookups in flight per mint isolate. */
 export const MAX_PAT_LOOKUPS_IN_FLIGHT = 100;

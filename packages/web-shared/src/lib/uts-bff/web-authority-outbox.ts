@@ -12,6 +12,7 @@ import {
 } from '@kilocode/db/schema';
 import { RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { utsProviderIdForWebProvider } from '@kilocode/web-shared/lib/auth/constants';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from './account-import-config';
 import { bumpBrowserSessionReadEpoch } from './browser-session-config';
@@ -177,7 +178,7 @@ export function providerRemovalEvent(
       return credentialRemovalAuthorityEvent(
         {
           kind: 'identity',
-          provider: row.provider === 'claude' ? 'anthropic' : row.provider,
+          provider: utsProviderIdForWebProvider(row.provider),
           provider_subject:
             row.provider === 'email'
               ? getDeliveredEmailAddress(row.provider_account_id)
@@ -567,13 +568,18 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     ), batch AS (
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
         bool_or(invalidates) AS invalidates,
-        bool_and(kind = 'revoke') AS direct_bot_allowed
+        bool_and(kind = 'revoke') AS direct_bot_allowed,
+        -- A batch that unblocks reserves one further version for the mirror snapshot the copy
+        -- mark below queues: the snapshot carries versions.source_version, so the explicit
+        -- unblock subject operation always lands strictly before the blocked-to-active
+        -- snapshot it authorizes (unblock.source_version < snapshot.source_version).
+        count(*) + CASE WHEN bool_or(kind = 'unblock') THEN 1 ELSE 0 END AS span
       FROM input GROUP BY subject
     ), mailbox AS (
       SELECT DISTINCT ON (subject) subject, mailbox_unconfirmed FROM input
       WHERE mailbox_unconfirmed IS NOT NULL ORDER BY subject, ordinal DESC
     ), seed AS (
-      SELECT batch.*, mailbox.mailbox_unconfirmed, batch.size + greatest(
+      SELECT batch.*, mailbox.mailbox_unconfirmed, batch.span + greatest(
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
       ) AS source_version, (${copySubject}) AS copy_subject,
@@ -592,11 +598,11 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       FROM seed
       ORDER BY seed.subject
       ON CONFLICT (stream, subject) DO UPDATE SET
-        source_version = greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version),
+        source_version = greatest(v.source_version + (SELECT span FROM seed WHERE seed.subject = excluded.subject), excluded.source_version),
         deleted = excluded.deleted,
         mailbox_unconfirmed = coalesce((SELECT s.mailbox_unconfirmed FROM seed s WHERE s.subject = excluded.subject), v.mailbox_unconfirmed),
         last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
-          THEN greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version)
+          THEN greatest(v.source_version + (SELECT span FROM seed WHERE seed.subject = excluded.subject), excluded.source_version)
           ELSE v.last_invalidating_version END
       WHERE NOT v.deleted AND NOT v.hold_required
       RETURNING subject, source_version, deleted
@@ -605,7 +611,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     ), operations AS (
       INSERT INTO ${uts_web_authority_outbox} (operation_id, stream, subject, source_version, kind, body)
       SELECT gen_random_uuid(), 'user', ordered.subject,
-        CASE WHEN ordered.terminal THEN versions.source_version ELSE versions.source_version - batch.size + ordered.item END,
+        CASE WHEN ordered.terminal THEN versions.source_version ELSE versions.source_version - batch.span + ordered.item END,
         ordered.kind, ordered.body
       FROM ordered JOIN versions USING (subject) JOIN batch USING (subject)
       WHERE NOT batch.terminal OR ordered.terminal

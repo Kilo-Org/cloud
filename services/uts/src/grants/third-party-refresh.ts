@@ -14,10 +14,14 @@ import {
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
+  assertAuthorityVersionFence,
+  authorityAnswerFenced,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
@@ -27,6 +31,7 @@ import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import { readThirdPartyRefresh, selectTokenScopes } from './refresh-queries';
+import { THIRD_PARTY_REFRESH_IDLE_INTERVAL } from './third-party-family';
 import type {
   RevokeInput,
   RevokeResult,
@@ -43,6 +48,7 @@ export async function selectedOrgMcpGrantIsCurrent(
   orgId: string | null
 ): Promise<boolean> {
   if (orgId === null) return false;
+  if (await authorityAnswerFenced(tx, accountId, authority)) return false;
   const family = alias(thirdPartyGrantFamilies, 'family');
   const client = alias(thirdPartyClients, 'client');
   const consent = thirdPartyConsents;
@@ -136,6 +142,7 @@ export async function familyOrgAuthorityIsCurrent(
   authority: OrgAuthorityAnswer | null
 ): Promise<boolean> {
   if (family.orgId === null) return true;
+  if (await authorityAnswerFenced(tx, family.accountId, authority)) return false;
   if (family.amr.includes('device_grant')) {
     const requirement = selectedOrgSsoRequirement(authority);
     if (requirement === 'not_member') return false;
@@ -161,6 +168,20 @@ export async function refreshThirdParty(
   authority: OrgAuthorityAnswer | null
 ): Promise<ThirdPartyRefreshResult> {
   const grant = await readThirdPartyRefresh(tx, input.tokenHash, true);
+  if (grant && grant.orgId !== null) {
+    // The version fence reads under the shared subject lock, as every refresh store does: a
+    // membership removal holds that lock exclusively, so it either committed before the fence
+    // read or waits for this transaction. The try form never queues behind the removal while
+    // holding the family row lock the removal needs; it refuses retryable instead.
+    if (!(await tryLockSubjectShared(tx, grant.accountId))) orgAuthorityUnavailable();
+    await assertAuthorityVersionFence(
+      tx,
+      grant.accountId,
+      authority === null || authority.kind === 'unavailable'
+        ? undefined
+        : authority.authorityVersion
+    );
+  }
   const refreshRef = base64url(input.tokenHash.subarray(0, 6));
   if (!grant) {
     const rotated = await rotatedFamily(tx, input.tokenHash, true);
@@ -228,7 +249,7 @@ export async function refreshThirdParty(
     .set({
       tokenHash: sql`${input.newTokenHash}`,
       issuedAt: sql`now()`,
-      idleExpiresAt: sql`least(now() + interval '30 days', ${grant.expiresAt}::timestamptz)`,
+      idleExpiresAt: sql`least(now() + ${THIRD_PARTY_REFRESH_IDLE_INTERVAL}, ${grant.expiresAt}::timestamptz)`,
     })
     .where(eq(thirdPartyRefreshTokens.familyId, grant.id))
     .returning({ expiresAt: thirdPartyRefreshTokens.idleExpiresAt });

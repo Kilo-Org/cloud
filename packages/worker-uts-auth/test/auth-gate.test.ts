@@ -127,12 +127,13 @@ describe('createUtsAuthGate', () => {
     expect(badGate.audience).toBe(AUDIENCE);
 
     // Distributive check: a union of a personal-only map and an org-capable map must also require authorizeOrg.
-    const variantRoutes = (Math.random() > 0.5
-      ? { me: { scopes: [READ] as const, tenant: 'personal' as const } }
-      : {
-          me: { scopes: [READ] as const, tenant: 'personal' as const },
-          org: { scopes: [USE] as const, tenant: 'org' as const },
-        });
+    const variantRoutes =
+      Math.random() > 0.5
+        ? { me: { scopes: [READ] as const, tenant: 'personal' as const } }
+        : {
+            me: { scopes: [READ] as const, tenant: 'personal' as const },
+            org: { scopes: [USE] as const, tenant: 'org' as const },
+          };
     // @ts-expect-error union route map where one variant admits an organization requires authorizeOrg
     const badUnionGate = createUtsAuthGate({ routes: variantRoutes });
     expect(badUnionGate.audience).toBe(AUDIENCE);
@@ -340,7 +341,13 @@ describe('createUtsAuthGate', () => {
     const hashB = await hashPat(patB);
 
     const gate = createUtsAuthGate<
-      { readonly read: { readonly scopes: readonly [typeof READ]; readonly tenant: 'personal'; readonly allowPat: true } },
+      {
+        readonly read: {
+          readonly scopes: readonly [typeof READ];
+          readonly tenant: 'personal';
+          readonly allowPat: true;
+        };
+      },
       TaggedEnv
     >({
       resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',

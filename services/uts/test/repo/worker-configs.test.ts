@@ -9,6 +9,7 @@ import {
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_MINT_DEPLOYMENTS,
+  readSandboxV1Allowlist,
   type UtsEnvironment,
   utsScopeEntry,
   UTS_ENDPOINTS,
@@ -16,6 +17,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { experimental_readRawConfig } from 'wrangler';
+import { webAuthnRelatedOrigins } from '../../../../apps/web/src/lib/auth/webauthn-related-origins';
 import { importContinuityFor } from '../../src/subjects/import-continuity';
 import {
   FEED_CONFIG,
@@ -74,6 +76,19 @@ const mintBinding = (service: string, caller: string) => ({
 });
 
 describe('repository Worker configs', () => {
+  it('uses the same Sandbox rollout in the issuer and the receiving Worker', () => {
+    const schema = z.object({ vars: z.object({ SANDBOX_V1_ENABLED_IDS: z.string().optional() }) });
+    const read = (path: string) =>
+      readSandboxV1Allowlist(schema.parse(configAt(path).config).vars.SANDBOX_V1_ENABLED_IDS);
+    const issuer = read(MINT_CONFIG);
+    const receiver = read('services/cloud-agent-next/wrangler.jsonc');
+    expect(issuer.any).toBe(receiver.any);
+    if (!issuer.any) {
+      expect(issuer.ids.size).toBe(receiver.ids.size);
+      expect([...issuer.ids].every(id => receiver.ids.has(id))).toBe(true);
+    }
+  });
+
   it('reach UTS only the way the rules allow', () => {
     expect(workerConfigProblems(repoConfigs())).toEqual([]);
   });
@@ -542,6 +557,24 @@ describe('the UTS configs themselves', () => {
     expect(configAt(MINT_CONFIG).config.compatibility_flags).toContain(
       'global_fetch_strictly_public'
     );
+  });
+
+  it('pins production passkeys to the app host, with the UTS issuer origin as its related origin', () => {
+    const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
+    const rpId = vars.WEBAUTHN_RP_ID;
+    const origins = vars.WEBAUTHN_ORIGINS;
+    expect(typeof rpId).toBe('string');
+    expect(origins).toBe(UTS_ENDPOINTS.production.issuer);
+    // The relying-party identifier is the app host, never the issuer host: the two stay distinct.
+    expect(rpId).not.toBe(new URL(UTS_ENDPOINTS.production.issuer).hostname);
+    expect(
+      webAuthnRelatedOrigins({
+        appUrl: `https://${String(rpId)}`,
+        vercelEnv: 'production',
+        vercelTargetEnv: 'production',
+        requestHost: String(rpId),
+      })
+    ).toEqual({ origins: [UTS_ENDPOINTS.production.issuer] });
   });
 
   it('fail traces enabled in any block', () => {

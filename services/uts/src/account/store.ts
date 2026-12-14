@@ -178,9 +178,13 @@ export type AccountPorts = {
   sso: SsoAuthority;
 };
 
-/** What the live organization check admitted: the policy's authority when SSO is required. */
+/**
+ * What the live organization check admitted: the policy's authority when SSO is required, and
+ * the membership read's `authorityVersion`, which the write fences inside its transaction so a
+ * membership change committed after this prefetch cannot be acted on.
+ */
 type Admission =
-  | { kind: 'allowed'; sso: OrgAuthority | null }
+  | { kind: 'allowed'; sso: OrgAuthority | null; authorityVersion?: number }
   | { kind: 'not_org_admin' | 'org_sso_required' | 'unavailable' };
 
 /**
@@ -199,20 +203,24 @@ async function botKeyAdmission(
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
   if (membership.kind !== 'ok') return { kind: 'not_org_admin' };
   const { organization } = membership;
+  const version =
+    membership.authorityVersion === undefined
+      ? {}
+      : { authorityVersion: membership.authorityVersion };
   if (organization.role !== 'owner' && organization.role !== 'admin')
     return { kind: 'not_org_admin' };
-  if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null };
+  if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null, ...version };
   const authority = orgAuthorityOf(
     await ports.sso({ kind: 'organization', appOrganizationId: orgId })
   );
   if (authority.kind === 'unavailable') return { kind: 'unavailable' };
   if (authority.kind !== 'ok') return { kind: 'org_sso_required' };
-  return { kind: 'allowed', sso: authority };
+  return { kind: 'allowed', sso: authority, ...version };
 }
 
 /** What the live organization check admitted for an org-bound PAT: any active membership. */
 type PatAdmission =
-  | { kind: 'allowed'; sso: OrgAuthority | null }
+  | { kind: 'allowed'; sso: OrgAuthority | null; authorityVersion?: number }
   | { kind: 'org_denied' | 'org_sso_required' | 'unavailable' };
 
 /**
@@ -230,13 +238,17 @@ async function patAdmission(
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
   if (membership.kind !== 'ok') return { kind: 'org_denied' };
   const { organization } = membership;
-  if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null };
+  const version =
+    membership.authorityVersion === undefined
+      ? {}
+      : { authorityVersion: membership.authorityVersion };
+  if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null, ...version };
   const authority = orgAuthorityOf(
     await ports.sso({ kind: 'organization', appOrganizationId: orgId })
   );
   if (authority.kind === 'unavailable') return { kind: 'unavailable' };
   if (authority.kind !== 'ok') return { kind: 'org_sso_required' };
-  return { kind: 'allowed', sso: authority };
+  return { kind: 'allowed', sso: authority, ...version };
 }
 
 /**
@@ -266,7 +278,9 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
         return store.transaction(tx => createPat(tx, input, null, sessionSso));
       const admission = await patAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      return store.transaction(tx => createPat(tx, input, admission.sso, sessionSso));
+      return store.transaction(tx =>
+        createPat(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+      );
     },
 
     async listPats(session) {
@@ -286,7 +300,9 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = await sessionSsoOf(store, ports, input);
-      return store.transaction(tx => createBotKey(tx, input, admission.sso, sessionSso));
+      return store.transaction(tx =>
+        createBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+      );
     },
 
     async listBotKeys(session) {
@@ -305,14 +321,18 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind, feedEntries: [] };
       const sessionSso = await sessionSsoOf(store, ports, input);
-      return store.transaction(tx => revokeBotKey(tx, input, admission.sso, sessionSso));
+      return store.transaction(tx =>
+        revokeBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+      );
     },
 
     async keepBotKey(input) {
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return admission.kind;
       const sessionSso = await sessionSsoOf(store, ports, input);
-      return store.transaction(tx => keepBotKey(tx, input, admission.sso, sessionSso));
+      return store.transaction(tx =>
+        keepBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+      );
     },
   };
 }

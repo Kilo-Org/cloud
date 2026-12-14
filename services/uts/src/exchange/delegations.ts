@@ -1,6 +1,7 @@
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
@@ -13,7 +14,7 @@ import {
   runtimeDelegations as leases,
 } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
-import type { FeedEntry } from '../revocation/entries';
+import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { grantBinding, runtimeDelegationBinding } from '../sso-authority/prefetch';
 import {
@@ -24,6 +25,7 @@ import {
 } from '../sso-authority/ports';
 import type { UtsSecrets } from '../secrets';
 import { lockSubjectShared } from '../subjects/authority-locks';
+import { assertAuthorityFence } from '../subjects/selected-sso';
 import { exchangeDelegated } from '../token/delegated-store';
 
 import { lockRuntimePepper } from './bot-runtime-authority';
@@ -105,12 +107,13 @@ export function runtimeDelegations(
           // removal takes (exclusive subject, then grant rows), so creation serializes
           // against a removal instead of deadlocking or minting through one.
           await lockSubjectShared(tx, input.accountId);
+          await assertAuthorityFence(tx, input.accountId, authority);
           if ((await lockRuntimePepper(tx, input.environment)) !== input.pepper.generation) {
             return { outcome: 'pepper_unavailable' };
           }
           const [current] = await tx
             .select({
-              deadline: sql<string>`least(${input.deadline.toISOString()}::timestamptz, now() + interval '24 hours', ${refreshGrants.expiresAt})::text`,
+              deadline: sql<string>`least(${input.deadline.toISOString()}::timestamptz, now() + make_interval(secs => ${UTS_RUNTIME_DELEGATION_MAX_SECONDS}::integer), ${refreshGrants.expiresAt})::text`,
             })
             .from(refreshGrants)
             .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
@@ -168,6 +171,7 @@ export function runtimeDelegations(
           // lock-order cycle. Holding the shared subject lock while waiting for nothing
           // else makes the two serialize.
           await lockSubjectShared(tx, binding.accountId);
+          await assertAuthorityFence(tx, binding.accountId, authority);
           const generation = await lockRuntimePepper(tx, environment);
           if (generation === null) return null;
           const issued = issuedAt.toISOString();
@@ -259,7 +263,7 @@ export function runtimeDelegations(
           if (deleted.length !== 0)
             await tx.execute(sql`
               INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-              VALUES ('runtime_lease', ${id}, now() + interval '20 minutes')
+              VALUES ('runtime_lease', ${id}, ${grantFeedExpiry})
               ON CONFLICT (kind, subject_id) DO NOTHING
             `);
           return liveFeedEntries(tx, 'runtime_lease', id);

@@ -1,5 +1,6 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsDecisionBinding,
   type UtsEnvironment,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
@@ -59,9 +60,9 @@ export type IssueCodeInput = {
 };
 
 /**
- * `orgRole`: the caller's role in `orgId` (`uts.org_role`), null without an organization.
+ * `orgRole`: the caller's role in `orgId`, null without an organization.
  * `invalid_scope`: a requested scope is limited to membership roles the caller does not hold
- * (`uts.scope_org_roles`); nothing was stored.
+ * (`orgScopeRefusal` in `src/scopes/policy.ts`); nothing was stored.
  */
 export type IssueCodeResult =
   | { outcome: 'issued'; orgRole: UtsOrgRole | null }
@@ -141,12 +142,8 @@ export type Minted = {
   /** The widget grant's issuer revision and deadline, for a statement that returns them. */
   grantRevision?: number;
   grantExpiresAt?: Date;
-  /** The signed secret-CRUD approval binding, from the consumed confirmation record only. */
-  decisionBinding?: {
-    action: 'secret_crud_approve' | 'secret_crud_reject';
-    request_id: string;
-    nonce: string;
-  };
+  /** The signed approval-decision binding, from the consumed confirmation record only. */
+  decisionBinding?: UtsDecisionBinding;
 };
 
 type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';

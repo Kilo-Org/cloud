@@ -429,6 +429,23 @@ binding at any entrypoint other than `SecretsBroker` fails `test/repo/worker-con
 config outside `services/sts/` that binds one of those class names fails too (`SignerDO` is also
 the audit relay's own class name).
 
+The binding ban is a repository check, so it cannot stop a compromised same-account Worker that
+binds these objects directly at deploy time. Every public Durable Object RPC method therefore
+verifies a capability token (`src/dos/capability-auth.ts`): a base64url HMAC-SHA256, keyed by this
+Worker's own `STS_DO_CAPABILITY_KEY` secret, over the object class, the method, the object name
+and a 30-second bucket. STS's own call sites mint one token per call. The key is a plain Worker
+secret, never an Infisical bundle value, so no workload can read it. Provision it with
+`wrangler secret put STS_DO_CAPABILITY_KEY` (32+ random characters) per deployed block; until it
+exists, calls run the pre-rollout legacy path with or without a token. Once it exists it enforces
+by default: an absent or present-but-invalid token is refused before any state mutation, fetch or
+signing, and a key that is set but malformed refuses every call instead of silently disabling the
+check. `wrangler secret put` ships one atomic Worker version whose caller and object isolates all
+hold the key, so enforcement needs no soak; an operator who wants one anyway sets
+`STS_DO_CAPABILITY_MODE=dual-accept` first (an absent token then still runs and logs
+`sts.do_rpc.capability_legacy`), provisions the key, and removes the mode. To rotate: set
+`STS_DO_CAPABILITY_KEY_PREVIOUS` to the old key, replace `STS_DO_CAPABILITY_KEY`, and remove the
+previous key once every isolate mints under the new one.
+
 ## Configuration
 
 No secret is stored in this Worker's configuration. Everything is a plain var, validated with zod

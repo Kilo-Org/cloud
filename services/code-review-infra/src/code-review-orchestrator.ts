@@ -12,6 +12,7 @@ import {
   type CloudAgentSessionHealthOutput,
   type CloudAgentTerminalReason,
 } from '@kilocode/worker-utils';
+import type { CancelReviewTerminalReason } from '@kilocode/app-shared/code-review';
 import type {
   Env,
   CodeReview,
@@ -508,6 +509,12 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
 
   /** Prevents retry scheduling after cancellation. */
   private cancelled = false;
+
+  /**
+   * The terminal reason the cancelling caller chose. Kept for the deferred retry write in
+   * `runReview`, because a failed first write must still record the caller's reason.
+   */
+  private cancellationTerminalReason?: CancelReviewTerminalReason;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -1186,8 +1193,12 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
    * RPC method: Cancel a running review.
    * Prevents retries, interrupts the Cloud Agent Next session, and keeps the
    * review cancellable when the terminal status write fails.
+   *
+   * `terminalReason` is the cancelling caller's structured decision (a user
+   * cancellation, supersession, and so on). It is stored with the cancellation
+   * so the review's outcome is not left unattributed.
    */
-  async cancel(reason?: string): Promise<boolean> {
+  async cancel(reason?: string, terminalReason?: CancelReviewTerminalReason): Promise<boolean> {
     await this.loadState();
 
     if (!this.reviewState) {
@@ -1200,7 +1211,12 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       return false;
     }
 
+    // A repeated cancel can omit the reason. Keep the reason the first caller chose, so a
+    // retry write cannot erase it.
+    const effectiveTerminalReason = terminalReason ?? this.cancellationTerminalReason;
+
     this.cancelled = true;
+    this.cancellationTerminalReason = effectiveTerminalReason;
 
     const errorMessage = reason ? `Review cancelled: ${reason}` : 'Review cancelled';
 
@@ -1223,7 +1239,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
 
     // Snapshot the durable inputs so a failed status write can be rolled back.
     try {
-      await this.persistCancellation(errorMessage);
+      await this.persistCancellation(errorMessage, effectiveTerminalReason);
     } catch (error) {
       console.warn('[CodeReviewOrchestrator] Cancellation status write failed; restored state', {
         reviewId: this.state.reviewId,
@@ -1238,6 +1254,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     console.log('[CodeReviewOrchestrator] Review cancelled', {
       reviewId: this.state.reviewId,
       reason,
+      terminalReason: effectiveTerminalReason,
     });
 
     return true;
@@ -1247,12 +1264,15 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
    * Record the terminal cancellation status. When the status write fails, restore the
    * previous review state and alarm so the review stays cancellable, then rethrow.
    */
-  private async persistCancellation(errorMessage: string): Promise<void> {
+  private async persistCancellation(
+    errorMessage: string,
+    terminalReason?: CancelReviewTerminalReason
+  ): Promise<void> {
     const previousState = structuredClone(this.state);
     const previousAlarm = await this.ctx.storage.getAlarm();
 
     try {
-      await this.updateStatus('cancelled', { errorMessage });
+      await this.updateStatus('cancelled', { errorMessage, terminalReason });
     } catch (error) {
       // Restore storage first, then the cache: a failed rollback write must not leave the object
       // believing a cancellation that storage never held.
@@ -1386,7 +1406,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     // no session, so settling it locally is equivalent and lets cleanup reclaim it.
     if (this.cancelled) {
       try {
-        await this.persistCancellation('Review cancelled');
+        await this.persistCancellation('Review cancelled', this.cancellationTerminalReason);
       } catch (error) {
         console.warn(
           '[CodeReviewOrchestrator] Pending cancellation not recorded; settled locally',
@@ -1395,7 +1415,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
             error: error instanceof Error ? error.message : String(error),
           }
         );
-        await this.setLocalTerminalStateFromDB('cancelled');
+        await this.setLocalTerminalStateFromDB('cancelled', this.cancellationTerminalReason);
       }
       return;
     }

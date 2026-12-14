@@ -709,6 +709,32 @@ export const web_session_signout_attempts = pgTable(
 );
 
 /**
+ * One row per legacy web session a local sign-out revoked. The row names the
+ * session by its SHA-256 hash (never the raw session id), so a copied legacy
+ * JWT replayed after local sign-out is refused at legacy session resolution
+ * while the account's other sessions stay live. `expires_at` bounds the row:
+ * a legacy JWT cannot outlive it, and the cleanup cron deletes expired rows.
+ *
+ * No foreign key to `kilocode_users`, matching `web_session_signout_attempts`:
+ * anonymization deletes the account's rows in `anonymizeCloudUserData`.
+ */
+export const web_session_revoked_sessions = pgTable(
+  'web_session_revoked_sessions',
+  {
+    session_id_hash: text('session_id_hash').primaryKey().notNull(),
+    kilo_user_id: text('kilo_user_id').notNull(),
+    expires_at: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  table => [index('IDX_web_session_revoked_sessions_expires_at').on(table.expires_at)]
+);
+
+export type WebSessionRevokedSession = typeof web_session_revoked_sessions.$inferSelect;
+export type NewWebSessionRevokedSession = typeof web_session_revoked_sessions.$inferInsert;
+
+/**
  * Outbox of internal read proxy revocations. Revoking platform admin access or the read proxy
  * permission bumps `kilocode_users.internal_read_proxy_generation` and inserts a row here in the
  * same transaction; a worker delivers `target_generation` to the proxy and sets `delivered_at`.
@@ -13177,6 +13203,24 @@ export const native_attested_keys = pgTable(
 export type NativeAttestedKey = typeof native_attested_keys.$inferSelect;
 
 /**
+ * Durable per-Pacific-day budget for web Play Integrity decodes. One row per
+ * budget day (`America/Los_Angeles`), incremented atomically before Google
+ * decodes a token and never refunded, so every isolate shares one count
+ * against Google's daily decode quota.
+ */
+export const play_integrity_decode_budget = pgTable(
+  'play_integrity_decode_budget',
+  {
+    budget_day: date('budget_day', { mode: 'string' }).primaryKey().notNull(),
+    decodes: integer('decodes').notNull(),
+  },
+  table => [check('play_integrity_decode_budget_decodes_positive', sql`${table.decodes} >= 1`)]
+);
+
+export type PlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferSelect;
+export type NewPlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferInsert;
+
+/**
  * The devices and networks a user has signed in from, so a sign-in from an
  * unseen device on an unseen network can be noticed. Holds only HMAC-SHA-256
  * hex digests of the keys, under a key the database does not hold, never a
@@ -13320,6 +13364,63 @@ export const analytics_event_outbox = pgTable(
 
 export type AnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferSelect;
 export type NewAnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferInsert;
+
+/**
+ * Durable outbox for device-session realtime socket closes (T4-4). A row is
+ * enqueued whenever a device session is revoked (single-session, user-wide
+ * block, or recovery revoke) before or alongside the best-effort immediate
+ * close; the cron drainer then retries unconfirmed closes until `delivered`
+ * or `failed` after the attempt cap. `device_session_id` is null for
+ * user-wide closes. The partial unique index dedupes active retries per
+ * `(receiver, kilo_user_id, coalesce(device_session_id, zero uuid))`, so a
+ * repeated revocation never stacks duplicate pending rows, while a fresh
+ * enqueue after a terminal row is allowed. `last_error` stores only a fixed
+ * reason enum from `device-session-realtime-outbox.ts`, never an upstream
+ * response body.
+ */
+export const device_session_realtime_closes = pgTable(
+  'device_session_realtime_closes',
+  {
+    id: uuid()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    kilo_user_id: text().notNull(),
+    device_session_id: uuid(),
+    receiver: text().notNull(),
+    status: text().notNull().default('pending'),
+    attempts: integer().notNull().default(0),
+    next_attempt_at: timestamp({ withTimezone: true, mode: 'string' }),
+    claimed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    last_error: text(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    delivered_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    uniqueIndex('UQ_device_session_realtime_closes_active_close')
+      .on(
+        table.receiver,
+        table.kilo_user_id,
+        sql`coalesce(${table.device_session_id}, '00000000-0000-0000-0000-000000000000'::uuid)`
+      )
+      .where(sql`${table.status} IN ('pending', 'sending')`),
+    index('IDX_device_session_realtime_closes_status_next_attempt_at').on(
+      table.status,
+      table.next_attempt_at
+    ),
+    check(
+      'device_session_realtime_closes_receiver_check',
+      sql`${table.receiver} IN ('session-ingest', 'event-service')`
+    ),
+    check(
+      'device_session_realtime_closes_status_check',
+      sql`${table.status} IN ('pending', 'sending', 'delivered', 'failed')`
+    ),
+  ]
+);
+
+export type DeviceSessionRealtimeCloseRow = typeof device_session_realtime_closes.$inferSelect;
+export type NewDeviceSessionRealtimeCloseRow = typeof device_session_realtime_closes.$inferInsert;
 
 /**
  * Durable outbox for live side effects that must be written atomically with

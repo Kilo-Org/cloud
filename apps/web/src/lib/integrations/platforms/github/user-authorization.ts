@@ -7,8 +7,8 @@ import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
+import { GITHUB_USER_TOKEN_SCOPE } from '@kilocode/uts-contracts';
 import {
-  GITHUB_USER_TOKEN_SCOPE,
   resolveGitHubForgeGrant,
   retireGitHubForgeGrants,
   type GitHubForgeGrantConsent,

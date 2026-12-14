@@ -58,7 +58,6 @@ const snapshot = buildSnapshot([
 const baseSettings = {
   provider_allow_list: [providerAlpha, providerBeta],
   model_allow_list: [modelA],
-  model_allow_list_version: 1,
   model_deny_list: [modelB],
 } satisfies OrganizationSettings;
 
@@ -207,7 +206,6 @@ test.describe('organization model allow list', () => {
 
       const settings = await readSettings(id);
       expect(settings.model_allow_list).toEqual([modelA, modelB]);
-      expect(settings.model_allow_list_version).toBe(1);
       expect(settings.model_deny_list).toEqual([modelC]);
       expect(settings.provider_allow_list).toEqual([providerAlpha, providerBeta]);
 
@@ -233,7 +231,6 @@ test.describe('organization model allow list', () => {
       const settings = await readSettings(id);
       expect(settings.provider_allow_list).toEqual([providerAlpha]);
       expect(settings.model_allow_list).toEqual([modelA]);
-      expect(settings.model_allow_list_version).toBe(1);
       expect(settings.model_deny_list).toEqual([modelB]);
     });
   });

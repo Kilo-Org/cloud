@@ -1,3 +1,4 @@
+import { UTS_DEVICE_GRANTS_PER_CLIENT_MAX } from '@kilocode/uts-contracts';
 import {
   and,
   eq,
@@ -25,7 +26,7 @@ import { BEARER_FAMILY_LIFETIME_SECONDS } from './third-party-family';
 const CODES_PER_ACCOUNT = 30;
 const CODES_PER_CLIENT = 10;
 const GRANTS_PER_ACCOUNT = 100;
-const GRANTS_PER_CLIENT = 30;
+const GRANTS_PER_CLIENT = UTS_DEVICE_GRANTS_PER_CLIENT_MAX;
 
 // Longer than any access token: a recently expired refresh credential can still need a feed row.
 export const grantFeedCutoff = sql`now() - interval '20 minutes'`;

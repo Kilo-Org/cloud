@@ -3101,6 +3101,194 @@ describe('server control log routes', () => {
     expect(loggerErrorMock).not.toHaveBeenCalled();
   });
 
+  it('projects quiet drain inventory records with bounded fields only on a new write', async () => {
+    const sessionId = 'workspace_test';
+    const kiloSessionId = 'ses_test';
+    const messageId = 'message_fixture_1';
+    const records = [
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'ok',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          attemptId: '11111111-1111-4111-8111-111111111111',
+          observation: 'best_effort',
+          runningJobs: 2,
+          shellJobs: 1,
+          subagentJobs: 1,
+          sessionsInTree: 2,
+          waits: 1,
+          atLimit: true,
+          detail: 'synthetic',
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'timeout',
+          sessionId,
+          kiloSessionId,
+          messageId,
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'error',
+          errorKind: 'rejected',
+          sessionId,
+          kiloSessionId,
+          messageId,
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'unavailable',
+          sessionId,
+          kiloSessionId,
+          messageId,
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: { phase: 'session_outcome', status: 'completed', sessionId },
+      },
+    ];
+    const put = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce(null);
+
+    expect((await upload(records, put)).status).toBe(204);
+    expect((await upload(records, put)).status).toBe(204);
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'ok',
+          attemptId: '11111111-1111-4111-8111-111111111111',
+          observation: 'best_effort',
+          runningJobs: 2,
+          shellJobs: 1,
+          subagentJobs: 1,
+          sessionsInTree: 2,
+          waits: 1,
+          atLimit: true,
+          sandboxId: identity.sandboxId,
+        },
+      ],
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'timeout',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'error',
+          errorKind: 'rejected',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'unavailable',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+    ]);
+    expect(loggerWarnMock.mock.calls).toEqual(
+      Array.from({ length: 4 }, () => ['Quiet drain background inventory'])
+    );
+    expect(loggerErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects inventory records that carry content fields before storage or logging', async () => {
+    const put = vi.fn();
+    const response = await upload(
+      [
+        {
+          timestamp: 100,
+          event: 'session.execution',
+          fields: {
+            phase: 'background_inventory',
+            status: 'ok',
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            messageId: 'message_fixture_1',
+            observation: 'best_effort',
+            runningJobs: 1,
+            shellJobs: 1,
+            subagentJobs: 0,
+            sessionsInTree: 1,
+            waits: 0,
+            atLimit: false,
+            command: 'synthetic command',
+          },
+        },
+      ],
+      put
+    );
+    expect(response.status).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects inventory records whose attemptId is free text', async () => {
+    const put = vi.fn();
+    const response = await upload(
+      [
+        {
+          timestamp: 100,
+          event: 'session.execution',
+          fields: {
+            phase: 'background_inventory',
+            status: 'ok',
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            messageId: 'message_fixture_1',
+            attemptId: 'private attempt text',
+            observation: 'best_effort',
+            runningJobs: 1,
+            shellJobs: 1,
+            subagentJobs: 0,
+            sessionsInTree: 1,
+            waits: 0,
+            atLimit: false,
+          },
+        },
+      ],
+      put
+    );
+    expect(response.status).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
   it('accepts old batches and preserves owned-process projection', async () => {
     const put = vi.fn().mockResolvedValue({});
     expect(

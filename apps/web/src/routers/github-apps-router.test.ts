@@ -30,6 +30,8 @@ type TestIntegration = {
   platform_installation_id: string;
   platform_account_login: string;
   github_app_type: GitHubAppType | null;
+  github_connection_role?: 'workflow' | 'agent_only' | null;
+  github_disconnected_at?: string | null;
   owned_by_user_id?: string | null;
   owned_by_organization_id?: string | null;
 };
@@ -364,7 +366,10 @@ let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
     organizationId?: string;
     returnTo?: string;
   }) => Promise<{ token: string }>;
-  refreshInstallation: (input?: { organizationId?: string }) => Promise<{ success: boolean }>;
+  refreshInstallation: (input?: {
+    organizationId?: string;
+    integrationId?: string;
+  }) => Promise<{ success: boolean }>;
   devSeedUserGithubToken: (input: {
     token: string;
     githubLogin: string;
@@ -1085,6 +1090,8 @@ describe('githubAppsRouter.refreshInstallation', () => {
       platform_installation_id: '98765',
       platform_account_login: 'old-owner',
       github_app_type: 'standard',
+      github_connection_role: 'workflow',
+      github_disconnected_at: null,
     });
     mockFetchGitHubInstallationDetails.mockResolvedValue({
       account: { id: 123, login: 'renamed-owner' },
@@ -1157,6 +1164,8 @@ describe('githubAppsRouter.refreshInstallation', () => {
       platform_installation_id: '98765',
       platform_account_login: 'old-owner',
       github_app_type: null,
+      github_connection_role: 'workflow',
+      github_disconnected_at: null,
     });
     const caller = createCaller({ user: { id: 'user-1' } as User });
     await caller.refreshInstallation();
@@ -1166,6 +1175,59 @@ describe('githubAppsRouter.refreshInstallation', () => {
       appType: 'standard',
     });
   });
+
+  it.each([
+    [
+      'locally disconnected',
+      {
+        github_connection_role: 'workflow' as const,
+        github_disconnected_at: '2025-04-02T08:31:00.000Z',
+      },
+      'github_disconnected',
+    ],
+    [
+      'without a connection role',
+      { github_connection_role: null, github_disconnected_at: null },
+      'github_connection_role_missing',
+    ],
+  ])(
+    'answers an association %s with reconnect guidance instead of failing the bind',
+    async (_case, state, expectedReason) => {
+      const integrationId = '00000000-0000-4000-8000-000000000001';
+      mockGetIntegrationForOwner.mockResolvedValue({
+        id: integrationId,
+        platform_installation_id: '98765',
+        platform_account_login: 'old-owner',
+        github_app_type: 'standard',
+        ...state,
+      });
+      const caller = createCaller({ user: { id: 'user-1' } as User });
+
+      await expect(caller.refreshInstallation({ integrationId })).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'This GitHub connection is disconnected or incomplete. Reconnect it to restore access, then refresh.',
+      });
+      expect(mockGetGitHubIntegrationById).toHaveBeenCalledWith(
+        { type: 'user', id: 'user-1' },
+        integrationId
+      );
+      expect(mockLogExceptInTest.mock.calls).toEqual([
+        [
+          JSON.stringify({
+            event: 'github.refresh_installation_inactive',
+            reason: expectedReason,
+          }),
+        ],
+      ]);
+
+      // The state is recoverable only by reconnecting, so the request must not
+      // read GitHub or write installation lifecycle state for it.
+      expect(mockFetchGitHubInstallationDetails).not.toHaveBeenCalled();
+      expect(mockObserveGitHubInstallationLifecycle).not.toHaveBeenCalled();
+      expect(mockBindGitHubIntegrationToCanonicalInstallation).not.toHaveBeenCalled();
+    }
+  );
 
   it('answers a listing past the pagination budget as PAYLOAD_TOO_LARGE', async () => {
     mockFetchGitHubRepositories.mockRejectedValue(

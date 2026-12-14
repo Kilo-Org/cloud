@@ -734,6 +734,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           ]),
         warn: message => emitWarning(route.sessionId, message),
         log,
+        diagnostic: deps.onDiagnostic,
         outcome: (status, reason) => sendOutcome(turn, status, reason),
         nativeFailure: error => onKiloError(turn, { error }),
       });

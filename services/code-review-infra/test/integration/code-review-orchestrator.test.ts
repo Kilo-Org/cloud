@@ -2188,10 +2188,15 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    await expect(stub.cancel('superseded')).resolves.toBe(true);
+    await expect(stub.cancel('Cancelled by user', 'user_cancelled')).resolves.toBe(true);
     await expect(stub.status()).resolves.toMatchObject({
       status: 'cancelled',
-      errorMessage: 'Review cancelled: superseded',
+      errorMessage: 'Review cancelled: Cancelled by user',
+      terminalReason: 'user_cancelled',
+    });
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'cancelled',
+      terminalReason: 'user_cancelled',
     });
     expect(fetchCalls(fetchMock, '/trpc/interruptSession')).toHaveLength(1);
   });
@@ -2461,7 +2466,7 @@ describe('CodeReviewOrchestrator recovery', () => {
 
         let cancellationError: string | null = null;
         try {
-          await instance.cancel('superseded');
+          await instance.cancel('Cancelled by user', 'user_cancelled');
         } catch (error) {
           cancellationError = error instanceof Error ? error.message : String(error);
         }
@@ -2483,6 +2488,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(outcome.storedState).toMatchObject({
       status: 'cancelled',
       errorMessage: 'Review cancelled',
+      terminalReason: 'user_cancelled',
     });
     expect(outcome.alarm).toEqual(expect.any(Number));
     if (outcome.alarm === null) {
@@ -2492,12 +2498,74 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(0);
 
     // The fallback recorded the cancellation through the backend, not just locally.
-    const cancelledPosts = fetchMock.mock.calls.filter(
-      ([request, init]) =>
-        String(request).includes('/api/internal/code-review-status/') &&
-        String((init as RequestInit | undefined)?.body).includes('"status":"cancelled"')
+    const cancelledPosts = fetchCalls(fetchMock, '/api/internal/code-review-status/').filter(
+      ([, init]) => String((init as RequestInit | undefined)?.body).includes('"status":"cancelled"')
     );
     expect(cancelledPosts).toHaveLength(2);
+    const recoveredBody = JSON.parse(
+      String((cancelledPosts.at(-1)?.[1] as RequestInit | undefined)?.body)
+    ) as Record<string, unknown>;
+    expect(recoveredBody).toMatchObject({
+      status: 'cancelled',
+      terminalReason: 'user_cancelled',
+    });
+  });
+
+  it('keeps the first caller terminal reason when a retry cancel omits it', async () => {
+    const stub = getReviewStub();
+    let statusCallbackHealthy = false;
+    const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        if (statusCallbackHealthy) {
+          return Response.json({ success: true });
+        }
+        return new Response('status unavailable', { status: 500 });
+      }
+      if (url.includes('/trpc/interruptSession')) {
+        return trpcSuccess({ success: true });
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    const outcome = await runInDurableObject(
+      stub,
+      async (instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put(
+          'state',
+          codeReview({ status: 'running', sessionId: 'agent-running' })
+        );
+
+        let firstError: string | null = null;
+        try {
+          await instance.cancel('Cancelled by user', 'user_cancelled');
+        } catch (error) {
+          firstError = error instanceof Error ? error.message : String(error);
+        }
+
+        statusCallbackHealthy = true;
+        const secondResult = await instance.cancel('Retried cancel');
+
+        return {
+          firstError,
+          secondResult,
+          storedState: await state.storage.get<CodeReview>('state'),
+        };
+      }
+    );
+
+    expect(outcome.firstError).toMatch(/Failed to update DB status/);
+    expect(outcome.secondResult).toBe(true);
+    expect(outcome.storedState).toMatchObject({
+      status: 'cancelled',
+      errorMessage: 'Review cancelled: Retried cancel',
+      terminalReason: 'user_cancelled',
+    });
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'cancelled',
+      terminalReason: 'user_cancelled',
+    });
   });
 
   it('does not prepare a session when the review is cancelled during the first status update', async () => {
@@ -4114,13 +4182,59 @@ describe('native Durable Object retry policy', () => {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'stop' }),
+        body: JSON.stringify({ reason: 'stop', terminalReason: 'superseded' }),
       },
       namespace
     );
 
     expect(operation).toHaveBeenCalledTimes(1);
+    expect(operation).toHaveBeenCalledWith('stop', 'superseded');
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
+  });
+
+  it.each(['Cancelled by user', 'billing'])(
+    'rejects a cancel whose terminal reason is outside the cancellation subset: %s',
+    async terminalReason => {
+      const { namespace, operation } = fakeOrchestrator('cancel', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'cancel',
+        `/reviews/${crypto.randomUUID()}/cancel`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'stop', terminalReason }),
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({ error: 'Invalid terminalReason' });
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a string', '"stop"'],
+  ])('rejects a cancel body that is %s', async (_label, body) => {
+    const { namespace, operation } = fakeOrchestrator('cancel', {});
+
+    const response = await fetchReviewWithOrchestrator(
+      'cancel',
+      `/reviews/${crypto.randomUUID()}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      },
+      namespace
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Invalid cancel request body' });
+    expect(operation).not.toHaveBeenCalled();
   });
 });

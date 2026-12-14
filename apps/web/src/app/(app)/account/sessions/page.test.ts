@@ -1,7 +1,13 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-const mockGetUserFromAuthOrRedirect = jest.fn<(redirectUrl?: string) => Promise<{ id: string }>>();
+const mockGetUserFromAuth = jest.fn<() => Promise<{ user: { id: string } }>>();
+const mockUserOrRedirect = jest.fn<
+  (auth: { user: { id: string } }, url: string) => Promise<{ id: string }>
+>(async auth => auth.user);
+const mockCardReference = jest.fn<() => Promise<string | null>>();
+const mockOrganizations = jest.fn<() => Promise<{ organizationId: string; name: string }[]>>();
+const mockDevices = jest.fn(() => null);
 const mockSessionsPageContent = jest.fn(() => null);
 const mockHeaders = jest.fn();
 
@@ -9,7 +15,17 @@ const mockHeaders = jest.fn();
 
 jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+  getUserFromAuth: mockGetUserFromAuth,
+  userOrRedirect: mockUserOrRedirect,
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
+  getCredentialCardReference: mockCardReference,
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
+  loadEffectiveMembershipNames: mockOrganizations,
+}));
+jest.mock('@/components/auth/SignedInDevicesCard', () => ({
+  SignedInDevicesCard: mockDevices,
 }));
 jest.mock('@/components/PageLayout', () => ({
   PageLayout: ({ children }: { children: React.ReactNode }) => children,
@@ -36,24 +52,37 @@ async function loadPage() {
 describe('SessionsPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+    mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' } });
+    mockCardReference.mockResolvedValue(null);
+    mockOrganizations.mockResolvedValue([
+      { organizationId: 'org-1', name: 'Acme Corp' },
+      { organizationId: 'org-2', name: 'Acme Studio' },
+    ]);
     mockHeaders.mockResolvedValue(new Headers({ 'user-agent': CHROME_MACOS }) as never);
   });
 
-  it('redirects signed-out visitors and labels this browser on the server', async () => {
+  it('keeps the existing session controls when this browser cannot manage newer devices', async () => {
     const SessionsPage = await loadPage();
 
     const page = await SessionsPage();
     const content = collectElements(page).find(element => element.type === mockSessionsPageContent);
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith('/users/sign_in');
+    expect(collectElements(page).some(element => element.type === mockDevices)).toBe(false);
+    expect(
+      collectElements(page).some(
+        element =>
+          element.props.children ===
+          'This browser can’t list devices that use the newer sign-in method.'
+      )
+    ).toBe(true);
     expect(content?.props).toEqual({
       currentBrowserLabel: 'Chrome on macOS',
       currentUserId: 'user-1',
     });
   });
 
-  it('renders without a browser label when the user agent names none', async () => {
+  it('also shows issuer-managed devices with the current browser reference', async () => {
+    mockCardReference.mockResolvedValue('browser-ref');
     mockHeaders.mockResolvedValue(new Headers() as never);
     const SessionsPage = await loadPage();
 
@@ -61,5 +90,25 @@ describe('SessionsPage', () => {
     const content = collectElements(page).find(element => element.type === mockSessionsPageContent);
 
     expect(content?.props).toEqual({ currentBrowserLabel: null, currentUserId: 'user-1' });
+    const devices = collectElements(page).find(element => element.type === mockDevices);
+    expect(devices?.props).toMatchObject({
+      sessionRef: 'browser-ref',
+      organizations: [
+        { id: 'org-1', name: 'Acme Corp' },
+        { id: 'org-2', name: 'Acme Studio' },
+      ],
+    });
+  });
+
+  it('keeps both device lists available when organization names are unavailable', async () => {
+    mockCardReference.mockResolvedValue('browser-ref');
+    mockOrganizations.mockRejectedValueOnce(new Error('unavailable'));
+    const SessionsPage = await loadPage();
+    const elements = collectElements(await SessionsPage());
+    expect(elements.some(element => element.type === mockSessionsPageContent)).toBe(true);
+    expect(elements.find(element => element.type === mockDevices)?.props).toMatchObject({
+      sessionRef: 'browser-ref',
+      organizations: [],
+    });
   });
 });

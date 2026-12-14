@@ -163,6 +163,7 @@ import {
   getUserFromSessionForCredentialIssuance,
   sessionAuthOptions,
 } from '@kilocode/web-shared/lib/user/server';
+import { isWebSessionRevoked } from '@kilocode/web-shared/lib/web-session-revocation';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import {
@@ -2598,6 +2599,23 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       }
     },
     async jwt({ token, account, user, trigger, profile }) {
+      // A session read (no trigger) or update is a rolling renewal: NextAuth re-encodes
+      // the returned token with a fresh `exp` while preserving
+      // `webSessionId`. A locally revoked legacy session must never be
+      // renewed, or the copied JWT would outlive its 30-day revocation row
+      // and resurrect. Throwing here makes NextAuth clear the session cookie
+      // instead of re-signing it; a failed revocation read also throws, so
+      // renewal fails closed. Sign-in triggers mint a fresh id below.
+      if (
+        trigger !== 'signIn' &&
+        trigger !== 'signUp' &&
+        typeof token.webSessionId === 'string' &&
+        token.webSessionId !== ''
+      ) {
+        if (await isWebSessionRevoked(token.webSessionId)) {
+          throw new Error('Web session revoked');
+        }
+      }
       let accountInfo: CreateOrUpdateUserArgs | undefined = undefined;
       let signedInUser: { id: string; google_user_email: string } | null = null;
       try {

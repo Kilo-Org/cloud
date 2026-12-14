@@ -6,7 +6,10 @@ import {
   CreatePatRequestSchema,
   type PatList,
   UTS_BOT_KEYS_MANAGE_SCOPE,
+  UTS_BOT_KEY_FLAGGED_GRACE_DAYS,
+  UTS_CREDENTIAL_CREATES_PER_HOUR,
   UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+  UTS_CREDENTIAL_LIVE_LIMIT,
   UTS_ORGS_PATH,
   UTS_PATS_MANAGE_SCOPE,
   UTS_PATS_PATH,
@@ -252,9 +255,15 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
     case 'unavailable':
       return dependencyUnavailable(2);
     case 'limit_reached':
-      return accountError('limit_reached', 409, 'the account holds 100 live PATs');
+      return accountError(
+        'limit_reached',
+        409,
+        `the account holds ${UTS_CREDENTIAL_LIVE_LIMIT} live PATs`
+      );
     case 'rate_limited':
-      return createRateLimited('the account created 20 PATs in the last hour');
+      return createRateLimited(
+        `the account created ${UTS_CREDENTIAL_CREATES_PER_HOUR} PATs in the last hour`
+      );
     case 'created': {
       notify(deps, { kind: 'pat_created', accountId: caller.accountId, credentialId: result.id });
       const created: CreatedPat = {
@@ -311,9 +320,15 @@ async function createBotKey(
     case 'unavailable':
       return dependencyUnavailable(2);
     case 'limit_reached':
-      return accountError('limit_reached', 409, 'the organization holds 100 live bot keys');
+      return accountError(
+        'limit_reached',
+        409,
+        `the organization holds ${UTS_CREDENTIAL_LIVE_LIMIT} live bot keys`
+      );
     case 'rate_limited':
-      return createRateLimited('the organization got 20 bot keys in the last hour');
+      return createRateLimited(
+        `the organization got ${UTS_CREDENTIAL_CREATES_PER_HOUR} bot keys in the last hour`
+      );
     case 'created': {
       notify(deps, {
         kind: 'bot_key_created',
@@ -437,7 +452,11 @@ async function botKeyRoute(
         case 'not_flagged':
           return accountError('not_flagged', 409, 'the key is not flagged');
         case 'lapsed':
-          return accountError('lapsed', 409, 'the key stopped 7 days after it was flagged');
+          return accountError(
+            'lapsed',
+            409,
+            `the key stopped ${UTS_BOT_KEY_FLAGGED_GRACE_DAYS} days after it was flagged`
+          );
         case 'not_found':
           return accountError('not_found', 404, 'no such credential');
         case 'invalid_session':

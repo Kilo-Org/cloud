@@ -650,6 +650,19 @@ async function insertBotKeys(
 }
 
 describe('org bot keys', () => {
+  it.each(['owner', 'admin', 'member', 'billing_manager'] as const)(
+    'lists bot keys only for organization managers: %s',
+    async role => {
+      const orgId = randomUUID();
+      const caller = await webSession();
+      await membership(orgId, caller.accountId, role);
+      const result = await account.listBotKeys({ ...caller, orgId });
+      expect(result.outcome).toBe(
+        role === 'owner' || role === 'admin' ? 'listed' : 'not_org_admin'
+      );
+    }
+  );
+
   it('lets only the web BFF create one, as an owner or admin, after a tier B gate', async () => {
     const { orgId, admin, member } = await organization();
     // A member's own BFF session is not enough: Web's live list must name them an owner or admin.
@@ -950,6 +963,51 @@ describe('org-bound PAT admission', () => {
     expect((await account.createPat(patInput(signedIn, { orgId }).input)).outcome).toBe('created');
     // A personal PAT never reads the organization authority.
     expect((await account.createPat(patInput(member).input)).outcome).toBe('created');
+  });
+});
+
+describe('versioned admission fence', () => {
+  it('refuses org PAT and bot-key creation when a newer subject operation fences the prefetched admission', async () => {
+    const { orgId, admin, member } = await organization();
+    const versionedAt = (version: number) =>
+      identityStoreAccount(new IdentityStore(app), {
+        orgs: async input => {
+          const answer = await authorityFixture.orgs(input);
+          return answer.outcome === 'ok' ? { ...answer, authority_version: version } : answer;
+        },
+        sso: authorityFixture.sso,
+      });
+    for (const accountId of [member.accountId, admin.accountId]) {
+      await owner.query(
+        `INSERT INTO uts.subject_operations
+           (operation_id, operation, target, source_version, feed_entries, created_at, expires_at)
+         VALUES ($1, 'membership_sync', $2, 42, '[]'::jsonb, now(), now() + interval '7 days')`,
+        [randomUUID(), accountId]
+      );
+    }
+    const stale = versionedAt(41);
+    await expect(stale.createPat(patInput(member, { orgId }).input)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    await expect(stale.createBotKey(botKeyInput(admin, orgId).input)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    const pats = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.personal_access_tokens WHERE account_id = $1',
+      [member.accountId]
+    );
+    expect(pats.rows[0].count).toBe(0);
+    const keys = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.org_bot_keys WHERE org_id = $1',
+      [orgId]
+    );
+    expect(keys.rows[0].count).toBe(0);
+    // A fresh admission at the newest operation version mints both credentials.
+    const fresh = versionedAt(42);
+    expect((await fresh.createPat(patInput(member, { orgId }).input)).outcome).toBe('created');
+    expect((await fresh.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe('created');
   });
 });
 

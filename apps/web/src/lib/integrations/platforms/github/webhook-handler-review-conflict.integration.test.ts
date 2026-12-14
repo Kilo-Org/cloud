@@ -337,7 +337,8 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       olderReviewId,
       'Superseded by new push',
-      undefined
+      undefined,
+      'superseded'
     );
     expect(mockUpdateCheckRun).toHaveBeenCalledWith(
       INSTALLATION_ID,
@@ -380,7 +381,8 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       earlierReviewId,
       'Superseded by new push',
-      undefined
+      undefined,
+      'superseded'
     );
     expect(mockUpdateCheckRun).toHaveBeenCalledWith(
       INSTALLATION_ID,

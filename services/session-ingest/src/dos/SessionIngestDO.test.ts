@@ -120,6 +120,55 @@ describe('SessionIngestDO ingest ordering', () => {
     ]);
   });
 
+  it('reports a superseded handoff as a completed termination', async () => {
+    const operations: string[] = [];
+    const selectQuery = {
+      from: vi.fn(() => selectQuery),
+      where: vi.fn(() => selectQuery),
+      get: vi.fn(() => undefined),
+    };
+    const db = {
+      select: vi.fn(() => selectQuery),
+      insert: vi.fn(() => ({
+        values: vi.fn((values: { key?: string; value?: string | null }) => ({
+          onConflictDoUpdate: vi.fn(() => ({
+            run: vi.fn(() => {
+              if (values.key === 'closeReason') {
+                operations.push(`meta:${values.key}:${values.value}`);
+              }
+            }),
+          })),
+        })),
+      })),
+      delete: vi.fn(() => ({
+        where: vi.fn(() => ({ run: vi.fn(), returning: vi.fn(() => ({ all: vi.fn(() => []) })) })),
+      })),
+    };
+    drizzleMocks.db = db;
+
+    const state = {
+      storage: {
+        setAlarm: vi.fn(async () => {
+          operations.push('alarm');
+        }),
+        transactionSync: (fn: () => unknown) => fn(),
+      },
+      blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
+    } as unknown as DurableObjectState;
+    const env = { SESSION_INGEST_R2: { delete: vi.fn() } } as never;
+
+    const durableObject = new SessionIngestDO(state, env);
+    await durableObject.ingest(
+      [{ type: 'session_close', data: { reason: 'superseded' } }],
+      'usr_order',
+      'ses_order',
+      1,
+      1
+    );
+
+    expect(operations).toEqual(['meta:closeReason:completed', 'alarm']);
+  });
+
   it('does not overwrite newer metadata after orphaned R2 cleanup yields', async () => {
     const operations: string[] = [];
     const metaValues = new Map<string, string | null>();

@@ -28,6 +28,8 @@ describe('validateAndParseIngestPayload', () => {
       uniqueDataArray: true,
       validItemCount: 2,
       skippedItemCount: 0,
+      skippedItemTypes: [],
+      skippedItemReasons: [],
       totalValidItemBytes:
         encoder.encode(JSON.stringify(items[0].data)).byteLength +
         encoder.encode(JSON.stringify(items[1].data)).byteLength,
@@ -70,6 +72,8 @@ describe('validateAndParseIngestPayload', () => {
       uniqueDataArray: dataArray === 'present',
       validItemCount: 0,
       skippedItemCount: 0,
+      skippedItemTypes: [],
+      skippedItemReasons: [],
       totalValidItemBytes: 0,
       maxValidItemBytes: 0,
     });
@@ -149,7 +153,56 @@ describe('validateAndParseIngestPayload', () => {
       ok: true,
       validItemCount: 1,
       skippedItemCount: 5,
+      skippedItemTypes: ['non_object_item'],
     });
+  });
+
+  it('accepts a superseded session_close item', () => {
+    expect(
+      validate({ data: [{ type: 'session_close', data: { reason: 'superseded' } }] })
+    ).toMatchObject({
+      ok: true,
+      validItemCount: 1,
+      skippedItemCount: 0,
+      skippedItemTypes: [],
+    });
+  });
+
+  it('reports the type and issue code of a skipped item', () => {
+    const result = validate({
+      data: [
+        { type: 'session_close', data: { reason: 'cancelled' } },
+        { type: 'message', data: { id: 'msg_valid' } },
+      ],
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      validItemCount: 1,
+      skippedItemCount: 1,
+      skippedItemTypes: ['session_close'],
+      skippedItemReasons: ['invalid_value'],
+    });
+  });
+
+  it('never copies an unrecognized item type into the diagnostics', () => {
+    const privateValue = 'user@example.com';
+    const result = validate({
+      data: [
+        { type: privateValue, data: {} },
+        { type: `${privateValue}-${'x'.repeat(200)}`, data: {} },
+        { type: 'message', data: { id: 'msg_valid' } },
+      ],
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      validItemCount: 1,
+      skippedItemCount: 2,
+      skippedItemTypes: ['unknown'],
+      skippedItemReasons: ['invalid_union'],
+    });
+    expect(JSON.stringify(result)).not.toContain(privateValue);
   });
 
   it('counts only valid items when raw item count exceeds the RPC item budget', () => {

@@ -275,6 +275,8 @@ export async function handleDirectIngestRequest(
       ingestRequestId: request.ingestRequestId,
       sessionId: request.sessionId,
       skippedItems: validation.skippedItemCount,
+      skippedTypes: validation.skippedItemTypes,
+      skippedReasons: validation.skippedItemReasons,
     });
   }
 

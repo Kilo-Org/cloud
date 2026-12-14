@@ -9,6 +9,7 @@ import {
   runningAssistantCostMicrodollars,
   storedAssistantMessageCostUsd,
   storedMessageCostUsd,
+  terminationReasonForClose,
   type DecideLivePersistArgs,
 } from '../dos/session-metrics';
 
@@ -793,5 +794,18 @@ describe('decideLivePersist', () => {
         })
       )
     ).toEqual({ persistActivity: true, persistCost: true });
+  });
+});
+
+describe('terminationReasonForClose', () => {
+  it.each(['completed', 'error', 'interrupted'] as const)(
+    'keeps the %s close reason unchanged',
+    reason => {
+      expect(terminationReasonForClose(reason)).toBe(reason);
+    }
+  );
+
+  it('counts a superseded handoff as a completed turn', () => {
+    expect(terminationReasonForClose('superseded')).toBe('completed');
   });
 });

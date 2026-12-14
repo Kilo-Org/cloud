@@ -102,7 +102,10 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('session_close'),
     data: z.object({
-      reason: z.enum(['completed', 'error', 'interrupted']),
+      // `superseded` is a deliberate handoff to a queued follow-up turn, distinct
+      // from `interrupted` so clients do not show a premature-stop warning. The
+      // CLI already reports it, and it ends a turn like a completion.
+      reason: z.enum(['completed', 'error', 'interrupted', 'superseded']),
     }),
   }),
   z.object({

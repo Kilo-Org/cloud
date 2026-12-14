@@ -212,7 +212,10 @@ describe('resolveConfirmedReviewThreads', () => {
   it('does nothing for a manual GitLab review that publishes', async () => {
     mockGetManualConfig.mockReturnValue({ outputMode: 'provider' });
     await resolveConfirmedReviewThreads(
-      params({ review: review({ platform: 'gitlab' }), threadResolution: binding() })
+      params({
+        review: review({ platform: 'gitlab' }),
+        threadResolution: binding({ platform: 'gitlab' }),
+      })
     );
     expect(mockGetAgentConfig).not.toHaveBeenCalled();
     expect(mockResolveGitLab).not.toHaveBeenCalled();

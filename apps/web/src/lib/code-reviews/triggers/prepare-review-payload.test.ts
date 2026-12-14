@@ -1864,6 +1864,14 @@ describe('prepareReviewPayload', () => {
   });
 
   it('leaves thread state untouched for a manual GitLab review that publishes', async () => {
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      created_by: testUser.id,
+      config: { ...baseAgentConfig, auto_resolve_fixed_threads: true },
+    });
+
     const [review] = await db
       .insert(cloud_agent_code_reviews)
       .values(
@@ -1898,6 +1906,13 @@ describe('prepareReviewPayload', () => {
     mockFindPreviousCompletedReview.mockResolvedValue({
       head_sha: '1'.repeat(40),
       session_id: null,
+    });
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      created_by: testUser.id,
+      config: { ...baseAgentConfig, auto_resolve_fixed_threads: true },
     });
 
     const [review] = await db

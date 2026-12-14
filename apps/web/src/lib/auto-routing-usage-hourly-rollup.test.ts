@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq, sql, type SQL } from 'drizzle-orm';
+import { eq, gte, sql, type SQL } from 'drizzle-orm';
 import {
   api_kind,
   auto_model,
@@ -26,6 +26,8 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
 import {
+  AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
+  AUTO_ROUTING_USAGE_BUILD_VERSION,
   buildAutoRoutingUsageHours,
   rebuildAutoRoutingUsageHour,
 } from '@/lib/auto-routing-usage-hourly-rollup';
@@ -822,6 +824,226 @@ test('certifies an empty routing subset without discarding general manual usage'
   expect(await db.select().from(usage_hourly)).toMatchObject([
     { request_count: 1, cost_microdollars: 28, market_cost_microdollars: 40 },
   ]);
+});
+
+const autoAnswerTotals = async (hour: string) =>
+  (
+    await db.execute(sql`
+      SELECT sum(auto_answer_count)::int AS answers,
+        sum(auto_answer_cost_microdollars)::int AS answer_cost,
+        sum(request_count)::int AS requests, sum(cost_microdollars)::int AS billed
+      FROM auto_routing_usage_hourly WHERE hour = ${hour}
+    `)
+  ).rows[0];
+
+// Written independently of the writer: confirmed built-in or Org Auto, billed to the caller
+// at a positive cost, and with output unless the call succeeded.
+const eligibleSourceTotals = async (hour: string) =>
+  (
+    await db.execute(sql`
+      SELECT count(*)::int AS answers, COALESCE(sum(mu.cost), 0)::int AS answer_cost
+      FROM microdollar_usage mu JOIN microdollar_usage_metadata meta ON meta.id = mu.id
+      JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+      WHERE mu.created_at >= ${hour}::timestamptz
+        AND mu.created_at < ${hour}::timestamptz + interval '1 hour'
+        AND am.auto_model IN (
+          'kilo-auto/efficient', 'kilo-auto/frontier', 'kilo-auto/balanced', 'kilo-auto/org'
+        )
+        AND mu.cost > 0
+        AND mu.model IS DISTINCT FROM 'auto-routing/classifier'
+        AND meta.routing_outcome = ${ROUTING_OUTCOME_CODES.auto}
+        AND meta.is_user_byok IS NOT TRUE AND meta.is_free IS NOT TRUE
+        AND (NOT mu.has_error OR mu.output_tokens > 0)
+    `)
+  ).rows[0];
+
+const builtVersions = async () =>
+  (
+    await db
+      .select({
+        hour: auto_routing_usage_hourly_hours.hour,
+        rows: auto_routing_usage_hourly_hours.rows,
+        version: auto_routing_usage_hourly_hours.build_version,
+      })
+      .from(auto_routing_usage_hourly_hours)
+      .orderBy(auto_routing_usage_hourly_hours.hour)
+  ).map(marker => ({ ...marker, hour: new Date(marker.hour).toISOString() }));
+
+test('counts billed Auto answers and their cost in a mixed hour', async () => {
+  const org = await createOrganization('Auto answer org');
+  const otherUser = await insertTestUser();
+  const [efficient] = await db
+    .insert(auto_model)
+    .values({ auto_model: 'kilo-auto/efficient' })
+    .returning();
+  const confirmed = {
+    auto_model_id: efficient.auto_model_id,
+    task_type: TASK_TYPE_CODES.debugging,
+    routing_outcome: ROUTING_OUTCOME_CODES.auto,
+  };
+  const auto = { organization_id: org.id, routingMetadata: confirmed };
+  // Counted: a successful answer and an error that still produced output, in different slices.
+  await insertUsage({ ...auto, created_at: FIRST, cost: 100 });
+  await insertUsage({
+    ...auto,
+    created_at: '2026-11-10T08:40:00.000Z',
+    kilo_user_id: otherUser.id,
+    cost: 40,
+    has_error: true,
+    output_tokens: 7,
+  });
+  // Billed in general usage, but not Auto answers.
+  await insertUsage({ ...auto, created_at: FIRST, cost: 50, has_error: true, output_tokens: 0 });
+  for (const routing_outcome of [
+    ROUTING_OUTCOME_CODES.fallback,
+    ROUTING_OUTCOME_CODES.unavailable,
+    null,
+  ]) {
+    await insertUsage({
+      ...auto,
+      created_at: FIRST,
+      cost: 23,
+      routingMetadata: { ...confirmed, routing_outcome },
+    });
+  }
+  await insertUsage({ ...auto, created_at: FIRST, cost: 31, is_user_byok: true });
+  await insertUsage({ ...auto, created_at: FIRST, cost: 37, is_free: true });
+  await insertUsage({ ...auto, created_at: FIRST, cost: 3, model: 'auto-routing/classifier' });
+  await insertUsage({ organization_id: org.id, created_at: FIRST, cost: 41 });
+
+  await rebuildUsageHourlyHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  const expected = { answers: 2, answer_cost: 140, requests: 9, billed: 330 };
+  expect(await autoAnswerTotals(FIRST)).toEqual(expected);
+  expect(await eligibleSourceTotals(FIRST)).toEqual({ answers: 2, answer_cost: 140 });
+  // General usage totals and the parity check are unchanged by the new measures.
+  expect(await markers()).toEqual([{ matches: true, current: true }]);
+  const {
+    rows: [general],
+  } = await db.execute(sql`
+    SELECT sum(request_count)::int AS requests, sum(cost_microdollars)::int AS billed
+    FROM usage_hourly WHERE hour = ${FIRST}
+  `);
+  expect(general).toEqual({ requests: 10, billed: 371 });
+  expect(await builtVersions()).toEqual([
+    { hour: FIRST, rows: expect.any(Number), version: AUTO_ROUTING_USAGE_BUILD_VERSION },
+  ]);
+
+  // Rebuilding unchanged inputs, including after an erasure, keeps both measures.
+  await db.transaction(tx => anonymizeCloudUserData(tx, otherUser.id));
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  expect(await autoAnswerTotals(FIRST)).toEqual(expected);
+  expect(await markers()).toEqual([{ matches: true, current: true }]);
+});
+
+test('counts only built-in Auto aliases, including Frontier and Balanced, and routed Org Auto with a positive cost', async () => {
+  const aliases = await db
+    .insert(auto_model)
+    .values([
+      { auto_model: 'kilo-auto/efficient' },
+      { auto_model: 'kilo-auto/org' },
+      { auto_model: 'kilo-auto/custom/my-pool' },
+      { auto_model: 'kilo-auto/balanced' },
+      { auto_model: 'kilo-auto/frontier' },
+    ])
+    .returning();
+  const [efficient, org, customPool, balanced, frontier] = aliases.map(
+    alias => alias.auto_model_id
+  );
+  const confirmed = (auto_model_id: number) => ({
+    routingMetadata: { auto_model_id, routing_outcome: ROUTING_OUTCOME_CODES.auto },
+  });
+  // Two counted Efficient answers and a $0 one share one row across three slices.
+  await insertUsage({ ...confirmed(efficient), created_at: FIRST, cost: 100 });
+  await insertUsage({ ...confirmed(efficient), created_at: '2026-11-10T08:20:00.000Z', cost: 40 });
+  await insertUsage({ ...confirmed(efficient), created_at: '2026-11-10T08:40:00.000Z', cost: 0 });
+  // Org Auto routed through a built-in tier counts; a fixed Org Auto model has no outcome.
+  await insertUsage({ ...confirmed(org), created_at: FIRST, cost: 60 });
+  await insertUsage({
+    created_at: FIRST,
+    cost: 80,
+    routingMetadata: { auto_model_id: org, routing_outcome: null },
+  });
+  await insertUsage({ ...confirmed(customPool), created_at: FIRST, cost: 70 });
+  // Balanced and Frontier count with the other built-in tiers.
+  await insertUsage({ ...confirmed(balanced), created_at: FIRST, cost: 30 });
+  await insertUsage({ ...confirmed(frontier), created_at: FIRST, cost: 50 });
+
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  expect(await autoAnswerTotals(FIRST)).toEqual({
+    answers: 5,
+    answer_cost: 280,
+    requests: 8,
+    billed: 430,
+  });
+  expect(await eligibleSourceTotals(FIRST)).toEqual({ answers: 5, answer_cost: 280 });
+  const rows = await db
+    .select({
+      auto_model_id: auto_routing_usage_hourly.auto_model_id,
+      requests: auto_routing_usage_hourly.request_count,
+      answers: auto_routing_usage_hourly.auto_answer_count,
+      answer_cost: auto_routing_usage_hourly.auto_answer_cost_microdollars,
+    })
+    .from(auto_routing_usage_hourly)
+    .orderBy(auto_routing_usage_hourly.auto_model_id);
+  expect(rows).toEqual([
+    { auto_model_id: efficient, requests: 3, answers: 2, answer_cost: 140 },
+    { auto_model_id: org, requests: 2, answers: 1, answer_cost: 60 },
+    { auto_model_id: customPool, requests: 1, answers: 0, answer_cost: 0 },
+    { auto_model_id: balanced, requests: 1, answers: 1, answer_cost: 30 },
+    { auto_model_id: frontier, requests: 1, answers: 1, answer_cost: 50 },
+  ]);
+});
+
+test('versions every completed hour, including empty ones, for per-report minimums', async () => {
+  const [efficient] = await db
+    .insert(auto_model)
+    .values({ auto_model: 'kilo-auto/efficient' })
+    .returning();
+  await insertUsage({
+    created_at: SECOND,
+    routingMetadata: {
+      auto_model_id: efficient.auto_model_id,
+      routing_outcome: ROUTING_OUTCOME_CODES.auto,
+    },
+  });
+  // Hours from before build versions keep the column default and lack the answer measures.
+  await db.insert(auto_routing_usage_hourly_hours).values({ hour: THIRD, rows: 0 });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(SECOND, { db });
+  expect(await builtVersions()).toEqual([
+    { hour: FIRST, rows: 0, version: AUTO_ROUTING_USAGE_BUILD_VERSION },
+    { hour: SECOND, rows: 1, version: AUTO_ROUTING_USAGE_BUILD_VERSION },
+    { hour: THIRD, rows: 0, version: 1 },
+  ]);
+  expect(await autoAnswerTotals(SECOND)).toMatchObject({ answers: 1, answer_cost: 100 });
+
+  const savingsHours = async () =>
+    (
+      await db
+        .select({ hour: auto_routing_usage_hourly_hours.hour })
+        .from(auto_routing_usage_hourly_hours)
+        .where(
+          gte(auto_routing_usage_hourly_hours.build_version, AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION)
+        )
+        .orderBy(auto_routing_usage_hourly_hours.hour)
+    ).map(({ hour }) => new Date(hour).toISOString());
+  expect(await savingsHours()).toEqual([FIRST, SECOND]);
+  // A later build version for an unrelated change still meets the savings minimum.
+  await db
+    .update(auto_routing_usage_hourly_hours)
+    .set({ build_version: AUTO_ROUTING_USAGE_BUILD_VERSION + 1 })
+    .where(eq(auto_routing_usage_hourly_hours.hour, SECOND));
+  expect(await savingsHours()).toEqual([FIRST, SECOND]);
+  expect(await autoAnswerTotals(SECOND)).toMatchObject({ answers: 1, answer_cost: 100 });
+
+  // Rebuilding an hour built before versioning records the current build version.
+  await rebuildAutoRoutingUsageHour(THIRD, { db });
+  expect(await builtVersions()).toContainEqual({
+    hour: THIRD,
+    rows: 0,
+    version: AUTO_ROUTING_USAGE_BUILD_VERSION,
+  });
 });
 
 test('retains same-hour metadata across slice boundaries and marks an unreconciled hour', async () => {

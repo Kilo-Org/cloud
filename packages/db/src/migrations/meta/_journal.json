@@ -3326,6 +3326,13 @@
       "when": 1797241142435,
       "tag": "0474_organization_local_session_sync_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 475,
+      "version": "7",
+      "when": 1797250024624,
+      "tag": "0475_auto_routing_savings_measures",
+      "breakpoints": true
     }
   ]
 }

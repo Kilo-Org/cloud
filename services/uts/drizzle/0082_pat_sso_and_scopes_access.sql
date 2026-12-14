@@ -1,9 +1,65 @@
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
+-- Validate the NOT VALID checks added by 0081 under SHARE UPDATE EXCLUSIVE so live PAT reads and
+-- writes keep running during the scan.
+ALTER TABLE uts.personal_access_tokens VALIDATE CONSTRAINT personal_access_tokens_scopes_valid;
+--> statement-breakpoint
+ALTER TABLE uts.personal_access_tokens VALIDATE CONSTRAINT personal_access_tokens_scope_in_scopes;
+--> statement-breakpoint
+ALTER TABLE uts.personal_access_tokens VALIDATE CONSTRAINT personal_access_tokens_sso_shape;
+--> statement-breakpoint
+
 GRANT INSERT (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
   sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
   ON uts.personal_access_tokens TO uts_app;
+--> statement-breakpoint
+
+-- Prevent raw uts_app inserts from forging arbitrary SSO provenance: when a PAT stamps WorkOS SSO
+-- fields, the consumed Tier B gate pass's session must carry that exact WorkOS organization and
+-- connection.
+CREATE FUNCTION uts.guard_pat_sso_provenance() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.sso_organization_id IS NULL AND NEW.sso_connection_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1
+    FROM uts.gate_passes AS pass
+    LEFT JOIN uts.browser_sessions AS bs
+      ON bs.id = pass.browser_session_id
+      AND bs.account_id = NEW.account_id
+      AND bs.sso_organization_id = NEW.sso_organization_id
+      AND bs.sso_connection_id = NEW.sso_connection_id
+    LEFT JOIN uts.refresh_grants AS rg
+      ON rg.device_session_id = pass.device_session_id
+      AND rg.account_id = NEW.account_id
+      AND rg.status = 'active'
+      AND rg.selected_sso_organization = NEW.sso_organization_id
+      AND rg.selected_sso_connection = NEW.sso_connection_id
+    WHERE pass.id = NEW.gate_pass_id
+      AND pass.account_id = NEW.account_id
+      AND (bs.id IS NOT NULL OR rg.id IS NOT NULL)
+  ) THEN
+    RAISE EXCEPTION 'PAT SSO provenance must match the gate pass session'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+
+REVOKE ALL ON FUNCTION uts.guard_pat_sso_provenance() FROM PUBLIC;
+--> statement-breakpoint
+
+CREATE TRIGGER personal_access_tokens_sso_provenance
+  BEFORE INSERT ON uts.personal_access_tokens
+  FOR EACH ROW WHEN (current_user <> 'uts_owner')
+  EXECUTE FUNCTION uts.guard_pat_sso_provenance();
 --> statement-breakpoint
 
 -- Expanded PAT lookup returning multi-scope `scopes` (coalescing legacy rows to `ARRAY[scope]`)

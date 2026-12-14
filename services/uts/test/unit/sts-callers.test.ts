@@ -409,7 +409,9 @@ describe('the PAT lookup HTTP boundary', () => {
           subject: row.accountId,
           audience,
           scope,
+          scopes: [scope],
           org: row.orgId,
+          ssoOrg: null,
           expiresAt: Math.floor(row.expiresAt.getTime() / 1000),
         },
       });

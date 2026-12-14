@@ -1786,6 +1786,7 @@ describe('functions', () => {
       'uts.guard_workflow_grant_revocation()',
       'uts.guard_worktree_retirement_feed()',
       'uts.is_audit_event(jsonb)',
+      'uts.guard_pat_sso_provenance()',
       'uts.is_current_web_invalidation_receipt(uuid,text,bigint)',
       'uts.is_scope_set(text[])',
       'uts.is_scope(text)',

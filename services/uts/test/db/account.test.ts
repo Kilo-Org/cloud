@@ -1442,5 +1442,46 @@ describe('multi-scope PATs and WorkOS SSO provenance', () => {
         )
       )
     ).toBe('23514');
+
+    // 5. Inconsistent legacy row whose stored audience disagrees with its scope misses lookup.
+    const mismatchedHash = randomBytes(32);
+    const badPass3 = await insertGatePass(owner, holder.accountId, 'pat_create');
+    await owner.query(
+      `INSERT INTO uts.personal_access_tokens
+         (account_id, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at)
+       VALUES ($1, 'legacy-bad-aud', $2, 'abcd', 'uts', 'kilo-gateway:inference', $3, now() + interval '30 days')`,
+      [holder.accountId, mismatchedHash, badPass3]
+    );
+    expect(await lookupPat(patStore, mismatchedHash, INFERENCE_TARGET)).toBeNull();
+
+    // 6. Raw uts_app SQL insert cannot forge SSO provenance from a non-SSO browser session.
+    const nonSsoSession = await webSession();
+    expect(
+      await sqlStateOf(async () => {
+        await app.query('BEGIN');
+        try {
+          const pass = await app.query<{ id: string }>(
+            `INSERT INTO uts.gate_passes (account_id, browser_session_id, tier, action,
+               satisfied_by, expires_at, status, consumed_at)
+             VALUES ($1, $2, 'b', 'pat_create', '{recent_sign_in}', now() + interval '10 minutes',
+               'consumed', now())
+             RETURNING id`,
+            [nonSsoSession.accountId, nonSsoSession.browserSessionId]
+          );
+          await app.query(
+            `INSERT INTO uts.personal_access_tokens
+               (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
+                sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
+             VALUES ($1, 'forged-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+               '{kilo-gateway:inference}', $3, 'org_workos_forged', 'conn_forged', $4, now() + interval '30 days')`,
+            [nonSsoSession.accountId, randomBytes(32), ssoOrgId, pass.rows[0].id]
+          );
+          await app.query('COMMIT');
+        } catch (err) {
+          await app.query('ROLLBACK');
+          throw err;
+        }
+      })
+    ).toBe('23514');
   });
 });

@@ -283,8 +283,7 @@ const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
   'refresh-failed': 'The ChatGPT connection could not be refreshed',
   'connector-gone': 'The account that connected the ChatGPT connection is gone',
   'model-list-unavailable': 'Kilo could not check whether ChatGPT supports this model',
-  'unsupported-api-kind':
-    'ChatGPT connections require the Responses API, not Chat Completions or Messages',
+  'unsupported-api-kind': 'ChatGPT connections require the Responses API',
 };
 
 const CHATGPT_SKIP_LABELS = { ...CHATGPT_SKIP_ONLY_REASON_LABELS, ...CHATGPT_SKIP_REASON_LABELS };

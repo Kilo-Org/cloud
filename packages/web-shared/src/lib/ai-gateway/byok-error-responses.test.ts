@@ -130,7 +130,7 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
     [
       'a ChatGPT connection on Chat Completions',
       { route: 'chatgpt', reason: 'unsupported-api-kind' },
-      'ChatGPT is enabled but does not support Chat Completions or Messages. Check the connection and use the Responses API (/v1/responses).',
+      'ChatGPT is enabled but does not support this API. Check the connection and use the Responses API (/v1/responses).',
     ],
     [
       'a ChatGPT connection that is not connected',

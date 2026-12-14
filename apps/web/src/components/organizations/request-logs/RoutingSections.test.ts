@@ -537,8 +537,7 @@ describe('RoutingSections Kilo credits fallback', () => {
       const [chatGptStep, fallbackStep] = document.querySelectorAll(
         '[aria-label="Provider selection steps"] li'
       );
-      const mismatch =
-        'ChatGPT connections require the Responses API, not Chat Completions or Messages.';
+      const mismatch = 'ChatGPT connections require the Responses API.';
       expect(chatGptStep.textContent).toContain(mismatch);
       expect(fallbackStep.textContent).toContain(`BYOK could not serve this request: ${mismatch}`);
       expect(fallbackStep?.textContent).toContain(

@@ -56,7 +56,7 @@ function describeByokUnservableReason(reason: ByokUnservableReason): {
       switch (reason.reason) {
         case 'unsupported-api-kind':
           return {
-            problem: 'ChatGPT is enabled but does not support Chat Completions or Messages.',
+            problem: 'ChatGPT is enabled but does not support this API.',
             fix: 'Check the connection and use the Responses API (/v1/responses).',
             retryable: false,
           };

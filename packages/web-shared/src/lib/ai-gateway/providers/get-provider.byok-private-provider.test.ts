@@ -989,18 +989,19 @@ describe('getProvider for a catalog id a private provider serves in catalog mode
       supported_api_kinds: ['generate_content', 'chat_completions'],
     });
 
-    jest.mocked(getGoogleServiceAccountAccessToken).mockResolvedValueOnce('access-token');
-    const allowed = await route(user, organizationId, CATALOG_MODEL, {
-      apiKind: 'generate_content',
-    });
-    expect(await onlyRoute(allowed.result)).toMatchObject({
-      provider: {
-        type: 'direct-byok',
-        inferenceProviderId: PRIVATE_PROVIDER_ID,
-        apiUrlOverrides: { generate_content: privateProvider.base_url },
-        supportedChatApis: ['generate_content', 'chat_completions'],
-      },
-    });
+    for (const apiKind of ['generate_content', 'chat_completions'] as const) {
+      jest.mocked(getGoogleServiceAccountAccessToken).mockResolvedValueOnce('access-token');
+      const allowed = await route(user, organizationId, CATALOG_MODEL, { apiKind });
+      expect(await onlyRoute(allowed.result)).toMatchObject({
+        provider: {
+          type: 'direct-byok',
+          inferenceProviderId: PRIVATE_PROVIDER_ID,
+          apiKey: 'access-token',
+          apiUrlOverrides: { generate_content: privateProvider.base_url },
+          supportedChatApis: ['generate_content', 'chat_completions'],
+        },
+      });
+    }
   });
 
   test("serves a latest alias with the private provider model of the alias's target", async () => {

@@ -9,6 +9,7 @@ import { createBotKey, createPat } from '../../src/account/credential-writes';
 import { type AccountStore, identityStoreAccount } from '../../src/account/store';
 import { IdentityStore } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
+import { INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET } from '../../src/pat/http';
 import { createSecret, lastFour } from '../../src/pat/format';
 import { hexOfHash } from '../pat-format-support';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
@@ -1317,5 +1318,127 @@ describe('a token signed under a revoked kid', () => {
     ]);
     expect(await account.listPats(holder)).toEqual({ outcome: 'invalid_session' });
     expect((await account.createPat(patInput(holder).input)).outcome).toBe('invalid_session');
+  });
+});
+
+describe('multi-scope PATs and WorkOS SSO provenance', () => {
+  it('persists scopes and verified WorkOS SSO provenance, isolates lookup targets per workload, and never leaks SSO onto non-SSO org PATs', async () => {
+    const ssoOrgId = randomUUID();
+    const nonSsoOrgId = randomUUID();
+    const ssoAuthority = {
+      workosOrganizationId: 'org_workos_pat_1',
+      connections: ['conn_workos_pat_1'],
+      domains: ['pat-sso.example'],
+    };
+    const holder = await webSession({
+      amr: ['sso'],
+      sso: { connection: 'conn_workos_pat_1', organization: 'org_workos_pat_1' },
+    });
+    authorityFixture.member(holder.accountId, ssoOrgId, 'member');
+    authorityFixture.policy(ssoOrgId, 'required', ssoAuthority);
+    authorityFixture.member(holder.accountId, nonSsoOrgId, 'member');
+
+    // 1. Multi-scope PAT bound to an SSO-required organization stamps SSO provenance.
+    const multi = await createdPat(holder, {
+      orgId: ssoOrgId,
+      scope: 'kilo-gateway:inference',
+      scopes: [
+        'kilo-gateway:inference',
+        'cloud-agent-next:sandboxes.v1.use',
+        'cloud-agent-next:sandboxes.v1.config',
+      ],
+    });
+    expect(multi.result.ssoOrg).toBe('org_workos_pat_1');
+
+    // Lookup via ai-gateway target sees ONLY inference scope + sso_organization_id.
+    const patStore = new IdentityStore(patLogin);
+    const inferenceLookup = await lookupPat(patStore, sha256(multi.token), INFERENCE_TARGET);
+    expect(inferenceLookup).toMatchObject({
+      pat_id: multi.id,
+      account_id: holder.accountId,
+      audience: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      scopes: ['kilo-gateway:inference'],
+      org_id: ssoOrgId,
+      sso_organization_id: 'org_workos_pat_1',
+    });
+
+    // Lookup via cloud-agent-next target sees ONLY sandbox scopes + sso_organization_id.
+    const sandboxLookup = await lookupPat(patStore, sha256(multi.token), SANDBOX_V1_PAT_TARGET);
+    expect(sandboxLookup).toMatchObject({
+      pat_id: multi.id,
+      account_id: holder.accountId,
+      audience: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sandboxes.v1.use',
+      scopes: ['cloud-agent-next:sandboxes.v1.use', 'cloud-agent-next:sandboxes.v1.config'],
+      org_id: ssoOrgId,
+      sso_organization_id: 'org_workos_pat_1',
+    });
+
+    // 2. Same SSO browser session minting a PAT for a DIFFERENT non-SSO org must NOT stamp Org A's WorkOS ID.
+    const nonSso = await createdPat(holder, {
+      orgId: nonSsoOrgId,
+      scope: 'kilo-gateway:inference',
+      scopes: ['kilo-gateway:inference'],
+    });
+    expect(nonSso.result.ssoOrg).toBeNull();
+    const nonSsoLookup = await lookupPat(patStore, sha256(nonSso.token), INFERENCE_TARGET);
+    expect(nonSsoLookup).toMatchObject({
+      pat_id: nonSso.id,
+      org_id: nonSsoOrgId,
+      sso_organization_id: null,
+    });
+    // And cloud-agent-next target cannot resolve an inference-only PAT.
+    expect(await lookupPat(patStore, sha256(nonSso.token), SANDBOX_V1_PAT_TARGET)).toBeNull();
+
+    // 3. listPats returns both `scopes` and `sso_org`.
+    const listed = await account.listPats(holder);
+    expect(listed.outcome).toBe('listed');
+    if (listed.outcome === 'listed') {
+      const ssoRow = listed.pats.find(p => p.id === multi.id);
+      expect(ssoRow).toMatchObject({
+        scope: 'kilo-gateway:inference',
+        scopes: [
+          'kilo-gateway:inference',
+          'cloud-agent-next:sandboxes.v1.use',
+          'cloud-agent-next:sandboxes.v1.config',
+        ],
+        org: ssoOrgId,
+        sso_org: 'org_workos_pat_1',
+      });
+      const nonSsoRow = listed.pats.find(p => p.id === nonSso.id);
+      expect(nonSsoRow).toMatchObject({
+        org: nonSsoOrgId,
+        sso_org: null,
+      });
+    }
+
+    // 4. DB CHECK constraints make impossible states impossible.
+    const badPass1 = await insertGatePass(owner, holder.accountId, 'pat_create');
+    expect(
+      await sqlStateOf(() =>
+        owner.query(
+          `INSERT INTO uts.personal_access_tokens
+             (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
+              sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
+           VALUES ($1, 'bad-personal-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+             '{kilo-gateway:inference}', NULL, 'org_workos_1', 'conn_1', $3, now() + interval '30 days')`,
+          [holder.accountId, randomBytes(32), badPass1]
+        )
+      )
+    ).toBe('23514');
+
+    const badPass2 = await insertGatePass(owner, holder.accountId, 'pat_create');
+    expect(
+      await sqlStateOf(() =>
+        owner.query(
+          `INSERT INTO uts.personal_access_tokens
+             (account_id, name, token_hash, last_four, audience, scope, scopes, gate_pass_id, expires_at)
+           VALUES ($1, 'bad-scope-mismatch', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+             '{cloud-agent-next:sandboxes.v1.use}', $3, now() + interval '30 days')`,
+          [holder.accountId, randomBytes(32), badPass2]
+        )
+      )
+    ).toBe('23514');
   });
 });

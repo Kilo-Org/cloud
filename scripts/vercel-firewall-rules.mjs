@@ -107,16 +107,39 @@ export function loadManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
  * sibling conditions in that group must be negated exemptions (`neg === true`)
  * rather than positive narrowers (such as a bot-only prefix override).
  */
-function ruleMatchesBaseApiId(liveRule, apiId, exemptKeyPrefixes = []) {
-  const allowedExemptions = new Set(exemptKeyPrefixes);
+function groupsMatchingApiId(liveRule, apiId) {
   const groups = Array.isArray(liveRule?.conditionGroup) ? liveRule.conditionGroup : [];
-  return groups.some(group => {
+  return groups.filter(group => {
     const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
-    const hasPositiveApiId = conditions.some(
+    return conditions.some(
       c =>
         c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true
     );
-    if (!hasPositiveApiId) return false;
+  });
+}
+
+function hasBaseShapedGroup(liveRule, apiId) {
+  return groupsMatchingApiId(liveRule, apiId).some(group => {
+    const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
+    return conditions.every(
+      c =>
+        (c?.type === 'rate_limit_api_id' &&
+          c?.op === 'eq' &&
+          c?.value === apiId &&
+          c?.neg !== true) ||
+        c?.neg === true
+    );
+  });
+}
+
+function ruleMatchesBaseApiId(liveRule, apiId, exemptKeyPrefixes = []) {
+  const allowedExemptions = new Set(exemptKeyPrefixes);
+  const apiIdGroups = groupsMatchingApiId(liveRule, apiId);
+  if (apiIdGroups.length === 0) return false;
+  // Every OR group matching this apiId must enforce the exact declared exemptions
+  // so an alternate OR group cannot silently cap exempt callers.
+  return apiIdGroups.every(group => {
+    const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
     const seenExemptions = new Set();
     const allValid = conditions.every(c => {
       if (
@@ -361,10 +384,7 @@ function runSync(flags) {
   const missing = projectEntry.rules.filter(
     expected =>
       !liveRules.some(
-        live =>
-          live.active === true &&
-          live.valid === true &&
-          ruleMatchesBaseApiId(live, expected.id, expected.exemptKeyPrefixes)
+        live => live.active === true && live.valid === true && hasBaseShapedGroup(live, expected.id)
       )
   );
 

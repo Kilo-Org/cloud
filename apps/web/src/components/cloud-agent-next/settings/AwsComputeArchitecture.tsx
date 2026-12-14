@@ -97,10 +97,10 @@ export function AwsComputeArchitecture() {
       >
         <title id={titleId}>
           Kilo is the control plane and starts one VM per workspace in your AWS account. Each
-          sandbox has its own encrypted disk, holds only placeholder tokens and has no AWS access.
-          Sandboxes sit in a private subnet with no internet route; the proxy is their only way out.
-          The proxy swaps in real secrets from your account and Git tokens from Kilo, controls
-          egress and sends traffic from one Elastic IP.
+          sandbox has its own encrypted disk and no AWS access, and holds Git tokens and network
+          secrets only as placeholders. Sandboxes sit in a private subnet with no internet route;
+          the proxy is their only way out. The proxy swaps in network secrets from your account and
+          Git tokens from Kilo, controls egress and sends traffic from one Elastic IP.
         </title>
         <defs>
           {(Object.keys(ARROW_FILL) as ArrowColor[]).map(color => (
@@ -212,7 +212,7 @@ export function AwsComputeArchitecture() {
           y={376}
           width={136}
           height={52}
-          title="Secrets"
+          title="Network secrets"
           lines={[{ text: 'Your KMS key' }]}
           className="fill-card stroke-purple-400/40"
         />

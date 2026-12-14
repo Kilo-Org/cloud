@@ -633,6 +633,7 @@ describe('AWS architecture explainer', () => {
       'Swaps tokens',
       'Controls egress',
       'Elastic IP',
+      'Network secrets',
       'Your KMS key',
       'Git tokens',
     ]) {

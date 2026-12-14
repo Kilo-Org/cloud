@@ -9,10 +9,7 @@ import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-ga
 import { getByokPrivateProviderBaseUrls } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  PRIVATE_PROVIDER_API_KINDS,
-  type PrivateProviderForm,
-} from '@/lib/byok/private-provider-form';
+import type { PrivateProviderForm } from '@/lib/byok/private-provider-form';
 import {
   PRIVATE_PROVIDER_TYPES,
   PRIVATE_PROVIDER_TYPE_SPECS,
@@ -36,12 +33,18 @@ const TYPE_OPTIONS = PRIVATE_PROVIDER_TYPES.map(value => ({
 
 function BaseUrlHint({ form }: { form: PrivateProviderForm }) {
   if (form.disable_url_suffix) {
+    if (form.api_kinds[0] === 'generate_content') {
+      return (
+        <FieldHint>
+          For native Gemini URLs, Kilo switches between :generateContent and :streamGenerateContent
+          to match the request.
+        </FieldHint>
+      );
+    }
     return <FieldHint>Requests go to this URL as it is.</FieldHint>;
   }
   const baseUrl = form.base_url.trim();
-  const [first, ...others] = PRIVATE_PROVIDER_API_KINDS.filter(apiKind =>
-    form.api_kinds.includes(apiKind)
-  ).map(apiKind => API_PATHS[apiKind]);
+  const [first, ...others] = form.api_kinds.map(apiKind => API_PATHS[apiKind]);
   const queryNote = baseUrl.includes('?')
     ? ' The query, such as ?api-version=…, stays after the API path.'
     : '';
@@ -90,13 +93,11 @@ export function ConnectionFields({
   visible,
   onTypeChange,
   onChange,
-  onApiKindsChange,
 }: {
   form: PrivateProviderForm;
   visible: ProviderFieldVisibility;
   onTypeChange: (type: ByokPrivateProviderType) => void;
   onChange: (update: Partial<PrivateProviderForm>) => void;
-  onApiKindsChange: (apiKinds: PrivateProviderForm['api_kinds']) => void;
 }) {
   const region = form.region.trim();
   const project = form.project.trim();
@@ -221,18 +222,12 @@ export function ConnectionFields({
             idPrefix="private-provider-api-kind"
             options={visible.apiKinds}
             value={form.api_kinds}
-            onChange={onApiKindsChange}
+            onChange={api_kinds => onChange({ api_kinds })}
           />
           {form.disable_url_suffix && form.api_kinds.length !== 1 ? (
             <FieldWarning>
               A full request URL serves one API. Select exactly one, or turn the full request URL
               off under Advanced.
-            </FieldWarning>
-          ) : null}
-          {form.api_kinds.length > 0 &&
-          form.api_kinds.every(apiKind => apiKind === 'generate_content') ? (
-            <FieldWarning>
-              Kilo clients do not call Gemini generateContent. Select another supported API too.
             </FieldWarning>
           ) : null}
           {form.api_kinds.includes('generate_content') && form.base_url.includes('?') ? (

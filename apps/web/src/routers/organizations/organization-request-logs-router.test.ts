@@ -710,7 +710,6 @@ describe('organizations.requestLogs trpc router', () => {
         name,
         base_url: 'https://llm.example.com/v1',
         api_kinds: ['chat_completions' as const],
-        client_api: 'chat_completions' as const,
         reasoning_format: 'reasoning-content' as const,
         send_prompt_cache_key: false,
         send_max_completion_tokens: false,

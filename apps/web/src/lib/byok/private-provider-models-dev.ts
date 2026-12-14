@@ -65,7 +65,7 @@ type Candidate = {
 /** The settings of a standard private provider that follow from its AI SDK package. */
 type SdkSettings = Omit<Extract<ProposedConnection, { type: 'standard' }>, 'type' | 'base_url'>;
 
-/** SDKs for the native Gemini API, which the gateway cannot proxy. */
+/** Native Google credentials and locations aren't inferred by the generic importer. */
 const NATIVE_GEMINI_SDKS: ReadonlySet<string> = new Set([
   '@ai-sdk/google',
   '@ai-sdk/google-vertex',
@@ -119,7 +119,7 @@ const PROVIDER_REASONING_FORMATS: Readonly<Record<string, ByokPrivateProviderRea
 };
 
 /**
- * The APIs an AI SDK package speaks, and the API clients use. OpenAI's and Azure's reasoning models
+ * The APIs an AI SDK package speaks, default first. OpenAI's and Azure's reasoning models
  * reject `max_tokens` over Chat Completions. Any other package is taken to speak Chat Completions.
  */
 function getSdkSettings(providerId: string, npm: string | undefined): SdkSettings {
@@ -132,7 +132,6 @@ function getSdkSettings(providerId: string, npm: string | undefined): SdkSetting
     send_max_completion_tokens = false
   ): SdkSettings => ({
     api_kinds,
-    client_api: api_kinds[0],
     reasoning_format,
     send_max_completion_tokens,
   });
@@ -155,7 +154,7 @@ function stripTrailingSlashes(url: string) {
 
 /**
  * The standard private provider a models.dev provider becomes, with the APIs and settings of the AI
- * SDK package it is served through. Null for the native Gemini API, which the gateway cannot proxy.
+ * SDK package it is served through. Vertex connections are handled separately.
  */
 function resolveGenericConnection(
   providerId: string,

@@ -25,8 +25,7 @@ function standard(overrides: Partial<DefinitionOf<'standard'>> = {}) {
     credentials_type: 'api_key',
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
-    api_kinds: ['chat_completions', 'responses'],
-    client_api: 'responses',
+    api_kinds: ['responses', 'chat_completions'],
     disable_url_suffix: false,
     reasoning_format: 'reasoning-content',
     send_prompt_cache_key: true,
@@ -73,8 +72,7 @@ describe('getByokPrivateModelRoute', () => {
       expect(routeOf(standard())).toMatchObject({
         baseUrl: 'https://llm.acme.example/v1',
         requestFormat: 'standard',
-        apiKinds: ['chat_completions', 'responses'],
-        clientApiKind: 'responses',
+        apiKinds: ['responses', 'chat_completions'],
         upstreamModelId: 'upstream/m',
         responseTransforms: 'reasoning-content',
         sendPromptCacheKey: true,
@@ -108,19 +106,15 @@ describe('getByokPrivateModelRoute', () => {
     });
 
     it('serves Messages and Chat Completions from one provider', () => {
-      expect(
-        routeOf(standard({ api_kinds: ['messages', 'chat_completions'], client_api: 'messages' }))
-      ).toMatchObject({
+      expect(routeOf(standard({ api_kinds: ['messages', 'chat_completions'] }))).toMatchObject({
         requestFormat: 'standard',
         apiKinds: ['messages', 'chat_completions'],
-        clientApiKind: 'messages',
       });
     });
 
     it('sends Gemini generateContent to the base URL with the upstream model id', () => {
       const definition = standard({
-        api_kinds: ['chat_completions', 'generate_content'],
-        client_api: 'chat_completions',
+        api_kinds: ['generate_content', 'chat_completions'],
         models: [
           { id: 'a', internal_id: 'gemini-2.5-flash', ...SIZE },
           {
@@ -134,8 +128,7 @@ describe('getByokPrivateModelRoute', () => {
       expect(routeOf(definition, 0)).toMatchObject({
         baseUrl: 'https://llm.acme.example/v1',
         requestFormat: 'standard',
-        apiKinds: ['chat_completions', 'generate_content'],
-        clientApiKind: 'chat_completions',
+        apiKinds: ['generate_content', 'chat_completions'],
         generateContent: {
           baseUrl: 'https://llm.acme.example/v1',
           model: 'gemini-2.5-flash',
@@ -153,7 +146,7 @@ describe('getByokPrivateModelRoute', () => {
       [['chat_completions', 'responses']],
       [['messages', 'chat_completions']],
     ] as const)('does not serve generateContent over %j', api_kinds => {
-      const route = routeOf(standard({ api_kinds: [...api_kinds], client_api: api_kinds[0] }));
+      const route = routeOf(standard({ api_kinds: [...api_kinds] }));
 
       expect(route.apiKinds).not.toContain('generate_content');
       expect(route.generateContent).toBeNull();
@@ -210,6 +203,16 @@ describe('getByokPrivateModelRoute', () => {
 
         expect(route).toMatchObject({ renameMaxTokens: true, dropsReasoning: true });
       });
+
+      it('uses the effective reasoning format to decide whether to drop reasoning', () => {
+        const model = { id: 'plain', internal_id: 'mistral-small-latest', ...SIZE };
+        expect(
+          routeOf(standard({ models: [{ ...model, reasoning_format: 'mistral-thinking' }] }))
+        ).toMatchObject({ responseTransforms: 'reasoning-content', dropsReasoning: true });
+        expect(
+          routeOf({ ...definition, models: [{ ...model, reasoning_format: 'reasoning-details' }] })
+        ).toMatchObject({ responseTransforms: null, dropsReasoning: false });
+      });
     });
   });
 
@@ -264,7 +267,6 @@ describe('getByokPrivateModelRoute', () => {
         baseUrl,
         requestFormat: 'standard',
         apiKinds: [api],
-        clientApiKind: api,
         upstreamModelId: id,
         responseTransforms,
         sendPromptCacheKey: false,
@@ -368,7 +370,6 @@ describe('getByokPrivateModelRoute', () => {
           baseUrl,
           requestFormat,
           apiKinds: family === 'gemini' ? [api, 'generate_content'] : [api],
-          clientApiKind: api,
           upstreamModelId,
           responseTransforms,
           sendPromptCacheKey: false,
@@ -385,7 +386,6 @@ describe('getByokPrivateModelRoute', () => {
 
       expect(routeOf(definition)).toMatchObject({
         apiKinds: ['chat_completions', 'generate_content'],
-        clientApiKind: 'chat_completions',
         generateContent: { baseUrl: LOCATION, model },
       });
       expect(getByokPrivateModelBaseUrls(definition)).toEqual([OPENAPI, LOCATION]);
@@ -435,7 +435,7 @@ describe('getByokPrivateModelRoute', () => {
 
     it("takes the provider's options for a model without its own", () => {
       const definition = standard({
-        extra_headers: { 'x-title': 'provider' },
+        extra_headers: { 'openai-project': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
         reasoning_effort_map: { xhigh: 'high' },
@@ -443,7 +443,7 @@ describe('getByokPrivateModelRoute', () => {
       });
 
       expect(routeOf(definition)).toMatchObject({
-        extraHeaders: { 'x-title': 'provider' },
+        extraHeaders: { 'openai-project': 'provider' },
         extraBody: { temperature: 0.2 },
         removeFromBody: ['stream_options'],
         reasoningEffortMap: { xhigh: 'high' },
@@ -452,13 +452,13 @@ describe('getByokPrivateModelRoute', () => {
 
     it("replaces the provider's options with the model's", () => {
       const definition = standard({
-        extra_headers: { 'x-title': 'provider' },
+        extra_headers: { 'openai-project': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
         reasoning_effort_map: { xhigh: 'high' },
         models: [
           model({
-            extra_headers: { 'x-title': 'model' },
+            extra_headers: { 'openai-project': 'model' },
             extra_body: { top_p: 0.5 },
             remove_from_body: ['usage'],
             reasoning_effort_map: { xhigh: 'medium' },
@@ -467,7 +467,7 @@ describe('getByokPrivateModelRoute', () => {
       });
 
       expect(routeOf(definition)).toMatchObject({
-        extraHeaders: { 'x-title': 'model' },
+        extraHeaders: { 'openai-project': 'model' },
         extraBody: { top_p: 0.5 },
         removeFromBody: ['usage'],
         reasoningEffortMap: { xhigh: 'medium' },
@@ -554,7 +554,6 @@ describe('getByokPrivateProviderModelsUrl', () => {
       standard({
         base_url: 'https://llm.acme.example/anthropic',
         api_kinds: ['messages'],
-        client_api: 'messages',
         credentials_type: 'x-api-key',
       }),
       'https://llm.acme.example/anthropic/models',

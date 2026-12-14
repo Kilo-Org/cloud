@@ -7,7 +7,6 @@ import { toast } from 'sonner';
 import type {
   ByokPrivateProviderDefinition,
   ByokPrivateProviderType,
-  CustomLlmApiKind,
 } from '@kilocode/db/schema-types';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -36,7 +35,6 @@ import {
   countAdvancedProviderSettings,
   credentialsTypeForType,
   getProviderFieldVisibility,
-  withApiKinds,
 } from '@/lib/byok/private-provider-kind';
 import {
   PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES,
@@ -168,8 +166,6 @@ export function ByokPrivateProviderForm({
       credentialsForType(current, type, PRIVATE_PROVIDER_TYPE_SPECS[type].credentialsTypes[0])
     );
   };
-  const handleApiKindsChange = (apiKinds: CustomLlmApiKind[]) =>
-    setForm(current => withApiKinds(current, apiKinds));
 
   const mutationOptions = {
     onSuccess: () => {
@@ -289,7 +285,6 @@ export function ByokPrivateProviderForm({
             visible={visible}
             onTypeChange={handleTypeChange}
             onChange={updateForm}
-            onApiKindsChange={handleApiKindsChange}
           />
         </section>
 
@@ -333,8 +328,7 @@ export function ByokPrivateProviderForm({
         />
 
         <ModelList
-          rows={form.models}
-          type={form.type}
+          form={form}
           keyCatalogMode={keyCatalogMode}
           catalogModelIds={catalogModelIds}
           sources={{

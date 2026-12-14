@@ -34,7 +34,7 @@ export const ssoClaimsJsonAgg = sql`jsonb_agg(jsonb_build_object(
  * this read.
  */
 export function ssoAuthorityForUser(
-  user: User | null,
+  user: Pick<User, 'google_user_email'> | null,
   claims: readonly SsoAuthorityRow[] | null,
   sqlDomain: string | null
 ): SsoDomainAuthority | undefined {

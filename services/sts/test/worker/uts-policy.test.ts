@@ -11,9 +11,8 @@ import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
 import { config, env } from './test-env';
 
-// The shipped `uts` policy (services/sts/policy/uts.yaml) is compared below with the names the
-// UTS mint Worker itself enrolls (`UTS_SECRET_NAMES`, its pure leaf), never a third hand copy.
-const utsNames: readonly string[] = UTS_SECRET_NAMES;
+// Session Sync and User Data Export also consume the shared geography key.
+const exclusiveNames = new Set<string>(UTS_SECRET_NAMES.filter(name => name !== 'CLIENT_GEO_HASH_KEY'));
 /**
  * The production aliases this Worker reads instead of a second copy: each local name references
  * the one canonical row /shared holds, which the web app reads too.
@@ -143,7 +142,7 @@ describe('the uts policy', () => {
   });
 
   it.each(['development', 'production'] as const)(
-    'grants no UTS secret to any other workload in %s',
+    'grants no UTS-exclusive secret to any other workload in %s',
     environment => {
       for (const policy of policyIndex.forEnvironment(environment)) {
         if (policy.workload === 'uts') continue;
@@ -152,7 +151,7 @@ describe('the uts policy', () => {
           ...Object.values(policy.environmentGrants).flatMap(grant => grant?.secrets ?? []),
         ];
         expect(
-          granted.filter(name => utsNames.includes(name)),
+          granted.filter(name => exclusiveNames.has(name)),
           policy.workload
         ).toEqual([]);
       }

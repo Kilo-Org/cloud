@@ -390,14 +390,10 @@ export class BundleDO extends DurableObject<Env> {
     capability?: string
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
+    const ownName = this.ctx.id.name ?? '';
     if (
-      await doCapabilityRefused(
-        this.env,
-        'BundleDO',
-        'getBundle',
-        bundleObjectName(this.#config.environment, target.workload),
-        capability
-      )
+      bundleObjectName(this.#config.environment, target.workload) !== ownName ||
+      (await doCapabilityRefused(this.env, 'BundleDO', 'getBundle', ownName, capability))
     ) {
       return {
         status: 'unavailable',
@@ -638,14 +634,10 @@ export class BundleDO extends DurableObject<Env> {
     capability?: string
   ): Promise<PutBundleResult> {
     const bundle = VersionedWorkloadBundleSchema.parse(raw);
+    const ownName = this.ctx.id.name ?? '';
     if (
-      await doCapabilityRefused(
-        this.env,
-        'BundleDO',
-        'putBundleV2',
-        bundleObjectName(this.#config.environment, bundle.workload),
-        capability
-      )
+      bundleObjectName(this.#config.environment, bundle.workload) !== ownName ||
+      (await doCapabilityRefused(this.env, 'BundleDO', 'putBundleV2', ownName, capability))
     ) {
       return { status: 'mismatch' };
     }
@@ -666,14 +658,10 @@ export class BundleDO extends DurableObject<Env> {
     capability?: string
   ): Promise<TouchBundleV2Result> {
     const input = TouchBundleV2InputSchema.parse(raw);
+    const ownName = this.ctx.id.name ?? '';
     if (
-      await doCapabilityRefused(
-        this.env,
-        'BundleDO',
-        'touchBundleV2',
-        bundleObjectName(this.#config.environment, input.workload),
-        capability
-      )
+      bundleObjectName(this.#config.environment, input.workload) !== ownName ||
+      (await doCapabilityRefused(this.env, 'BundleDO', 'touchBundleV2', ownName, capability))
     ) {
       return { status: 'miss' };
     }

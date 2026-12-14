@@ -421,12 +421,13 @@ export class TokenSignerDO extends DurableObject<Env> {
     try {
       // Repeated invalidation only marks documents stale; it cannot publish or extend a key.
       await withCallScope({ deadlineAt }, async () => {
-        await getTokenKeySetStub(this.env, this.#config, {
+        const result = await getTokenKeySetStub(this.env, this.#config, {
           retry: stubRetryForDeadline(deadlineAt),
         }).invalidate(
           this.#shard,
           await mintDoCapability(this.env, 'TokenKeySetDO', 'invalidate', this.#config.environment)
         );
+        if (!result.ok) throw new Error(`sts do capability refused: ${result.reason}`);
       });
     } catch (error) {
       const deadline = isDurableObjectRetryDeadline(error);

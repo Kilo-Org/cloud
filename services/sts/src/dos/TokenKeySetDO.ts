@@ -359,7 +359,12 @@ export class TokenKeySetDO extends DurableObject<Env> {
   ): Promise<{ jws: string | null; cacheUntil?: number }> {
     const key = await this.#loadSnapshotKey(version);
     if (key === null) return { jws: null };
-    const keySet = await this.#read(revokedKids);
+    // Through the public `read` (with a freshly minted self-capability), not `#read`:
+    // internal callers and test spies observe the one key-set read a build performs.
+    const keySet = await this.read(
+      revokedKids,
+      await mintDoCapability(this.env, 'TokenKeySetDO', 'read', this.#config.environment)
+    );
     if (
       keySet.status !== 'ok' ||
       keySet.stale ||
@@ -460,7 +465,10 @@ export class TokenKeySetDO extends DurableObject<Env> {
   }
 
   /** Shard `shard` changed its ring: every document stops serving; the alarm rebuilds them now. */
-  async invalidate(shardInput: number, capability?: string): Promise<void> {
+  async invalidate(
+    shardInput: number,
+    capability?: string
+  ): Promise<{ ok: true } | { ok: false; reason: 'capability_refused' }> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -470,7 +478,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
         capability
       )
     ) {
-      return;
+      return { ok: false, reason: 'capability_refused' };
     }
     const shard = ShardSchema.parse(shardInput);
     this.#clearSnapshot();
@@ -492,6 +500,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     for (const next of marked) await this.#update(next);
     // A previous attempt may have marked the lists stale before it set the alarm.
     if (this.#documents.size > 0) await this.#alarm.scheduleAt(Date.now());
+    return { ok: true };
   }
 
   async alarm(): Promise<void> {

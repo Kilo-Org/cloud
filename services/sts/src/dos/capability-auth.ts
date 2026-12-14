@@ -2,7 +2,7 @@ import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base6
 import { z } from 'zod';
 
 /**
- * Internal Durable Object RPC capability authentication (dual-accept / expand phase).
+ * Internal Durable Object RPC capability authentication.
  *
  * Any Worker in the same Cloudflare account can bind these Durable Objects directly with
  * `script_name: "sts"`, bypassing every HTTP/broker identity check. Each STS-internal RPC
@@ -16,9 +16,14 @@ import { z } from 'zod';
  * Rollout stays zero-downtime in every mixed state:
  * - No key configured (pre-provisioning): every call answers `legacy/unconfigured`, with or
  *   without a token, so deploying this code before the secret exists changes nothing.
- * - Key configured, token absent: `legacy/absent` (an un-updated or rollback isolate still
- *   works; the enforce follow-up flips this to `refused`) plus the
- *   `sts.do_rpc.capability_legacy` warning so stragglers stay visible.
+ * - A key (current or previous) or mode that is present but malformed fails closed: every
+ *   call answers `refused` and minting throws, so a mistyped secret can never silently
+ *   disable the check the operator meant to turn on.
+ * - Key configured, token absent: `refused` by default (`enforce`). `wrangler secret put`
+ *   ships a new atomic Worker version in which caller and object isolates share the key, so
+ *   enforcement is safe as soon as the secret exists. An operator who wants a soak window
+ *   first sets `STS_DO_CAPABILITY_MODE=dual-accept`, which answers `legacy/absent` (plus the
+ *   `sts.do_rpc.capability_legacy` warning) for an absent token only, then removes it.
  * - Key configured, token present but invalid: always `refused`, even during dual-accept.
  * - `STS_DO_CAPABILITY_KEY_PREVIOUS` verifies tokens minted under the last key during a
  *   rotation, while new tokens are only ever minted under the current key.
@@ -27,6 +32,7 @@ import { z } from 'zod';
 export type DoCapabilityEnv = {
   STS_DO_CAPABILITY_KEY?: string;
   STS_DO_CAPABILITY_KEY_PREVIOUS?: string;
+  STS_DO_CAPABILITY_MODE?: string;
 };
 
 export type DoCapabilityVerdict =
@@ -47,19 +53,41 @@ const TEXT_ENCODER = new TextEncoder();
 const importedKeys = new Map<string, Promise<CryptoKey>>();
 let warnedInvalidKey = false;
 
-function configuredKey(raw: string | undefined): string | null {
-  if (raw === undefined || raw === '') return null;
-  const parsed = CapabilityKeySchema.safeParse(raw);
-  if (parsed.success) return parsed.data;
-  // Both sides read the same env value, so treating a malformed secret as unconfigured is
-  // symmetric: nothing mints and nothing verifies, and calls keep their pre-rollout path.
+type CapabilityConfig =
+  | { kind: 'unconfigured' }
+  | { kind: 'malformed' }
+  | { kind: 'configured'; current: string | null; secrets: string[]; enforce: boolean };
+
+function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+  const mode = env.STS_DO_CAPABILITY_MODE;
+  if (mode !== undefined && mode !== '' && mode !== 'enforce' && mode !== 'dual-accept') {
+    return { kind: 'malformed' };
+  }
+  const secrets: string[] = [];
+  let current: string | null = null;
+  for (const [index, raw] of [
+    env.STS_DO_CAPABILITY_KEY,
+    env.STS_DO_CAPABILITY_KEY_PREVIOUS,
+  ].entries()) {
+    if (raw === undefined || raw === '') continue;
+    const parsed = CapabilityKeySchema.safeParse(raw);
+    // Present but unusable is a failed provisioning, never the pre-provisioning state:
+    // refusing (and refusing to mint) makes the breakage loud instead of unauthenticated.
+    if (!parsed.success) return { kind: 'malformed' };
+    secrets.push(parsed.data);
+    if (index === 0) current = parsed.data;
+  }
+  if (secrets.length === 0) return { kind: 'unconfigured' };
+  return { kind: 'configured', current, secrets, enforce: mode !== 'dual-accept' };
+}
+
+function logMalformedConfig(): void {
   if (!warnedInvalidKey) {
     warnedInvalidKey = true;
-    console.error('sts: STS_DO_CAPABILITY_KEY is set but unusable; treating it as unconfigured', {
+    console.error('sts: DO capability key or mode is set but unusable; refusing every call', {
       event: 'sts.do_rpc.capability_key_invalid',
     });
   }
-  return null;
 }
 
 function importCapabilityKey(secret: string): Promise<CryptoKey> {
@@ -95,8 +123,10 @@ async function capabilityMac(
 }
 
 /**
- * The capability token one internal RPC call carries, or `undefined` when no usable key is
+ * The capability token one internal RPC call carries, or `undefined` when no key is
  * configured on the caller's env yet (the call then runs the pre-rollout legacy path).
+ * A malformed configured key or mode throws: minting nothing would let the call run
+ * unauthenticated exactly when the operator believes it is authenticated.
  */
 export async function mintDoCapability(
   env: DoCapabilityEnv,
@@ -105,10 +135,14 @@ export async function mintDoCapability(
   objectName: string,
   nowMs: number = Date.now()
 ): Promise<string | undefined> {
-  const current = configuredKey(env.STS_DO_CAPABILITY_KEY);
-  if (current === null) return undefined;
+  const config = capabilityConfig(env);
+  if (config.kind === 'malformed') {
+    logMalformedConfig();
+    throw new Error('sts do capability key is malformed');
+  }
+  if (config.kind === 'unconfigured' || config.current === null) return undefined;
   const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
-  return bytesToBase64url(await capabilityMac(current, doClass, method, objectName, bucket));
+  return bytesToBase64url(await capabilityMac(config.current, doClass, method, objectName, bucket));
 }
 
 /** Verifies one presented capability token at a Durable Object's public RPC boundary. */
@@ -120,10 +154,12 @@ export async function verifyDoCapability(
   presented: unknown,
   nowMs: number = Date.now()
 ): Promise<DoCapabilityVerdict> {
-  const secrets = [
-    configuredKey(env.STS_DO_CAPABILITY_KEY),
-    configuredKey(env.STS_DO_CAPABILITY_KEY_PREVIOUS),
-  ].filter((secret): secret is string => secret !== null);
+  const config = capabilityConfig(env);
+  if (config.kind === 'malformed') {
+    logMalformedConfig();
+    return { mode: 'refused' };
+  }
+  const secrets = config.kind === 'configured' ? config.secrets : [];
   if (secrets.length === 0) {
     if (presented !== undefined) {
       console.warn('sts: do rpc carried a capability token but no key is configured yet', {
@@ -136,6 +172,15 @@ export async function verifyDoCapability(
     return { mode: 'legacy', reason: 'unconfigured' };
   }
   if (presented === undefined) {
+    if (config.kind === 'configured' && config.enforce) {
+      console.warn('sts: do rpc capability refused (no token while enforcing)', {
+        event: 'sts.do_rpc.capability_refused',
+        doClass,
+        method,
+        objectName,
+      });
+      return { mode: 'refused' };
+    }
     console.warn('sts: do rpc without a capability token (dual-accept legacy call)', {
       event: 'sts.do_rpc.capability_legacy',
       doClass,

@@ -10,9 +10,11 @@ import type { DeployTokenMintRequest } from '../../src/dos/DeployTokenDO';
 import {
   bundleObjectName,
   getBundleStub,
+  getDenialStub,
   getDeployTokenStub,
   getRefresherStub,
   getSecretCrudStub,
+  getTokenKeySetStub,
   getTokenSignerStub,
   secretCrudObjectName,
   tokenSignerObjectName,
@@ -26,18 +28,20 @@ import { servedPolicies } from '../fixtures/served-policies';
 import { stubOfflineNetwork } from './manager';
 import {
   resetBundleObject,
+  resetDenialObject,
   resetDeployTokenObject,
   resetRefresherObject,
   resetSecretCrudObject,
+  resetTokenKeySetObject,
   resetTokenSignerObject,
 } from './reset';
 import { config, env, workerBindingDigest } from './test-env';
 
 /**
- * Internal DO RPC capability authentication (dual-accept phase). The test pool configures
- * both the current and previous keys, so every object here runs with a key set: a forged
- * token must be refused before any state, fetch or signing, while an absent token still
- * runs the legacy path an un-updated isolate needs.
+ * Internal DO RPC capability authentication. The test pool configures both keys in
+ * dual-accept mode, so a forged token must be refused before any state, fetch or signing
+ * while an absent token runs the legacy path; the verdict tests below prove the default
+ * enforce mode refuses an absent token once a key is configured.
  */
 
 const ATTACKER_ENV: DoCapabilityEnv = {
@@ -80,10 +84,68 @@ describe('capability verdicts', () => {
     ).resolves.toEqual({ mode: 'legacy', reason: 'unconfigured' });
   });
 
-  it('allows an absent token as legacy but always refuses a forged one', async () => {
+  it('refuses an absent token by default (enforce) but allows it in dual-accept', async () => {
     await expect(
       verifyDoCapability(configured, 'DeployTokenDO', 'mint', 'production', undefined, now)
+    ).resolves.toEqual({ mode: 'refused' });
+    await expect(
+      verifyDoCapability(
+        { ...configured, STS_DO_CAPABILITY_MODE: 'enforce' },
+        'DeployTokenDO',
+        'mint',
+        'production',
+        undefined,
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    await expect(
+      verifyDoCapability(
+        { ...configured, STS_DO_CAPABILITY_MODE: 'dual-accept' },
+        'DeployTokenDO',
+        'mint',
+        'production',
+        undefined,
+        now
+      )
     ).resolves.toEqual({ mode: 'legacy', reason: 'absent' });
+  });
+
+  it('fails closed on a malformed configured key, previous key, or mode', async () => {
+    for (const malformed of [
+      { STS_DO_CAPABILITY_KEY: 'too-short' },
+      { STS_DO_CAPABILITY_KEY: 'x'.repeat(513) },
+      {
+        STS_DO_CAPABILITY_KEY: configured.STS_DO_CAPABILITY_KEY,
+        STS_DO_CAPABILITY_KEY_PREVIOUS: 'too-short',
+      },
+      { ...configured, STS_DO_CAPABILITY_MODE: 'permissive' },
+    ] as const) {
+      await expect(
+        mintDoCapability(malformed, 'DeployTokenDO', 'mint', 'production', now)
+      ).rejects.toThrow('malformed');
+      await expect(
+        verifyDoCapability(malformed, 'DeployTokenDO', 'mint', 'production', undefined, now)
+      ).resolves.toEqual({ mode: 'refused' });
+    }
+    // Even a token minted under the good current key must not verify while the
+    // configured previous key is malformed: mis-provisioning never downgrades to legacy.
+    const good = await mintDoCapability(configured, 'DeployTokenDO', 'mint', 'production', now);
+    await expect(
+      verifyDoCapability(
+        {
+          STS_DO_CAPABILITY_KEY: configured.STS_DO_CAPABILITY_KEY,
+          STS_DO_CAPABILITY_KEY_PREVIOUS: 'bad',
+        },
+        'DeployTokenDO',
+        'mint',
+        'production',
+        good,
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+  });
+
+  it('always refuses a forged token, in dual-accept too', async () => {
     const good = await mintDoCapability(configured, 'DeployTokenDO', 'mint', 'production', now);
     await expect(
       verifyDoCapability(configured, 'DeployTokenDO', 'mint', 'production', good, now)
@@ -309,6 +371,94 @@ describe('bundle capability gate', () => {
     ).resolves.toMatchObject({
       status: 'ok',
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'capability-probe' } },
+    });
+  });
+
+  it('refuses workload substitution: a token for another workload never opens this object', async () => {
+    // The object verifies against its own name (`ctx.id.name`), not the workload the
+    // caller claims, so even a genuine token minted for another workload's object is
+    // refused here on every BundleDO method — and so is naming that workload at all.
+    const otherName = bundleObjectName(config.environment, 'uts');
+    await expect(
+      stub().getBundle(
+        'uts',
+        'development',
+        {},
+        null,
+        workerBindingDigest,
+        await mintDoCapability(env, 'BundleDO', 'getBundle', otherName)
+      )
+    ).resolves.toMatchObject({ status: 'unavailable', reason: 'internal' });
+    await expect(
+      stub().putBundleV2(
+        { ...(await bundle(1)), workload: 'uts' },
+        undefined,
+        await mintDoCapability(env, 'BundleDO', 'putBundleV2', otherName)
+      )
+    ).resolves.toEqual({ status: 'mismatch' });
+    await expect(
+      stub().touchBundleV2(
+        {
+          workload: 'uts',
+          expectedPolicyHash: 'hash',
+          expectedEtag: 'etag',
+          generation: 1,
+          fetchedAt: new Date().toISOString(),
+          stale: false,
+        },
+        undefined,
+        await mintDoCapability(env, 'BundleDO', 'touchBundleV2', otherName)
+      )
+    ).resolves.toEqual({ status: 'miss' });
+    await expect(bundleRowCount()).resolves.toBe(0);
+  });
+});
+
+describe('throwing capability refusals', () => {
+  beforeEach(async () => {
+    stubOfflineNetwork();
+    await resetDenialObject(getDenialStub(env, config));
+    await resetTokenKeySetObject(getTokenKeySetStub(env, config));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('DenialDO.record refuses forged tokens explicitly so the buffer retries instead of dropping the batch', async () => {
+    const sample = [
+      {
+        denial: {
+          channel: 'http' as const,
+          actor: 'test-actor',
+          claims: {},
+          reason: 'unknown_workload' as const,
+        },
+        count: 1,
+        overflow: false,
+        minute: new Date().toISOString().slice(0, 16),
+      },
+    ];
+    await expect(
+      getDenialStub(env, config).record(
+        sample,
+        await forged('DenialDO', 'record', config.environment)
+      )
+    ).resolves.toEqual({ ok: false, reason: 'capability_refused' });
+    const valid = await mintDoCapability(env, 'DenialDO', 'record', config.environment);
+    await expect(getDenialStub(env, config).record(sample, valid)).resolves.toEqual({ ok: true });
+  });
+
+  it('TokenKeySetDO.invalidate refuses forged tokens explicitly so the signer logs and retries', async () => {
+    await expect(
+      getTokenKeySetStub(env, config).invalidate(
+        0,
+        await forged('TokenKeySetDO', 'invalidate', config.environment)
+      )
+    ).resolves.toEqual({ ok: false, reason: 'capability_refused' });
+    const valid = await mintDoCapability(env, 'TokenKeySetDO', 'invalidate', config.environment);
+    await expect(getTokenKeySetStub(env, config).invalidate(0, valid)).resolves.toEqual({
+      ok: true,
     });
   });
 });

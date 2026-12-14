@@ -330,6 +330,8 @@ export type Env = z.input<typeof EnvVarsSchema> & {
    */
   STS_DO_CAPABILITY_KEY?: string;
   STS_DO_CAPABILITY_KEY_PREVIOUS?: string;
+  /** `dual-accept` only during a rollout soak; absent means `enforce` once a key exists. */
+  STS_DO_CAPABILITY_MODE?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
   STS_REFRESHER_DO: DurableObjectNamespace<RefresherDO>;
   STS_SIGNER_DO: DurableObjectNamespace<SignerDO>;

@@ -584,11 +584,13 @@ export function recordDenial(
     buffers.set(config.environment, buffer);
   }
   const hop = buffer.add(
-    async counts =>
-      await getDenialStub(env, config).record(
+    async counts => {
+      const result = await getDenialStub(env, config).record(
         counts,
         await mintDoCapability(env, 'DenialDO', 'record', config.environment)
-      ),
+      );
+      if (!result.ok) throw new Error(`sts do capability refused: ${result.reason}`);
+    },
     ...recordable
   );
   if (hop !== null) waitUntil(hop);

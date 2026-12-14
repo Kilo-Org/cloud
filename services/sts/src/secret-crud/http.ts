@@ -169,7 +169,7 @@ export async function handleSecretCrudRequest(params: {
         targetEnvironment: secretCrudTargetEnvironment(pathname),
         refusalReason: 'invalid_request',
       },
-      undefined,
+      true,
       await mintDoCapability(env, 'SecretCrudDO', 'recordAudit', secretCrudObjectName(config))
     );
   const read = await params.readBody();

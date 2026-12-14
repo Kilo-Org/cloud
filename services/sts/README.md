@@ -436,10 +436,13 @@ Worker's own `STS_DO_CAPABILITY_KEY` secret, over the object class, the method, 
 and a 30-second bucket. STS's own call sites mint one token per call. The key is a plain Worker
 secret, never an Infisical bundle value, so no workload can read it. Provision it with
 `wrangler secret put STS_DO_CAPABILITY_KEY` (32+ random characters) per deployed block; until it
-exists, calls run the pre-rollout legacy path with or without a token. Once it exists, a
-present-but-invalid token is always refused before any state mutation, fetch or signing, while an
-absent token still runs (dual-accept) and logs `sts.do_rpc.capability_legacy` so un-updated
-isolates stay visible until the enforce follow-up flips absent to refused. To rotate: set
+exists, calls run the pre-rollout legacy path with or without a token. Once it exists it enforces
+by default: an absent or present-but-invalid token is refused before any state mutation, fetch or
+signing, and a key that is set but malformed refuses every call instead of silently disabling the
+check. `wrangler secret put` ships one atomic Worker version whose caller and object isolates all
+hold the key, so enforcement needs no soak; an operator who wants one anyway sets
+`STS_DO_CAPABILITY_MODE=dual-accept` first (an absent token then still runs and logs
+`sts.do_rpc.capability_legacy`), provisions the key, and removes the mode. To rotate: set
 `STS_DO_CAPABILITY_KEY_PREVIOUS` to the old key, replace `STS_DO_CAPABILITY_KEY`, and remove the
 previous key once every isolate mints under the new one.
 

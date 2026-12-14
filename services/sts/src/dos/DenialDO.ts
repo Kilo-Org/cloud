@@ -83,7 +83,10 @@ export class DenialDO extends DurableObject<Env> {
   }
 
   /** Adds counts merged in one isolate; identical denials merge again here per minute. */
-  async record(raw: DenialCount[], capability?: string): Promise<void> {
+  async record(
+    raw: DenialCount[],
+    capability?: string
+  ): Promise<{ ok: true } | { ok: false; reason: 'capability_refused' }> {
     if (
       await doCapabilityRefused(
         this.env,
@@ -93,7 +96,7 @@ export class DenialDO extends DurableObject<Env> {
         capability
       )
     ) {
-      return;
+      return { ok: false, reason: 'capability_refused' };
     }
     const counts = DenialCountsSchema.parse(raw);
     const now = Date.now();
@@ -117,6 +120,7 @@ export class DenialDO extends DurableObject<Env> {
       }
     }
     await this.#scheduleAlarm(now, false);
+    return { ok: true };
   }
 
   #addOverflow(minute: string, denial: Denial, count: number): void {

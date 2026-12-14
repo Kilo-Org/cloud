@@ -165,9 +165,9 @@ function disposingLedger(
   ledger: SecretCrudLedger,
   capability?: SecretCrudDeps['ledgerCapability']
 ): SecretCrudLedger {
-  const call1 = async <P, R>(
+  const call1 = async <P, R extends void | object | null>(
     method: Parameters<NonNullable<SecretCrudDeps['ledgerCapability']>>[0],
-    fn: (params: P, cap?: string) => Promise<R>,
+    fn: (params: P, cap?: string) => PromiseLike<R> | Promise<R>,
     params: P
   ): Promise<R> => {
     const cap = await capability?.(method);

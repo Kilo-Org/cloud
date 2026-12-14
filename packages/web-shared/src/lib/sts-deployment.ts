@@ -71,10 +71,10 @@ export function stsIssuerOfDeployment(
   return environment !== null && stsUrl === STS_ISSUERS[environment] ? stsUrl : null;
 }
 
-const SHARED_ENVIRONMENTS = {
+const STS_TO_UTS_ENVIRONMENT = {
   development: 'development',
   production: 'production',
-} satisfies Record<StsEnvironment | UtsEnvironment, StsEnvironment & UtsEnvironment>;
+} satisfies Record<StsEnvironment, UtsEnvironment>;
 
 /**
  * Whether an STS deployment serves UTS `environment`: both the environment and issuer must match.
@@ -84,7 +84,7 @@ export function matchesUtsEnvironment(
   environment: UtsEnvironment
 ): boolean {
   return (
-    SHARED_ENVIRONMENTS[deployment.environment] === environment &&
+    STS_TO_UTS_ENVIRONMENT[deployment.environment] === environment &&
     deployment.issuer === STS_ISSUERS[environment]
   );
 }

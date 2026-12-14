@@ -1,6 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { createDoRpcAuthToken, signDoRpcCall, verifyDoRpcAuth } from '../../src/do-rpc-auth';
+import {
+  createDoRpcAuthToken,
+  doRpcAuthMode,
+  signDoRpcCall,
+  verifyDoRpcAuth,
+} from '../../src/do-rpc-auth';
 import type { Env } from '../../src/env';
 import { sha256Hex } from '../../src/token-ledger';
 import { readDoRpcHmacSecrets } from '../../src/upstream';
@@ -395,5 +400,12 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
       mode: 'unavailable',
     });
     expect(Date.now() - started).toBeLessThan(1_500);
+  });
+
+  it('fails closed on an unknown IRP_DO_RPC_AUTH_MODE value instead of silently falling back to dual-accept', () => {
+    expect(() => doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: 'enforced' })).toThrow();
+    expect(() => doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: 'Enforce' })).toThrow();
+    expect(doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: undefined })).toBe('dual-accept');
+    expect(doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: 'enforce' })).toBe('enforce');
   });
 });

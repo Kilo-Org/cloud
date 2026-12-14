@@ -34,10 +34,14 @@ const KEYS_READ_TIMEOUT_MS = 500;
 const ENCODER = new TextEncoder();
 const AuthTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
-export type DoRpcAuthMode = 'dual-accept' | 'enforce';
+const DoRpcAuthModeSchema = z.enum(['dual-accept', 'enforce']);
+export type DoRpcAuthMode = z.infer<typeof DoRpcAuthModeSchema>;
 
 export function doRpcAuthMode(env: Env): DoRpcAuthMode {
-  return env.IRP_DO_RPC_AUTH_MODE === 'enforce' ? 'enforce' : 'dual-accept';
+  if (env.IRP_DO_RPC_AUTH_MODE === undefined || env.IRP_DO_RPC_AUTH_MODE === '') {
+    return 'dual-accept';
+  }
+  return DoRpcAuthModeSchema.parse(env.IRP_DO_RPC_AUTH_MODE);
 }
 
 // Keyed by the SHA-256 digest of the secret, never the raw secret, so retired plaintext keys

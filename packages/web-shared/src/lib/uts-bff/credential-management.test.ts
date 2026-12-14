@@ -17,7 +17,14 @@ const mockBrowserAuthority = jest.fn();
 const mockOrgMembership = jest.fn();
 const mockUserMemberships = jest.fn();
 const mockMembershipRole = jest.fn();
+const mockFindOrgSsoStatus = jest.fn();
 
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  readDb: {},
+}));
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  findEffectiveOrganizationSsoStatus: mockFindOrgSsoStatus,
+}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuance: mockAuth,
 }));
@@ -595,6 +602,23 @@ it('creates a multi-scope org PAT and forwards org_sso_required refusal from UTS
     );
     expect(ssoBlocked.status).toBe(403);
     expect(await ssoBlocked.json()).toEqual({ error: 'org_sso_required' });
+
+    // UTS `/token` returns `org_denied` when minting an org-bound management bearer without SSO
+    // proof for an SSO-required org; live membership passed, so the BFF surfaces org_sso_required.
+    mockFindOrgSsoStatus.mockResolvedValueOnce('required');
+    mockMint.mockResolvedValueOnce({
+      kind: 'refused',
+      reason: 'denied',
+      error: 'org_denied',
+    });
+    const mintSsoBlocked = await manage(
+      request('POST', { name: 'SSO Org Mint', scopes: [INFERENCE], org: ORG }),
+      pat,
+      create
+    );
+    expect(mintSsoBlocked.status).toBe(403);
+    expect(await mintSsoBlocked.json()).toEqual({ error: 'org_sso_required' });
+    expect(mockFindOrgSsoStatus).toHaveBeenCalledWith(expect.anything(), ORG);
   } finally {
     delete process.env.SANDBOX_V1_ENABLED_IDS;
   }

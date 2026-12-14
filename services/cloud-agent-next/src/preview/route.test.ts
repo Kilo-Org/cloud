@@ -926,6 +926,75 @@ describe('sandbox v1 preview entry', () => {
     });
     expect((await handlePreviewOpen(request, env)).status).toBe(405);
   });
+
+  it('caps PAT preview cookie lifetime at parent expiry and revalidates parent revocation on subsequent requests and upgrades', async () => {
+    const shortPat = {
+      kind: 'pat' as const,
+      patId: 'pat-short-1',
+      exp: Math.floor(Date.now() / 1000) + 120,
+      ssoOrg: 'org_workos_acme',
+    };
+    const orgId = crypto.randomUUID();
+    const ticket = workspaceEntryTicket({
+      allocationGeneration: generation,
+      credential: shortPat,
+      organizationId: orgId,
+    });
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    try {
+      const entered = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}${PREVIEW_ENTER_PATH}?ticket=${ticket}`),
+        env,
+        deps
+      );
+      expect(entered.status).toBe(303);
+      const setCookie = entered.headers.get('set-cookie') ?? '';
+      const maxAgeMatch = /Max-Age=(\d+)/.exec(setCookie);
+      expect(Number(maxAgeMatch?.[1])).toBeGreaterThan(0);
+      expect(Number(maxAgeMatch?.[1])).toBeLessThanOrEqual(120);
+      const cookiePair = setCookie.split(';')[0] ?? '';
+
+      // Live PAT: subsequent proxied request succeeds and revalidates parent credential.
+      const liveRes = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+        env,
+        deps
+      );
+      expect(liveRes.status).toBe(200);
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId },
+        shortPat,
+        undefined
+      );
+
+      // Revoked PAT / lost org SSO: subsequent HTTP request and WebSocket upgrade fail closed.
+      proof.mockResolvedValue(false);
+      fetchUpstream.mockClear();
+      const revokedHttp = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+        env,
+        deps
+      );
+      expect(revokedHttp.status).toBe(401);
+      const revokedWs = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            cookie: cookiePair,
+            upgrade: 'websocket',
+            connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(revokedWs.status).toBe(401);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    } finally {
+      proof.mockRestore();
+    }
+  });
 });
 
 describe('preview open hop on the worker host', () => {

@@ -17,8 +17,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { parseBotKey, parsePat } from '@kilocode/verify';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
 import { z } from 'zod';
 import { NEXTAUTH_URL, SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   loadEffectiveMembershipRowsForUser,
   loadEffectiveMembershipRowsWithOrganization,
@@ -430,10 +432,24 @@ export async function manageAccountCredential(
   });
   if (mint.kind === 'invalid_session') return staleSession();
   if (mint.kind === 'retryable') return unavailable(mint.retryAfterSeconds);
-  if (mint.kind !== 'issued')
-    return mint.reason === 'denied'
-      ? credentialError(403, 'credential_access_denied')
-      : unavailable();
+  if (mint.kind !== 'issued') {
+    if (mint.reason !== 'denied') return unavailable();
+    if (mint.error === 'org_sso_required' || mint.error === 'sso_required') {
+      return credentialError(403, 'org_sso_required');
+    }
+    // UTS `/token` collapses missing organization SSO proof on an org-bound `uts:pats.manage`
+    // mint into `org_denied`. Live membership already passed above, so if the organization
+    // requires SSO we surface `org_sso_required` for the card's SSO re-authentication CTA.
+    if (target.kind === 'pat' && expectedOrg !== null && mint.error === 'org_denied') {
+      const ssoStatus = await findEffectiveOrganizationSsoStatus(readDb, expectedOrg).catch(
+        () => null
+      );
+      if (ssoStatus === 'required') {
+        return credentialError(403, 'org_sso_required');
+      }
+    }
+    return credentialError(403, 'credential_access_denied');
+  }
 
   const endpoint =
     target.kind === 'pat' ? UTS_PATS_PATH : `${UTS_ORGS_PATH}/${target.orgId}/bot-keys`;

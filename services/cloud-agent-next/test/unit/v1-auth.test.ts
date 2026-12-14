@@ -225,7 +225,7 @@ it('refuses a personal PAT when an organization header is sent', async () => {
   const { token } = await personalAccessToken({ org: null });
   await expect(admit(token, ORG_ID)).rejects.toMatchObject({
     status: 403,
-    code: 'organization_mismatch',
+    code: 'org_mismatch',
   });
   expect(mocks.access).not.toHaveBeenCalled();
 });

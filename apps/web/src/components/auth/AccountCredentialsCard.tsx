@@ -75,7 +75,8 @@ type Load =
   | { status: 'ready'; keys: CredentialRow[] };
 
 type ChangeState =
-  | { status: 'idle' | 'pending' | 'reauth' | 'sso_required' }
+  | { status: 'idle' | 'pending' | 'reauth' }
+  | { status: 'sso_required'; orgId: string; orgName: string }
   | { status: 'failed'; message: string };
 
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
@@ -140,10 +141,12 @@ export function useUtsCardLifecycle(queryKey: readonly unknown[], reset: () => v
 export function credentialSignInPath(
   reauth: boolean,
   sessionRef: string | null,
-  pathname: string
+  pathname: string,
+  sso = false
 ): string {
   return utsStartHref({
     callbackPath: pathname,
+    ...(sso ? { sso: true } : {}),
     ...(reauth && sessionRef !== null ? { reauth: sessionRef } : {}),
   });
 }
@@ -367,7 +370,10 @@ export function AccountCredentialsCard({
         return;
       }
       if (refusal === 'org_sso_required') {
-        setChangeState({ status: 'sso_required' });
+        const refusedOrgId = change.action === 'create' ? (change.org ?? '') : '';
+        const refusedOrgName =
+          memberOrganizations.find(org => org.id === refusedOrgId)?.name ?? 'this organization';
+        setChangeState({ status: 'sso_required', orgId: refusedOrgId, orgName: refusedOrgName });
         return;
       }
       if (!response.ok) {
@@ -407,6 +413,7 @@ export function AccountCredentialsCard({
 
   function handleAccountChange(nextAccount: string) {
     setTokenAccount(nextAccount);
+    setChangeState(current => (current.status === 'sso_required' ? { status: 'idle' } : current));
     const nextOrg =
       nextAccount === 'personal'
         ? undefined
@@ -436,9 +443,9 @@ export function AccountCredentialsCard({
     });
   }
 
-  function startSignIn(reauth: boolean) {
+  function startSignIn(reauth: boolean, sso = false) {
     restoreDoneFocus.current = false;
-    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname));
+    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname, sso));
   }
 
   return (
@@ -471,6 +478,9 @@ export function AccountCredentialsCard({
                 setSelectedScopes([KILO_GATEWAY_INFERENCE_SCOPE]);
                 setTokenAccount('personal');
               }
+              setChangeState(current =>
+                current.status === 'sso_required' ? { status: 'idle' } : current
+              );
               setCreateOpen(!showCreate);
             }}
           >
@@ -504,7 +514,7 @@ export function AccountCredentialsCard({
             <p role="status">
               {canSignIn
                 ? changeState.status === 'sso_required'
-                  ? `Sign in with SSO for ${selectedOrg?.name ?? 'this organization'} to create an organization token.`
+                  ? `Sign in with SSO for ${changeState.orgName} to create an organization token.`
                   : changeState.status === 'reauth'
                     ? 'Sign in again before continuing.'
                     : 'Sign in with Kilo to manage these keys.'
@@ -514,7 +524,12 @@ export function AccountCredentialsCard({
               <Button
                 className="min-h-11"
                 variant="outline"
-                onClick={() => startSignIn(changeState.status === 'reauth')}
+                onClick={() =>
+                  startSignIn(
+                    changeState.status === 'reauth' || changeState.status === 'sso_required',
+                    changeState.status === 'sso_required'
+                  )
+                }
               >
                 {changeState.status === 'sso_required'
                   ? 'Sign in with SSO'
@@ -754,6 +769,9 @@ export function AccountCredentialsCard({
                     disabled={pending}
                     onClick={() => {
                       restoreDoneFocus.current = false;
+                      setChangeState(current =>
+                        current.status === 'sso_required' ? { status: 'idle' } : current
+                      );
                       setCreateOpen(false);
                       headerCreate.current?.focus();
                     }}

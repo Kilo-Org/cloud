@@ -531,15 +531,31 @@ describe('AccountCredentialsCard create panel', () => {
       status: 403,
       json: async () => ({ error: 'org_sso_required' }),
     });
-    const mounted = mountCard({ sandboxAccess: { personal: false, organizations: [orgs[0]] } });
+    const assign = jest.fn();
+    const originalLocation = globalThis.location;
+    Object.defineProperty(globalThis, 'location', {
+      configurable: true,
+      value: { pathname: '/profile', assign, reload: jest.fn() },
+    });
+    const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });
     try {
       select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       await submit(mounted.container);
       expect(mounted.container.textContent).toContain(
         'Sign in with SSO for First organization to create an organization token.'
       );
-      expect(mounted.container.textContent).toContain('Sign in with SSO');
+      act(() => button(mounted.container, 'Sign in with SSO').click());
+      expect(assign).toHaveBeenCalledWith(
+        '/api/auth/uts/start?callbackPath=%2Fprofile&sso=true&reauth=session-reference'
+      );
+      // Changing the selected context clears the stale SSO prompt for the previous organization.
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
+      expect(mounted.container.textContent).not.toContain('Sign in with SSO for First organization');
     } finally {
+      Object.defineProperty(globalThis, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
       mounted.cleanup();
     }
   });

@@ -36,13 +36,9 @@ import {
 import {
   UTS_PROVIDER_CLIENT_HEADER,
   UTS_PROVIDER_OBSERVED_AT_HEADER,
-  UTS_SIGNIN_ADMISSION_INVITED,
-  UTS_SIGNIN_ADMISSION_MEMBER,
-  UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL,
   UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
   UTS_SIGN_IN_RESOLVE_SCOPE,
-  utsSignInAdmissionInternalName,
   UtsSignInResolveRequestSchema,
   type UtsOAuthProvider,
   type UtsSignInResolveRequest,
@@ -530,13 +526,7 @@ async function reconcileWorkosSignIn(
   proof: UtsAuthMethodProof,
   exactId: string | undefined
 ): Promise<
-  | {
-      outcome: 'account';
-      id: string;
-      admission:
-        | typeof UTS_SIGNIN_ADMISSION_MEMBER
-        | typeof UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL;
-    }
+  | { outcome: 'account'; id: string; admission: 'member' | 'pending_workos_invite' }
   | { outcome: 'refused'; reason: string }
   | typeof retry
   | typeof emailInUse
@@ -797,9 +787,7 @@ async function reconcileWorkosSignIn(
         outcome: 'settled',
         id: locked.id,
         linked,
-        admission: restoring
-          ? utsSignInAdmissionInternalName(UTS_SIGNIN_ADMISSION_INVITED)
-          : utsSignInAdmissionInternalName(UTS_SIGNIN_ADMISSION_MEMBER),
+        admission: restoring ? 'pending_workos_invite' : 'member',
       } as const;
     });
     if (settled.outcome === 'refused') return settled;
@@ -992,7 +980,7 @@ async function resolve(
       if (settled.outcome === 'refused') return refuse(settled.reason);
       if (settled.outcome !== 'account') return settled;
       id = settled.id;
-      if (settled.admission === UTS_SIGNIN_ADMISSION_PENDING_WORKOS_INVITE_INTERNAL)
+      if (settled.admission === 'pending_workos_invite')
         pendingWorkosRestorationFor = input.appOrganizationId;
     } else {
       // Provider e-mail is only a collision hint when the exact key is absent. It never names an owner.

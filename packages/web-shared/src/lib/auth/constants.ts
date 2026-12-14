@@ -2,24 +2,25 @@ import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
   UTS_SIGNUP_STEP_UP_PROVIDERS,
+  type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 
 /**
- * The one Web-boundary mapping between the provider names Web stores (`claude`) and the names
- * UTS uses (`anthropic`). Both stored names stay: Web rows keep `claude`, UTS identities keep
- * `anthropic`, and an unknown name passes through unchanged for its caller to refuse.
+ * The Web-boundary mapping between the provider names Web stores (`claude`) and the names UTS
+ * uses (`anthropic`). Both stored names stay: Web rows keep `claude`, UTS identities keep
+ * `anthropic`. Callers whose provider union is narrower than these write the same conditional
+ * inline, where narrowing gives them the exact result type.
  */
-export function webProviderIdForUtsProvider<P extends string>(
-  provider: P
-): P extends 'anthropic' ? 'claude' : P {
-  // The conditional return type cannot be expressed by flow alone; the ternary is the mapping.
-  return (provider === 'anthropic' ? 'claude' : provider) as P extends 'anthropic' ? 'claude' : P;
+export function webProviderIdForUtsProvider(
+  provider: UtsOAuthProvider | 'workos' | 'email'
+): AuthProviderId {
+  return provider === 'anthropic' ? 'claude' : provider;
 }
 
-export function utsProviderIdForWebProvider<P extends string>(
-  provider: P
-): P extends 'claude' ? 'anthropic' : P {
-  return (provider === 'claude' ? 'anthropic' : provider) as P extends 'claude' ? 'anthropic' : P;
+export function utsProviderIdForWebProvider(
+  provider: 'apple' | 'openai' | 'anaconda' | 'gitlab' | 'claude' | 'linkedin' | 'workos'
+): 'apple' | 'anthropic' | 'openai' | 'anaconda' | 'gitlab' | 'linkedin' | 'workos' {
+  return provider === 'claude' ? 'anthropic' : provider;
 }
 
 /** Whether a lowercased address domain is the Gmail domain SSO policy always exempts. */

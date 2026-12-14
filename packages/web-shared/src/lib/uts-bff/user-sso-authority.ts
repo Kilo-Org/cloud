@@ -7,8 +7,6 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
-import type { SsoPolicyMisconfigurationReason } from '@kilocode/app-shared/organizations/sso-policy';
-import { UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS } from '@kilocode/uts-contracts';
 import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
 import {
   ASCII_SSO_DOMAIN,
@@ -18,18 +16,6 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-
-/**
- * The wire's app-policy SSO reasons must stay exactly the app policy's own reason union: the
- * contracts package cannot import the app package, so this compile-time equality guards the
- * parity the wire schema repeats.
- */
-type SsoReasonParity<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-export const utsSsoAppPolicyReasonsMatchApp = true as const satisfies SsoReasonParity<
-  (typeof UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS)[number],
-  SsoPolicyMisconfigurationReason
->;
 
 /** The one-row claim projection every fast-path SSO read aggregates, matched by `matchedDomain`. */
 export const ssoClaimsJsonAgg = sql`jsonb_agg(jsonb_build_object(

@@ -211,7 +211,7 @@ function utsPair(
   context: ContinuityContext
 ): UtsPair {
   if (context.uts === undefined) return { status: 'unread' };
-  const result = context.uts[utsProviderIdForWebProvider(provider)];
+  const result = context.uts[provider === 'claude' ? 'anthropic' : provider];
   if (result?.status === 'unavailable')
     return { status: 'refused', reason: 'uts_registration_unavailable' };
   if (result?.status === 'invalid')

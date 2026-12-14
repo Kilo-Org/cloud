@@ -12,7 +12,6 @@ import {
 } from '@kilocode/db/schema';
 import { RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { utsProviderIdForWebProvider } from '@kilocode/web-shared/lib/auth/constants';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from './account-import-config';
 import { bumpBrowserSessionReadEpoch } from './browser-session-config';
@@ -178,7 +177,7 @@ export function providerRemovalEvent(
       return credentialRemovalAuthorityEvent(
         {
           kind: 'identity',
-          provider: utsProviderIdForWebProvider(row.provider),
+          provider: row.provider === 'claude' ? 'anthropic' : row.provider,
           provider_subject:
             row.provider === 'email'
               ? getDeliveredEmailAddress(row.provider_account_id)

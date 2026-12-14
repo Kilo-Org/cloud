@@ -437,3 +437,270 @@ index 972c20f7bd2c4bc480c02f5d5dac407ead23c9fd..8e58002fab70c3916a814391d1d2f6af
          newViewableIndices
        );
      });
+diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recyclerview/hooks/useRecyclerViewController.js
+--- a/dist/recyclerview/hooks/useRecyclerViewController.js
++++ b/dist/recyclerview/hooks/useRecyclerViewController.js
+@@ -32,6 +32,10 @@
+     const firstVisibleItemLayout = useRef(undefined);
+     // Queue to store callbacks that should be executed after scroll offset updates
+     const pendingScrollCallbacks = useRef([]);
++    // Generation of the latest scrollToIndex call. A newer call supersedes
++    // any in-flight one, whose queued steps must stop instead of stacking
++    // synchronous render updates on top of the new call's.
++    const scrollToIndexTokenRef = useRef(0);
+     // Handle initial scroll position when the list first loads
+     //   useOnLoad(recyclerViewManager, () => {
+     //   });
+@@ -246,6 +250,8 @@
+              */
+             scrollToIndex: ({ index, animated, viewPosition, viewOffset, }) => {
+                 return new Promise((resolve) => {
++                    scrollToIndexTokenRef.current += 1;
++                    const scrollToken = scrollToIndexTokenRef.current;
+                     const { horizontal } = recyclerViewManager.props;
+                     if (scrollViewRef.current &&
+                         index >= 0 &&
+@@ -254,7 +260,10 @@
+                         pauseOffsetCorrection.current = true;
+                         recyclerViewManager.setOffsetProjectionEnabled(false);
+                         const getFinalOffset = () => {
+-                            const layout = recyclerViewManager.getLayout(index);
++                            const layout = recyclerViewManager.tryGetLayout(index);
++                            if (layout === undefined) {
++                                return undefined;
++                            }
+                             const offset = horizontal ? layout.x : layout.y;
+                             let finalOffset = offset;
+                             // take viewPosition etc into account
+@@ -282,6 +291,9 @@
+                         const getStartScrollOffset = () => {
+                             let lastScrollOffset = lastAbsoluteScrollOffset;
+                             const finalOffset = getFinalOffset();
++                            if (finalOffset === undefined) {
++                                return lastScrollOffset;
++                            }
+                             if (finalOffset > lastScrollOffset) {
+                                 lastScrollOffset = Math.max(finalOffset - bufferForCompute, lastScrollOffset);
+                                 recyclerViewManager.setScrollDirection("forward");
+@@ -293,10 +305,22 @@
+                             return lastScrollOffset;
+                         };
+                         let initialTargetOffset = getFinalOffset();
++                        if (initialTargetOffset === undefined) {
++                            pauseOffsetCorrection.current = false;
++                            recyclerViewManager.setOffsetProjectionEnabled(true);
++                            resolve();
++                            return;
++                        }
+                         let initialStartScrollOffset = getStartScrollOffset();
+                         let finalOffset = initialTargetOffset;
+                         let startScrollOffset = initialStartScrollOffset;
+                         const steps = 5;
++                        // Restarting a step re-measures and can restart again when
++                        // measured heights keep moving the target. Bound the total
++                        // so the synchronous callback chain stays well under
++                        // React's nested-update limit instead of looping forever.
++                        const maxTotalSteps = steps * 3;
++                        let totalSteps = 0;
+                         /**
+                          * Recursively performs the scroll animation steps.
+                          * This function replaces the async/await loop with callback-based execution.
+@@ -305,11 +329,12 @@
+                          */
+                         const performScrollStep = (currentStep) => {
+                             // Check if component is unmounted or we've completed all steps
+-                            if (isUnmounted.current) {
++                            if (isUnmounted.current ||
++                                scrollToIndexTokenRef.current !== scrollToken) {
+                                 resolve();
+                                 return;
+                             }
+-                            else if (currentStep >= steps) {
++                            else if (currentStep >= steps || totalSteps >= maxTotalSteps) {
+                                 // All steps completed, perform final scroll
+                                 finishScrollToIndex();
+                                 return;
+@@ -324,8 +349,13 @@
+                                 : startScrollOffset +
+                                     (finalOffset - startScrollOffset) *
+                                         (currentStep / (steps - 1));
++                            totalSteps += 1;
+                             // Update scroll offset with a callback to continue to the next step
+                             updateScrollOffsetWithCallback(nextOffset, () => {
++                                if (scrollToIndexTokenRef.current !== scrollToken) {
++                                    resolve();
++                                    return;
++                                }
+                                 // Check if the index is still valid after the update
+                                 if (index >= recyclerViewManager.getDataLength()) {
+                                     // Index out of bounds, scroll to end instead
+@@ -335,6 +365,12 @@
+                                 }
+                                 // Check if the target position has changed significantly
+                                 const newFinalOffset = getFinalOffset();
++                                if (newFinalOffset === undefined) {
++                                    pauseOffsetCorrection.current = false;
++                                    recyclerViewManager.setOffsetProjectionEnabled(true);
++                                    resolve();
++                                    return;
++                                }
+                                 if ((newFinalOffset < initialTargetOffset &&
+                                     newFinalOffset < initialStartScrollOffset) ||
+                                     (newFinalOffset > initialTargetOffset &&
+@@ -357,7 +393,18 @@
+                          * and re-enabling offset correction after a delay.
+                          */
+                         const finishScrollToIndex = () => {
+-                            finalOffset = getFinalOffset();
++                            if (scrollToIndexTokenRef.current !== scrollToken) {
++                                resolve();
++                                return;
++                            }
++                            const computedFinalOffset = getFinalOffset();
++                            if (computedFinalOffset === undefined) {
++                                pauseOffsetCorrection.current = false;
++                                recyclerViewManager.setOffsetProjectionEnabled(true);
++                                resolve();
++                                return;
++                            }
++                            finalOffset = computedFinalOffset;
+                             const maxOffset = recyclerViewManager.getMaxScrollOffset();
+                             if (finalOffset > maxOffset) {
+                                 finalOffset = maxOffset;
+diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recyclerview/hooks/useRecyclerViewController.tsx
+--- a/src/recyclerview/hooks/useRecyclerViewController.tsx
++++ b/src/recyclerview/hooks/useRecyclerViewController.tsx
+@@ -61,6 +61,11 @@
+   // Queue to store callbacks that should be executed after scroll offset updates
+   const pendingScrollCallbacks = useRef<(() => void)[]>([]);
+ 
++  // Generation of the latest scrollToIndex call. A newer call supersedes
++  // any in-flight one, whose queued steps must stop instead of stacking
++  // synchronous render updates on top of the new call's.
++  const scrollToIndexTokenRef = useRef(0);
++
+   // Handle initial scroll position when the list first loads
+   //   useOnLoad(recyclerViewManager, () => {
+ 
+@@ -324,6 +329,8 @@
+         viewOffset,
+       }: ScrollToIndexParams): Promise<void> => {
+         return new Promise((resolve) => {
++          scrollToIndexTokenRef.current += 1;
++          const scrollToken = scrollToIndexTokenRef.current;
+           const { horizontal } = recyclerViewManager.props;
+           if (
+             scrollViewRef.current &&
+@@ -334,8 +341,11 @@
+             pauseOffsetCorrection.current = true;
+             recyclerViewManager.setOffsetProjectionEnabled(false);
+ 
+-            const getFinalOffset = () => {
+-              const layout = recyclerViewManager.getLayout(index);
++            const getFinalOffset = (): number | undefined => {
++              const layout = recyclerViewManager.tryGetLayout(index);
++              if (layout === undefined) {
++                return undefined;
++              }
+               const offset = horizontal ? layout.x : layout.y;
+               let finalOffset = offset;
+               // take viewPosition etc into account
+@@ -370,6 +380,9 @@
+               let lastScrollOffset = lastAbsoluteScrollOffset;
+               const finalOffset = getFinalOffset();
+ 
++              if (finalOffset === undefined) {
++                return lastScrollOffset;
++              }
+               if (finalOffset > lastScrollOffset) {
+                 lastScrollOffset = Math.max(
+                   finalOffset - bufferForCompute,
+@@ -386,12 +399,25 @@
+               return lastScrollOffset;
+             };
+             let initialTargetOffset = getFinalOffset();
++            if (initialTargetOffset === undefined) {
++              pauseOffsetCorrection.current = false;
++              recyclerViewManager.setOffsetProjectionEnabled(true);
++              resolve();
++              return;
++            }
+             let initialStartScrollOffset = getStartScrollOffset();
+             let finalOffset = initialTargetOffset;
+             let startScrollOffset = initialStartScrollOffset;
+ 
+             const steps = 5;
+ 
++            // Restarting a step re-measures and can restart again when
++            // measured heights keep moving the target. Bound the total so
++            // the synchronous callback chain stays well under React's
++            // nested-update limit instead of looping forever.
++            const maxTotalSteps = steps * 3;
++            let totalSteps = 0;
++
+             /**
+              * Recursively performs the scroll animation steps.
+              * This function replaces the async/await loop with callback-based execution.
+@@ -400,10 +426,13 @@
+              */
+             const performScrollStep = (currentStep: number) => {
+               // Check if component is unmounted or we've completed all steps
+-              if (isUnmounted.current) {
++              if (
++                isUnmounted.current ||
++                scrollToIndexTokenRef.current !== scrollToken
++              ) {
+                 resolve();
+                 return;
+-              } else if (currentStep >= steps) {
++              } else if (currentStep >= steps || totalSteps >= maxTotalSteps) {
+                 // All steps completed, perform final scroll
+                 finishScrollToIndex();
+                 return;
+@@ -420,8 +449,13 @@
+                   (finalOffset - startScrollOffset) *
+                     (currentStep / (steps - 1));
+ 
++              totalSteps += 1;
+               // Update scroll offset with a callback to continue to the next step
+               updateScrollOffsetWithCallback(nextOffset, () => {
++                if (scrollToIndexTokenRef.current !== scrollToken) {
++                  resolve();
++                  return;
++                }
+                 // Check if the index is still valid after the update
+                 if (index >= recyclerViewManager.getDataLength()) {
+                   // Index out of bounds, scroll to end instead
+@@ -432,6 +466,12 @@
+ 
+                 // Check if the target position has changed significantly
+                 const newFinalOffset = getFinalOffset();
++                if (newFinalOffset === undefined) {
++                  pauseOffsetCorrection.current = false;
++                  recyclerViewManager.setOffsetProjectionEnabled(true);
++                  resolve();
++                  return;
++                }
+                 if (
+                   (newFinalOffset < initialTargetOffset &&
+                     newFinalOffset < initialStartScrollOffset) ||
+@@ -456,7 +496,18 @@
+              * and re-enabling offset correction after a delay.
+              */
+             const finishScrollToIndex = () => {
+-              finalOffset = getFinalOffset();
++              if (scrollToIndexTokenRef.current !== scrollToken) {
++                resolve();
++                return;
++              }
++              const computedFinalOffset = getFinalOffset();
++              if (computedFinalOffset === undefined) {
++                pauseOffsetCorrection.current = false;
++                recyclerViewManager.setOffsetProjectionEnabled(true);
++                resolve();
++                return;
++              }
++              finalOffset = computedFinalOffset;
+               const maxOffset = recyclerViewManager.getMaxScrollOffset();
+ 
+               if (finalOffset > maxOffset) {

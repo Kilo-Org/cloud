@@ -17,7 +17,9 @@ const OperatorCountKeySchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/);
 
 const OperatorBatchResultSchema = z.strictObject({
   nextCursor: OperatorCursorSchema,
-  counts: z.record(OperatorCountKeySchema, z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)),
+  counts: z
+    .record(OperatorCountKeySchema, z.number().int().min(0).max(Number.MAX_SAFE_INTEGER))
+    .refine(counts => Object.keys(counts).length <= 64, 'too_many_count_keys'),
   retryAfterMs: z.number().int().min(0).max(300_000).optional(),
 });
 

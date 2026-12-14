@@ -59,7 +59,7 @@ export function parseHttpLoopCli(argv) {
     if (!allowed.has(name)) throw new HttpOperatorError('invalid_flag', name);
     if (Object.hasOwn(flags, name)) throw new HttpOperatorError('duplicate_flag', name);
     const val = eq === -1 ? argv[++i] : raw.slice(eq + 1);
-    if (val === undefined || (eq === -1 && val.startsWith('--'))) {
+    if (val === undefined || (eq === -1 && name !== '--cursor' && val.startsWith('--'))) {
       throw new HttpOperatorError('missing_flag_value', name);
     }
     if (val === '' && name !== '--cursor') {

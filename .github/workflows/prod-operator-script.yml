@@ -346,7 +346,7 @@ jobs:
           --mode dry-run
           --lane read
           --args-json "$OPERATOR_ARGS_JSON"
-          --cursor "$OPERATOR_CURSOR"
+          --cursor="$OPERATOR_CURSOR"
           --reason "$OPERATOR_REASON"
           --sts-url https://sts.kiloapps.io
           --app-url https://app.kilo.ai
@@ -400,7 +400,7 @@ jobs:
           --mode apply
           --lane write
           --args-json "$OPERATOR_ARGS_JSON"
-          --cursor "$OPERATOR_CURSOR"
+          --cursor="$OPERATOR_CURSOR"
           --reason "$OPERATOR_REASON"
           --sts-url https://sts.kiloapps.io
           --app-url https://app.kilo.ai

@@ -14,12 +14,14 @@ import {
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   assertAuthorityVersionFence,
   authorityAnswerFenced,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
@@ -165,7 +167,12 @@ export async function refreshThirdParty(
   authority: OrgAuthorityAnswer | null
 ): Promise<ThirdPartyRefreshResult> {
   const grant = await readThirdPartyRefresh(tx, input.tokenHash, true);
-  if (grant && grant.orgId !== null)
+  if (grant && grant.orgId !== null) {
+    // The version fence reads under the shared subject lock, as every refresh store does: a
+    // membership removal holds that lock exclusively, so it either committed before the fence
+    // read or waits for this transaction. The try form never queues behind the removal while
+    // holding the family row lock the removal needs; it refuses retryable instead.
+    if (!(await tryLockSubjectShared(tx, grant.accountId))) orgAuthorityUnavailable();
     await assertAuthorityVersionFence(
       tx,
       grant.accountId,
@@ -173,6 +180,7 @@ export async function refreshThirdParty(
         ? undefined
         : authority.authorityVersion
     );
+  }
   const refreshRef = base64url(input.tokenHash.subarray(0, 6));
   if (!grant) {
     const rotated = await rotatedFamily(tx, input.tokenHash, true);

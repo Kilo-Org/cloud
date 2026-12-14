@@ -187,6 +187,56 @@ describe('versioned org-authority fence', () => {
     });
   });
 
+  it('reads the silent-org fence only under the shared subject lock', async () => {
+    const { accountId, orgId } = await setup();
+    const grant = await refreshGrant(accountId, {
+      id: 'kilo-cli',
+      clientClass: 'desktop',
+      scopes: [KILO_API_PROFILE_READ_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+    });
+    await insertSubjectOperation(accountId, VERSION + 1);
+    // One proof for every attempt: an attempt that consumed it before refusing would make the
+    // final fresh attempt answer `dpop_replay` instead of issuing, so its success also proves
+    // no write preceded the lock or the fence.
+    const proof = proofOf(grant.jkt);
+    const refresh = (ports: AuthorityPorts) =>
+      identityStoreGrants(identity, ports).refreshFirstParty({
+        environment,
+        tokenHash: grant.tokenHash,
+        grantId: grant.grantId,
+        clientId: 'kilo-cli',
+        proof,
+        requestedOrgId: orgId,
+        scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+        resources: ['kilo-api'],
+      });
+    // A membership removal in flight holds the subject lock exclusively. The committed newer
+    // operation already fences this answer, so a fence read before the shared lock would throw
+    // retryable here; answering `temporarily_unavailable` instead proves the shared-lock
+    // attempt (and its outcome mapping) runs first and the fence never reads unlocked.
+    const blocker = await db.connectAsOwner();
+    await blocker.query('BEGIN');
+    try {
+      await blocker.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+        [accountId]
+      );
+      await expect(refresh(portsAt(VERSION))).resolves.toEqual({
+        outcome: 'temporarily_unavailable',
+      });
+      await blocker.query('COMMIT');
+    } finally {
+      await blocker.end();
+    }
+    // With the lock free, the same stale answer meets the fence under the shared lock and
+    // refuses retryable; only a fresh answer mints.
+    await expect(refresh(portsAt(VERSION))).rejects.toMatchObject(fenced);
+    await expect(refresh(portsAt(VERSION + 1))).resolves.toMatchObject({
+      outcome: 'issued',
+      orgId,
+    });
+  });
+
   it('fences a cross-org widget exchange from a personal parent grant', async () => {
     const { accountId, orgId } = await setup();
     const parent = await refreshGrant(accountId, {

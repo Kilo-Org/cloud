@@ -86,7 +86,7 @@ it('shows model retention by provider in the model details dialog', () => {
         providerDisplayName: `Provider ${index}`,
         providerIconUrl: null,
         trains: false,
-        vercelInferenceRegions: [],
+        inferenceRegions: [],
       })),
     })
   );
@@ -114,7 +114,7 @@ it.each([true, false])(
           ...policy,
           modelId: `vendor/model-${index}`,
           modelName: `Model ${index}`,
-          vercelInferenceRegions: index === 0 ? ['us', 'eu'] : [],
+          inferenceRegions: index === 0 ? ['us', 'eu'] : [],
           preferredIndex: undefined,
           sourceIndex: index,
           trains: false,

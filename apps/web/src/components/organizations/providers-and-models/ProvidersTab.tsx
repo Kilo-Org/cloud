@@ -7,7 +7,6 @@ import { LockableContainer } from '@/components/organizations/LockableContainer'
 import { CollapsibleFilterSection } from '@/components/models/CollapsibleFilterSection';
 import { CollapsibleCheckboxFilter } from '@/components/models/CollapsibleCheckboxFilter';
 import { Info } from 'lucide-react';
-import { InferenceRegionFlags } from './InferenceRegionFlags';
 import {
   BYOK_ONLY_DESCRIPTION,
   ByokOnlyTag,
@@ -50,7 +49,6 @@ export function ProvidersTab({
   onOpenProviderDetails,
   scope = 'organization',
   showDetails = true,
-  showGatewayAvailability = false,
 }: {
   isLoading: boolean;
   canEdit: boolean;
@@ -73,7 +71,6 @@ export function ProvidersTab({
   onOpenProviderDetails: (providerSlug: string) => void;
   scope?: 'organization' | 'group';
   showDetails?: boolean;
-  showGatewayAvailability?: boolean;
 }) {
   const providersToEnable = filteredProviderRows
     .filter(row => !row.unavailableReason && !enabledProviderSlugs.has(row.providerSlug))
@@ -94,12 +91,6 @@ export function ProvidersTab({
           Provider policy badges and filters reflect provider defaults. Training and prompt
           retention policies can differ for individual models.
         </p>
-        {showGatewayAvailability ? (
-          <p>
-            Regions show where at least one model supports regional inference. View provider details
-            for each model’s regions.
-          </p>
-        ) : null}
         {filteredProviderRows.some(row => row.byokOnly) ? (
           <p>BYOK only: {BYOK_ONLY_DESCRIPTION}</p>
         ) : null}
@@ -205,12 +196,6 @@ export function ProvidersTab({
                   </div>
                 </div>
                 <div className="max-h-[560px] overflow-y-auto">
-                  {showGatewayAvailability && filteredProviderRows.length > 0 ? (
-                    <div className="bg-background text-muted-foreground sticky top-0 z-10 flex justify-between border-b px-4 py-2 text-xs font-medium">
-                      <span>Provider</span>
-                      <span className="w-28">Regions</span>
-                    </div>
-                  ) : null}
                   {filteredProviderRows.map(row => {
                     const checked = enabledProviderSlugs.has(row.providerSlug);
                     const modelLabel = row.modelCount === 1 ? 'model' : 'models';
@@ -299,11 +284,6 @@ export function ProvidersTab({
                             </span>
                           </div>
                         </div>
-                        {showGatewayAvailability ? (
-                          <div className="w-28 shrink-0">
-                            <InferenceRegionFlags regions={row.vercelInferenceRegions ?? []} />
-                          </div>
-                        ) : null}
                       </label>
                     );
                   })}

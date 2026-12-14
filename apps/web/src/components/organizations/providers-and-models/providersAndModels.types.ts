@@ -16,8 +16,6 @@ export type ProviderRow = {
   providerDisplayName: string;
   providerIconUrl: string | null;
   modelCount: number;
-  /** Inference regions available for at least one of the provider's models. */
-  vercelInferenceRegions?: OrganizationDataRegion[];
   trains: boolean;
   retainsPrompts: boolean;
   headquarters?: string;
@@ -42,12 +40,12 @@ export type ProviderOffering = OfferingPricing & {
   byokOnly?: boolean;
   /** Why the offering is BYOK only, when the provider itself is not (see `IsKiloByokOnlyOffering`). */
   byokOnlyDescription?: string;
-  /** The regions Vercel AI Gateway can pin the model to at this provider. */
-  vercelInferenceRegions: OrganizationDataRegion[];
+  /** The regions where inference can be pinned for this model and provider. */
+  inferenceRegions: OrganizationDataRegion[];
 };
 
 export type ProviderModelRow = OfferingPricing & {
-  vercelInferenceRegions: OrganizationDataRegion[];
+  inferenceRegions: OrganizationDataRegion[];
   modelId: string;
   modelName: string;
   preferredIndex: number | undefined;

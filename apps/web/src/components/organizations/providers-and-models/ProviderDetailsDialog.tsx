@@ -235,7 +235,7 @@ export function ProviderDetailsDialog({
                       </TableCell>
                       {showGatewayAvailability ? (
                         <TableCell>
-                          <InferenceRegionFlags regions={model.vercelInferenceRegions} />
+                          <InferenceRegionFlags regions={model.inferenceRegions} />
                         </TableCell>
                       ) : null}
                     </TableRow>

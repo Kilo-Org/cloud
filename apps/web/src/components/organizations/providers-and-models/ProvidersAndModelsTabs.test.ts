@@ -261,21 +261,6 @@ describe('providers and models tabs', () => {
     };
   }
 
-  it.each([true, false])(
-    'gates the provider region summary (available: %s)',
-    showGatewayAvailability => {
-      const props = providerProps({
-        showGatewayAvailability,
-        filteredProviderRows: [{ ...providerRows[0], vercelInferenceRegions: ['eu', 'jp'] }],
-      });
-      const container = mount(createElement(ProvidersTab, props));
-      const flags = container.querySelectorAll('[aria-label="Inference regions"] li');
-      expect([...flags].map(flag => flag.getAttribute('title'))).toEqual(
-        showGatewayAvailability ? ['European Union', 'Japan'] : []
-      );
-    }
-  );
-
   for (const scope of ['organization', 'group'] as const) {
     it(`counts and changes only eligible shown models in ${scope} scope`, () => {
       const props = modelProps({ scope });

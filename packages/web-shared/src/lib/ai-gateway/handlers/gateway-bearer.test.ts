@@ -51,10 +51,7 @@ jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: j
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { after, NextResponse } from 'next/server';
 import { setImmediate } from 'node:timers/promises';
-import {
-  interactiveSsoProof,
-  patSsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
+import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   findEffectiveOrganizationSsoStatus,
   readOrganizationCredentialAccess,

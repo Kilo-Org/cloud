@@ -131,7 +131,11 @@ async function authorizeOrganization(
   }
 }
 
-async function lookupPatAtUts(gateEnv: GateEnv, hash: string, signal: AbortSignal): Promise<unknown> {
+async function lookupPatAtUts(
+  gateEnv: GateEnv,
+  hash: string,
+  signal: AbortSignal
+): Promise<unknown> {
   const environment = utsEnvironment(gateEnv.workerEnv);
   if (environment === null) return { status: 'unavailable', retryAfterSeconds: 2 };
   const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx);

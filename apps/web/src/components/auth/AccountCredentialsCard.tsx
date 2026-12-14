@@ -674,7 +674,9 @@ export function AccountCredentialsCard({
                 </div>
                 {showAccountPicker && (
                   <div className="space-y-1.5">
-                    <Label id={`${fieldId}-account-label`}>Context (personal or organization)</Label>
+                    <Label id={`${fieldId}-account-label`}>
+                      Context (personal or organization)
+                    </Label>
                     <Select
                       value={accountValid ? tokenAccount : 'personal'}
                       onValueChange={handleAccountChange}
@@ -702,48 +704,48 @@ export function AccountCredentialsCard({
                 )}
                 {!organization &&
                   (anySandboxAccess || showAccountPicker || hasUnavailableSandboxSelection) && (
-                  <fieldset className="space-y-2">
-                    <legend className="text-sm font-medium">Scopes</legend>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {CREDENTIAL_SCOPE_OPTIONS.map(option => {
-                        const isSandbox = SANDBOX_SCOPE_SET.has(option);
-                        const disabled = isSandbox && !selectedContextSandboxEnabled;
-                        const checked = effectiveScopes.includes(option);
-                        return (
-                          <label
-                            key={option}
-                            className={`border-border bg-card flex items-start gap-2.5 rounded-md border p-2.5 text-sm ${
-                              disabled ? 'opacity-50' : 'cursor-pointer'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              name="scopes"
-                              value={option}
-                              checked={checked}
-                              disabled={disabled}
-                              onChange={() => toggleScope(option)}
-                              className="mt-0.5 size-4"
-                            />
-                            <span className="min-w-0">
-                              <span className="block font-medium">{scopeLabel(option)}</span>
-                              <code className="text-muted-foreground block truncate font-mono text-xs">
-                                {option}
-                              </code>
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                    <p className="text-muted-foreground text-xs">
-                      {hasUnavailableSandboxSelection
-                        ? 'Sandbox access is unavailable for the selected context.'
-                        : selectedContextSandboxEnabled
-                          ? 'Select one or more scopes for this token. Scopes cannot be edited after creation.'
-                          : 'Sandbox scopes are disabled for the selected context.'}
-                    </p>
-                  </fieldset>
-                )}
+                    <fieldset className="space-y-2">
+                      <legend className="text-sm font-medium">Scopes</legend>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {CREDENTIAL_SCOPE_OPTIONS.map(option => {
+                          const isSandbox = SANDBOX_SCOPE_SET.has(option);
+                          const disabled = isSandbox && !selectedContextSandboxEnabled;
+                          const checked = effectiveScopes.includes(option);
+                          return (
+                            <label
+                              key={option}
+                              className={`border-border bg-card flex items-start gap-2.5 rounded-md border p-2.5 text-sm ${
+                                disabled ? 'opacity-50' : 'cursor-pointer'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                name="scopes"
+                                value={option}
+                                checked={checked}
+                                disabled={disabled}
+                                onChange={() => toggleScope(option)}
+                                className="mt-0.5 size-4"
+                              />
+                              <span className="min-w-0">
+                                <span className="block font-medium">{scopeLabel(option)}</span>
+                                <code className="text-muted-foreground block truncate font-mono text-xs">
+                                  {option}
+                                </code>
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <p className="text-muted-foreground text-xs">
+                        {hasUnavailableSandboxSelection
+                          ? 'Sandbox access is unavailable for the selected context.'
+                          : selectedContextSandboxEnabled
+                            ? 'Select one or more scopes for this token. Scopes cannot be edited after creation.'
+                            : 'Sandbox scopes are disabled for the selected context.'}
+                      </p>
+                    </fieldset>
+                  )}
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
                     type="button"

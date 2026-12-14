@@ -587,9 +587,7 @@ it('creates a multi-scope org PAT and forwards org_sso_required refusal from UTS
 
     jest
       .mocked(fetch)
-      .mockResolvedValueOnce(
-        Response.json({ error: 'org_sso_required' }, { status: 403 })
-      );
+      .mockResolvedValueOnce(Response.json({ error: 'org_sso_required' }, { status: 403 }));
     const ssoBlocked = await manage(
       request('POST', { name: 'SSO Org', scopes: [INFERENCE], org: ORG }),
       pat,

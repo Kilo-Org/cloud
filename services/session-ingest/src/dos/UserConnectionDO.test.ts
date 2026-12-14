@@ -2031,6 +2031,33 @@ describe('UserConnectionDO', () => {
       ]);
     });
 
+    it('requests the approval refresh when a duplicate root row moves into permission', async () => {
+      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const service = env.NOTIFICATIONS as unknown as NotificationsService;
+      const refreshParams: unknown[] = [];
+      service.refreshGlanceableSessions = (async (params: unknown) => {
+        refreshParams.push(params);
+      }) as never;
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'idle')]);
+      await flushAsync();
+      refreshParams.length = 0;
+
+      // A CLI can advertise the same session once per viewer plus its own
+      // status row, so one heartbeat carries the id twice. The row that moves
+      // into `permission` must still be named when a later row for the same id
+      // repeats the previous status.
+      sendHeartbeat(doInstance, cliWs, [
+        makeSession('s1', 'permission'),
+        makeSession('s1', 'idle'),
+      ]);
+      await flushAsync();
+
+      expect(refreshParams).toEqual([
+        { userId: 'usr_1', cliSessionIds: ['s1'], approvalChangedSessionIds: ['s1'] },
+      ]);
+    });
+
     it('requests the approval refresh when another connection clears a raise on a permission root', async () => {
       const { doInstance, mockCtx, env } = setupGlanceableDelivery();
       const service = env.NOTIFICATIONS as unknown as NotificationsService;

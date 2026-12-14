@@ -1145,9 +1145,9 @@ export class UserConnectionDO extends DurableObject<Env> {
     });
     const { connectionId } = attachment;
     // Only this connection's rows can change in its own heartbeat, so the status
-    // diff compares two in-memory status maps instead of rebuilding the whole
+    // diff compares two in-memory row lists instead of rebuilding the whole
     // object's aggregate twice (see `effectiveRootStatuses`).
-    const previousStatuses = this.effectiveRootStatuses();
+    const previousStatuses = new Map(this.effectiveRootStatuses());
     const previousSessions = this.connectionSessions.get(connectionId) ?? [];
     const now = Date.now();
     this.lastHeartbeatAt.set(connectionId, now);
@@ -4616,25 +4616,28 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   /**
-   * The status every root row shows in the aggregate: the row's own status, or
-   * the needs-input status one of its child rows hoists onto it.
+   * Every root row the aggregate emits, as `[session id, effective status]`:
+   * the row's own status, or the needs-input status one of its child rows
+   * hoists onto it. One entry per advertised session row, not one per session
+   * id: a CLI can advertise the same session more than once, and the diff must
+   * see each row the way the aggregate emits it.
    *
-   * A heartbeat needs this map before and after it applies its rows, and only
-   * its own rows can change in between. The map walks the in-memory session
+   * A heartbeat needs this list before and after it applies its rows, and only
+   * its own rows can change in between. The list walks the in-memory session
    * lists only, so the diff does not pay `aggregateSessions`'s cost twice: no
    * socket scan, no attachment clone and no row copy.
    */
-  private effectiveRootStatuses(): Map<string, string> {
+  private effectiveRootStatuses(): Array<[string, string]> {
     const hoisted = new Map<string, string>();
     for (const sessions of this.connectionSessions.values()) {
       for (const [root, status] of hoistedChildAttention(sessions)) hoisted.set(root, status);
     }
-    const statuses = new Map<string, string>();
+    const statuses: Array<[string, string]> = [];
     for (const [connectionId, sessions] of this.connectionSessions) {
       for (const session of sessions) {
         if (session.parentSessionId) continue;
         if (this.sessionOwners.get(session.id) !== connectionId) continue;
-        statuses.set(session.id, hoisted.get(session.id) ?? session.status);
+        statuses.push([session.id, hoisted.get(session.id) ?? session.status]);
       }
     }
     return statuses;

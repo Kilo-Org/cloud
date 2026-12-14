@@ -234,6 +234,81 @@ describe('cli-sessions-router', () => {
       });
       expect(secondPage.cliSessions).toHaveLength(1);
       expect(secondPage.nextCursor).toBeNull();
+
+      const seenIds = [...firstPage.cliSessions, ...secondPage.cliSessions].map(s => s.session_id);
+      expect(new Set(seenIds).size).toBe(3);
+    });
+
+    it('should paginate without skipping rows that share an identical timestamp or millisecond', async () => {
+      const tiedUser = await insertTestUser({
+        google_user_email: 'cli-sessions-tied-cursor@example.com',
+        google_user_name: 'CLI Sessions Tied Cursor User',
+        is_admin: false,
+      });
+      const caller = await createCallerForUser(tiedUser.id);
+
+      const tiedExact = '2026-06-01T12:00:00.123456Z';
+      const subMsEarlier = '2026-06-01T12:00:00.123100Z';
+      try {
+        const inserted = await db
+          .insert(cliSessions)
+          .values([
+            {
+              kilo_user_id: tiedUser.id,
+              title: 'Tied A',
+              created_on_platform: 'cli',
+              created_at: tiedExact,
+              updated_at: tiedExact,
+            },
+            {
+              kilo_user_id: tiedUser.id,
+              title: 'Tied B',
+              created_on_platform: 'cli',
+              created_at: tiedExact,
+              updated_at: tiedExact,
+            },
+            {
+              kilo_user_id: tiedUser.id,
+              title: 'Same-ms Earlier',
+              created_on_platform: 'cli',
+              created_at: subMsEarlier,
+              updated_at: subMsEarlier,
+            },
+          ])
+          .returning({ session_id: cliSessions.session_id });
+
+        const collected: string[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < 4; page += 1) {
+          const response = await caller.cliSessions.list({ limit: 1, cursor });
+          collected.push(...response.cliSessions.map(s => s.session_id));
+          if (!response.nextCursor) break;
+          cursor = response.nextCursor;
+        }
+
+        expect(collected).toHaveLength(3);
+        expect(new Set(collected)).toEqual(new Set(inserted.map(row => row.session_id)));
+
+        // Legacy ISO datetime cursors remain accepted for backwards compatibility.
+        const legacyPage = await caller.cliSessions.list({
+          cursor: tiedExact,
+          limit: 10,
+        });
+        expect(legacyPage.cliSessions.map(s => s.title)).toEqual(['Same-ms Earlier']);
+      } finally {
+        await db.delete(cliSessions).where(eq(cliSessions.kilo_user_id, tiedUser.id));
+      }
+    });
+
+    it('should reject malformed pagination cursors', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessions.list({ cursor: '2026-02-31T00:00:00Z|00000000-0000-4000-8000-000000000001' })
+      ).rejects.toThrow();
+      await expect(
+        caller.cliSessions.list({ cursor: '2026-06-01T12:00:00Z|not-a-uuid' })
+      ).rejects.toThrow();
     });
 
     it('should respect custom limit', async () => {

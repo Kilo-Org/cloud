@@ -627,6 +627,14 @@ BEGIN
     ) THEN
       CONTINUE;
     END IF;
+    -- Supabase's `pg_repack` ships `repack.repack_trigger()` owned by `supabase_admin` (`RETURNS
+    -- trigger`) with default PUBLIC EXECUTE, while schema `repack` grants PUBLIC no USAGE — so
+    -- it is neither schema-reachable nor directly callable.
+    IF fn.nspname = 'repack'
+       AND fn.sig::text = 'repack.repack_trigger()'
+       AND NOT pg_catalog.has_schema_privilege('public', 'repack', 'USAGE') THEN
+      CONTINUE;
+    END IF;
     RAISE EXCEPTION 'PUBLIC can execute SECURITY DEFINER function %', fn.sig;
   END LOOP;
 END

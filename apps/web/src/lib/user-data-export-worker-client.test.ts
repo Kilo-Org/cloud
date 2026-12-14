@@ -363,6 +363,40 @@ describe('personal export download from a UTS browser session', () => {
       );
     });
 
+    it('signs the dispatch target with the dedicated secret when one is provisioned', async () => {
+      const dedicated = 'dedicated-export-dispatch-secret-fixture';
+      process.env.USER_DATA_EXPORT_DISPATCH_SECRET = dedicated;
+      try {
+        const token = await signedToken({ scope: dispatchScope });
+        mockBrowserMint.mockResolvedValue({ kind: 'ok', value: { token, sessionDeadline } });
+        const fetchImpl = jest
+          .spyOn(globalThis, 'fetch')
+          .mockResolvedValue(new Response(null, { status: 202 }));
+
+        await expect(dispatchUserDataExport(dispatchInput)).resolves.toEqual({
+          kind: 'accepted',
+        });
+        const targetHeader = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get(
+          EXPORT_DISPATCH_TARGET_HEADER
+        );
+        expect(targetHeader).not.toBeNull();
+        expect(() =>
+          jwt.verify(targetHeader ?? '', dedicated, {
+            algorithms: ['HS256'],
+            audience: EXPORT_DISPATCH_TARGET_AUDIENCE,
+          })
+        ).not.toThrow();
+        expect(() =>
+          jwt.verify(targetHeader ?? '', 'wrong-secret', {
+            algorithms: ['HS256'],
+            audience: EXPORT_DISPATCH_TARGET_AUDIENCE,
+          })
+        ).toThrow();
+      } finally {
+        delete process.env.USER_DATA_EXPORT_DISPATCH_SECRET;
+      }
+    });
+
     it('mints nothing when the account pepper rotated after the request authenticated', async () => {
       mockCurrentPepper.mockResolvedValue('rotated-after-authentication');
       const fetchImpl = jest

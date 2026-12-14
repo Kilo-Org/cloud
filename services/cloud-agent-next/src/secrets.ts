@@ -42,6 +42,8 @@ import {
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+  CLOUD_AGENT_STREAM_TICKET_SECRET: 'CLOUD_AGENT_STREAM_TICKET_SECRET',
+  CLOUD_AGENT_PREVIEW_SESSION_SECRET: 'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
   AGENT_ENV_VARS_PRIVATE_KEY: 'AGENT_ENV_VARS_PRIVATE_KEY',
   R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
@@ -152,6 +154,19 @@ export async function readCloudAgentNextSecret(
 ): Promise<string> {
   if (secretsSource(env) === 'sts') return readBundleSecret(env, name, ctx);
   return readLegacyBinding(env, BINDINGS[name]);
+}
+
+/**
+ * A dedicated secret that is not provisioned yet reads as `undefined`, so its caller keeps the
+ * legacy NEXTAUTH_SECRET behavior until the value lands in the bundle.
+ */
+export async function readOptionalCloudAgentNextSecret(
+  env: CloudAgentNextSecretsEnv,
+  name: CloudAgentNextSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string | undefined> {
+  const value = await readCloudAgentNextSecret(env, name, ctx).catch(() => undefined);
+  return value !== undefined && value.length > 0 ? value : undefined;
 }
 
 /**

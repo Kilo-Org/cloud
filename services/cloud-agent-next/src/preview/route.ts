@@ -10,7 +10,7 @@ import {
   type PreviewClaims,
   type PreviewEntryClaims,
 } from '../auth.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   withPreviewTransport,
@@ -298,10 +298,10 @@ export async function handlePreviewOpen(
       label = previewLabel(target.data.targetId, target.data.port);
     }
   } else {
-    const validated = validatePreviewEntryTicket(
-      ticket,
-      await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
-    );
+    const validated = validatePreviewEntryTicket(ticket, [
+      await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_STREAM_TICKET_SECRET', ctx),
+      await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
+    ]);
     if (validated.success) {
       if (method === 'HEAD' && validated.claims.credential !== undefined)
         return entryResponse(405, 'Method not allowed');
@@ -359,8 +359,19 @@ async function handleEntry(
   } else {
     if (selected !== null) return entryResponse(401, 'Preview ticket is missing or invalid');
     const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-    const ticket = validatePreviewEntryTicket(rawTicket, secret);
-    if (!ticket.success || secret === null || !claimsMatchHost(ticket.claims, match)) {
+    const streamTicketSecret = await readOptionalCloudAgentNextSecret(
+      env,
+      'CLOUD_AGENT_STREAM_TICKET_SECRET',
+      ctx
+    );
+    const ticket = validatePreviewEntryTicket(rawTicket, [streamTicketSecret, secret]);
+    if (!ticket.success || !claimsMatchHost(ticket.claims, match)) {
+      return entryResponse(401, 'Preview ticket is missing or invalid');
+    }
+    const previewSessionSecret =
+      (await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx)) ??
+      secret;
+    if (previewSessionSecret === null) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
     claims = ticket.claims;
@@ -386,7 +397,7 @@ async function handleEntry(
         return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
       }
     }
-    legacy = { secret, nonce: ticket.nonce, expiresAtMs: ticket.expiresAtMs };
+    legacy = { secret: previewSessionSecret, nonce: ticket.nonce, expiresAtMs: ticket.expiresAtMs };
   }
   try {
     await validateClaimsAccess(claims, env, deps);
@@ -612,7 +623,12 @@ async function handleProxy(
     if (websocket) parentSession = result.value.parentSession;
   } else {
     const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-    const session = validatePreviewSessionToken(credential, secret);
+    const previewSessionSecret = await readOptionalCloudAgentNextSecret(
+      env,
+      'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
+      ctx
+    );
+    const session = validatePreviewSessionToken(credential, [previewSessionSecret, secret]);
     if (!session.success || !claimsMatchHost(session.claims, match)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }

@@ -50,14 +50,38 @@ export function mintExportDispatchTarget({
     .sign(new TextEncoder().encode(secret));
 }
 
-/** Whether this binding names the verified bearer and the exact requested export generation. */
+/**
+ * Whether this binding names the verified bearer and the exact requested export generation.
+ * `fallbackSecret`, when set and different, is tried after `secret` so tokens signed before a
+ * dedicated-secret cutover keep verifying until they expire.
+ */
 export async function verifyExportDispatchTarget(
-  input: DispatchTarget & { token: string | null; secret: string; nowSeconds?: number }
+  input: DispatchTarget & {
+    token: string | null;
+    secret: string;
+    fallbackSecret?: string;
+    nowSeconds?: number;
+  }
 ): Promise<boolean> {
   if (input.token === null) return false;
+  const token = input.token;
+  if (await verifyWithSecret(input, token, input.secret)) return true;
+  return (
+    input.fallbackSecret !== undefined &&
+    input.fallbackSecret.length > 0 &&
+    input.fallbackSecret !== input.secret &&
+    (await verifyWithSecret(input, token, input.fallbackSecret))
+  );
+}
+
+async function verifyWithSecret(
+  input: DispatchTarget & { nowSeconds?: number },
+  token: string,
+  secret: string
+): Promise<boolean> {
   const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
   try {
-    const { payload } = await jwtVerify(input.token, new TextEncoder().encode(input.secret), {
+    const { payload } = await jwtVerify(token, new TextEncoder().encode(secret), {
       audience: EXPORT_DISPATCH_TARGET_AUDIENCE,
       algorithms: ['HS256'],
       currentDate: new Date(now * 1000),

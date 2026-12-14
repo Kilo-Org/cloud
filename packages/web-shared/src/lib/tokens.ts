@@ -50,6 +50,16 @@ export async function readNextAuthSecret(): Promise<string> {
   return secret;
 }
 
+/**
+ * The signing secret for a dedicated HMAC use: the dedicated secret when one is provisioned,
+ * else NEXTAUTH_SECRET. An absent or unreadable dedicated value keeps today's behavior, so the
+ * dedicated secret can be provisioned after this code ships with no flag day.
+ */
+export async function readDedicatedOrNextAuthSecret(dedicatedName: string): Promise<string> {
+  const dedicated = await readServerSecret(dedicatedName).catch(() => '');
+  return /\S/.test(dedicated) ? dedicated : readNextAuthSecret();
+}
+
 export async function readKiloBearerSecret(bearer: string | null): Promise<string> {
   if (bearer === null || bearer === ANONYMOUS_BEARER_SENTINEL) return '';
   return readNextAuthSecret();

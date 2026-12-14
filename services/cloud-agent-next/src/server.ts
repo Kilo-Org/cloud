@@ -13,7 +13,7 @@ import type { HonoContext } from './hono-context.js';
 import { logger, withLogTags } from './logger.js';
 import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
-import { readCloudAgentNextSecret } from './secrets.js';
+import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from './secrets.js';
 import { requestContext } from './request-context.js';
 import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
@@ -1167,7 +1167,16 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     'NEXTAUTH_SECRET',
     requestContext(c)
   ).catch(() => null);
-  const ticketResult = validateStreamTicket(ticket, nextAuthSecret, STREAM_TICKET_AUDIENCE);
+  const streamTicketSecret = await readOptionalCloudAgentNextSecret(
+    c.env,
+    'CLOUD_AGENT_STREAM_TICKET_SECRET',
+    requestContext(c)
+  );
+  const ticketResult = validateStreamTicket(
+    ticket,
+    [streamTicketSecret, nextAuthSecret],
+    STREAM_TICKET_AUDIENCE
+  );
   if (!ticketResult.success) {
     logger
       .withFields({ cloudAgentSessionId, error: ticketResult.error })

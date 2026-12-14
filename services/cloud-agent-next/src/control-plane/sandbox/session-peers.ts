@@ -409,6 +409,7 @@ export function createSessionPeers(
       logger
         .withFields({
           logTag: 'session_sync_lease_bind_deadline',
+          sandboxId,
           allocationId: incarnation.allocationID,
           skipped,
           routeCount: routes.length,
@@ -435,6 +436,7 @@ export function createSessionPeers(
         logger
           .withFields({
             logTag: 'session_sync_lease_advance_failed',
+            sandboxId,
             sessionId,
             allocationId: incarnation.allocationID,
             code: decision.code,
@@ -446,6 +448,7 @@ export function createSessionPeers(
       logger
         .withFields({
           logTag: 'session_sync_lease_advance_failed',
+          sandboxId,
           sessionId,
           allocationId: incarnation.allocationID,
           errorClass: error instanceof Error ? error.name : typeof error,

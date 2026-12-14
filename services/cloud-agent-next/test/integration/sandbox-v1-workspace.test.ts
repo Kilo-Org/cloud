@@ -4756,8 +4756,9 @@ describe('sandbox v1 refusal order', () => {
     expectAnswer(await run(), answer);
   });
 
-  // Today: every gate refusal reads capture_failed with the same message, including the ones a
-  // retry cannot fix (bug: the client cannot tell them apart).
+  // A live process or an unfinished request or upload names itself; every other gate refusal
+  // still reads capture_failed with the same message, including the ones a retry cannot fix (bug:
+  // the client cannot tell them apart).
   const captureFailed =
     'capture_failed (retryable): There is no verified recoverable disk for the current allocation';
 
@@ -4925,7 +4926,8 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'a live process',
       second: 'the disk capture',
-      answer: captureFailed,
+      answer:
+        'processes_running (retryable): A process is still running in the sandbox; kill it or let it exit, then stop again',
       run: async () => {
         const { stub, wrapper, disk } = await readyEc2Workspace();
         wrapper.heartbeat(false, false, [{ processId: 'p-live', status: 'running' }]);
@@ -4936,6 +4938,29 @@ describe('sandbox v1 refusal order', () => {
         );
         const answer = await stopAnswer(stub);
         expect(disk.verifyCalls).toBe(0);
+        wrapper.close();
+        return answer;
+      },
+    },
+    {
+      first: 'a request still in flight',
+      second: 'the disk capture',
+      answer:
+        'sandbox_busy (retryable): A request or upload is still in progress; stop again once it finishes',
+      run: async () => {
+        const { stub, wrapper, disk } = await readyEc2Workspace();
+        const read = stub.readWorkspaceFile('notes.txt');
+        const op = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+        if (op?.type !== 'sandbox.file.op') throw new Error('expected file op');
+        const answer = await stopAnswer(stub);
+        expect(disk.verifyCalls).toBe(0);
+        wrapper.send({
+          type: 'sandbox.result',
+          requestId: op.requestId,
+          ok: false,
+          error: { code: 'not_found', message: 'The path does not exist', retryable: false },
+        });
+        await read;
         wrapper.close();
         return answer;
       },
@@ -4987,7 +5012,7 @@ describe('sandbox v1 refusal order', () => {
       return answer;
     });
     await new Promise(resolve => setTimeout(resolve, 500));
-    // Today: alone, this Stop would answer capture_failed for the live process; here it waits
+    // Alone, this Stop would answer processes_running for the live process; here it waits
     // for the lease stop and takes its answer, whatever its own arguments.
     expect(settled).toBe(false);
     expect(disk.verifyCalls).toBe(0);

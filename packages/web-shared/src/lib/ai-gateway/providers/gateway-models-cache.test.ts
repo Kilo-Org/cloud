@@ -648,14 +648,6 @@ describe('isValidOpenRouterModelId', () => {
     'minimax-m3',
     'nvidia/nemotron-3.5-lightning-free',
     'qwen/qwen3.8-max',
-  ])('accepts retained legacy alias %s without consulting the database', async modelId => {
-    const execute = jest.spyOn(readDb, 'execute');
-
-    await expect(isValidOpenRouterModelId(modelId)).resolves.toBe(true);
-    expect(execute).not.toHaveBeenCalled();
-  });
-
-  it.each([
     'anthropic/claude-haiku-4-5',
     'anthropic/claude-sonnet-4-5',
     'anthropic/claude-sonnet-4-6',

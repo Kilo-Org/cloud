@@ -30050,6 +30050,32 @@
     ],
     "searchBlob": "organizations.kiloPass.detail Get detailed information about the organization's Kilo Pass agreement. organizations kilopass detail organizationid organizationId"
   },
+  "organizations.kiloPass.eligibleSeatPurchase": {
+    "path": "organizations.kiloPass.eligibleSeatPurchase",
+    "kind": "query",
+    "summary": "Check whether an organization has an active seat subscription for Kilo Pass and return its paid seat count if eligible.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "kilopass",
+      "eligibleseatpurchase",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.kiloPass.eligibleSeatPurchase Check whether an organization has an active seat subscription for Kilo Pass and return its paid seat count if eligible. organizations kilopass eligibleseatpurchase organizationid organizationId"
+  },
   "organizations.kiloPass.reconcilePayment": {
     "path": "organizations.kiloPass.reconcilePayment",
     "kind": "mutation",

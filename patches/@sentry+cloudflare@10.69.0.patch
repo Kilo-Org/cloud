@@ -66,3 +66,37 @@ diff --git a/build/cjs/wrapMethodWithSentry.js b/build/cjs/wrapMethodWithSentry.
              waitUntil?.(teardown());
              throw e;
            };
+diff --git a/build/esm/client.js b/build/esm/client.js
+--- a/build/esm/client.js
++++ b/build/esm/client.js
+@@ -60,7 +60,12 @@
+    */
+   async flush(timeout) {
+     if (this._flushLock) {
+-      await this._flushLock.finalize();
++      let timer;
++      await Promise.race([
++        this._flushLock.finalize(),
++        ...timeout ? [new Promise((resolve) => timer = setTimeout(resolve, timeout))] : []
++      ]);
++      clearTimeout(timer);
+     }
+     if (this._pendingSpans.size > 0 && this._spanCompletionPromise) {
+       DEBUG_BUILD && debug.log("[CloudflareClient] Waiting for", this._pendingSpans.size, "pending spans to complete...");
+diff --git a/build/cjs/client.js b/build/cjs/client.js
+--- a/build/cjs/client.js
++++ b/build/cjs/client.js
+@@ -62,7 +62,12 @@
+    */
+   async flush(timeout) {
+     if (this._flushLock) {
+-      await this._flushLock.finalize();
++      let timer;
++      await Promise.race([
++        this._flushLock.finalize(),
++        ...timeout ? [new Promise((resolve) => timer = setTimeout(resolve, timeout))] : []
++      ]);
++      clearTimeout(timer);
+     }
+     if (this._pendingSpans.size > 0 && this._spanCompletionPromise) {
+       debugBuild.DEBUG_BUILD && core.debug.log("[CloudflareClient] Waiting for", this._pendingSpans.size, "pending spans to complete...");

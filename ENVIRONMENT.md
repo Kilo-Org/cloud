@@ -24,6 +24,10 @@ STS-backed secrets live in Infisical under the service's workload folder and are
 
 Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
 
+### Web account mirror
+
+- `UTS_WEB_MIRROR_ROLE_FREE` - Leave unset until every UTS reader and rollback version accepts account snapshots without organization roles. Set to `on` for Web to omit roles. After activation, roll back only to readers that accept both formats, even after turning the switch off. Existing receipts can use either format. [SERVER]
+
 ### Web browser session cohort
 
 - `UTS_BROWSER_COHORT_KEY` - Web-only STS secret. Accepts a single key or a JSON object with `active` and optional `previous` keys. New cohort signatures use `active`, and browser retirement receipts are sealed under a key derived from `active` and opened with either configured key. Verification accepts either key. An assignment verified with `previous` is renewed with `active` without changing its cohort. Make both keys available to readers before promoting the new key, and keep the outgoing key until its launches, assignments, and retirement receipts have been renewed, completed, or expired. Rotating `NEXTAUTH_SECRET` does not affect those receipts. [SECRET]

@@ -216,7 +216,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       await getBrowserSessionStateWithAuthority();
     authorityRead = scopedAuthorityRead;
     if (state.status === 'signed_in') return liveRedirect();
-    if (state.status === 'ended') endedSession = true;
+    endedSession = state.status === 'signed_out' && state.retirement !== undefined;
     if (state.status === 'unavailable') {
       return browserProblemResponse({
         status: 503,

@@ -1206,6 +1206,28 @@ describe('readBrowserSessionForRequest', () => {
     });
   });
 
+  test('an in-flight ordinary read cannot overwrite passkey freshness', async () => {
+    const { sessionCookie } = await signIn();
+    const delayed = gatedSetup();
+    const pending = readBrowserSessionForRequest(delayed.setup, sessionCookie);
+    await delayed.reached;
+    for (const session of uts.sessions.values()) session.amr = ['email', 'passkey'];
+
+    try {
+      expect(await readBrowserSession(setup, sessionCookie)).toMatchObject({
+        status: 'active',
+        session: { amr: ['email', 'passkey'] },
+      });
+    } finally {
+      delayed.release();
+    }
+    expect(await pending).toMatchObject({ status: 'active', session: { amr: ['email'] } });
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject({
+      status: 'active',
+      session: { amr: ['email', 'passkey'] },
+    });
+  });
+
   test('a fresh read that finds the session ended drops the cached answer', async () => {
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');

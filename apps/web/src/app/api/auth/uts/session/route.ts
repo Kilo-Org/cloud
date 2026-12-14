@@ -34,7 +34,8 @@ export async function GET(request?: Request): Promise<Response> {
     return browserSessionResponse({ status: 404 });
   }
   const state = await getBrowserSessionState();
-  logBrowserSessionCheck(request, browserSessionCheckOutcome(state));
+  const outcome = browserSessionCheckOutcome(state);
+  logBrowserSessionCheck(request, outcome);
   switch (state.status) {
     case 'signed_in':
       return browserSessionResponse({
@@ -54,8 +55,7 @@ export async function GET(request?: Request): Promise<Response> {
       });
     case 'refused':
       return browserSessionResponse({ status: state.httpStatus, json: { status: 'refused' } });
-    case 'ended':
     case 'signed_out':
-      return browserSessionResponse({ status: 401, json: { status: state.status } });
+      return browserSessionResponse({ status: 401, json: { status: outcome } });
   }
 }

@@ -3,7 +3,10 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
-import { hasUtsBrowserCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  hasUtsBrowserCookie,
+  SessionCheckUnavailableError,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
@@ -78,6 +81,8 @@ export default async function SignInPage({
   // cookie.
   if (hasUtsBrowserCookie(cookieHeader) && params.reauth === undefined && params.uts !== '1') {
     const state = await getBrowserSessionState();
+    if (state.status === 'unavailable')
+      throw new SessionCheckUnavailableError(state.retryAfterSeconds);
     if (state.status === 'signed_in') redirect(getSignInCallbackUrl(params));
   }
 

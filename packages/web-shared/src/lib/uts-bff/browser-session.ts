@@ -1223,42 +1223,11 @@ async function readIssuerSession(
   };
 }
 
-export async function readBrowserSession(
+export function readBrowserSession(
   setup: BrowserSessionSetup,
   cookieHeader: string | null
 ): Promise<BrowserSessionRead> {
-  const stored = requestSessionCookies(setup, cookieHeader);
-  if (stored.status === 'none') return { status: 'absent' };
-  if (stored.status === 'invalid') {
-    return { status: 'ended', wellFormedHandle: stored.handles.length > 0 };
-  }
-  const key = sessionReadKey(setup, stored.cookie.handle);
-  // Any shared read already in flight started before this authoritative read; mark it so it
-  // cannot later overwrite our fresher cache entry with pre-step-up `amr`/`auth_time`.
-  const olderPending = sessionReadLoads.get(key);
-  if (olderPending !== undefined) {
-    olderPending.invalidated = true;
-    sessionReadLoads.delete(key);
-  }
-  const epochBefore = browserSessionReadEpoch();
-  const read = await readIssuerSession(setup, stored.cookie.handle);
-  if (read.status === 'active') {
-    if (browserSessionReadEpoch() === epochBefore) {
-      rememberSessionRead(key, read.session, read.readAt);
-    }
-    return {
-      status: 'active',
-      handle: stored.cookie.handle,
-      binding: stored.cookie.binding,
-      session: read.session,
-    };
-  }
-  if (read.status === 'ended') {
-    // This read is authoritative: a cached answer for the handle must not outlive it.
-    invalidateSessionRead(key);
-    return { status: 'ended', wellFormedHandle: true };
-  }
-  return read;
+  return readBrowserSessionCookie(setup, cookieHeader, 'fresh');
 }
 
 /**
@@ -1521,9 +1490,17 @@ export function hasWarmScopedUtsSessionRead(cookieHeader: string | null): boolea
  * unchanged. `readBrowserSession` remains the uncached read for flows that must ask the issuer
  * each time.
  */
-export async function readBrowserSessionForRequest(
+export function readBrowserSessionForRequest(
   setup: BrowserSessionSetup,
   cookieHeader: string | null
+): Promise<BrowserSessionRead> {
+  return readBrowserSessionCookie(setup, cookieHeader, 'reuse');
+}
+
+async function readBrowserSessionCookie(
+  setup: BrowserSessionSetup,
+  cookieHeader: string | null,
+  policy: 'fresh' | 'reuse'
 ): Promise<BrowserSessionRead> {
   const stored = requestSessionCookies(setup, cookieHeader);
   if (stored.status === 'none') return { status: 'absent' };
@@ -1532,25 +1509,40 @@ export async function readBrowserSessionForRequest(
   }
   const { handle, binding } = stored.cookie;
   const key = sessionReadKey(setup, handle);
-  const now = Date.now();
-  let cached = sessionReadCache.get(key);
-  if (
-    cached !== undefined &&
-    (now - cached.readAt > BROWSER_SESSION_READ_MAX_AGE_MS || !sessionIsLive(cached.session, now))
-  ) {
-    // The grace path moves `usedAt`, so the reuse window alone does not bound how long it answers.
-    sessionReadCache.delete(key);
-    cached = undefined;
+  let read: IssuerSessionRead;
+  if (policy === 'fresh') {
+    // An older shared read must not overwrite this read with pre-step-up `amr`/`auth_time`.
+    const olderPending = sessionReadLoads.get(key);
+    if (olderPending !== undefined) {
+      olderPending.invalidated = true;
+      sessionReadLoads.delete(key);
+    }
+    const epochBefore = browserSessionReadEpoch();
+    read = await readIssuerSession(setup, handle);
+    if (read.status === 'active' && browserSessionReadEpoch() === epochBefore) {
+      rememberSessionRead(key, read.session, read.readAt);
+    }
+  } else {
+    const now = Date.now();
+    const cached = sessionReadCache.get(key);
+    if (cached !== undefined) {
+      if (
+        now - cached.readAt > BROWSER_SESSION_READ_MAX_AGE_MS ||
+        !sessionIsLive(cached.session, now)
+      ) {
+        // The grace path moves `usedAt`; that window alone does not bound reuse.
+        sessionReadCache.delete(key);
+      } else if (now - cached.usedAt < BROWSER_SESSION_READ_REUSE_MS) {
+        return { status: 'active', handle, binding, session: cached.session, fromCache: true };
+      }
+    }
+    read = await sharedIssuerSessionRead(setup, key, handle);
   }
-  if (cached !== undefined && now - cached.usedAt < BROWSER_SESSION_READ_REUSE_MS) {
-    return { status: 'active', handle, binding, session: cached.session, fromCache: true };
-  }
-
-  const read = await sharedIssuerSessionRead(setup, key, handle);
   if (read.status === 'active') {
     return { status: 'active', handle, binding, session: read.session };
   }
   if (read.status === 'ended') {
+    // A confirmed end supersedes every cached answer for this handle.
     invalidateSessionRead(key);
     return { status: 'ended', wellFormedHandle: true };
   }

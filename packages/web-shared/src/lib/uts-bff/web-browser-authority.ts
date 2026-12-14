@@ -95,29 +95,28 @@ export type BrowserAuthorityRead =
  * Why a read selected no authority. Only `stale` reasons describe a browser that is signed out;
  * every other reason is a transient failure or a row no writer produces, and stays a retry answer.
  */
-type BrowserAuthorityRejectionReason =
-  | 'cookie_parse'
-  | 'absent_row'
-  | 'expired_binding'
-  | 'expired_binding_reserved'
-  | 'unused_candidates'
-  | 'unused_credential'
-  | 'partial_row'
-  | 'competing_established'
-  | 'competing_initial'
-  | 'row_shape'
-  | 'invalid_reservation'
-  | 'expiry'
-  | 'ended_shape'
-  | 'live_shape'
-  | 'credential_mismatch'
-  | 'no_candidate'
-  | 'database';
-
-type BrowserAuthorityRejection = {
-  kind: 'unavailable' | 'stale';
-  reason: BrowserAuthorityRejectionReason;
-};
+type BrowserAuthorityRejection =
+  | {
+      kind: 'stale';
+      reason: 'absent_row' | 'expired_binding' | 'unused_candidates' | 'unused_credential';
+    }
+  | {
+      kind: 'unavailable';
+      reason:
+        | 'cookie_parse'
+        | 'expired_binding_reserved'
+        | 'partial_row'
+        | 'competing_established'
+        | 'competing_initial'
+        | 'row_shape'
+        | 'invalid_reservation'
+        | 'expiry'
+        | 'ended_shape'
+        | 'live_shape'
+        | 'credential_mismatch'
+        | 'no_candidate'
+        | 'database';
+    };
 
 type BrowserAuthorityClassification<T extends { authority: BrowserAuthority }> =
   | Exclude<BrowserAuthorityRead, { kind: 'unavailable' | 'stale' | 'current' }>
@@ -130,20 +129,19 @@ type BrowserAuthorityClassification<T extends { authority: BrowserAuthority }> =
  */
 const pendingAuthorityOutcomes = new Map<string, number>();
 
-function reportAuthorityRejection(rejection: BrowserAuthorityRejection): void {
-  const key = `browser-authority:${rejection.kind}:${rejection.reason}`;
-  pendingAuthorityOutcomes.set(key, (pendingAuthorityOutcomes.get(key) ?? 0) + 1);
-  if (!claimReportWindow(key, Date.now())) return;
-  const count = pendingAuthorityOutcomes.get(key) ?? 1;
-  pendingAuthorityOutcomes.set(key, 0);
-  console.warn(
-    JSON.stringify({
-      event: 'browser_authority_unreadable',
-      outcome: rejection.kind,
-      reason: rejection.reason,
-      count,
-    })
-  );
+function rejectBrowserAuthority(rejection: BrowserAuthorityRejection) {
+  const { kind, reason } = rejection;
+  const key = `browser-authority:${kind}:${reason}`;
+  const count = (pendingAuthorityOutcomes.get(key) ?? 0) + 1;
+  if (claimReportWindow(key, Date.now())) {
+    pendingAuthorityOutcomes.set(key, 0);
+    console.warn(
+      JSON.stringify({ event: 'browser_authority_unreadable', outcome: kind, reason, count })
+    );
+  } else {
+    pendingAuthorityOutcomes.set(key, count);
+  }
+  return { kind };
 }
 
 /** Tests start from clean counters; the report window resets separately. */
@@ -626,10 +624,7 @@ export async function readBrowserAuthorityWithUser(
 ): Promise<BrowserAuthorityWithUserRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (parsed === null) {
-    reportAuthorityRejection({ kind: 'unavailable', reason: 'cookie_parse' });
-    return { kind: 'unavailable' };
-  }
+  if (parsed === null) return rejectBrowserAuthority({ kind: 'unavailable', reason: 'cookie_parse' });
   const { bindings, credentials } = parsed;
   if (bindings.size === 0) return { kind: 'unbound' };
 
@@ -659,10 +654,8 @@ export async function readBrowserAuthorityWithUser(
       .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))
       .limit(bindings.size);
     const classified = classifySelectedAuthority(rows, bindings, credentials);
-    if (classified.kind === 'unavailable' || classified.kind === 'stale') {
-      reportAuthorityRejection(classified);
-      return { kind: classified.kind };
-    }
+    if (classified.kind === 'unavailable' || classified.kind === 'stale')
+      return rejectBrowserAuthority(classified);
     if (classified.kind !== 'current') return classified;
     return {
       kind: 'current',
@@ -676,8 +669,7 @@ export async function readBrowserAuthorityWithUser(
       ),
     };
   } catch {
-    reportAuthorityRejection({ kind: 'unavailable', reason: 'database' });
-    return { kind: 'unavailable' };
+    return rejectBrowserAuthority({ kind: 'unavailable', reason: 'database' });
   }
 }
 
@@ -689,10 +681,7 @@ async function selectBrowserAuthority(
 ): Promise<BrowserAuthorityRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (parsed === null) {
-    reportAuthorityRejection({ kind: 'unavailable', reason: 'cookie_parse' });
-    return { kind: 'unavailable' };
-  }
+  if (parsed === null) return rejectBrowserAuthority({ kind: 'unavailable', reason: 'cookie_parse' });
   const { bindings, credentials } = parsed;
   // An authority cookie whose binding cookie is gone can never be selected again: signed out.
   if (bindings.size === 0) return { kind: 'unbound' };
@@ -710,10 +699,8 @@ async function selectBrowserAuthority(
       bindings,
       credentials
     );
-    if (classified.kind === 'unavailable' || classified.kind === 'stale') {
-      reportAuthorityRejection(classified);
-      return { kind: classified.kind };
-    }
+    if (classified.kind === 'unavailable' || classified.kind === 'stale')
+      return rejectBrowserAuthority(classified);
     if (classified.kind !== 'current') return classified;
     return {
       kind: 'current',
@@ -721,8 +708,7 @@ async function selectBrowserAuthority(
       credential: classified.credential,
     };
   } catch {
-    reportAuthorityRejection({ kind: 'unavailable', reason: 'database' });
-    return { kind: 'unavailable' };
+    return rejectBrowserAuthority({ kind: 'unavailable', reason: 'database' });
   }
 }
 

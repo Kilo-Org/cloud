@@ -379,7 +379,7 @@ describe('one session family per browser', () => {
     expect(result.utsBrowserRefusal).toBe(true);
     expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
     expect(mockGetServerSession).not.toHaveBeenCalled();
-    expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement });
+    expect(await getBrowserSessionState()).toEqual({ status: 'signed_out', retirement });
   });
 
   test('a web-session pepper rotation ends the UTS session here; NextAuth does not answer', async () => {
@@ -395,7 +395,7 @@ describe('one session family per browser', () => {
     expect(result.utsBrowserRefusal).toBe(true);
     expect(mockGetServerSession).not.toHaveBeenCalled();
     // UTS still holds the session: its cookie must be ended there before it is cleared.
-    expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
+    expect(await getBrowserSessionState()).toEqual({ status: 'signed_out', retirement: 'pending' });
     expect([...uts.sessions.values()].some(session => session.ended)).toBe(false);
   });
 
@@ -414,7 +414,7 @@ describe('one session family per browser', () => {
     uts.failNext(END_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
     expect(await endBrowserSession(setup, cookie)).toMatchObject({ kind: 'retry' });
 
-    expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
+    expect(await getBrowserSessionState()).toEqual({ status: 'signed_out', retirement: 'pending' });
     const result = await getUserFromAuth({ adminOnly: false });
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(401);
@@ -563,7 +563,7 @@ describe('outage', () => {
     expect(after.user).toBeNull();
     expect(after.authFailedResponse?.status).toBe(401);
     expect(after.credentialsRejected).toBe(true);
-    expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
+    expect(await getBrowserSessionState()).toEqual({ status: 'signed_out', retirement: 'pending' });
   });
 
   test('a page never redirects to sign-in during an outage', async () => {

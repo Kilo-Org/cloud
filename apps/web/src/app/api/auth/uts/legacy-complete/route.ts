@@ -198,7 +198,9 @@ export async function POST(request: NextRequest): Promise<Response> {
           : null;
     if (
       authority.family === 'uts' &&
-      (prior === null || browserState.status !== 'ended' || browserState.retirement !== 'pending')
+      (prior === null ||
+        browserState.status !== 'signed_out' ||
+        browserState.retirement !== 'pending')
     )
       return refused(409, 'browser_session_ended');
     if (
@@ -252,7 +254,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const ownsRetirement = ownsBrowserReservation(authority, retirement, 'issue');
     if (
       prior !== null &&
-      browserState.status === 'ended' &&
+      browserState.status === 'signed_out' &&
       browserState.retirement === 'pending'
     ) {
       if (

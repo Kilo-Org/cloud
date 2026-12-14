@@ -22,7 +22,7 @@ try {
 }
 ```
 
-The default API origin is `https://api.kilo.ai`. Set `KILO_SANDBOX_URL` in Node.js
+The default API origin is `https://cloud-agent.kiloapps.ai`. Set `KILO_SANDBOX_URL` in Node.js
 or Bun, or pass `url` directly. Pass `organizationId` to select an organization.
 
 A single `cloud-agent-next:sandboxes.v1.use` PAT covers the full workflow in

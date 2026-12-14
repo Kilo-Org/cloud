@@ -5572,6 +5572,12 @@ describe('retained workspace release', () => {
       }
     }
     expect(promptFrames).toBe(1);
+    // A duplicate prompt would be the next frame; none arrives.
+    const duplicate = await resumed.wrapper.nextSkipping(
+      ['heartbeat_ack', 'sandbox.process.credit'],
+      300
+    );
+    expect(duplicate?.type).not.toBe('session.prompt');
     expect((await stub.status({ sessionId: SESSION })).view).toMatchObject({ state: 'ready' });
   });
 
@@ -5750,7 +5756,7 @@ describe('retained workspace release', () => {
 
   it('keeps a started release through a wake and finishes it from the alarm', async () => {
     const { stub, provider, destroyed, destroyCalls, availableCalls } = await adoptedRetained(0, {
-      destroyResults: ['retryable', 'terminal'],
+      destroyResults: ['retryable', 'destroyed'],
     });
     await prepareAndStop(stub, provider, 'webhook');
     await runInDurableObject(stub, instance =>
@@ -5782,7 +5788,7 @@ describe('retained workspace release', () => {
 
   it('advances the retry backoff across a restart and stays idempotent', async () => {
     const { stub, provider, destroyed } = await adoptedRetained(0, {
-      destroyResults: ['retryable', 'retryable', 'terminal'],
+      destroyResults: ['retryable', 'retryable', 'destroyed'],
     });
     await prepareAndStop(stub, provider, 'webhook');
     await runInDurableObject(stub, instance =>

@@ -384,10 +384,7 @@ function runSync(flags) {
   const missing = projectEntry.rules.filter(
     expected =>
       !liveRules.some(
-        live =>
-          live.active === true &&
-          live.valid === true &&
-          hasBaseShapedGroup(live, expected.id)
+        live => live.active === true && live.valid === true && hasBaseShapedGroup(live, expected.id)
       )
   );
 

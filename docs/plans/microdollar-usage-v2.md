@@ -21,7 +21,8 @@ partition:
 
    `C` is 00:00 UTC on the first day of a month, set in code. Ship readers with
    the same change that read the old tables and v2 with the same predicates.
-3. Move readers to rollups where that is cheaper than reading raw rows.
+3. Keep readers on the rollups where they already are, and move others where
+   that is cheaper than reading raw rows.
 4. Freeze the old tables once nothing can still write to them, at `C` plus the
    deduplication window. They then stay in place, read-only, and readers that
    need older history keep reading them.
@@ -39,9 +40,8 @@ partition:
   is hours of `CREATE UNIQUE INDEX CONCURRENTLY` with no benefit afterwards.
 - **Attach scan.** Attaching needs a validated `CHECK` on `created_at` that
   matches the partition bound, or `ATTACH` scans the whole table.
-- **Foreign keys.** A foreign key to the old `id` would need `created_at`. Only
-  one is left, and it is dropped anyway (see
-  [Foreign keys](#foreign-keys)).
+- **Foreign keys.** None reference the table today, but any future one to the
+  old `id` would need `created_at`.
 
 ### Why not copy all history
 
@@ -147,9 +147,9 @@ parent, so it cascades to every partition.
 | Index | Serves |
 |---|---|
 | PK `(id, created_at)` | Idempotent insert, id lookups (request log details, Enkrypt details, benchmark receipts, the deduplication pre-check). |
-| `(user_numeric_id, created_at)` | Balance recomputation, profile usage, personal request logs, Kilo Pass period usage, autocomplete metrics, `hasGatewayUsage`, the first-usage probe. |
-| `(organization_numeric_id, created_at) WHERE organization_numeric_id IS NOT NULL` | Organization request logs, reports and usage stats, organization balance recomputation, sales demo reset, the organization tail of the interactions chart. |
-| `(created_at, user_numeric_id, organization_numeric_id, cost)` | Index-only spend-alert sweep, every 5 minutes. Also serves rollup time slices, `/api/up`, and the daily-rollup repair's day sums. |
+| `(user_numeric_id, created_at)` | Balance recomputation, personal request logs, Kilo Pass period usage, `hasGatewayUsage`, the first-usage probe. |
+| `(organization_numeric_id, created_at) WHERE organization_numeric_id IS NOT NULL` | Organization request logs, the raw part of the organization usage summary, organization balance recomputation, sales demo reset, the organization tail of the interactions chart. |
+| `(created_at, user_numeric_id, organization_numeric_id, cost)` | Index-only spend-alert sweep, every 5 minutes. Also serves rollup time slices and `/api/up`. |
 | `(session_numeric_id) WHERE session_numeric_id IS NOT NULL` | Session filters: request logs, the code review billing summary, the briefing reconciliation, the provider-metadata download and the scoreboard. |
 
 This is five indexes instead of today's nine across both tables, counting both
@@ -182,7 +182,7 @@ the same id and `created_at`, so v2 stores them as one row:
 The trade-off is a wider row for readers that need only core columns:
 
 - The spend-alert sweep, the hottest of them, is index-only and unaffected.
-- Balance recomputation, the Kilo Pass period sums and the daily-rollup repair
+- Balance recomputation and the Kilo Pass period sums
   fetch one heap tuple per matching row. A user's rows are scattered across
   pages anyway, so row width barely changes the pages they read.
 
@@ -281,11 +281,11 @@ Test files and local-only seeds are listed separately.
 
 | Writer | Location | Tables | Plan |
 |---|---|---|---|
-| Usage writer `insertUsageAndMetadataWithBalanceUpdate` (via `insertUsageRecord`) | `packages/web-shared/src/lib/ai-gateway/processUsage.ts` | usage + metadata INSERT, `kilocode_users` UPDATE, repair enqueue | Route by `created_at`. Below `C`, keep both inserts; at or above `C`, insert one v2 row. Use the v2 insert and pre-check described in [Cutover mechanics](#cutover-mechanics). Callers: the gateway (direct and SFO handoff), `/api/internal/usage/record` (usage-ingest consumer, auto-routing classifier, benchmark grader), the admin dev insert route, `scripts/usage/benchmark-worker.ts`. |
-| Sales demo seeding | `apps/web/src/lib/organizations/sales-demo-usage.ts` | usage + metadata INSERT, `microdollar_usage_daily` upsert | Route by `created_at`. Write one v2 row per usage, with the metadata columns. |
+| Usage writer `insertUsageAndMetadataWithBalanceUpdate` (via `insertUsageRecord`) | `packages/web-shared/src/lib/ai-gateway/processUsage.ts` | usage + metadata INSERT, `kilocode_users` UPDATE | Route by `created_at`. Below `C`, keep both inserts; at or above `C`, insert one v2 row. Use the v2 insert and pre-check described in [Cutover mechanics](#cutover-mechanics). Callers: the gateway (direct and SFO handoff), `/api/internal/usage/record` (usage-ingest consumer, auto-routing classifier, benchmark grader), the admin dev insert route, `apps/web/src/scripts/usage/benchmark-worker.ts`. |
+| Sales demo seeding | `apps/web/src/lib/organizations/sales-demo-usage.ts` | usage + metadata INSERT | Route by `created_at`. Write one v2 row per usage, with the metadata columns. |
 | Sales demo reset | `apps/web/src/lib/organizations/sales-demo.ts` (`sales-demo-reset` cron) | metadata + usage DELETE by organization | Delete from both until Phase 4. Demo rows are backdated at most 30 days, so none remain in the old tables after `C + 30 days`. |
 | Dev consume credits | `apps/web/src/app/api/dev/consume-credits/route.ts` | usage INSERT | Dev only. Write v2. |
-| Local seeds and scripts | `dev/seed/usage/usage-rows.ts`, `dev/seed/app/org-request-logs.ts`, `apps/web/src/scripts/db/seed-fake-usage-for-org.ts`, `apps/web/src/scripts/usage/lib/generate-mock-usage.ts`, `apps/web/src/scripts/usage/benchmark-insert-usage.ts`, `dev/seed/app/usage-evidence.ts` (reader) | INSERT, DELETE, TRUNCATE, SELECT | Switch to v2 in Phase 2. |
+| Local seeds and scripts | `dev/seed/usage/usage-rows.ts` (raw rows for sales demo organizations only), `dev/seed/app/org-request-logs.ts`, `apps/web/src/scripts/db/seed-fake-usage-for-org.ts`, `apps/web/src/scripts/usage/lib/generate-mock-usage.ts`, `apps/web/src/scripts/usage/benchmark-insert-usage.ts`, `dev/seed/app/usage-evidence.ts` (reader) | INSERT, DELETE, TRUNCATE, SELECT | Switch to v2 in Phase 2. |
 | Test helper | `packages/web-shared/src/tests/helpers/microdollar-usage.helper.ts` | INSERT | Parameterize by table during the transition. |
 
 These do not write the ledger:
@@ -301,15 +301,14 @@ These do not write the ledger:
 | Reader | Location | Key | Tier | Plan |
 |---|---|---|---|---|
 | Duplicate lookup `findAlreadyRecordedUsage` | `processUsage.ts` | id, user | Recent (up to the dedupe window) | Replaced by the in-statement pre-check and `ON CONFLICT`. |
-| First-usage probe (`first_usage` CTE) | `processUsage.ts` | user | Full (existence) | The probe fires for personal requests but counts an earlier row in any scope. Before `C`, backfill `kilocode_users.has_usage` from usage in every scope, personal and organization. The probe then reads v2 only, and is removed once every user is flagged. |
+| First-usage probe (`first_usage` CTE) | `processUsage.ts` | user | Full (existence) | The probe fires for personal requests but counts an earlier row in any scope. The writer already sets `kilocode_users.has_usage` and skips the probe once it is set, but accounts that predate the column start false. Before `C`, backfill the flag from usage in every scope. The probe then reads v2 only, and is removed once every user is flagged. |
 | `hasGatewayUsage` | `apps/web/src/routers/user-router.ts` | user, primary | Full (existence) | Read both tables (cheap: one index probe each). Long term, use an "ever used" flag set by the same backfill. |
 | Spend-alert sweep | `apps/web/src/lib/spend-alerts/sweep.ts` (`dispatch-spend-alerts`, every 5 min) | created_at, primary | Recent (3 h) | Union both tables, each index-only. |
-| Spend-alert compute backfill | `apps/web/src/lib/spend-alerts/compute-backfill.ts` | created_at + scope | Bounded (30 d) | Union both. |
+| Spend-alert compute backfill | `apps/web/src/lib/spend-alerts/compute-backfill.ts` | created_at + scope, via `sweepHourlyBuckets` | Bounded (30 d) | Covered by the sweep's union. |
 | `usage_hourly` builder | `apps/web/src/lib/usage-hourly-rollup.ts` via `usage-analytics/request-source.ts` | created_at slices, primary | Recent; backfill by slice | The source helper returns id-keyed rows from both tables. See [Rollups](#rollups). |
-| `auto_routing_usage_hourly` builder | `apps/web/src/lib/routing-usage-hourly-rollup.ts` (manual or operator-triggered) | created_at slices | Recent, 30 d backfill | Same source helper, joined to `auto_routing_decision_v2` within each slice's window. |
-| Usage analytics live tail and sales demo reads | `apps/web/src/lib/usage-analytics/query.ts` | created_at + scope | Recent (8 h tail); 30 d for demo orgs | Same source helper. |
+| `auto_routing_usage_hourly` builder | `apps/web/src/lib/auto-routing-usage-hourly-rollup.ts` (`auto-routing-usage-rollup` cron, gated by `AUTO_ROUTING_USAGE_SCHEDULED_BUILDS_ENABLED`) | created_at slices | Recent, 30 d backfill | Same source helper, joined to `auto_routing_decision_v2` within each slice's window. |
+| Usage analytics live rows and sales demo reads | `apps/web/src/lib/usage-analytics/query.ts` (`usageSourceSql`), also used by `apps/web/src/lib/auto-routing-analytics/task-row-source.ts` | created_at + scope | Recent (hours not yet built, capped by `maxLiveMs`); 30 d for demo orgs | Same source helper. |
 | Organization AI adoption interactions | `apps/web/src/lib/organizations/ai-adoption-interactions.ts`, `packages/web-shared/src/lib/organizations/organization-usage.ts` | organization, created_at | Recent (8 h tail); range for demo orgs | Union both. |
-| Daily-rollup repair `repairClaimedDailyUsageRollup` | `packages/web-shared/src/lib/ai-gateway/usage-daily-rollup-repairs.ts` (hourly cron) | owner, UTC day, primary | Bounded (one day, any age) | Union both. The repair recomputes from scratch, so it stays idempotent. |
 | `/api/up` | `apps/web/src/app/api/up/route.ts` | created_at, primary | Recent (5 min) | Union, then v2 only. |
 | Auto-routing benchmark production profile | `apps/web/src/app/api/internal/auto-routing-benchmark/production-profile/route.ts` | metadata created_at + auto model | Recent (6 h) | Union both. |
 | Request log list | `apps/web/src/lib/request-logs/request-log-queries.ts`, personal and organization routers | scope + 1 h window | Bounded (1 h window at any start) | Union both. A window can sit anywhere in history. Task filters semi-join `auto_routing_decision_v2` within the same window. |
@@ -318,12 +317,9 @@ These do not write the ledger:
 | Benchmark usage receipts | `packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts` | `id IN (...)`, primary | Recent (by id) | Bound by the v7 id timestamp. The Worker mints these ids just before the call. |
 | Code review billing summary | `apps/web/src/lib/code-reviews/db/code-reviews.ts` | session + metadata created_at, primary | Bounded (review lifetime) | Union both; add `usage.created_at` bounds. |
 | Agent briefing charge reconciliation | `apps/web/src/lib/agent-briefing/summary.ts` | user + session ids | Unbounded in SQL, recent in practice | Add a `created_at` bound from the briefing, then union. |
-| Organization `usageStats` | `apps/web/src/routers/organizations/organization-router.ts` | organization, 30 d | Bounded (30 d) | Move to `usage_hourly`/`usage_daily` plus the raw tail and partial-day edges. Rollups exclude sales demo organizations, so those keep the raw query. Verify that results match the current query, including the rolling 30-day start. |
-| Kilo Pass current-period usage (user and admin) | `apps/web/src/routers/kilo-pass-router.ts`, `apps/web/src/routers/admin-router.ts` | user, period, primary | Bounded (one period) | Union both. It needs fresh, exact sums, so it cannot use a rollup. |
-| Kilo Pass 3-month average | `kilo-pass-router.ts` | `microdollar_usage_daily` only | Bounded (90 d) | No change. |
-| Autocomplete November usage | `apps/web/src/lib/autocomplete-november-usage.ts` | user, fixed month | Bounded | Union both (it is a fixed past month, so the old table only). |
-| Profile usage chart | `apps/web/src/app/api/profile/usage/route.ts` | user (+ organization), period | Period, with `all` = **full** | Move to `usage_daily` plus the raw tail and partial-day edges. Keep its scopes (personal, one organization, or both for the `all` view) and its `COALESCE(requested_model, model)` grouping. The `all` period starts at `USAGE_HOURLY_START` unless the rollup is backfilled earlier. |
-| Autocomplete metrics | `user-router.ts` `getAutocompleteMetrics` | user, model, period | Period, with `all` = **full** | Same as the profile chart. Filter on the stored `model` id for the autocomplete model, as the raw query filters on `model`, not `requested_model`. |
+| Organization usage summary (`usageStats`) | `apps/web/src/lib/organizations/organization-usage-summary.ts` | organization, 30 d | Bounded (30 d) | Already reads rollups for built hours. Its raw part (gaps, partial edge hours, the unbuilt tail, and all of a sales demo organization) unions both tables. |
+| Kilo Pass current-period usage, user | `apps/web/src/routers/kilo-pass-router.ts` (`getCurrentPeriodInferenceMicrodollars`) | user, period, primary | Bounded (one period) | Union both. It runs only when the user has no usage baseline, and needs a fresh, exact sum. |
+| Kilo Pass current-period usage, admin | `apps/web/src/lib/kilo-pass/admin-period-usage.ts` | user, period | Bounded (one period) | Already reads rollups for built hours. Its raw gaps and tail union both tables. |
 | User balance recomputation | `apps/web/src/lib/user/recompute-balances.ts` (admin) | user, `ORDER BY created_at`, primary | **Full**, row order | Merge both tables in `created_at` order (see [Full-history readers](#full-history-readers)). |
 | Organization balance recomputation | `apps/web/src/lib/recomputeOrganizationBalances.ts` (admin) | organization, `ORDER BY created_at`, primary | **Full**, row order | Same as the user recomputation. |
 | Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query. `all` reads both tables. |
@@ -333,6 +329,11 @@ These do not write the ledger:
 | User data export | `services/user-data-export/src/source-adapters.ts` | Warehouse copies of `microdollar_usage_metadata` and derived usage tables, by owner | Full | It reads the warehouse, not PostgreSQL. The external sync that loads the warehouse must read v2 before `C`. |
 | Outside the repo | A logical-replication publication with a column list over both tables; the production-only `microdollar_usage_with_metadata` view (mentioned in `services/sts/sql/harden-runtime-db-roles.sql`); PostHog saved queries (`apps/web/src/scripts/posthog/audit-microdollar-usage.ts` searches them) | n/a | n/a | The publication and the view reference `cache_discount`, `machine_id`, `http_ip_id`, `vercel_ip_country_id` and `session_id`, among others. Their replication slots are currently inactive. Confirm with the owners whether they are still used, then switch them to v2 before `C` or retire them. |
 
+These read only rollups and need no change: the profile usage chart
+(`apps/web/src/app/api/profile/usage/route.ts`, via `readProfileUsage`), the
+Kilo Pass 3-month average, the admin grouped heuristic analysis, and the
+autocomplete November check.
+
 `softDeleteUser` (`apps/web/src/lib/user/index.ts`) keeps ledger rows as billing
 records and touches neither table. The only usage-derived erasure is nulling
 `user_numeric_id` in `auto_routing_usage_hourly`. v2 changes nothing here and
@@ -341,8 +342,7 @@ stores no new PII. The old tables stay as they are.
 ### Full-history readers
 
 The old tables stay in place, read-only, so every full-history reader keeps
-working by reading both tables. Some move to rollups for speed, not because
-raw history goes away.
+working by reading both tables.
 
 #### Balance recomputation (user and organization)
 
@@ -352,13 +352,6 @@ transactions. It records the cumulative usage before each transaction as
 merges the old tables and v2 in `created_at` order. Both return the same
 timestamp text format, which matters because the walk compares timestamps as
 strings.
-
-#### Profile chart and autocomplete metrics, `all` period
-
-`usage_daily` has day, model, tokens, cost and request count. `query.ts` already
-combines it with a raw tail. The gap is history before `USAGE_HOURLY_START`.
-Either backfill the rollup further back from the old table, or define `all` as
-"since `USAGE_HOURLY_START`".
 
 #### Admin raw usage `all`
 
@@ -374,12 +367,8 @@ Both are existence checks. They become flags backfilled once from the old table.
 
 ## Foreign keys
 
-| Foreign key | Status | Plan |
-|---|---|---|
-| `microdollar_usage_daily_repairs.usage_id` → `microdollar_usage(id)` `ON DELETE CASCADE` | Live | **Drop it in Phase 1**, before any v2 row exists. Otherwise the repair enqueue for a v2 usage id violates it. No reader joins on it: the drain uses the repair row's own `kilo_user_id`, `organization_id` and `usage_date`. The only effect is that sales demo resets leave orphan repair rows. The drain re-sums those days and deletes them, which is harmless. |
-
-It is the only foreign key that references the table. Logical references with
-no FK keep working, because the id is preserved:
+No foreign key references `microdollar_usage.id`. Logical references with no FK
+keep working, because the id is preserved:
 
 - `enkrypt_usage_v2.microdollar_usage_id`
 - `api_request_log_2.id`
@@ -393,9 +382,8 @@ Joins through them should add a `created_at` bound so v2 can prune.
 |---|---|---|
 | `usage_hourly` | Raw usage + metadata in 5-minute slices. Hours older than 3 h with no `usage_hourly_hours` row are built newest first, from `USAGE_HOURLY_START`. | The request-source helper emits id-keyed rows from both tables. The old branch joins `usage_model`, `usage_provider` and `usage_project` (after the existing missing-value insert) and `kilocode_users`/`organizations`. The v2 branch reads ids directly from one table, with no metadata join. |
 | `usage_daily` | `usage_hourly` only | None. |
-| `auto_routing_usage_hourly` | Same source helper, routing cohort | Same as `usage_hourly`, plus a join to `auto_routing_decision_v2` with the slice's window on both tables. It still takes the account-erasure lock. |
+| `auto_routing_usage_hourly` | Same source helper, routing cohort; built by its own cron when enabled | Same as `usage_hourly`, plus a join to `auto_routing_decision_v2` with the slice's window on both tables. It still takes the account-erasure lock. |
 | `spend_alert_hourly` | Raw usage `created_at` range, plus `compute_usage_charge` | Union both tables. The v2 branch keys by numeric ids and maps them back to the scope keys the alert tables store, or the scope key changes in the same PR. |
-| `microdollar_usage_daily` | The repair queue re-sums one owner-day from raw usage | Union both tables. Drop the FK (see [Foreign keys](#foreign-keys)). |
 
 No rollup has to know `C`. Because writers route by `created_at`, a given hour's
 rows sit in exactly one table, except around a rollback (below). Readers that
@@ -507,7 +495,7 @@ changes apply.
      duplicate attempt inserts neither row. Its own `ON CONFLICT` is a backstop.
    - The balance update in the same statement also reads `usage_ins`.
    - The steps after the statement run only when a row was inserted: the
-     daily-rollup repair enqueue, the Bouncer outbox enqueue and the
+     Bouncer outbox enqueue and the
      organization consumption or usage mutation.
    - The writer then reports `duplicate` without raising and catching a unique
      violation. `isUsageRowConflict` and its constraint-name matching are not
@@ -571,7 +559,7 @@ guarantee and the age bound.
 
 | Step | Runs against | Why it is safe |
 |---|---|---|
-| Phase 1 migration (create v2, drop the repair FK) | Previous release | It adds only new, unused tables. Dropping the FK removes a check. |
+| Phase 1 migration (create v2) | Previous release | It adds only new, unused tables. |
 | Phase 2 release (routing code, with `C` in the future; readers union both tables) | Phase 1 schema | v2 stays empty until `C`. The readers' empty branch costs one probe. |
 | `C` passes | Phase 2 release | No deploy is needed. New `created_at` values land in v2, and late ones still land in the old table. |
 
@@ -583,9 +571,7 @@ guarantee and the age bound.
   - Rows already in v2 stay there.
   - Readers union both tables, so totals stay correct.
   - The cross-table pre-check keeps deduplication exact.
-- **Phase 1 schema rollback.** Drop the empty v2 tables. Re-adding the FK is
-  possible with `NOT VALID` and then `VALIDATE`, but only if no v2 ids were
-  enqueued.
+- **Phase 1 schema rollback.** Drop the empty v2 tables.
 
 ## Partition management
 
@@ -638,7 +624,6 @@ Every step follows `packages/db/AGENTS.md`.
 | Step | Locks | Replica and WAL impact | Safeguard |
 |---|---|---|---|
 | Create the v2 parents, partitions and indexes | Only new objects | Negligible (empty tables) | First-transaction `DO` block that skips when the first object exists. Plain `CREATE INDEX` on the empty parent. |
-| Drop the repair FK | `microdollar_usage_daily_repairs` and `microdollar_usage` | None | Own transaction, `SET LOCAL lock_timeout`, bounded retry, `IF EXISTS` (as `0438_drop_legacy_enkrypt_usage.sql`). |
 | Monthly partition creation | `ACCESS EXCLUSIVE` on the parent, briefly | Negligible | `lock_timeout` with retry, or standalone table plus `ATTACH`. |
 | `has_usage` backfill | Row locks on `kilocode_users` | Proportional to the number of users | Batches keyed by user id, sleeps between batches, watch `pg_stat_replication` replay lag, resumable. |
 | Revoke writes on the old tables | Brief lock on each old table for the `REVOKE` | None | Own transaction with `SET LOCAL lock_timeout` and bounded retry. |
@@ -647,20 +632,18 @@ Every step follows `packages/db/AGENTS.md`.
 
 Each phase is one or more PRs and ends in a verifiable state.
 
-### Phase 0: decisions and independent reader moves
+### Phase 0: decisions and query bounds
 
 These PRs change no schema:
 
 - Answer the [open questions](#open-questions).
-- Move organization `usageStats`, the profile usage chart and autocomplete
-  metrics to `usage_daily`/`usage_hourly` plus the live tail.
 - Bound the provider-metadata download range to about 35 days.
 - Pass `created_at` with request-log detail lookups, and add `created_at`
   bounds to the code review and briefing session queries.
 - Optionally, drop `idx_microdollar_usage_organization_id` and `idx_created_at`
   on the old table with `DROP INDEX CONCURRENTLY`. That cuts write cost now.
 
-- **Verification.** Compare each moved reader's output with the raw query for sample users and organizations, read-only on a production replica, including the partial current day.
+- **Verification.** Check the bounded queries' plans with `EXPLAIN` on a production replica.
 - **Rollback.** Revert the individual PRs.
 
 ### Phase 1: schema
@@ -669,7 +652,6 @@ One migration PR:
 
 - Create `microdollar_usage_v2` and `auto_routing_decision_v2`, with their
   partitions from `month(C)`, storage parameters and indexes.
-- Drop the repair FK in its own transaction.
 - Add partition provisioning to the `usage-partition-maintenance` cron.
 - Extend `schema.test.ts` with the partition key, primary key names, storage
   parameters and pruning (`EXPLAIN`).
@@ -731,23 +713,21 @@ Wait until `C + W`.
    or the production-only `microdollar_usage_with_metadata` view, still used?
    What loads the warehouse behind the user data export? The answer decides
    whether `machine_id` can move to R2, and which consumers must switch to v2.
-3. **Profile `all` before `USAGE_HOURLY_START`.** Backfill the rollup further
-   back, or redefine `all`?
-4. **Organization deletion.** Are organizations ever hard-deleted while usage
+3. **Organization deletion.** Are organizations ever hard-deleted while usage
    for them can still arrive? This determines whether an unresolved organization
    can fail the write forever.
-5. **`ANALYZE` budget.** If the estimate exceeds the weekly budget,
+4. **`ANALYZE` budget.** If the estimate exceeds the weekly budget,
    which mitigation is preferred?
-6. **Routing candidates.** Does anyone need `routing_candidates` for longer
+5. **Routing candidates.** Does anyone need `routing_candidates` for longer
    than the 30-day R2 retention? If not, it moves to the R2 provider-metadata
    object and leaves PostgreSQL.
-7. **Abuse-investigation signals.** `http_ip_id`, the Vercel location ids,
-   `ja4_digest_id`, `http_user_agent_id`, `system_prompt_length`, `max_tokens`,
+6. **Abuse-investigation signals.** `http_ip_id`, the Vercel location ids,
+   `ja4_digest_id`, `http_user_agent_id`,
    `has_tools`, `system_prompt_kind_id` and `is_byok` are read only by the admin
    raw-usage view (and the user agent by the request-log detail view). Should
    they move to the 30-day R2 record? That would shorten retention of IP and
    location data but limit abuse investigations to 30 days.
-8. **Partition key.** Partitioning by the UUIDv7 `id` instead of `created_at`
+7. **Partition key.** Partitioning by the UUIDv7 `id` instead of `created_at`
    would make deduplication a plain primary key on `id` and make id lookups hit
    one partition. It costs every sender minting time-based v7 ids, larger
    time-leading indexes, and counting each request at its start time instead of

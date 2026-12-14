@@ -3333,6 +3333,13 @@
       "when": 1797250024624,
       "tag": "0475_auto_routing_savings_measures",
       "breakpoints": true
+    },
+    {
+      "idx": 476,
+      "version": "7",
+      "when": 1797261885529,
+      "tag": "0476_drop_usage_metadata_token_limit_and_prompt_length",
+      "breakpoints": true
     }
   ]
 }

@@ -550,7 +550,9 @@ describe('AccountCredentialsCard create panel', () => {
       );
       // Changing the selected context clears the stale SSO prompt for the previous organization.
       select(mounted.container, 'Context (personal or organization)', orgs[1].id);
-      expect(mounted.container.textContent).not.toContain('Sign in with SSO for First organization');
+      expect(mounted.container.textContent).not.toContain(
+        'Sign in with SSO for First organization'
+      );
     } finally {
       Object.defineProperty(globalThis, 'location', {
         configurable: true,

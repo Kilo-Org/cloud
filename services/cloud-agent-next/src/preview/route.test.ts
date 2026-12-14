@@ -962,12 +962,7 @@ describe('sandbox v1 preview entry', () => {
         deps
       );
       expect(liveRes.status).toBe(200);
-      expect(proof).toHaveBeenLastCalledWith(
-        env,
-        { userId: 'user-1', orgId },
-        shortPat,
-        undefined
-      );
+      expect(proof).toHaveBeenLastCalledWith(env, { userId: 'user-1', orgId }, shortPat, undefined);
 
       // Revoked PAT / lost org SSO: subsequent HTTP request and WebSocket upgrade fail closed.
       proof.mockResolvedValue(false);

@@ -24,6 +24,7 @@ import {
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_FEED_AUDIENCE,
   UTS_FEED_READ_SCOPE,
+  UTS_FEED_WIDGET_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_ORGS_LIST_SCOPE,
@@ -114,6 +115,7 @@ describe('shared service names', () => {
     }
     expect(UTS_FEED_AUDIENCE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.audience);
     expect(UTS_FEED_READ_SCOPE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.scope);
+    expect(UTS_FEED_WIDGET_SCOPE).toBe(leaf.STS_UTS_FEED_WIDGET_READ.scope);
   });
 
   it('keeps canary, egress and read-proxy registrations explicit', () => {
@@ -121,6 +123,7 @@ describe('shared service names', () => {
       WEB_CANARY_TOKEN,
       USAGE_INGEST_CANARY_TOKEN,
       leaf.STS_UTS_FEED_REVOCATION_READ,
+      leaf.STS_UTS_FEED_WIDGET_READ,
       leaf.STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
       leaf.STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
       leaf.STS_INTERNAL_READ_PROXY_SENTRY_READ,

@@ -3150,6 +3150,82 @@ export const auto_routing_usage_hourly_hours = pgTable('auto_routing_usage_hourl
   build_version: integer().notNull().default(1),
 });
 
+// Persisted codes: append values; never renumber or reuse a retired code.
+export const MANUAL_REQUEST_LABEL_STEP_KIND_CODES = { first_step: 1, tool_follow_up: 2 } as const;
+export const MANUAL_REQUEST_LABEL_STATUS_CODES = { claimed: 1, labelled: 2, failed: 3 } as const;
+
+const LABELLED_STATUS = sql.raw(String(MANUAL_REQUEST_LABEL_STATUS_CODES.labelled));
+
+function codeList(codes: Record<string, number>) {
+  return sql.raw(Object.values(codes).join(', '));
+}
+
+// One classifier label per logical request on a hand-picked model. The first attempt to insert
+// the claim labels it; a failed label keeps its claim so a retry does not classify again. Rows
+// are kept like usage rows and erased with the user's data.
+export const manual_request_labels = pgTable(
+  'manual_request_labels',
+  {
+    kilo_user_id: text().notNull(),
+    // Unpadded base64url of a 32-byte HMAC: always 43 characters, checked by the store.
+    request_claim: text().notNull(),
+    session_id: text().notNull(),
+    step_kind: smallint().notNull(),
+    // Linkage only; neither the claim nor the usage join reads it.
+    turn_message_id: text(),
+    first_usage_id: uuid().notNull(),
+    task_type: smallint(),
+    subtask_type: smallint(),
+    context_complexity: smallint(),
+    reasoning_complexity: smallint(),
+    risk_level: smallint(),
+    execution_mode: smallint(),
+    requires_tools: boolean(),
+    confidence: real(),
+    // Logical references to `usage_model`, without foreign keys, like the usage rollups' ids.
+    requested_model_id: integer().notNull(),
+    classifier_model_id: integer(),
+    status: smallint().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    labelled_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    primaryKey({ columns: [table.kilo_user_id, table.request_claim] }),
+    check(
+      'manual_request_labels_step_kind_check',
+      sql`${table.step_kind} IN (${codeList(MANUAL_REQUEST_LABEL_STEP_KIND_CODES)})`
+    ),
+    check(
+      'manual_request_labels_first_step_turn_check',
+      sql`${table.step_kind} <> ${sql.raw(String(MANUAL_REQUEST_LABEL_STEP_KIND_CODES.first_step))} OR ${table.turn_message_id} IS NOT NULL`
+    ),
+    // Labelled exactly when the label is set: any other status has no task type or label time.
+    check(
+      'manual_request_labels_status_check',
+      sql`${table.status} IN (${codeList(MANUAL_REQUEST_LABEL_STATUS_CODES)})
+        AND ((${table.status} = ${LABELLED_STATUS} AND ${table.labelled_at} IS NOT NULL AND ${table.task_type} IS NOT NULL)
+          OR (${table.status} <> ${LABELLED_STATUS} AND ${table.labelled_at} IS NULL AND ${table.task_type} IS NULL))`
+    ),
+  ]
+);
+
+// One row per gateway attempt of a labelled request, so each usage row joins its request's label.
+export const manual_request_label_attempts = pgTable(
+  'manual_request_label_attempts',
+  {
+    usage_id: uuid().primaryKey(),
+    kilo_user_id: text().notNull(),
+    request_claim: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    index('IDX_manual_request_label_attempts_user_claim').on(
+      table.kilo_user_id,
+      table.request_claim
+    ),
+  ]
+);
+
 // `usage_hourly` summed per UTC day, with the same dimensions and measures. Built from
 // `usage_hourly` once all 24 hours of a day are recorded in `usage_hourly_hours`, and rebuilt
 // when one of those hours is rebuilt later. A busy day holds roughly 120k rows, about a third of

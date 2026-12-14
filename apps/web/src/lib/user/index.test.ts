@@ -131,6 +131,8 @@ import {
   impact_conversion_reports,
   github_branch_pull_requests,
   auto_routing_custom_routers,
+  manual_request_labels,
+  manual_request_label_attempts,
   github_install_states,
   code_review_feedback_events,
   code_review_memory_proposals,
@@ -8808,6 +8810,36 @@ describe('User', () => {
           .from(auto_routing_custom_routers)
           .where(eq(auto_routing_custom_routers.owned_by_user_id, otherUser.id))
       ).toHaveLength(1);
+    });
+
+    it('should delete manual request labels and attempts and keep another user’s', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const label = (kiloUserId: string) => ({
+        kilo_user_id: kiloUserId,
+        request_claim: 'claim-1',
+        session_id: 'session-1',
+        step_kind: 2,
+        first_usage_id: randomUUID(),
+        requested_model_id: 1,
+        status: 1,
+      });
+      await db.insert(manual_request_labels).values([label(user.id), label(otherUser.id)]);
+      await db.insert(manual_request_label_attempts).values(
+        [user.id, otherUser.id].map(kiloUserId => ({
+          usage_id: randomUUID(),
+          kilo_user_id: kiloUserId,
+          request_claim: 'claim-1',
+        }))
+      );
+
+      await softDeleteUser(user.id);
+
+      for (const table of [manual_request_labels, manual_request_label_attempts]) {
+        const rows = await db.select({ userId: table.kilo_user_id }).from(table);
+        expect(rows.filter(row => row.userId === user.id)).toHaveLength(0);
+        expect(rows.filter(row => row.userId === otherUser.id)).toHaveLength(1);
+      }
     });
 
     it('should delete github_branch_pull_requests owned by user', async () => {

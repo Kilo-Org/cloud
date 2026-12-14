@@ -361,7 +361,7 @@ export type SsoAdmissionPolicy =
       status: 'required';
       organizationId?: string;
       sourceOrganizationId: string;
-      workosOrganizationId?: string;
+      workosOrganizationId?: string | null;
     };
 
 /**

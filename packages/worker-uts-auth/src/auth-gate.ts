@@ -50,7 +50,7 @@ export type UtsAuthOrgProof =
       kind: 'interactive';
       amr: readonly string[] | undefined;
       tokenOrganizationId: string | null;
-      ssoOrganizationId?: string;
+      ssoOrganizationId: string | null;
     }
   | {
       kind: 'pat';
@@ -443,7 +443,10 @@ export function createUtsAuthGate<
       const route = config.routes[routeName];
       const environment = utsEnvironmentOf(env.environment);
       const origin = environment === null ? null : originOf(environment);
-      const metadataUrl = origin === null ? null : `${origin}${RESOURCE_METADATA_PATH}`;
+      const metadataUrl =
+        environment !== null && origin !== null && env.feed !== undefined
+          ? `${origin}${RESOURCE_METADATA_PATH}`
+          : null;
 
       const rawAuth = input.authorization;
       if (rawAuth === null || rawAuth.trim() === '') {
@@ -515,7 +518,7 @@ export function createUtsAuthGate<
             if (!context.ok) return context.refusal;
             const orgRefusal = await enforceOrgPolicy(env, result.caller.subject, context.orgId, {
               kind: 'pat',
-              tokenOrganizationId: result.caller.org,
+              tokenOrganizationId: context.orgId,
               ssoOrganizationId: result.caller.ssoOrg,
             });
             if (orgRefusal !== null) return orgRefusal;
@@ -599,8 +602,8 @@ export function createUtsAuthGate<
       const orgRefusal = await enforceOrgPolicy(env, caller.subject, context.orgId, {
         kind: 'interactive',
         amr: claims.amr,
-        tokenOrganizationId: caller.org,
-        ...(claims.sso_org === undefined ? {} : { ssoOrganizationId: claims.sso_org }),
+        tokenOrganizationId: context.orgId,
+        ssoOrganizationId: claims.sso_org ?? null,
       });
       if (orgRefusal !== null) return orgRefusal;
       if (claims.exp <= Math.floor(Date.now() / 1000)) {

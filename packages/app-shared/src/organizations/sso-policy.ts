@@ -380,15 +380,16 @@ export function interactiveSsoProof(provenance: {
  * the PAT was minted under a verified SSO authority.
  */
 export function patSsoProof(provenance: {
-  tokenOrganizationId: string | null;
+  tokenOrganizationId: string | null | undefined;
   workosOrganizationId?: string | null;
 }): SsoProof {
   return {
     kind: 'pat',
     tokenOrganizationId:
-      provenance.tokenOrganizationId === null
-        ? null
-        : kiloOrganizationId(provenance.tokenOrganizationId),
+      typeof provenance.tokenOrganizationId === 'string' &&
+      provenance.tokenOrganizationId.length > 0
+        ? kiloOrganizationId(provenance.tokenOrganizationId)
+        : null,
     ...(typeof provenance.workosOrganizationId === 'string' &&
       provenance.workosOrganizationId.length > 0 && {
         workosOrganizationId: workosOrganizationId(provenance.workosOrganizationId),

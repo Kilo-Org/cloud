@@ -246,6 +246,21 @@ describe('createUtsAuthGate', () => {
       reason: 'personal_token_org_header',
     });
     expect(orgChecks).toEqual([]);
+
+    // Org-bound PAT on a personal-only route is refused with org_forbidden.
+    const orgPat = await registerPat({ scope: READ, scopes: [READ], org: ORG_A });
+    const refusedPersonalOnly = await gate.decide(
+      { authorization: `Bearer ${orgPat}`, clientAddress: '203.0.113.10' },
+      'personalOnly',
+      env,
+      waitUntil
+    );
+    expect(refusedPersonalOnly).toMatchObject({
+      kind: 'refused',
+      status: 403,
+      code: 'org_mismatch',
+      reason: 'org_forbidden',
+    });
   });
 
   it('verifies interactive JWTs through the exact same gate and enforces live org + SSO policy', async () => {

@@ -413,7 +413,9 @@ describe('AccountCredentialsCard create panel', () => {
     try {
       await submit(mounted.container, `CI${String.fromCharCode(7)}runner`);
       expect(mockFetch).not.toHaveBeenCalled();
-      expect(mounted.container.textContent).toContain('Remove control characters from the token name.');
+      expect(mounted.container.textContent).toContain(
+        'Remove control characters from the token name.'
+      );
     } finally {
       mounted.cleanup();
     }

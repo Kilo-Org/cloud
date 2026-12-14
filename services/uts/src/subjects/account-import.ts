@@ -80,9 +80,7 @@ export function absentAccountSsoReplacementNeeded(
   passkeyCount: number,
   ssoRequired: boolean
 ): boolean {
-  return (
-    (passkeyCount === 0 || ssoRequired) && fences.some(fence => fence.legacyClass === 'sso')
-  );
+  return (passkeyCount === 0 || ssoRequired) && fences.some(fence => fence.legacyClass === 'sso');
 }
 
 async function lockImportAuthority(tx: UtsDb, domain: string, subject: string) {
@@ -258,8 +256,7 @@ async function coreImport(
   const [holder] = await tx.select({ id: a.id }).from(a).where(eq(a.primaryEmail, email));
   const ssoIds = new Set(identities.flatMap(identity => identity.workos_connection_id ?? []));
   if (sso !== null) ssoIds.add(sso.workos_connection_id);
-  if (absentAccountLacksReplacement(fences, identities.length, passkeys.length))
-    return recovery;
+  if (absentAccountLacksReplacement(fences, identities.length, passkeys.length)) return recovery;
   if (absentAccountSsoReplacementNeeded(fences, passkeys.length, required !== undefined)) {
     const qualified = identities.filter(identity => {
       const domain = mailboxDomain(identity.verified_email ?? email);

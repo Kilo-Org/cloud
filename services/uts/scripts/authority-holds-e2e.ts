@@ -19,7 +19,12 @@ assert(
   'UTS_E2E_BASE_URL must be a loopback HTTP origin'
 );
 
-async function post(route: string, body: unknown, scope: string = UTS_AUTHORITY_SCOPE, workload = 'web') {
+async function post(
+  route: string,
+  body: unknown,
+  scope: string = UTS_AUTHORITY_SCOPE,
+  workload = 'web'
+) {
   const response = await fetch(new URL(route, base), {
     method: 'POST',
     headers: {

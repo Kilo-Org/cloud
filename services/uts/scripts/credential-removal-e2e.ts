@@ -37,7 +37,11 @@ const path = `${UTS_AUTHORITY_PATH_PREFIX}credential-removal`;
 async function post(
   route: string,
   body: unknown,
-  { scope = UTS_AUTHORITY_SCOPE, workload = 'web', url = enabled }: {
+  {
+    scope = UTS_AUTHORITY_SCOPE,
+    workload = 'web',
+    url = enabled,
+  }: {
     scope?: string;
     workload?: string;
     url?: URL;

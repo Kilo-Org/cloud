@@ -207,7 +207,11 @@ it('validates only the enrolled root on an active job under the actual owner', a
     root,
     scope: 'cloud-agent-next:security-analysis.control',
   };
-  async function request(body: unknown, workload = 'uts', grantScope: string = UTS_WORK_GRANT_LINK_SCOPE) {
+  async function request(
+    body: unknown,
+    workload = 'uts',
+    grantScope: string = UTS_WORK_GRANT_LINK_SCOPE
+  ) {
     return validateLink(
       new Request(`http://localhost:3000${UTS_WORK_GRANT_LINK_PATH}`, {
         method: 'POST',

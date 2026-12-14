@@ -56,7 +56,10 @@ const StaffClaimsSchema = z.looseObject({
     .strictObject({
       action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
       request_id: z.uuid(),
-      nonce: z.string().min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH).max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
+      nonce: z
+        .string()
+        .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+        .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
     })
     .optional(),
 });

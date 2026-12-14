@@ -657,7 +657,9 @@ describe('org bot keys', () => {
       const caller = await webSession();
       await membership(orgId, caller.accountId, role);
       const result = await account.listBotKeys({ ...caller, orgId });
-      expect(result.outcome).toBe(role === 'owner' || role === 'admin' ? 'listed' : 'not_org_admin');
+      expect(result.outcome).toBe(
+        role === 'owner' || role === 'admin' ? 'listed' : 'not_org_admin'
+      );
     }
   );
 

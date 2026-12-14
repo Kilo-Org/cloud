@@ -11,7 +11,6 @@ import { uniqueCookie } from './cookies';
  */
 export const SESSION_COOKIE = '__Host-uts_session';
 
-
 /** The session value the request's `Cookie` header carries, or null. */
 export function sessionCookieValue(request: Request): string | null {
   const value = uniqueCookie(request.headers.get('Cookie'), SESSION_COOKIE);

@@ -252,12 +252,15 @@ it('names the local Kilo Chat origin in development', async () => {
   expect(sent?.get('resource')).toBe('http://localhost:8808');
 });
 
-it.each(['session-sync:grants.exchange', KILO_API_DEV_FIXTURES_WRITE_SCOPE])('refuses development-only %s in production', async scope => {
-  const fetchImpl = jest.fn();
-  const outcome = await clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope });
-  expect(outcome).toMatchObject({ kind: 'failed', error: 'invalid_target' });
-  expect(fetchImpl).not.toHaveBeenCalled();
-});
+it.each(['session-sync:grants.exchange', KILO_API_DEV_FIXTURES_WRITE_SCOPE])(
+  'refuses development-only %s in production',
+  async scope => {
+    const fetchImpl = jest.fn();
+    const outcome = await clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope });
+    expect(outcome).toMatchObject({ kind: 'failed', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
+);
 
 it.each([
   ['session-sync:grants.exchange', 'http://localhost:8817'],

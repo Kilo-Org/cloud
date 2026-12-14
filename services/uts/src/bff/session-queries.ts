@@ -65,7 +65,6 @@ export const browserAccountHeldSql = sql`(a.status = 'blocked' AND EXISTS (
     AND h.saved_status = 'active'
 ))`;
 
-
 export async function acceptClientAssertion(
   tx: UtsDb,
   jkt: Uint8Array,

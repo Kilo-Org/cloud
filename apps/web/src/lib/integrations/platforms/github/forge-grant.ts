@@ -16,7 +16,6 @@ import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createGitForgeGrant, gitForgeUtsConnection } from '../git-forge-grants';
 
-
 type Consent = { grantId: string; environment: UtsEnvironment };
 export type GitHubForgeGrantConsent = () => Promise<Consent | null>;
 

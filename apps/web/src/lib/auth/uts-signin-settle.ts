@@ -30,7 +30,10 @@ import {
 } from '@kilocode/web-shared/lib/user/account-status';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
-import { acknowledgeImmediateUtsAccountImport, hasPendingWebAuthorityEffectsSql } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import {
+  acknowledgeImmediateUtsAccountImport,
+  hasPendingWebAuthorityEffectsSql,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { authorityVersionOrUserUpdatedAt } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import {

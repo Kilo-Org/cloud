@@ -1,7 +1,4 @@
-import {
-  UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
-  UTS_SIGNED_IN_PATH,
-} from '@kilocode/uts-contracts';
+import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS, UTS_SIGNED_IN_PATH } from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';

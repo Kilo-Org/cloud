@@ -195,9 +195,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
     },
 
     claimCredentialNotice(accountId, key) {
-      const match = Object.entries(key).map(
-        ([name, value]) => sql`${name}::text, ${value}::text`
-      );
+      const match = Object.entries(key).map(([name, value]) => sql`${name}::text, ${value}::text`);
       return claimOne(sql`
         SELECT id FROM ${notices}
         WHERE account_id = ${accountId} AND created_at > now() - interval '1 hour'

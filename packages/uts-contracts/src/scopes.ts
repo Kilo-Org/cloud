@@ -48,7 +48,10 @@ export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-perso
 export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
 export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
 
-export const INTERNAL_BOT_ORGANIZATION_ROLES = ['owner', 'member'] as const satisfies readonly UtsOrgRole[];
+export const INTERNAL_BOT_ORGANIZATION_ROLES = [
+  'owner',
+  'member',
+] as const satisfies readonly UtsOrgRole[];
 
 /**
  * Who can hold a scope: any user; only a member of the organization the token is bound to, in any
@@ -375,9 +378,11 @@ export const BITBUCKET_CODE_REVIEW_SCOPES = {
 } as const;
 
 export const GITHUB_USER_TOKEN_SCOPE = 'git-token-service:github-user-authorizations.read';
-export const GITHUB_USER_DISCONNECT_SCOPE = 'git-token-service:github-user-authorizations.disconnect';
+export const GITHUB_USER_DISCONNECT_SCOPE =
+  'git-token-service:github-user-authorizations.disconnect';
 export const GITLAB_CREDENTIALS_READ_SCOPE = 'git-token-service:gitlab.credentials.read';
-export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE =
+  'git-token-service:bitbucket.workspace-access-token';
 
 /**
  * One exact tenant's live session roster for the Web picker: the caller's
@@ -472,7 +477,10 @@ function firstPartyScope(
 
 function orgBotMintScope(audience: string): UtsScopeEntry {
   return {
-    ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: INTERNAL_BOT_ORGANIZATION_ROLES }),
+    ...firstPartyScope(audience, [], {
+      requiresSession: false,
+      orgRoles: INTERNAL_BOT_ORGANIZATION_ROLES,
+    }),
     issuance: 'bot_mint',
   };
 }
@@ -1000,11 +1008,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
-  [GITHUB_USER_DISCONNECT_SCOPE]: firstPartyScope(
-    'git-token-service',
-    [BFF],
-    { requiresSession: true, lifetimeSeconds: SHORT_LIFETIME_SECONDS }
-  ),
+  [GITHUB_USER_DISCONNECT_SCOPE]: firstPartyScope('git-token-service', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
   // The web app's release of the user's own GitHub user credential (fetch, rotate, report a
   // rejected version) from the `git-forge` workflow grant the user gave when connecting GitHub.
   // Account-only: the connection belongs to the user alone.
@@ -1020,11 +1027,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // The Bitbucket workspace access-token release, held only by the durable `git-forge` workflow
   // grant the connecting member gives when connecting the organization's workspace. The
   // git-token-service admits it only with the grant stored on that live integration row.
-  [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE]: firstPartyScope(
-    'git-token-service',
-    [BFF],
-    { requiresSession: false, lifetimeSeconds: SHORT_LIFETIME_SECONDS, orgRoles: 'any' }
-  ),
+  [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE]: firstPartyScope('git-token-service', [BFF], {
+    requiresSession: false,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    orgRoles: 'any',
+  }),
   // One GitLab project-exact credential read for an integration's unattended review work, minted
   // only from the `git-forge` workflow grant its user gave while enabling GitLab projects. The
   // token service rechecks the integration's stored grant, tenant, GitLab account and project.

@@ -74,7 +74,10 @@ const utsPairs: readonly (readonly [pair: Pair, utsScope: string])[] = [
   [leaf.STS_UTS_WORK_GRANT_REVOKE, UTS_WORK_GRANT_REVOKE_SCOPE],
   [leaf.STS_UTS_WORK_GRANT_DERIVE, UTS_WORK_GRANT_DERIVE_SCOPE],
   [leaf.STS_UTS_WORK_GRANT_RUNTIME, UTS_BOT_RUNTIME_ISSUE_SCOPE],
-  [leaf.STS_UTS_DISCORD_STREAM_REGISTER, DISCORD_RUN_STREAM_PATHS['/internal/discord-stream/register']],
+  [
+    leaf.STS_UTS_DISCORD_STREAM_REGISTER,
+    DISCORD_RUN_STREAM_PATHS['/internal/discord-stream/register'],
+  ],
   [leaf.STS_UTS_DISCORD_STREAM_ISSUE, DISCORD_RUN_STREAM_PATHS['/internal/discord-stream/issue']],
   [leaf.STS_UTS_DISCORD_STREAM_REDEEM, DISCORD_RUN_STREAM_PATHS['/internal/discord-stream/redeem']],
   [leaf.STS_UTS_ACCOUNTS_IMPORT, UTS_ACCOUNT_IMPORT_SCOPE],
@@ -86,7 +89,10 @@ const utsPairs: readonly (readonly [pair: Pair, utsScope: string])[] = [
   [leaf.STS_UTS_RUNTIME_HANDLE_VERIFY, UTS_RUNTIME_HANDLE_VERIFY_SCOPE],
   [leaf.STS_UTS_PREVIEW_SESSION_ISSUE, UTS_PREVIEW_SESSION_ISSUE_SCOPE],
   [leaf.STS_UTS_PREVIEW_SESSION_VERIFY, UTS_PREVIEW_SESSION_VERIFY_SCOPE],
-  [leaf.STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT, UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE],
+  [
+    leaf.STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
+    UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+  ],
   [leaf.STS_UTS_SIGNUP_JA4_WRITE, UTS_SIGNUP_JA4_SCOPE],
 ];
 
@@ -136,7 +142,9 @@ describe('shared service names', () => {
     }
     expect(leaf.STS_GITHUB_EGRESS_REST_AUDIENCE).not.toBe(leaf.STS_GITHUB_EGRESS_GIT_AUDIENCE);
     expect(INTERNAL_READ_PROXY_AUDIENCE).toBe(STS_READ_PROXY_AUDIENCE);
-    expect(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE).toBe(leaf.INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE);
+    expect(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE).toBe(
+      leaf.INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE
+    );
     expect(UTS_SCOPE_REGISTRY[INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE]?.stepUp).toBe(true);
   });
 
@@ -153,22 +161,51 @@ describe('shared service names', () => {
       expect(schema.safeParse({ requestId, approvalNonce: 'n'.repeat(31) }).success).toBe(false);
       expect(schema.safeParse({ requestId, approvalNonce: 'n'.repeat(129) }).success).toBe(false);
     }
-    expect(SecretCrudApprovalChallengeRequestSchema.safeParse({ requestId, decision: 'approve' }).success).toBe(true);
-    expect(SecretCrudApprovalChallengeRequestSchema.safeParse({ requestId, decision: 'secret_crud_approve' }).success).toBe(false);
+    expect(
+      SecretCrudApprovalChallengeRequestSchema.safeParse({ requestId, decision: 'approve' }).success
+    ).toBe(true);
+    expect(
+      SecretCrudApprovalChallengeRequestSchema.safeParse({
+        requestId,
+        decision: 'secret_crud_approve',
+      }).success
+    ).toBe(false);
 
     const base = {
-      iss: 'https://uts.example.test', exp: 200, aud: 'sts', sub: 'operator-1',
-      client_id: 'kilo-web', iat: 100, jti: requestId,
-      scope: leaf.STS_SECRET_CRUD_APPROVE.scope, env: 'production',
+      iss: 'https://uts.example.test',
+      exp: 200,
+      aud: 'sts',
+      sub: 'operator-1',
+      client_id: 'kilo-web',
+      iat: 100,
+      jti: requestId,
+      scope: leaf.STS_SECRET_CRUD_APPROVE.scope,
+      env: 'production',
     };
     const claims = {
       ...base,
-      decision_binding: { action: 'secret_crud_approve', request_id: requestId, nonce: 'n'.repeat(32) },
+      decision_binding: {
+        action: 'secret_crud_approve',
+        request_id: requestId,
+        nonce: 'n'.repeat(32),
+      },
     };
     expect(UtsAccessTokenClaimsSchema.safeParse(claims).success).toBe(true);
     expect(UtsAccessTokenClaimsSchema.safeParse(base).success).toBe(false);
-    expect(UtsAccessTokenClaimsSchema.safeParse({ ...claims, scope: leaf.STS_SECRET_CRUD.scope }).success).toBe(false);
-    expect(UtsAccessTokenClaimsSchema.safeParse({ ...claims, decision_binding: { ...claims.decision_binding, nonce: 'n'.repeat(129) } }).success).toBe(false);
-    expect(UtsAccessTokenClaimsSchema.safeParse({ ...claims, decision_binding: { ...claims.decision_binding, action: 'approve' } }).success).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...claims, scope: leaf.STS_SECRET_CRUD.scope }).success
+    ).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...claims,
+        decision_binding: { ...claims.decision_binding, nonce: 'n'.repeat(129) },
+      }).success
+    ).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...claims,
+        decision_binding: { ...claims.decision_binding, action: 'approve' },
+      }).success
+    ).toBe(false);
   });
 });

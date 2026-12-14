@@ -26,9 +26,7 @@ export function credentialNotices(deps: NoticeDeps): CredentialNotices {
       notice.kind === 'pat_created' ? 'pat' : 'bot_key',
       notice.credentialId
     );
-    const claimed = await deps.notices(store =>
-      store.claimCredentialNotice(notice.accountId, key)
-    );
+    const claimed = await deps.notices(store => store.claimCredentialNotice(notice.accountId, key));
     if (claimed !== null) await deliverClaimed(deps, claimed);
   };
 }

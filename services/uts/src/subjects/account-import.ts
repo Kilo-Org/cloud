@@ -81,8 +81,7 @@ export function absentAccountSsoReplacementNeeded(
   ssoRequired: boolean
 ): boolean {
   return (
-    fenceClasses.some(legacyClass => legacyClass === 'sso') &&
-    (passkeyCount === 0 || ssoRequired)
+    fenceClasses.some(legacyClass => legacyClass === 'sso') && (passkeyCount === 0 || ssoRequired)
   );
 }
 

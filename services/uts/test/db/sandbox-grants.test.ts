@@ -478,7 +478,8 @@ describe('sandbox grant issue and mint', () => {
     authorityFixture.member(ACCOUNT, orgId, role);
     const scope = 'ai-attribution:identity.read';
     const rule = utsScopeEntry(scope)?.subjects;
-    if (rule?.kind !== 'org_member' || rule.roles === 'any') throw new Error('Expected restricted attribution roles');
+    if (rule?.kind !== 'org_member' || rule.roles === 'any')
+      throw new Error('Expected restricted attribution roles');
     const grant = await store.issue(input({ orgId, scopes: [scope] }));
     expect(grant.outcome).toBe(rule.roles.includes(role) ? 'issued' : 'scope_denied');
   });

@@ -2,7 +2,9 @@ import React from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const mockGetUserFromAuth = jest.fn<() => Promise<{ user: { id: string } }>>();
-const mockUserOrRedirect = jest.fn<(auth: { user: { id: string } }, url: string) => Promise<{ id: string }>>(async auth => auth.user);
+const mockUserOrRedirect = jest.fn<
+  (auth: { user: { id: string } }, url: string) => Promise<{ id: string }>
+>(async auth => auth.user);
 const mockCardReference = jest.fn<() => Promise<string | null>>();
 const mockDevices = jest.fn(() => null);
 const mockSessionsPageContent = jest.fn(() => null);
@@ -58,7 +60,13 @@ describe('SessionsPage', () => {
     const content = collectElements(page).find(element => element.type === mockSessionsPageContent);
 
     expect(collectElements(page).some(element => element.type === mockDevices)).toBe(false);
-    expect(collectElements(page).some(element => element.props.children === 'This browser can’t list devices that use the newer sign-in method.')).toBe(true);
+    expect(
+      collectElements(page).some(
+        element =>
+          element.props.children ===
+          'This browser can’t list devices that use the newer sign-in method.'
+      )
+    ).toBe(true);
     expect(content?.props).toEqual({
       currentBrowserLabel: 'Chrome on macOS',
       currentUserId: 'user-1',

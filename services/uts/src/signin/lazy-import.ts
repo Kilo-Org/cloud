@@ -128,7 +128,8 @@ export function signInResolver(
       headers: {
         // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
         // before that answer would parse it as invalid and retry.
-        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]: UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]:
+          UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
         ...(signIn?.providerClientId === undefined
           ? {}
           : { [UTS_PROVIDER_CLIENT_HEADER]: signIn.providerClientId }),

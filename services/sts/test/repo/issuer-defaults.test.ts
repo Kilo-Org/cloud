@@ -25,8 +25,7 @@ const StsManifestSchema = z.looseObject({
 
 const stsManifest = () =>
   StsManifestSchema.parse(
-    experimental_readRawConfig({ config: join(repoRoot, 'services/sts/wrangler.jsonc') })
-      .rawConfig
+    experimental_readRawConfig({ config: join(repoRoot, 'services/sts/wrangler.jsonc') }).rawConfig
   );
 
 const ActionSchema = z.looseObject({
@@ -37,7 +36,9 @@ const ActionSchema = z.looseObject({
 
 const actionDefault = (name: string) =>
   ActionSchema.parse(
-    parseYaml(readFileSync(join(repoRoot, '.github/actions', name, 'action.yml'), 'utf8')) as unknown
+    parseYaml(
+      readFileSync(join(repoRoot, '.github/actions', name, 'action.yml'), 'utf8')
+    ) as unknown
   ).inputs['sts-url'].default;
 
 describe('checked-in issuer and development-port defaults', () => {

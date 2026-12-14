@@ -26,10 +26,7 @@ import {
   type FeedEntry,
 } from '../revocation/entries';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../revocation/store';
-import {
-  absentAccountLacksReplacement,
-  absentAccountSsoReplacementNeeded,
-} from './account-import';
+import { absentAccountLacksReplacement, absentAccountSsoReplacementNeeded } from './account-import';
 import { recordImportReceipts } from './account-import-receipts';
 import { lockSsoDomain, lockSubject } from './authority-locks';
 import type { OrgAuthority } from '../sso-authority/ports';

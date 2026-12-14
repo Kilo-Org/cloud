@@ -358,7 +358,7 @@ export async function migrateGitForgeGrant(
     if (requirement === 'required') return { outcome: 'sso_required' };
     role = orgAuthorityRole(authority);
   }
-    if (!roleAllowsScopes(scopes, role)) return { outcome: 'org_denied' };
+  if (!roleAllowsScopes(scopes, role)) return { outcome: 'org_denied' };
   // A retirement that ran while no grant row existed left this cancellation tombstone: a delayed
   // or replayed mint must never create the grant the backfill already abandoned. The tombstone
   // names the abandoning account as well as the grant, so a cancellation recorded against another

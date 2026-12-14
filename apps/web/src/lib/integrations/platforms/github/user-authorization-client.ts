@@ -20,7 +20,6 @@ export type DisconnectBrowserSession = {
   utsBrowserSession?: RequestSessionMintSession;
 };
 
-
 async function mintDisconnectBearer(
   userId: string,
   session: DisconnectBrowserSession,
@@ -46,7 +45,7 @@ async function mintDisconnectBearer(
     session: utsBrowserSession,
     userId,
     webSessionId,
-      target: { scope: GITHUB_USER_DISCONNECT_SCOPE },
+    target: { scope: GITHUB_USER_DISCONNECT_SCOPE },
     setup,
   });
   if (mint.kind !== 'issued') throw new Error('GitHub disconnect token unavailable');

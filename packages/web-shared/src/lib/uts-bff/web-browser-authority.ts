@@ -65,10 +65,7 @@ const BINDING_MARKER = new RegExp(
 // `browser-session-config.ts`).
 const BINDING_PAIR = new RegExp(`^\\s*(__Host-)?${BINDING_COOKIE_BASE}(?=[-=;\\s]|$)`);
 // Per-pair form for the cookie parser; the exported detector matches a whole header.
-const SESSION_MARKER = new RegExp(
-  `(?:^|;)\\s*(?:__Host-)?${SCOPED_AUTHORITY_COOKIE_PREFIX}`,
-  'i'
-);
+const SESSION_MARKER = new RegExp(`(?:^|;)\\s*(?:__Host-)?${SCOPED_AUTHORITY_COOKIE_PREFIX}`, 'i');
 const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
 const MAX_LIVE_SIGN_OUT_CONTINUATIONS = 4;

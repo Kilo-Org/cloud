@@ -3,11 +3,7 @@ import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ManagerLoginJwtResult } from '../dos/UtsManagerAuthDO';
 import { readBoundedText } from '../request-body';
-import {
-  IDENTITY_STORE_FOLDER,
-  RotationSecretNameSchema,
-  type ManagerConfig,
-} from './config';
+import { IDENTITY_STORE_FOLDER, RotationSecretNameSchema, type ManagerConfig } from './config';
 
 /** One manager request; the rotation job retries on its next run, so a call never waits long. */
 const MANAGER_FETCH_TIMEOUT_MS = 10_000;

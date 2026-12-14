@@ -163,7 +163,13 @@ const ProviderSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email']);
  * list and the UTS eligibility check name this one list. Deployment approvals, continuity
  * evidence, and Web fallback timing stay with their callers.
  */
-export const UTS_BASE_IMPORT_PROVIDERS = ['google', 'github', 'gitlab', 'discord', 'email'] as const;
+export const UTS_BASE_IMPORT_PROVIDERS = [
+  'google',
+  'github',
+  'gitlab',
+  'discord',
+  'email',
+] as const;
 export type UtsBaseImportProvider = (typeof UTS_BASE_IMPORT_PROVIDERS)[number];
 
 /** Whether `provider` is one the bulk import admits without an additional-provider setting. */

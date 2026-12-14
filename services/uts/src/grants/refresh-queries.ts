@@ -1,8 +1,4 @@
-import {
-  UTS_MAX_TOKENS_PER_CALL,
-  type UtsOrgRole,
-  utsScopeEntry,
-} from '@kilocode/uts-contracts';
+import { UTS_MAX_TOKENS_PER_CALL, type UtsOrgRole, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';

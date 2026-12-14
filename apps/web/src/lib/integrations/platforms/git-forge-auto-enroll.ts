@@ -8,7 +8,11 @@ import {
   organization_memberships,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { BITBUCKET_CODE_REVIEW_SCOPES, BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE, type UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';

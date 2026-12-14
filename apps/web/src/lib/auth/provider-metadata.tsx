@@ -38,7 +38,11 @@ const AllAuthProviders = [
   },
   { id: 'google', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.google, icon: <GoogleLogo /> },
   { id: 'github', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.github, icon: <GitHubLogo /> },
-  { id: 'gitlab', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.gitlab, icon: <GitLabLogo className="size-5" /> },
+  {
+    id: 'gitlab',
+    name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.gitlab,
+    icon: <GitLabLogo className="size-5" />,
+  },
   { id: 'linkedin', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.linkedin, icon: <LinkedInLogo /> },
   { id: 'discord', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.discord, icon: <DiscordLogo /> },
   {

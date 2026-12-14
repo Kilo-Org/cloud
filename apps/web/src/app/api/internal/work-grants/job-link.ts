@@ -16,7 +16,10 @@ import {
   security_analysis_queue as queue,
   security_findings as findings,
 } from '@kilocode/db/schema';
-import { type AutomationRuntimeAdmissionSchema, INTERNAL_BOT_ORGANIZATION_ROLES } from '@kilocode/uts-contracts';
+import {
+  type AutomationRuntimeAdmissionSchema,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
+} from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { alias } from 'drizzle-orm/pg-core';
 import {

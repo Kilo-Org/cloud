@@ -9,8 +9,7 @@ import {
 import type { SsoAuthorityRow } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { ssoAuthorityForUser } from './user-sso-authority';
 
-const userWithEmail = (google_user_email: string): User =>
-  ({ google_user_email }) as User;
+const userWithEmail = (google_user_email: string): User => ({ google_user_email }) as User;
 
 const claim: SsoAuthorityRow = {
   id: 'org-1',
@@ -61,9 +60,9 @@ describe('ssoAuthorityForUser domain fixtures', () => {
   });
 
   test('an unclaimed non-Gmail domain is not required', () => {
-    expect(ssoAuthorityForUser(userWithEmail('someone@other.example'), [], 'other.example')).toEqual(
-      { status: 'not_required', domain: 'other.example' }
-    );
+    expect(
+      ssoAuthorityForUser(userWithEmail('someone@other.example'), [], 'other.example')
+    ).toEqual({ status: 'not_required', domain: 'other.example' });
   });
 
   test('a SQL domain that disagrees with the JS domain falls back to the live resolver', () => {

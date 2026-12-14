@@ -4,8 +4,21 @@ import { sql, type SQL } from 'drizzle-orm';
 import {
   baseProcedure,
   createTRPCRouter,
+  requireStaffAuthority,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { getCachedSavingsBaselines } from '@/lib/auto-routing-analytics/savings-baseline-cache';
+import {
+  baselineCostPerAnswerMicrodollars,
+  estimateDailySavings,
+} from '@/lib/auto-routing-analytics/savings-estimate';
+import {
+  readSavingsCoverage,
+  readSavingsStart,
+  savingsRead,
+  savingsRowSource,
+} from '@/lib/auto-routing-analytics/savings-row-source';
 import { getTaskLabelsAvailableSince } from '@/lib/auto-routing-analytics/task-labels-available-since';
 import {
   AUTO_ROUTING_DIMENSIONS,
@@ -18,15 +31,20 @@ import {
   groupedUsageSql,
   measureSumsSql,
   metricSql,
+  splitAtBuiltEnd,
   type UsageSource,
 } from '@/lib/usage-analytics/query';
 import {
   authorizeAndPlan,
+  isOrgScope,
+  isSalesDemoScope,
   queryUsage,
+  scopeOrganizationIds,
   stringValue,
   toSafeNumber,
   type UsagePlan,
 } from '@/lib/usage-analytics/read';
+import { timedUsageQuery } from '@/lib/usage-query';
 import {
   AutoRoutingBreakdownInputSchema,
   AutoRoutingBreakdownOutputSchema,
@@ -35,11 +53,14 @@ import {
   AutoRoutingTableOutputSchema,
   AutoRoutingTimeseriesInputSchema,
   AutoRoutingTimeseriesOutputSchema,
+  DailySavingsInputSchema,
+  DailySavingsOutputSchema,
   USAGE_SELECTIONS,
   type AutoRoutingBreakdownDimension,
   type AutoRoutingDimension,
   type AutoRoutingFilters,
   type AutoRoutingSummaryOutput,
+  type DailySavingsOutput,
   type UsageSelection,
   type UsageSelectionBucket,
   type UsageSelectionUserBucket,
@@ -188,6 +209,36 @@ async function taskLabelsAvailability(
       error instanceof TRPCError ? error.code : error instanceof Error ? error.name : 'unknown';
     console.error(JSON.stringify({ type: 'task_labels_available_since_omitted', route, reason }));
     return {};
+  }
+}
+
+const EMPTY_DAILY_SAVINGS: DailySavingsOutput = {
+  dataAvailableSince: null,
+  days: [],
+  cells: [],
+  notEstimatedCostMicrodollars: 0,
+  baselines: [],
+  baselineUnavailableReason: null,
+};
+
+/**
+ * Whether the caller may see the baseline model name: a Kilo admin whose staff
+ * admission passes (current role, network, browser session and, where step-up
+ * is enforced, a recent passkey). Token and bearer callers, including the MCP
+ * server, never pass. A refused or failed admission hides the name rather than
+ * failing the read. Organization roles and support grants never qualify on
+ * their own.
+ */
+async function canSeeBaselineModel(ctx: TRPCContext): Promise<boolean> {
+  if (!ctx.user.is_admin) return false;
+  try {
+    await requireStaffAuthority(ctx, {
+      actionClass: 'platform_read',
+      target: { kind: 'none', id: null },
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -409,6 +460,113 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
         }),
         effectiveGranularity: input.granularity,
         ...labels,
+      };
+    }),
+
+  /**
+   * Estimated savings per UTC day, subtask and router. Access is decided by
+   * `authorizeAndPlan` alone; the savings row source applies the scope it
+   * authorized. Built hours only: the window ends at the built end, so today
+   * counts its settled hours. A window without built hours, such as live hours
+   * only or a window after now, has no days but still reports
+   * `dataAvailableSince`. Sales demo scopes read as empty. The answers and the
+   * coverage come from one statement, so they count the same verified hours.
+   * The baseline model key is omitted unless `canSeeBaselineModel` admits the
+   * caller; the response is built per request, so the shared baseline cache is
+   * never changed, and the tRPC route marks it `private, no-store`.
+   */
+  getDailySavings: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(DailySavingsInputSchema)
+    .output(DailySavingsOutputSchema)
+    .query(async ({ input, ctx }): Promise<DailySavingsOutput> => {
+      const route = 'autoRoutingAnalytics.getDailySavings';
+      const filters: UsageAnalyticsFilters = { ...input, granularity: 'day', costSource: 'cost' };
+      const plan = await authorizeAndPlan(ctx, filters, route);
+      if (plan?.mode === 'live') return EMPTY_DAILY_SAVINGS;
+      if (!plan) {
+        // A null plan is also how a sales demo scope reads a window without live hours.
+        const organizationIds = scopeOrganizationIds(filters);
+        if (organizationIds && (await isSalesDemoScope(organizationIds))) {
+          return EMPTY_DAILY_SAVINGS;
+        }
+        return { ...EMPTY_DAILY_SAVINGS, dataAvailableSince: await readSavingsStart() };
+      }
+      const built = splitAtBuiltEnd(plan.window, plan.builtEnd).built;
+      if (!built) return { ...EMPTY_DAILY_SAVINGS, dataAvailableSince: await readSavingsStart() };
+
+      const [savingsStart, baselines] = await Promise.all([
+        readSavingsStart(),
+        getCachedSavingsBaselines(),
+      ]);
+      const read = savingsRead(built, savingsStart);
+      const rows = await queryUsage(
+        {
+          ctx,
+          filters,
+          plan: { ...plan, window: built },
+          route,
+          queryLabel: 'daily_savings',
+          groupsByHour: true,
+          source: savingsRowSource(savingsStart),
+        },
+        read.statement
+      );
+      // A scope that matches nothing reads no answers, so its coverage cannot disagree with them.
+      const { answers, coverage } = read.result(rows) ?? {
+        answers: [],
+        coverage: await timedUsageQuery(
+          {
+            db: readDb,
+            route,
+            queryLabel: 'daily_savings_coverage',
+            scope: isOrgScope(filters) ? 'org' : 'user',
+            period: `${filters.startDate}/${filters.endDate}`,
+            omitErrorMessage: true,
+          },
+          tx => readSavingsCoverage(tx, built, savingsStart)
+        ),
+      };
+      const routerBaselines =
+        baselines.status === 'ok' ? baselines.baselines : { efficient: null, frontier: null };
+      const estimate = estimateDailySavings({
+        answers,
+        coverage,
+        baselines: routerBaselines,
+        dataAvailableSince: savingsStart,
+      });
+
+      const showModel =
+        Object.values(routerBaselines).some(Boolean) && (await canSeeBaselineModel(ctx));
+
+      return {
+        dataAvailableSince: savingsStart,
+        ...estimate,
+        baselines: Object.values(routerBaselines).flatMap(baseline => {
+          if (!baseline) return [];
+          const subtasks = new Set(
+            estimate.cells.filter(cell => cell.router === baseline.router).map(cell => cell.subtask)
+          );
+          return [
+            {
+              router: baseline.router,
+              ...(showModel && { model: baseline.model }),
+              benchmarkVersion: baseline.benchmarkVersion,
+              minAccuracy: baseline.minAccuracy,
+              subtasks: [...subtasks].flatMap(subtask => {
+                const pair = baseline.subtasks[subtask];
+                const costPerAnswerMicrodollars = baselineCostPerAnswerMicrodollars(
+                  baseline,
+                  subtask
+                );
+                return pair && costPerAnswerMicrodollars !== null
+                  ? [{ subtask, accuracy: pair.accuracy, costPerAnswerMicrodollars }]
+                  : [];
+              }),
+            },
+          ];
+        }),
+        baselineUnavailableReason: baselines.status === 'ok' ? null : baselines.reason,
       };
     }),
 });

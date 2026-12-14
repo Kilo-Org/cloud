@@ -1,5 +1,6 @@
 import * as z from 'zod';
 
+import { AUTO_ROUTERS } from '@kilocode/auto-routing-contracts';
 import { SUBTASK_TYPE_LABELS, TASK_TYPE_LABELS } from '@kilocode/usage-contracts';
 import {
   BreakdownOutputSchema,
@@ -7,9 +8,11 @@ import {
   MAX_FILTER_VALUES,
   MAX_SCOPE_ORGANIZATION_IDS,
   MetricSchema,
+  refineUsageWindow,
   SummaryOutputSchema,
   TableOutputSchema,
   TimeseriesOutputSchema,
+  UsageAnalyticsFiltersObjectSchema,
   UsageAnalyticsFiltersSchema,
 } from '@/routers/usage-analytics-schemas';
 
@@ -191,3 +194,99 @@ export const AutoRoutingTableInputSchema = AutoRoutingFiltersSchema.extend({
     .describe(`Up to three task, subtask or usage dimensions. ${TASK_LABELS_DESCRIPTION}`),
   limit: z.number().int().min(1).max(10_000).default(1000),
 });
+
+/** How daily savings are estimated, published with the output and in the MCP summary. */
+export const DAILY_SAVINGS_DESCRIPTION =
+  'Savings compare the billed cost of confirmed Auto answers with a baseline: the answer count times the average benchmark cost of the baseline model for the subtask and router, rounded to whole microdollars per answer, so totals can differ slightly from answers times the average cost. They are estimates, not billing. Negative savings and totals are kept. One current baseline, read from the previous 30 complete UTC days, applies to every day, so past days change when the baseline changes. The baseline is Kilo-wide: scope and filters narrow the answers and their billed cost, never the baseline. `kilo-auto/balanced` answers are estimated against the Efficient baseline, while the Auto/manual summary reports Balanced as unknown. Answers leave out classifier calls, BYOK, free usage, fallbacks and errors without output, so billed cost does not reconcile with Usage totals. Only hours built with the savings measures and compatible with the current general usage build are read; other hours, including live ones, are uncovered. A day with some uncovered hours is estimated over its covered hours and flagged `partial`, and a later rebuild can make a past day partial again. A day with no covered hour has null daily figures, never zero, while the cumulative figure carries over; it is null before data is available. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session; token callers, including MCP, and every other caller get the same figures without it.';
+
+/**
+ * At most 93 days. A window that starts mid-day spans up to 94 UTC days, so one read returns up to
+ * 94 daily cells per subtask and router.
+ */
+const MAX_DAILY_SAVINGS_WINDOW_MS = 93 * 24 * 60 * 60 * 1000;
+
+/** The analytics filters, read as billed cost per UTC day. */
+export const DailySavingsInputSchema = refineUsageWindow(
+  UsageAnalyticsFiltersObjectSchema.omit({
+    costSource: true,
+    granularity: true,
+    benchmarkProjects: true,
+  })
+).refine(
+  input => Date.parse(input.endDate) - Date.parse(input.startDate) <= MAX_DAILY_SAVINGS_WINDOW_MS,
+  {
+    message: 'The window cannot exceed 93 days',
+    path: ['endDate'],
+  }
+);
+
+const microdollars = (description: string) => z.number().nullable().describe(description);
+
+const DailySavingsCellSchema = z.object({
+  day: z.string().describe('UTC day, YYYY-MM-DD.'),
+  subtask: z.string().describe('Taxonomy route key, `taskType/subtaskType`.'),
+  router: z.enum(AUTO_ROUTERS),
+  answerCount: z
+    .number()
+    .nullable()
+    .describe('Confirmed Auto answers; null when the day has no covered hour.'),
+  billedCostMicrodollars: microdollars('Billed cost of those answers.'),
+  baselineCostMicrodollars: microdollars(
+    'Answers times the baseline cost per answer; null without an estimate.'
+  ),
+  savingsMicrodollars: microdollars('Baseline minus billed cost; null without an estimate.'),
+  cumulativeSavingsMicrodollars: microdollars(
+    'Running savings of this subtask and router from its first estimated day, carried over uncovered days; null before it.'
+  ),
+});
+
+const DailySavingsBaselineSchema = z.object({
+  router: z.enum(AUTO_ROUTERS),
+  model: z.string().optional().describe('The baseline model, present only for Kilo admins.'),
+  benchmarkVersion: z.string(),
+  minAccuracy: z.number().describe('The benchmark accuracy bar.'),
+  subtasks: z
+    .array(
+      z.object({
+        subtask: z.string(),
+        accuracy: z.number().describe('The baseline pair score.'),
+        costPerAnswerMicrodollars: z
+          .number()
+          .describe('The pair average benchmark cost, rounded to whole microdollars.'),
+      })
+    )
+    .describe('The subtasks of the returned cells that the baseline estimates.'),
+});
+
+export const DailySavingsOutputSchema = z
+  .object({
+    dataAvailableSince: z.iso
+      .datetime()
+      .nullable()
+      .describe('The first hour savings are estimated from; null when no hour is covered yet.'),
+    days: z.array(
+      z.object({
+        day: z.string(),
+        coveredHours: z.number(),
+        expectedHours: z.number().describe("The window's built hours in the day."),
+        partial: z.boolean(),
+      })
+    ),
+    cells: z
+      .array(DailySavingsCellSchema)
+      .describe('Every day for each subtask and router with answers.'),
+    notEstimatedCostMicrodollars: z
+      .number()
+      .describe(
+        'Billed cost of answers on covered days without an estimate: unknown subtask, an alias without a baseline router, no baseline pair, or an unavailable baseline. Answers before dataAvailableSince, and all answers when it is null, are not included.'
+      ),
+    baselines: z
+      .array(DailySavingsBaselineSchema)
+      .describe('A router without a baseline is left out.'),
+    baselineUnavailableReason: z
+      .enum(['spend', 'coverage', 'benchmark'])
+      .nullable()
+      .describe('Why no baseline could be read, retried after a minute; null when it was read.'),
+  })
+  .describe(DAILY_SAVINGS_DESCRIPTION);
+export type DailySavingsOutput = z.infer<typeof DailySavingsOutputSchema>;

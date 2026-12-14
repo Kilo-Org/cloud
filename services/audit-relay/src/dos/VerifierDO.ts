@@ -1,6 +1,7 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
+import { auditVerifierNs } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
 import { recheckPageCandidate, scanHoles, type HoleScanState } from '../relay/holes';
@@ -47,7 +48,7 @@ export class VerifierDO extends DurableObject<Env> {
   private checking: Promise<void> | undefined;
 
   async check(stream: string): Promise<void> {
-    if (!this.ctx.id.equals(this.env.AUDIT_VERIFIER.idFromName(verifierName(stream)))) {
+    if (!this.ctx.id.equals(auditVerifierNs(this.env).idFromName(verifierName(stream)))) {
       throw new Error('wrong stream object');
     }
     this.checking ??= this.checkOnce(stream).finally(() => {
@@ -211,15 +212,15 @@ export class VerifierDO extends DurableObject<Env> {
 
 /** The one hole-check object of `stream`; the name is the identity `check` guards on. */
 export function getVerifierDOStub(
-  env: Pick<Env, 'AUDIT_VERIFIER'>,
+  env: Pick<Env, 'AUDIT_VERIFIER' | 'AUDIT_DO_JURISDICTION'>,
   stream: string
 ): DurableObjectStub<VerifierDO> {
-  return env.AUDIT_VERIFIER.getByName(verifierName(stream));
+  return auditVerifierNs(env).getByName(verifierName(stream));
 }
 
 /** The one coordinator object holding the hourly sweep cursor; it never runs `check`. */
 export function getVerifierCoordinatorStub(
-  env: Pick<Env, 'AUDIT_VERIFIER'>
+  env: Pick<Env, 'AUDIT_VERIFIER' | 'AUDIT_DO_JURISDICTION'>
 ): DurableObjectStub<VerifierDO> {
-  return env.AUDIT_VERIFIER.getByName(COORDINATOR_NAME);
+  return auditVerifierNs(env).getByName(COORDINATOR_NAME);
 }

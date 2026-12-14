@@ -4,7 +4,7 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import type { Env } from '../env';
 import {
   dbFailureFields,
-  isRetryableConnectionFailure,
+  isRetryableTransportFailure,
   reportDbFailureOnce,
 } from '../util/db-failure';
 import type { SessionDeleteTransaction } from './session-delete-serialization';
@@ -40,16 +40,19 @@ export async function sessionRetirementForCreation(
 /**
  * A terminated backend connection fails the statement it was running, and the
  * next attempt opens a fresh pool and connection. One repeat absorbs that. A
- * connect timeout is not repeated: it already spent the pool's whole connection
- * budget (15 s), so a repeat would double the wait for a failure that may not
- * clear.
+ * failure the connection layer reports with a proxy code gets the same one repeat
+ * as a policy for this idempotent read, not because its wait was short: the proxy
+ * can fail after waiting for a connection, so the repeat can cost another full
+ * wait. A connect timeout is not repeated: it already spent the pool's whole
+ * connection budget (15 s), so a repeat would double the wait for a failure that
+ * may not clear.
  */
 const RETIREMENT_READ_ATTEMPTS = 2;
 
 /**
  * Whether this ID was retired by a committed personal delete. The read is
- * idempotent, so a connection fault that fails fast is repeated once on a fresh
- * connection instead of failing the whole ingest request.
+ * idempotent, so a transport fault is repeated once on a fresh connection instead
+ * of failing the whole ingest request.
  */
 export async function readCommittedSessionRetirement(
   env: Env,
@@ -64,7 +67,7 @@ export async function readCommittedSessionRetirement(
         sessionId
       );
     } catch (error) {
-      const retried = attempt < RETIREMENT_READ_ATTEMPTS && isRetryableConnectionFailure(error);
+      const retried = attempt < RETIREMENT_READ_ATTEMPTS && isRetryableTransportFailure(error);
       if (retried) {
         console.warn({
           event: 'db_operation_retry',

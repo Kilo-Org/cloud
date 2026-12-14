@@ -69,6 +69,47 @@ describe('readCommittedSessionRetirement', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it('repeats the connection layer failure once on a fresh connection', async () => {
+    const failure = failedQuery({ code: '58000' });
+    getWorkerDb
+      .mockReturnValueOnce(readChain(async () => Promise.reject(failure)))
+      .mockReturnValueOnce(readChain(async () => []));
+
+    await expect(readCommittedSessionRetirement(env, user, session)).resolves.toBe(false);
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(2);
+    expect(loggedLines(warn)).toEqual([
+      {
+        event: 'db_operation_retry',
+        operation: 'session_retirement_read',
+        attempt: 1,
+        errorClass: 'DrizzleQueryError',
+        sqlState: '58000',
+        reason: 'driver_error',
+      },
+    ]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('reports a connection layer failure that survives the retry', async () => {
+    const failure = failedQuery({ code: '58000' });
+    getWorkerDb.mockReturnValue(readChain(async () => Promise.reject(failure)));
+
+    await expect(readCommittedSessionRetirement(env, user, session)).rejects.toBe(failure);
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(2);
+    expect(loggedLines(error)).toEqual([
+      {
+        event: 'db_operation_failed',
+        operation: 'session_retirement_read',
+        attempt: 2,
+        errorClass: 'DrizzleQueryError',
+        sqlState: '58000',
+        reason: 'driver_error',
+      },
+    ]);
+  });
+
   it('reports both attempts when the retry also fails, and rethrows', async () => {
     const failure = failedQuery({ code: '08006' });
     getWorkerDb.mockReturnValue(readChain(async () => Promise.reject(failure)));

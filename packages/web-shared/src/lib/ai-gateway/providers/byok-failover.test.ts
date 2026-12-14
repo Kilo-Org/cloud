@@ -446,6 +446,17 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         expect(await response.text()).toBe(rejected);
       });
 
+      it('keeps the original attempt if the body is already locked', async () => {
+        const response = streamAttempt(rejected);
+        const reader = response.body?.getReader();
+        const routes = failoverTo(kiloRoute());
+        const result = await sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        expect(result.providerContext).toBe(chatGpt);
+        expect(routes[0]).not.toHaveBeenCalled();
+        reader?.releaseLock();
+        expect(await response.text()).toBe(rejected);
+      });
+
       it('does not probe the final route or carry forward the previous rate limit', async () => {
         streamAttempt(rejected);
         const response = streamAttempt('data: ok\n\n');

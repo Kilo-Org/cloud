@@ -110,7 +110,13 @@ export async function readStreamRateLimit(
     return undefined;
 
   // Probe a tee so a timeout, read error, or unavailable next route preserves the original bytes.
-  const reader = response.clone().body?.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    reader = response.clone().body?.getReader();
+  } catch {
+    // A locked or disturbed body cannot be inspected safely.
+    return undefined;
+  }
   if (!reader) return undefined;
   let stopped = false;
   const stop = () => {

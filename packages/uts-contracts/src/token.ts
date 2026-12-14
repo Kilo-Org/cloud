@@ -134,13 +134,29 @@ const UtsAccessTokenClaimShape = {
   grant_exp: NumericDateSchema.optional(),
   grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   cloud_session: z.string().min(1).max(255).optional(),
-  /** The signed STS secret-CRUD approval binding; only on an approve-scope token. */
+  /**
+   * The signed approval-decision binding: an STS secret-CRUD decision, only on an
+   * approve-scope token, or one credential-recovery clear, only on a `uts:recovery.clear`
+   * token and bound to that clear's exact subject and operation id.
+   */
   decision_binding: z
-    .strictObject({
-      action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
-      request_id: z.uuid(),
-      nonce: z.string().min(32).max(128),
-    })
+    .discriminatedUnion('action', [
+      z.strictObject({
+        action: z.literal('secret_crud_approve'),
+        request_id: z.uuid(),
+        nonce: z.string().min(32).max(128),
+      }),
+      z.strictObject({
+        action: z.literal('secret_crud_reject'),
+        request_id: z.uuid(),
+        nonce: z.string().min(32).max(128),
+      }),
+      z.strictObject({
+        action: z.literal('recovery_clear'),
+        subject: z.string().min(1),
+        operation_id: z.string().min(1),
+      }),
+    ])
     .optional(),
   auth_time: NumericDateSchema.optional(),
   amr: z.array(z.string().min(1)).min(1).max(8).optional(),
@@ -191,8 +207,13 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
     .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
     .refine(
       claims =>
-        (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
-      'a decision binding belongs exactly to the secret-crud approve scope'
+        claims.scope === 'sts:secret-crud.approve'
+          ? claims.decision_binding !== undefined &&
+            claims.decision_binding.action !== 'recovery_clear'
+          : claims.decision_binding === undefined ||
+            (claims.decision_binding.action === 'recovery_clear' &&
+              claims.scope === 'uts:recovery.clear'),
+      'a decision binding belongs exactly to its own decision scope'
     )
     .refine(
       isValidRuntimeDelegationClaim,
@@ -204,6 +225,9 @@ export const UtsAccessTokenClaimsSchema = withUtsAccessTokenRefinements(
   z.strictObject(UtsAccessTokenClaimShape)
 );
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;
+
+/** The signed approval-decision binding a token can carry (`decision_binding`). */
+export type UtsDecisionBinding = NonNullable<UtsAccessTokenClaims['decision_binding']>;
 
 /**
  * Forward-compatible client decoder for UTS access tokens (mobile, browser extension). Enforces

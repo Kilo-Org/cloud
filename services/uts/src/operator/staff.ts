@@ -1,4 +1,4 @@
-import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { utsScopeEntry, type UtsDecisionBinding } from '@kilocode/uts-contracts';
 import { checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
@@ -17,7 +17,13 @@ import {
  * scope's registry entry requires one.
  */
 export type StaffCheck =
-  | { status: 'ok'; accountId: string; sessionId: string }
+  | {
+      status: 'ok';
+      accountId: string;
+      sessionId: string;
+      /** The staff token's signed approval-decision binding, when it carries one. */
+      decisionBinding?: UtsDecisionBinding;
+    }
   | { status: 'missing' | 'invalid' | 'not_staff' | 'step_up_required' | 'unavailable' };
 
 /**
@@ -96,6 +102,9 @@ export function staffAdmission(params: {
       status: 'ok',
       accountId: check.caller.accountId,
       sessionId: check.caller.grantId,
+      ...(check.caller.decisionBinding === undefined
+        ? {}
+        : { decisionBinding: check.caller.decisionBinding }),
     };
   };
 }

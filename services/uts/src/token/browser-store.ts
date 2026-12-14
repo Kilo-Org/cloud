@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   STS_SECRET_CRUD_APPROVE_SCOPE,
   isPersonalRuntimeControlScope,
+  type UtsDecisionBinding,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import { and, eq, exists, gt, sql } from 'drizzle-orm';
@@ -127,9 +128,7 @@ export async function mintBrowserToken(
   if (!connectionLive) return { outcome: 'invalid_session' };
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };
-  let decisionBinding:
-    | { action: 'secret_crud_approve' | 'secret_crud_reject'; request_id: string; nonce: string }
-    | undefined;
+  let decisionBinding: UtsDecisionBinding | undefined;
   /** The token's proof: the session handle's, or for an approval its confirmation's own. */
   let authTime = live.handleAuthTime;
   let amr = live.handleAmr;

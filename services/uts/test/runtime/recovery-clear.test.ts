@@ -5,7 +5,7 @@ import {
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_STAFF_AUTHORIZATION_HEADER,
 } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { developmentServiceTokens } from '../../src/dev';
 import { staffStepUpRequired, type StaffCheck } from '../../src/operator/staff';
 import { handleClearCredentialRecovery } from '../../src/recovery/clear';
@@ -193,6 +193,85 @@ describe('the credential-recovery clear route', () => {
       { subject: SUBJECT, sourceVersion: 41, operationId: OPERATION_ID, actor: STAFF },
     ]);
     expect(published).toEqual([[entry]]);
+  });
+
+  it.each([
+    [
+      'a binding for another subject',
+      { action: 'recovery_clear', subject: 'oauth/other', operation_id: OPERATION_ID },
+    ],
+    [
+      'a binding for another operation',
+      {
+        action: 'recovery_clear',
+        subject: SUBJECT,
+        operation_id: '7f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+      },
+    ],
+    [
+      'a binding for another action',
+      {
+        action: 'secret_crud_approve',
+        request_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+        nonce: 'n'.repeat(32),
+      },
+    ],
+  ] as const)('refuses %s with 403 before any write', async (_name, decisionBinding) => {
+    const { recorded, published, route } = deps({
+      staff: async () => ({ status: 'ok', ...STAFF, decisionBinding }),
+    });
+    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'decision_binding_mismatch' });
+    expect(recorded).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
+  it('clears with a decision binding that names the exact subject and operation', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { recorded, published, route } = deps({
+        staff: async () => ({
+          status: 'ok' as const,
+          ...STAFF,
+          decisionBinding: {
+            action: 'recovery_clear' as const,
+            subject: SUBJECT,
+            operation_id: OPERATION_ID,
+          },
+        }),
+      });
+      const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+      expect(response.status).toBe(200);
+      expect(recorded).toEqual([
+        { subject: SUBJECT, sourceVersion: 41, operationId: OPERATION_ID, actor: STAFF },
+      ]);
+      expect(published).toEqual([[entry]]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('clears with an unbound staff token and logs the dual-accept warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { recorded, route } = deps();
+      const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+      expect(response.status).toBe(200);
+      expect(recorded).toHaveLength(1);
+      const warnings = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(warnings).toEqual([
+        {
+          event: 'uts.recovery_clear.unbound_staff_token',
+          operationId: OPERATION_ID,
+          subject: SUBJECT,
+          staffSessionId: STAFF.sessionId,
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("forwards the caller's operation id and reports the repeat as a replay", async () => {

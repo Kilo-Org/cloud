@@ -310,6 +310,186 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       };
     }
 
+    describe('ChatGPT Responses stream admission failures', () => {
+      const chatGpt = { ...route('chatgpt', 'openai', 'openai-chatgpt'), userByok: null };
+      const requestInput = {
+        ...input(chatGpt),
+        request: {
+          kind: 'responses',
+          body: { model: 'openai/gpt-4o', input: 'Hello', stream: true },
+        },
+      } satisfies Omit<SendUpstreamAttemptInput, 'upstreamDurationBudgetMs'>;
+      const snapshot = {
+        id: 'resp_test',
+        object: 'response',
+        background: false,
+        status: 'in_progress',
+        output: [],
+        usage: null,
+        max_output_tokens: 4096,
+        tools: [{ type: 'function', name: 'example' }],
+        error: null,
+        incomplete_details: null,
+        tool_usage: {
+          image_gen: { input_tokens: 0, output_tokens: 0 },
+          web_search: { num_requests: 0 },
+        },
+      };
+      const error = { type: 'tokens', code: 'rate_limit_exceeded', message: 'Token limit reached' };
+      function frame(type: string, sequence_number: number, fields: object) {
+        return `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number, ...fields })}\n\n`;
+      }
+      const created = frame('response.created', 0, { response: snapshot });
+      const progress = frame('response.in_progress', 1, { response: snapshot });
+      const refusal = frame('error', 2, { error });
+      const rejected = created + progress + refusal;
+      function failed(fields: object) {
+        return frame('response.failed', 3, {
+          response: { ...snapshot, status: 'failed', error, ...fields },
+        });
+      }
+      function streamAttempt(body: BodyInit) {
+        const response = new Response(body, {
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+        answerAfter(10, { type: 'success', response, toolsAvailable: [], toolsUsed: [] });
+        return response;
+      }
+
+      it.each([rejected, (rejected + failed({})).replaceAll('\n', '\r\n')])(
+        'fails over on a complete token refusal, preserving HTTP status and error code (case %#)',
+        async body => {
+          const bytes = new TextEncoder().encode(body);
+          streamAttempt(
+            new ReadableStream({
+              start(controller) {
+                for (let i = 0; i < bytes.length; i += 17)
+                  controller.enqueue(bytes.slice(i, i + 17));
+                controller.close();
+              },
+            })
+          );
+          const kilo = kiloRoute();
+          const served = servedAttempt();
+          answerAfter(10, served);
+          const result = await sendUpstreamAttemptWithByokFailover(requestInput, failoverTo(kilo));
+          expect(result.attempt).toBe(served);
+          expect(result.providerContext).toBe(kilo);
+          expect(await failoverAttemptsOf(result)).toMatchObject([
+            { status: 200, outcome: 'failed-over', error_code: 'rate_limit_exceeded' },
+            { outcome: 'served', kilo_credits_fallback: true },
+          ]);
+        }
+      );
+
+      it.each([
+        ['input usage', rejected + failed({ usage: { input_tokens: 1, output_tokens: 0 } })],
+        [
+          'cache usage',
+          rejected + failed({ usage: { input_tokens_details: { cached_tokens: 1 } } }),
+        ],
+        [
+          'reasoning usage',
+          rejected + failed({ usage: { output_tokens_details: { reasoning_tokens: 1 } } }),
+        ],
+        ['output usage', rejected + failed({ usage: { output_tokens: 1 } })],
+        ['tool usage', rejected + failed({ tool_usage: { image_gen: { input_tokens: 1 } } })],
+        ['output item', rejected + failed({ output: [{ type: 'function_call' }] })],
+        ['unexpected output field', rejected + failed({ output_text: 'hello' })],
+        ['unexpected token counter', rejected + failed({ input_tokens: 1 })],
+        ['early usage', rejected.replace('"usage":null', '"usage":{"input_tokens":1}')],
+        ['missing usage', rejected.replace('"usage":null,', '')],
+        [
+          'text',
+          created + progress + frame('response.output_text.delta', 2, { delta: 'a' }) + refusal,
+        ],
+        [
+          'tool call',
+          created +
+            progress +
+            frame('response.function_call_arguments.delta', 2, { delta: '{' }) +
+            refusal,
+        ],
+        [
+          'reasoning',
+          created +
+            progress +
+            frame('response.output_item.added', 2, { item: { type: 'reasoning' } }) +
+            refusal,
+        ],
+        ['unrecognized event', created + frame('other', 1, {}) + progress + refusal],
+        ['other error', rejected.replace('rate_limit_exceeded', 'server_error')],
+        ['sequence gap', rejected.replace('"sequence_number":2', '"sequence_number":3')],
+        ['mismatched response', rejected + failed({ id: 'different' })],
+        ['partial trailing frame', rejected + failed({}).slice(0, -1)],
+        ['malformed data', rejected + 'event: response.failed\ndata: {\n\n'],
+        ['oversized snapshot', rejected.replaceAll('resp_test', 'a'.repeat(66 * 1024))],
+      ])('passes through %s byte-for-byte without another attempt', async (_, body) => {
+        const response = streamAttempt(body);
+        const routes = failoverTo(kiloRoute());
+        const result = await sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        expect(result.providerContext).toBe(chatGpt);
+        expect(routes[0]).not.toHaveBeenCalled();
+        expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
+        expect(await response.text()).toBe(body);
+      });
+
+      it('preserves the original rejection if the next route is unavailable', async () => {
+        const response = streamAttempt(rejected);
+        const result = await sendUpstreamAttemptWithByokFailover(requestInput, failoverTo(null));
+        expect(result.providerContext).toBe(chatGpt);
+        expect(await response.text()).toBe(rejected);
+      });
+
+      it('does not retry when the client disconnects while resolving the next route', async () => {
+        const controller = new AbortController();
+        streamAttempt(rejected);
+        const next = jest.fn(async () => {
+          controller.abort();
+          return kiloRoute();
+        });
+        const result = await sendUpstreamAttemptWithByokFailover(
+          { ...requestInput, signal: controller.signal },
+          [next]
+        );
+        expect(next).toHaveBeenCalledTimes(1);
+        expect(result.providerContext).toBe(chatGpt);
+        expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
+      });
+
+      it('hands off a live stream immediately on output, without waiting for EOF', async () => {
+        jest.useFakeTimers({ doNotFake: ['performance'] });
+        const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+        const writer = writable.getWriter();
+        const response = streamAttempt(readable);
+        const routes = failoverTo(kiloRoute());
+        const pending = sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        const prefix = created + progress + frame('response.output_text.delta', 2, { delta: 'a' });
+        await writer.write(new TextEncoder().encode(prefix));
+        expect((await pending).providerContext).toBe(chatGpt);
+        const body = response.text();
+        await writer.write(new TextEncoder().encode(refusal));
+        await writer.close();
+        expect(await body).toBe(prefix + refusal);
+        expect(routes[0]).not.toHaveBeenCalled();
+      });
+
+      it('stops waiting for EOF and lets the caller continue a slow stream', async () => {
+        jest.useFakeTimers({ doNotFake: ['performance'] });
+        const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+        const writer = writable.getWriter();
+        const response = streamAttempt(readable);
+        const routes = failoverTo(kiloRoute());
+        const pending = sendUpstreamAttemptWithByokFailover(requestInput, routes);
+        await writer.write(new TextEncoder().encode(rejected));
+        await jest.advanceTimersByTimeAsync(1000);
+        expect((await pending).providerContext).toBe(chatGpt);
+        expect(routes[0]).not.toHaveBeenCalled();
+        await writer.close();
+        expect(await response.text()).toBe(rejected);
+      });
+    });
+
     it('flags the Kilo attempt that follows failed BYOK attempts, leaving the key attempts unflagged', async () => {
       const kilo = kiloRoute();
       answerAfter(100, upstreamJsonFailure(429, { error: { code: 'insufficient_quota' } }));

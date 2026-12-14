@@ -1,4 +1,6 @@
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
+import { isChatGptStreamRateLimit } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/stream-rate-limit';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { ByokFailoverAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
@@ -90,8 +92,8 @@ type PendingAttempt = Omit<ByokFailoverAttempt, 'error_code'> & {
 };
 
 /**
- * Sends the request through its first route and, while a route's upstream fails with an
- * unsuccessful status, through the next of `failoverRoutes`. When every route fails, the last
+ * Sends the request through its first route and, on an unsuccessful status or ChatGPT's
+ * streamed token admission refusal, through the next of `failoverRoutes`. When every route fails, the last
  * failure is returned. `getProvider` lists only the owner's BYOK routes after a BYOK route, so
  * failover never reaches another payer's connection from one, and reaches Kilo's route only as
  * the last route, when the owner's setting allows falling back to Kilo credits. A partner route
@@ -135,7 +137,12 @@ export async function sendUpstreamAttemptWithByokFailover(
       stopReason = 'model-unavailable';
       break;
     }
-    const failed = failedResponse(attempt);
+    const streamRateLimited =
+      providerContext.provider.type === OPENAI_CHATGPT_PROVIDER_ID &&
+      request.kind === 'responses' &&
+      request.body.stream === true &&
+      (await isChatGptStreamRateLimit(attempt.response, input.signal));
+    const failed = streamRateLimited ? attempt.response : failedResponse(attempt);
     if (!failed) break;
     if (input.signal?.aborted) {
       stopReason = 'client-disconnected';
@@ -170,6 +177,10 @@ export async function sendUpstreamAttemptWithByokFailover(
       break;
     }
     const budgetMs = remainingBudgetMs(startedAt);
+    if (input.signal?.aborted) {
+      stopReason = 'client-disconnected';
+      break;
+    }
     if (budgetMs < MIN_FAILOVER_BUDGET_MS) {
       stopReason = 'budget-exhausted';
       break;
@@ -184,7 +195,7 @@ export async function sendUpstreamAttemptWithByokFailover(
     pending.push({
       ...attemptRoute(providerContext),
       status: failed.status,
-      errorCode: readErrorCode(failed),
+      errorCode: streamRateLimited ? Promise.resolve('rate_limit_exceeded') : readErrorCode(failed),
       duration_ms: attemptDurationMs,
       outcome: 'failed-over',
     });

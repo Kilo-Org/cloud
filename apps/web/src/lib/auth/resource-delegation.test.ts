@@ -8,6 +8,7 @@ import {
   organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
+import type * as OrganizationSsoPolicy from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { eq, inArray } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
@@ -19,11 +20,16 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 const shared = { enabled: true };
 const mockBearerFamily = jest.fn((_token: string) => 'legacy');
 const mockVerifyUts = jest.fn();
-const mockSsoPolicy = jest.fn();
-jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
-  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
-}));
+const mockResolveSsoPolicy = jest.fn();
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockResolveSsoPolicy(...args),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-bearer-family', () => ({
   kiloApiBearerFamily: (token: string) => mockBearerFamily(token),
 }));
@@ -71,7 +77,6 @@ import {
   getUserFromSessionForCredentialIssuance,
 } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 const secret = 'resource-delegation-test-secret';
 const originalEnv = process.env;
@@ -202,13 +207,11 @@ test('rejects the retired html-deploy resource on both issuance routes', async (
 beforeEach(() => {
   process.env = { ...originalEnv, NEXTAUTH_SECRET: secret };
   mockBearerFamily.mockReturnValue('legacy');
-  // Default to the real policy read; a test overrides once for the policy-error cases.
-  mockSsoPolicy.mockImplementation((organizationId: string) =>
-    jest
-      .requireActual<{
-        resolveEffectiveOrganizationSsoPolicy: typeof resolveEffectiveOrganizationSsoPolicy;
-      }>('@kilocode/web-shared/lib/organizations/organization-sso-policy')
-      .resolveEffectiveOrganizationSsoPolicy(organizationId)
+  const actualSsoPolicy = jest.requireActual<typeof OrganizationSsoPolicy>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  mockResolveSsoPolicy.mockImplementation((organizationId: string) =>
+    actualSsoPolicy.resolveEffectiveOrganizationSsoPolicy(organizationId)
   );
 });
 
@@ -969,7 +972,7 @@ describe('UTS Cloud Agent control tokens', () => {
     mockVerifyUts.mockResolvedValueOnce(
       verifiedCaller(current.id, null, callerExp, { amr: ['sso'] })
     );
-    mockSsoPolicy.mockRejectedValueOnce(new Error('db unavailable'));
+    mockResolveSsoPolicy.mockRejectedValueOnce(new Error('db unavailable'));
     await expect(
       createControlTokenForRequest(current, 'cloud-agent-next', {
         headers: bearer(token),
@@ -980,7 +983,7 @@ describe('UTS Cloud Agent control tokens', () => {
 });
 
 describe('SSO enforcement per credential family in getResourceDelegationAuthority', () => {
-  test('admits SSO-proven browser sessions (NextAuth and UTS WorkOS) and rejects non-SSO or foreign sessions with 403', async () => {
+  test('admits WorkOS-bound UTS browser sessions and rejects legacy NextAuth, non-SSO, or foreign sessions with 403', async () => {
     const current = await user();
     const workosOrgId = `org_workos_${crypto.randomUUID().slice(0, 8)}`;
     const parent = await organizationFor(current.id, { externalOrgId: workosOrgId });
@@ -995,24 +998,25 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
       { organization_id: child.id, kilo_user_id: current.id, role: 'member' },
     ]);
 
-    // NextAuth browser session signed through source SSO org admits direct and inherited child org,
-    // including uppercase UUID inputs.
+    // UTS browser session carrying matching WorkOS org admits inherited child org with uppercase UUID
+    // input and signs canonical lowercase organizationId into modern control tokens.
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: current,
       authFailedResponse: null,
-      ssoSourceOrganizationId: parent.id.toUpperCase(),
+      browserSessionFamily: 'uts',
+      browserSessionSsoOrganization: workosOrgId,
     });
-    await expect(
-      getResourceDelegationAuthority(current, {
-        headers: new Headers(),
-        organizationId: child.id.toUpperCase(),
-      })
-    ).resolves.toMatchObject({ credentialKind: 'human-api', user: { id: current.id } });
+    const issued = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: new Headers(),
+      organizationId: child.id.toUpperCase(),
+    });
+    expect(jwt.decode(issued.token)).toMatchObject({ organizationId: child.id });
 
-    // UTS browser session carrying WorkOS org admits SSO org even without ssoSourceOrganizationId.
+    // UTS browser session carrying WorkOS org admits direct SSO org even without ssoSourceOrganizationId.
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: current,
       authFailedResponse: null,
+      browserSessionFamily: 'uts',
       browserSessionSsoOrganization: workosOrgId,
     });
     await expect(
@@ -1021,6 +1025,19 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
         organizationId: parent.id,
       })
     ).resolves.toMatchObject({ credentialKind: 'human-api', user: { id: current.id } });
+
+    // Legacy NextAuth browser session carrying only Kilo UUID (no WorkOS org provenance) is refused (403).
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
+      user: current,
+      authFailedResponse: null,
+      ssoSourceOrganizationId: parent.id,
+    });
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: new Headers(),
+        organizationId: parent.id,
+      })
+    ).rejects.toMatchObject({ status: 403, delegationCode: 'FORBIDDEN' });
 
     // Non-SSO browser session is forbidden (403).
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
@@ -1038,6 +1055,7 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: current,
       authFailedResponse: null,
+      browserSessionFamily: 'uts',
       browserSessionSsoOrganization: 'org_workos_other',
     });
     await expect(
@@ -1056,6 +1074,7 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
       ),
       sessionCheckUnavailable: { retryAfterSeconds: 5 },
     });
+
     await expect(
       getResourceDelegationAuthority(current, {
         headers: new Headers(),
@@ -1067,9 +1086,10 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: current,
       authFailedResponse: null,
+      browserSessionFamily: 'uts',
       browserSessionSsoOrganization: workosOrgId,
     });
-    mockSsoPolicy.mockRejectedValueOnce(new Error('db unavailable'));
+    mockResolveSsoPolicy.mockRejectedValueOnce(new Error('db unavailable'));
     await expect(
       getResourceDelegationAuthority(current, {
         headers: new Headers(),
@@ -1091,9 +1111,19 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
     });
 
     const modern = modernToken(current);
-    const legacy = await kiloTokenSigning.generateApiToken(current, undefined, {
-      expiresIn: 30 * 24 * 60 * 60,
-    });
+    const now = Math.floor(Date.now() / 1000);
+    const legacy = jwt.sign(
+      {
+        version: 3,
+        kiloUserId: current.id,
+        apiTokenPepper: current.api_token_pepper,
+        env: process.env.NODE_ENV,
+        iat: now,
+        exp: now + 157_680_000,
+      },
+      secret,
+      { algorithm: 'HS256' }
+    );
 
     await expect(
       getResourceDelegationAuthority(current, {
@@ -1109,7 +1139,7 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
       })
     ).rejects.toMatchObject({ status: 403, delegationCode: 'FORBIDDEN' });
 
-    mockSsoPolicy.mockRejectedValueOnce(new Error('db unavailable'));
+    mockResolveSsoPolicy.mockRejectedValueOnce(new Error('db unavailable'));
     await expect(
       getResourceDelegationAuthority(current, {
         headers: bearer(modern),

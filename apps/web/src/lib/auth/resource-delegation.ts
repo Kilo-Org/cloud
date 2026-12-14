@@ -13,15 +13,11 @@ import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
+  admitsBrowserSsoOrganizationPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  NO_SSO_PROOF,
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
+import { admitsInteractiveOrganizationPolicy } from '@kilocode/worker-utils/organization-sso';
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_API_AUDIENCE,
@@ -242,6 +238,7 @@ async function assertCurrentOrganizationMembership(
   organizationId?: string
 ): Promise<void> {
   if (!organizationId) return;
+  const canonicalOrganizationId = organizationId.toLowerCase();
   const membership = await db
     .select({ id: organization_memberships.id })
     .from(organization_memberships)
@@ -249,7 +246,7 @@ async function assertCurrentOrganizationMembership(
     .where(
       and(
         eq(organization_memberships.kilo_user_id, userId),
-        eq(organization_memberships.organization_id, organizationId.toLowerCase()),
+        eq(organization_memberships.organization_id, canonicalOrganizationId),
         isNull(organizations.deleted_at)
       )
     )
@@ -271,14 +268,10 @@ async function resolveOrganizationSsoPolicyOrUnavailable(
   }
 }
 
-/**
- * A credential family with no verified SSO provenance never admits an organization whose live
- * policy requires SSO (or is misconfigured). A policy read failure is a retryable 503.
- */
 async function assertNonSsoOrganization(organizationId?: string): Promise<void> {
   if (!organizationId) return;
   const policy = await resolveOrganizationSsoPolicyOrUnavailable(organizationId);
-  if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
+  if (policy.status !== 'not_required') {
     forbidden('This organization requires SSO sign-in');
   }
 }
@@ -326,15 +319,16 @@ export async function getResourceDelegationAuthority(
     }
     if (options?.organizationId !== undefined) {
       const policy = await resolveOrganizationSsoPolicyOrUnavailable(options.organizationId);
-      if (
-        !admitsSsoPolicy(
-          policy,
-          browserSsoProof({
-            kiloSourceOrganizationId: session.ssoSourceOrganizationId,
-            workosOrganizationId: session.browserSessionSsoOrganization,
-          })
-        )
-      ) {
+      // Require live WorkOS organization provenance from a UTS browser session for
+      // SSO-required organizations (matching `/api/organizations/[id]/user-tokens`
+      // and `scoped-browser-client.ts`): legacy NextAuth cookies carry only the
+      // Kilo UUID, which survives an IdP replacement.
+      const browserSso =
+        session.browserSessionFamily === 'uts' &&
+        session.browserSessionSsoOrganization !== undefined
+          ? { workosOrganizationId: session.browserSessionSsoOrganization }
+          : {};
+      if (!admitsBrowserSsoOrganizationPolicy(policy, browserSso)) {
         forbidden('This organization requires SSO sign-in');
       }
     }
@@ -374,7 +368,8 @@ export async function getResourceDelegationAuthority(
     ) {
       forbidden('Delegated credentials cannot mint resource control tokens');
     }
-    // Web-minted modern bearers carry no verified SSO provenance.
+    // Web-minted HS256 bearers carry no verified SSO provenance, so they never
+    // admit an organization whose live policy requires SSO (or is misconfigured).
     await assertNonSsoOrganization(options?.organizationId);
     return {
       user,
@@ -441,7 +436,7 @@ async function createModernControlToken(
     tokenPurpose: authority.credentialKind,
     credentialExchange: false,
     extra: {
-      organizationId: options?.organizationId ?? authority.organizationId,
+      organizationId: (options?.organizationId ?? authority.organizationId)?.toLowerCase(),
       tokenSource: options?.tokenSource ?? authority.tokenSource,
       deviceSessionId: authority.deviceSessionId,
       botId: options?.extra?.botId,
@@ -536,14 +531,13 @@ async function forwardUtsControlToken(
     ) {
       const policy = await resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId);
       if (
-        !admitsSsoPolicy(
-          policy,
-          interactiveSsoProof({
-            amr: verified.claims.amr,
-            tokenOrganizationId,
-            workosOrganizationId: verified.claims.sso_org,
-          })
-        )
+        !admitsInteractiveOrganizationPolicy(policy, {
+          amr: verified.claims.amr,
+          ...(tokenOrganizationId !== undefined && { tokenOrganizationId }),
+          ...(verified.claims.sso_org !== undefined && {
+            ssoOrganizationId: verified.claims.sso_org,
+          }),
+        })
       ) {
         forbidden('This organization requires SSO sign-in');
       }
@@ -584,6 +578,7 @@ export async function createControlTokenForRequest(
       ) {
         forbidden('Cloud Agent authority cannot broaden its resource or organization');
       }
+
       const current = await currentUser(user);
       if (!bearerBoundToUser(verified, current.id, current.api_token_pepper)) {
         unauthorized();

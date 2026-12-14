@@ -173,7 +173,10 @@ function validateBatchResponse(body) {
     throw new HttpOperatorError('invalid_batch_response');
   }
   const { nextCursor, counts, retryAfterMs } = body;
-  if (nextCursor !== null && (typeof nextCursor !== 'string' || nextCursor.length === 0 || nextCursor.length > 2048)) {
+  if (
+    nextCursor !== null &&
+    (typeof nextCursor !== 'string' || nextCursor.length === 0 || nextCursor.length > 2048)
+  ) {
     throw new HttpOperatorError('invalid_next_cursor');
   }
   if (!counts || typeof counts !== 'object' || Array.isArray(counts)) {
@@ -188,7 +191,11 @@ function validateBatchResponse(body) {
   }
   let waitMs = 0;
   if (retryAfterMs !== undefined) {
-    if (typeof retryAfterMs !== 'number' || !Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0) {
+    if (
+      typeof retryAfterMs !== 'number' ||
+      !Number.isSafeInteger(retryAfterMs) ||
+      retryAfterMs < 0
+    ) {
       throw new HttpOperatorError('invalid_retry_after');
     }
     waitMs = Math.min(retryAfterMs, MAX_RETRY_AFTER_MS);
@@ -207,23 +214,29 @@ export async function runHttpOperatorLoop(config, { env = process.env, sleep = d
     const oidcJwt = await fetchGitHubOidcToken(config.stsUrl, env);
     const stsToken = await mintStsToken(config.stsUrl, oidcJwt, scope);
 
-    const res = await fetch(`${config.appUrl}/api/internal/operator/${encodeURIComponent(config.op)}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${stsToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({
-        mode: config.mode,
-        args: config.args,
-        cursor,
-      }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const res = await fetch(
+      `${config.appUrl}/api/internal/operator/${encodeURIComponent(config.op)}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${stsToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          mode: config.mode,
+          args: config.args,
+          cursor,
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }
+    );
 
     if (!res.ok) {
-      throw new HttpOperatorError('operator_http_error', `HTTP ${res.status} at batch ${batches + 1}`);
+      throw new HttpOperatorError(
+        'operator_http_error',
+        `HTTP ${res.status} at batch ${batches + 1}`
+      );
     }
 
     const parsed = validateBatchResponse(await res.json());

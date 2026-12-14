@@ -4,7 +4,12 @@ import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Laptop, LogOut } from 'lucide-react';
-import { DeviceListSchema, firstPartyClient, type DeviceGrant } from '@kilocode/uts-contracts';
+import {
+  UTS_DEVICE_GRANTS_PER_CLIENT_MAX,
+  DeviceListSchema,
+  firstPartyClient,
+  type DeviceGrant,
+} from '@kilocode/uts-contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -216,8 +221,8 @@ export function SignedInDevicesCard({
           Signed-in apps and devices
         </CardTitle>
         <CardDescription>
-          Apps and devices signed in to your Kilo account. Each app can hold up to 30 active
-          sign-ins; disconnect one you no longer use.
+          Apps and devices signed in to your Kilo account. Each app can hold up to{' '}
+          {UTS_DEVICE_GRANTS_PER_CLIENT_MAX} active sign-ins; disconnect one you no longer use.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

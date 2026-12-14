@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import type { NextAuthOptions } from 'next-auth';
 import type { NextRequest } from 'next/server';
+import { UTS_BROWSER_HANDOFF_PROOF_SECONDS } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import {
   browserSessionResponse,
@@ -56,7 +57,7 @@ export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
 export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') ? '__Secure-' : ''}next-auth.pkce.code_verifier`;
 
 const OAUTH_LIFETIME_SECONDS = 600;
-const PROOF_LIFETIME_SECONDS = 120;
+const PROOF_LIFETIME_SECONDS = UTS_BROWSER_HANDOFF_PROOF_SECONDS;
 const oauthProviders = z.enum([
   'apple',
   'google',

@@ -1,3 +1,4 @@
+import { UTS_TICKET_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
@@ -20,6 +21,9 @@ import type {
 } from './store';
 
 const issued = z.object({ expires_at: z.string() });
+
+/** The one ticket lifetime in SQL. */
+export const ticketLifetimeInterval = sql`make_interval(secs => ${UTS_TICKET_LIFETIME_SECONDS})`;
 
 export function issueGrantTicket(
   tx: UtsDb,
@@ -150,7 +154,7 @@ async function issue(
       return { outcome: 'invalid_target' };
   }
   const hash = byteaParameter(input.ticketHash);
-  const maxLifetime = sql`now() + interval '60 seconds'`;
+  const maxLifetime = sql`now() + ${ticketLifetimeInterval}`;
   const expiry = scoped
     ? sql`least(${maxLifetime}, ${grant.expiresAt}::timestamptz, ${grant.idleExpiresAt}::timestamptz)`
     : maxLifetime;

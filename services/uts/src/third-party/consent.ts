@@ -2,6 +2,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
   isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
@@ -62,7 +63,7 @@ export type ConsentDeps = {
 };
 
 /** Design 5.11: a tier B approval accepts a sign-in this recent, or a passkey step-up. */
-const TIER_B_RECENT_SIGN_IN_MS = 10 * 60 * 1000;
+const TIER_B_RECENT_SIGN_IN_MS = UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000;
 
 /** The validated organization a review-only retry (`prompt=consent`) pre-selects in the picker. */
 const RETRY_ORG_PARAM = 'retry_org';

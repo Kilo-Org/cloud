@@ -12,6 +12,12 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import {
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
+  UTS_BROWSER_SESSION_IDLE_SECONDS,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
@@ -22,6 +28,43 @@ import { originalConnectionLive } from '../subjects/selected-sso';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+/** How stale a browser session must be before a read renews it, in seconds. */
+const BROWSER_SESSION_TOUCH_SECONDS = 300;
+/** The idle renewal a live browser session receives (design 5.3), in SQL. */
+export const browserSessionIdleInterval = sql`make_interval(days => ${UTS_BROWSER_SESSION_IDLE_SECONDS / 86_400})`;
+/** The absolute browser-session lifetime (design 5.3), in SQL. */
+export const browserSessionAbsoluteInterval = sql`make_interval(days => ${UTS_BROWSER_SESSION_ABSOLUTE_SECONDS / 86_400})`;
+/** How stale a browser session must be before a read renews it, in SQL. */
+export const browserSessionTouchInterval = sql`make_interval(secs => ${BROWSER_SESSION_TOUCH_SECONDS})`;
+/** The staff-mint step-up window, in SQL: a passkey proof bound to the staff purpose. */
+export const staffStepUpInterval = sql`make_interval(secs => ${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS})`;
+/** The Tier B recent-sign-in window, in SQL. */
+export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAUTH_MAX_AGE_SECONDS})`;
+
+/**
+ * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement uses:
+ * live session, active account, prepared-hold mask. One fragment each, so the read-only
+ * snapshot and the device list cannot drift apart.
+ */
+export const browserSessionLiveSql = sql`(bs.status = 'active'
+  AND bs.idle_expires_at > now()
+  AND bs.expires_at > now()
+  AND (a.revoked_before IS NULL OR a.revoked_before < bs.handle_issued_at)
+  AND NOT EXISTS (
+    SELECT 1 FROM uts.revocations AS r
+    WHERE r.kind = 'subject'
+      AND r.subject_id = bs.account_id
+      AND r.revoked_before >= bs.handle_issued_at
+  ))`;
+export const browserAccountActiveSql = sql`(a.status = 'active')`;
+export const browserAccountHeldSql = sql`(a.status = 'blocked' AND EXISTS (
+  SELECT 1 FROM uts.authority_holds AS h
+  WHERE h.subject = a.id
+    AND h.state = 'prepared'
+    AND h.saved_status = 'active'
+))`;
+
 
 export async function acceptClientAssertion(
   tx: UtsDb,
@@ -167,8 +210,8 @@ export async function webSessionState(
           AND h.saved_status = 'active'
       ))`,
       at: sql<string>`now()::text`,
-      needsTouch: sql<boolean>`(${sessionRow.lastSeenAt} < now() - interval '5 minutes') IS TRUE`,
-      freshPasskey: sql<boolean>`((${sessionRow.handleAmr} @> array['passkey']::uts.auth_method[]) IS TRUE AND (${sessionRow.handleAuthTime} > now() - interval '10 minutes') IS TRUE)`,
+      needsTouch: sql<boolean>`(${sessionRow.lastSeenAt} < now() - ${browserSessionTouchInterval}) IS TRUE`,
+      freshPasskey: sql<boolean>`((${sessionRow.handleAmr} @> array['passkey']::uts.auth_method[]) IS TRUE AND (${sessionRow.handleAuthTime} > now() - ${staffStepUpInterval}) IS TRUE)`,
     })
     .from(sessionRow)
     .innerJoin(accounts, eq(accounts.id, sessionRow.accountId))
@@ -243,27 +286,13 @@ async function sessionStateWithAssertion(
         bs.handle_auth_time::text AS handle_auth_time, bs.handle_amr::text[] AS handle_amr,
         bs.sso_connection_id, bs.sso_organization_id,
         bs.handle_step_up_purpose,
-        (bs.status = 'active'
-          AND bs.idle_expires_at > now()
-          AND bs.expires_at > now()
-          AND (a.revoked_before IS NULL OR a.revoked_before < bs.handle_issued_at)
-          AND NOT EXISTS (
-            SELECT 1 FROM uts.revocations AS r
-            WHERE r.kind = 'subject'
-              AND r.subject_id = bs.account_id
-              AND r.revoked_before >= bs.handle_issued_at
-          )) AS session_live,
-        (a.status = 'active') AS account_active,
-        (a.status = 'blocked' AND EXISTS (
-          SELECT 1 FROM uts.authority_holds AS h
-          WHERE h.subject = a.id
-            AND h.state = 'prepared'
-            AND h.saved_status = 'active'
-        )) AS account_held,
+        ${browserSessionLiveSql} AS session_live,
+        ${browserAccountActiveSql} AS account_active,
+        ${browserAccountHeldSql} AS account_held,
         now()::text AS at,
-        ((bs.last_seen_at < now() - interval '5 minutes') IS TRUE) AS needs_touch,
+        ((bs.last_seen_at < now() - ${browserSessionTouchInterval}) IS TRUE) AS needs_touch,
         (((bs.handle_amr @> array['passkey']::uts.auth_method[]) IS TRUE
-          AND (bs.handle_auth_time > now() - interval '10 minutes') IS TRUE)) AS fresh_passkey
+          AND (bs.handle_auth_time > now() - ${staffStepUpInterval}) IS TRUE)) AS fresh_passkey
       FROM uts.browser_sessions AS bs
       INNER JOIN uts.accounts AS a ON a.id = bs.account_id
       WHERE bs.handle_hash = ${byteaParameter(handleHash)}

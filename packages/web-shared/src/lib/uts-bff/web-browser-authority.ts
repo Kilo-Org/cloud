@@ -8,6 +8,10 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  UTS_BROWSER_HANDOFF_PROOF_SECONDS,
+  UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -38,10 +42,11 @@ import {
   SCOPED_AUTHORITY_COOKIE_PREFIX,
 } from './browser-session-config';
 
-const COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
-const PROOF_LIFETIME_SECONDS = 120;
+const COOKIE_LIFETIME_SECONDS = UTS_BROWSER_SESSION_ABSOLUTE_SECONDS;
+const PROOF_LIFETIME_SECONDS = UTS_BROWSER_HANDOFF_PROOF_SECONDS;
 const ISSUE_LEASE_SECONDS = 600;
-const BINDING_COOKIE_PREFIX = 'kilo-web-binding-';
+const BINDING_COOKIE_BASE = 'kilo-web-binding';
+const BINDING_COOKIE_PREFIX = `${BINDING_COOKIE_BASE}-`;
 const LEGACY_BOOTSTRAP_COOKIE_SUFFIX = '-bootstrap';
 const INITIAL_BINDING_LIFETIME_SECONDS = 600 + PROOF_LIFETIME_SECONDS;
 const LEGACY_BINDING_LIFETIME_SECONDS = 15 * 60;
@@ -49,15 +54,21 @@ const BINDING_LIFETIME_SECONDS = 400 * 24 * 60 * 60;
 const SESSION_COOKIE_PREFIX = SCOPED_AUTHORITY_COOKIE_PREFIX;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const BINDING_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-binding(?=[-=;\s]|$)/i;
+const BINDING_MARKER = new RegExp(
+  `(?:^|;)\\s*(?:__Host-)?${BINDING_COOKIE_BASE}(?=[-=;\\s]|$)`,
+  'i'
+);
 // Exact-case per-pair form for presence detection: the authority parser
 // accepts only the exact `__Host-` prefix and lowercase name, so presence
 // must agree with it or a planted spelling selects a refusal-only branch
 // over a real session (mirrors `SCOPED_AUTHORITY_PAIR` in
 // `browser-session-config.ts`).
-const BINDING_PAIR = /^\s*(__Host-)?kilo-web-binding(?=[-=;\s]|$)/;
+const BINDING_PAIR = new RegExp(`^\\s*(__Host-)?${BINDING_COOKIE_BASE}(?=[-=;\\s]|$)`);
 // Per-pair form for the cookie parser; the exported detector matches a whole header.
-const SESSION_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-authority-/i;
+const SESSION_MARKER = new RegExp(
+  `(?:^|;)\\s*(?:__Host-)?${SCOPED_AUTHORITY_COOKIE_PREFIX}`,
+  'i'
+);
 const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
 const MAX_LIVE_SIGN_OUT_CONTINUATIONS = 4;

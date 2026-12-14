@@ -1,12 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import {
+  KILO_WEB_CLIENT_ID,
   STS_SECRET_CRUD_APPROVE_SCOPE,
+  hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import { byteaParameter, webSessionStateWithAssertion } from '../bff/session-queries';
+import {
+  browserSessionIdleInterval,
+  browserSessionTouchInterval,
+  byteaParameter,
+  webSessionStateWithAssertion,
+} from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations, webauthnChallenges } from '../db/schema';
@@ -23,8 +30,7 @@ import { accessTokenLifetimeSeconds } from './mint';
 
 const session = browserSessions;
 const now = sql`now()`;
-const touchBefore = sql`now() - interval '5 minutes'`;
-const trustedAmr = ['oauth', 'sso', 'email_link', 'email_code', 'passkey', 'access_code'];
+const touchBefore = sql`now() - ${browserSessionTouchInterval}`;
 const deadline = sql<string>`least(${session.idleExpiresAt}, ${session.expiresAt})::text`;
 
 export async function mintBrowserToken(
@@ -73,10 +79,7 @@ export async function mintBrowserToken(
   }
   if (isPersonalRuntimeControlScope(scope)) {
     if (orgId !== null) return { outcome: 'org_denied' };
-    if (
-      live.handleAmr.includes('legacy_session') ||
-      !live.handleAmr.some(method => trustedAmr.includes(method))
-    ) {
+    if (!hasInteractiveBrowserSignIn(live.handleAmr)) {
       return { outcome: 'invalid_session' };
     }
   }
@@ -191,7 +194,7 @@ export async function mintBrowserToken(
       .update(session)
       .set({
         lastSeenAt: now,
-        idleExpiresAt: sql`least(${session.expiresAt}, now() + interval '14 days')`,
+        idleExpiresAt: sql`least(${session.expiresAt}, now() + ${browserSessionIdleInterval})`,
       })
       .where(
         and(eq(session.id, live.id), eq(session.handleHash, hash), eq(session.status, 'active'))
@@ -221,7 +224,7 @@ export async function mintBrowserToken(
     accountId: live.accountId,
     attributes: {
       grantType: 'browser_session',
-      clientId: 'kilo-web',
+      clientId: KILO_WEB_CLIENT_ID,
       clientKind: 'confidential_web',
       sessionId: live.id,
       handleRef: hash.toString('base64url', 0, 6),

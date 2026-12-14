@@ -323,7 +323,12 @@ describe('codeReviewRouter.cancel', () => {
     });
 
     expect(result.success).toBe(true);
-    expect(mockCancelReview).toHaveBeenCalledWith(review.id, 'Cancelled by user', undefined);
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      review.id,
+      'Cancelled by user',
+      undefined,
+      'user_cancelled'
+    );
     expect(storedReview?.status).toBe('cancelled');
     expect(storedReview?.completed_at).toBeTruthy();
   });
@@ -396,7 +401,12 @@ describe('codeReviewRouter.cancel', () => {
     });
 
     expect(result.success).toBe(true);
-    expect(mockCancelReview).toHaveBeenCalledWith(review.id, 'Cancelled by user', undefined);
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      review.id,
+      'Cancelled by user',
+      undefined,
+      'user_cancelled'
+    );
     expect(storedReview?.status).toBe('cancelled');
     expect(storedReview?.completed_at).toBeTruthy();
   });

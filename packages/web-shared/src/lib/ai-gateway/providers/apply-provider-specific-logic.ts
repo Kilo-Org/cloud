@@ -70,7 +70,10 @@ import {
   stripOpenRouterGeminiSignatureSuffixes,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
-import { isMuseModel } from '@kilocode/web-shared/lib/ai-gateway/providers/meta';
+import {
+  isMuseModel,
+  normalizeMuseToolChoice,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/meta';
 import { addMissingToolSchemaEnumTypes } from '@kilocode/web-shared/lib/ai-gateway/providers/add-missing-tool-schema-enum-types';
 import { removeRecursiveToolSchemaRefs } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-recursive-tool-schema-refs';
 import { removeTopLevelToolSchemaCombinators } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-top-level-tool-schema-combinators';
@@ -306,6 +309,8 @@ export async function applyProviderSpecificLogic({
   if (isMuseModel(modelFamilyId)) {
     // Meta rejects tools with "Recursive JSON schemas are not currently supported"
     removeRecursiveToolSchemaRefs(requestToMutate);
+    // Meta accepts only "auto" for tool_choice, and a client that sends "none" asks for no tool.
+    normalizeMuseToolChoice(requestToMutate);
   }
 
   if (isClaudeModel(modelFamilyId)) {

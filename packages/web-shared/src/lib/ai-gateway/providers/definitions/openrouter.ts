@@ -4,10 +4,7 @@ import {
   defineGatewayProvider,
   withApiKey,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
-import {
-  dropMuseReasoningDisable,
-  normalizeMuseToolChoice,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/meta';
+import { dropMuseReasoningDisable } from '@kilocode/web-shared/lib/ai-gateway/providers/meta';
 
 // Routing and display metadata are synchronous; only live transports resolve the platform key.
 export const OPENROUTER = defineGatewayProvider({
@@ -17,7 +14,6 @@ export const OPENROUTER = defineGatewayProvider({
   transformRequest(context) {
     dropThinkingBlocksOnPrefixMismatch(context);
     dropMuseReasoningDisable(context.request);
-    normalizeMuseToolChoice(context.request);
   },
 });
 

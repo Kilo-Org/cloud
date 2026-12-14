@@ -20,16 +20,14 @@ function museToolChoiceLabel(toolChoice: unknown) {
  * only the choice would default it to `"auto"` and let the model call a tool the client ruled out.
  * Tool history in `messages` is kept, because it records calls that already happened. A
  * `"required"` or named choice is left as sent, since rewriting it to `"auto"` would relax a
- * restriction the client set.
+ * restriction the client set. The caller decides that the model is Muse; only the request kind is
+ * checked here.
  */
 export function normalizeMuseToolChoice(request: GatewayRequest) {
   if (request.kind !== 'chat_completions') {
     return;
   }
   const { body } = request;
-  if (!isMuseModel(body.model?.toLowerCase() ?? '')) {
-    return;
-  }
   const { tool_choice: toolChoice } = body;
   if (toolChoice === undefined) {
     return;

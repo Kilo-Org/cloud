@@ -2309,19 +2309,28 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
   });
 
   it.each([
-    { name: 'Muse on Vercel', provider: VERCEL_AI_GATEWAY },
-    {
-      name: 'Muse on a direct provider',
-      provider: { ...makeProvider(null), type: 'custom' as const },
-    },
-  ])('leaves a none choice unchanged for $name', async ({ provider }) => {
+    { name: 'Vercel', provider: VERCEL_AI_GATEWAY },
+    { name: 'a direct provider', provider: { ...makeProvider(null), type: 'custom' as const } },
+  ])('drops a none choice for Muse on $name', async ({ provider }) => {
     const request = makeMuseRequest();
     request.body.tool_choice = 'none';
 
     const body = await apply(request, provider);
 
-    expect(body.tool_choice).toBe('none');
-    expect(body.tools).toEqual(tools);
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it('drops a none choice when the provider names the Muse family for another model id', async () => {
+    const request = makeMuseRequest('vendor/private-model');
+    request.body.tool_choice = 'none';
+    const provider = { ...makeProvider(null), type: 'custom' as const, modelFamilyId: model };
+
+    const body = await apply(request, provider, 'vendor/private-model');
+
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
     expect(body.messages).toEqual(toolHistory);
   });
 

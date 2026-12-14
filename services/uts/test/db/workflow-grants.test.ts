@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
@@ -463,7 +464,9 @@ describe('uts.mint_workflow_token', () => {
     );
 
     const migration = await readFile(
-      new URL('../../drizzle/0078_workflow_grant_proof_repair.sql', import.meta.url).pathname,
+      fileURLToPath(
+        new URL('../../drizzle/0078_workflow_grant_proof_repair.sql', import.meta.url).href
+      ),
       'utf8'
     );
     await owner.query('BEGIN');

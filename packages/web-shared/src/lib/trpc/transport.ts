@@ -257,8 +257,10 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
         : {}),
       ...(isUnconfirmedMessageSend(error.code, error.message)
         ? {
-            retryable: true,
-            clientError: { code: error.code, message: error.message, retryable: true },
+            // A resend mints a new message id on this path, so the same request
+            // is not safe to retry. Keep the distinct refusal, not a retry.
+            retryable: false,
+            clientError: { code: error.code, message: error.message, retryable: false },
           }
         : {}),
     },

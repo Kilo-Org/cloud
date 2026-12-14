@@ -1,5 +1,6 @@
 import { createMessageId } from '../session/message-id.js';
 import type { Hono } from 'hono';
+import { isUnconfirmedMessageSend } from '@kilocode/app-shared/cloud-agent-error';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
@@ -32,7 +33,15 @@ import {
   replayResponse,
   requestHash,
 } from './idempotency.js';
-import { V1Failure, invalid, notFound, parseBody, parseQuery, readJsonBody } from './errors.js';
+import {
+  V1Failure,
+  conflict,
+  invalid,
+  notFound,
+  parseBody,
+  parseQuery,
+  readJsonBody,
+} from './errors.js';
 import {
   auditQuerySchema,
   changesCaptureSchema,
@@ -858,6 +867,15 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         return json(sent);
       } catch (error) {
         await claim?.fail();
+        // A keyless send has no message identity a retry can reuse: repeating it
+        // mints a new id and can run the same prompt twice. Answer a conflict so
+        // the caller checks the chat instead of retrying.
+        if (key === null && isUnconfirmedSendError(error)) {
+          throw conflict(
+            'message_delivery_unconfirmed',
+            'The message may have been queued. Check the chat turns before sending again.'
+          );
+        }
         throw error;
       }
     },
@@ -975,6 +993,14 @@ function handleFailure(routeId: V1RouteId, error: unknown): Response {
     failure.status >= 500 ? 'error' : 'warn'
   );
   return failure.response();
+}
+
+/**
+ * The Worker's unknown-outcome send refusal. A request without an
+ * `Idempotency-Key` has no message identity to retry with.
+ */
+function isUnconfirmedSendError(error: unknown): boolean {
+  return error instanceof TRPCError && isUnconfirmedMessageSend(error.code, error.message);
 }
 
 function publicFailure(error: unknown): V1Failure {

@@ -176,18 +176,18 @@ describe('trpcErrorFormatter retry-after data', () => {
 });
 
 describe('trpcErrorFormatter unconfirmed message send data', () => {
-  test('keeps a send refusal retryable for the client', () => {
+  test('keeps the refusal distinct without calling it retryable', () => {
     const error = new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
     });
 
     expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).toMatchObject({
-      retryable: true,
+      retryable: false,
       clientError: {
         code: 'SERVICE_UNAVAILABLE',
         message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
-        retryable: true,
+        retryable: false,
       },
     });
   });

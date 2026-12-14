@@ -751,6 +751,14 @@ export const STS_UTS_RECOVERY_CLEAR = stsScope('uts', 'recovery.clear');
  */
 export const STS_UTS_SIGNUP_JA4_WRITE = stsScope('uts', 'signup-ja4.write');
 
+/**
+ * A verifier asks the UTS feed Worker for widget-grant revocation status
+ * (`FeedReader.widgetRevocations`, `UTS_FEED_WIDGET_SCOPE` in
+ * `@kilocode/uts-contracts`). Registered under the `uts-feed` audience so STS can mint
+ * widget-revocation tokens; workload grants are separate.
+ */
+export const STS_UTS_FEED_WIDGET_READ = stsScope('uts-feed', 'widget-revocations.read');
+
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = stsScope('uts', 'pats.lookup');
 /** Hash-only org bot key lookup on the UTS issuer; workload grants are separate. */
@@ -881,6 +889,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_CREDENTIAL_ISSUANCE_PUBLISH,
   STS_DENIED_PROBE,
   { audience: 'uts-feed', scope: 'uts-feed:revocation.read' },
+  STS_UTS_FEED_WIDGET_READ,
   { audience: 'uts', scope: 'uts:authority.sync' },
   { audience: 'uts', scope: 'uts:subjects.revoke' },
   { audience: 'uts', scope: 'uts:browser-sessions.end' },

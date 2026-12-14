@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { KILO_API_UTS_SCOPES, KILO_CLI_CLIENT_ID, type UtsOrgRole } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { authorityHolds, browserSessions } from '../db/schema';
+import { authorityHolds, browserSessions, subjectOperations } from '../db/schema';
 import {
   browserSessionProofMatches,
   proofMatches,
@@ -63,8 +63,80 @@ export async function subjectAuthorityHeld(tx: UtsDb, subject: string): Promise<
  * The subject's own hold, under its shared advisory lock. Web's organization authority hold no
  * longer fences a live read: UTS reads Web's current answer, which is already applied or not.
  */
-export async function lockSelectedOrgAuthority(tx: UtsDb, subject: string) {
+export async function lockSelectedOrgAuthority(
+  tx: UtsDb,
+  subject: string,
+  answer?: OrgAuthorityAnswer | null
+) {
+  await assertAuthorityFence(tx, subject, answer ?? null);
+}
+
+/**
+ * The versioned fence for a prefetched org-authority answer, checked inside the transaction
+ * after the subject lock: the prepared-hold check, plus — when Web answered with its
+ * user-stream `authorityVersion` (opt-in header `1`) — a refuse-retryable if any
+ * `subject_operations` row for this subject committed at a newer `source_version` than the
+ * snapshot the answer was read from. Such a row is a membership/hold/credential change the
+ * prefetched answer cannot have seen, so minting on it can mint for a removed member; the
+ * caller re-prefetches and observes the new state. `authorityVersion === undefined` (old Web,
+ * or no answer) skips the version check cleanly for zero-downtime dual-accept. Pure DB read:
+ * never a network call inside a transaction.
+ */
+export async function assertAuthorityFence(
+  tx: UtsDb,
+  subject: string,
+  answer: OrgAuthorityAnswer | null
+) {
   if (await subjectAuthorityHeld(tx, subject)) orgAuthorityUnavailable();
+  await assertAuthorityVersionFence(
+    tx,
+    subject,
+    answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion
+  );
+}
+
+/** The version half of the fence alone, for callers holding a membership read's version. */
+export async function assertAuthorityVersionFence(
+  tx: UtsDb,
+  subject: string,
+  authorityVersion: number | undefined
+) {
+  if (await authorityVersionFenced(tx, subject, authorityVersion)) orgAuthorityUnavailable();
+}
+
+async function authorityVersionFenced(
+  tx: UtsDb,
+  subject: string,
+  authorityVersion: number | undefined
+): Promise<boolean> {
+  if (authorityVersion === undefined) return false;
+  const [newer] = await tx
+    .select({ operationId: subjectOperations.operationId })
+    .from(subjectOperations)
+    .where(
+      and(
+        eq(subjectOperations.target, subject),
+        gt(subjectOperations.sourceVersion, String(authorityVersion))
+      )
+    )
+    .limit(1);
+  return newer !== undefined;
+}
+
+/**
+ * Whether a prefetched answer is fenced by a newer subject operation, for read-only callers
+ * that answer `false`/`not current` instead of throwing retryable. Same dual-accept rule.
+ */
+export async function authorityAnswerFenced(
+  tx: UtsDb,
+  subject: string,
+  answer: OrgAuthorityAnswer | null
+): Promise<boolean> {
+  return authorityVersionFenced(
+    tx,
+    subject,
+    answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion
+  );
 }
 
 /**

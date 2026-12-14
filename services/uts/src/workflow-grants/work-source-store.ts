@@ -27,6 +27,8 @@ import {
 } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
 import {
+  assertAuthorityFence,
+  authorityAnswerFenced,
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
@@ -221,6 +223,8 @@ async function liveSource(
   }
   const [current] = await query.for('share', { of: grant });
   if (current === undefined) return null;
+  if (current.orgId !== null && (await authorityAnswerFenced(tx, current.authorizer, authority)))
+    return null;
   return authorityAdmits(current, authority, rule, exchange !== undefined) ? current : null;
 }
 
@@ -385,6 +389,8 @@ export function workSources(
         if (binding === undefined) return null;
         return store.transaction(async tx => {
           await lockSubject(tx, binding.accountId);
+          await assertAuthorityFence(tx, binding.accountId, binding.answer);
+          if (parent !== undefined) await assertAuthorityFence(tx, parent.accountId, parent.answer);
           const g = grantRow;
           const [root] = await tx
             .select({

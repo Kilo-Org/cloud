@@ -25,6 +25,8 @@ import { liveFeedEntries } from '../revocation/store';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubject, lockSubjectShared } from '../subjects/authority-locks';
 import {
+  assertAuthorityFence,
+  authorityAnswerFenced,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   originalConnectionLive,
@@ -154,6 +156,7 @@ export function worktreeGrant(
       .where(eq(retired.id, grantId));
     if (revoked !== undefined) return null;
     await lockSubject(tx, ownerId);
+    if (action === 'issue') await assertAuthorityFence(tx, ownerId, authority);
     if (action === 'issue') {
       if (source === null) return null;
       const deadline = await browserDeadline(
@@ -271,6 +274,11 @@ export function sidebarGrant(
     // queueing behind authorization writes; the live predicate below is unchanged.
     if (action === 'status') await lockSubjectShared(tx, ownerId);
     else await lockSubject(tx, ownerId);
+    // Status/revoke are read-only/teardown and exempt; minting actions fence the answer.
+    if (action === 'register' || action === 'verify' || action === 'derive')
+      await assertAuthorityFence(tx, ownerId, authority);
+    else if (action === 'status' && (await authorityAnswerFenced(tx, ownerId, authority)))
+      return null;
     if (action === 'register' || action === 'revoke') {
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || ${grantId}::uuid::text, 0))`

@@ -10,6 +10,7 @@ import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
 import {
+  assertAuthorityFence,
   authorityForBoundRow,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
@@ -45,6 +46,7 @@ export async function exchangeWidget(
   )
     return { outcome: 'invalid_grant' };
   await lockAccount(tx, located.accountId, 'key share');
+  if (located.orgId !== null) await assertAuthorityFence(tx, located.accountId, authority);
   const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, 'update');
   if (
     !parent ||

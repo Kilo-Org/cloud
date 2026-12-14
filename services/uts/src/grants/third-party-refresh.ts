@@ -15,6 +15,8 @@ import {
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  assertAuthorityVersionFence,
+  authorityAnswerFenced,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
   orgAuthorityRole,
@@ -43,6 +45,7 @@ export async function selectedOrgMcpGrantIsCurrent(
   orgId: string | null
 ): Promise<boolean> {
   if (orgId === null) return false;
+  if (await authorityAnswerFenced(tx, accountId, authority)) return false;
   const family = alias(thirdPartyGrantFamilies, 'family');
   const client = alias(thirdPartyClients, 'client');
   const consent = thirdPartyConsents;
@@ -136,6 +139,7 @@ export async function familyOrgAuthorityIsCurrent(
   authority: OrgAuthorityAnswer | null
 ): Promise<boolean> {
   if (family.orgId === null) return true;
+  if (await authorityAnswerFenced(tx, family.accountId, authority)) return false;
   if (family.amr.includes('device_grant')) {
     const requirement = selectedOrgSsoRequirement(authority);
     if (requirement === 'not_member') return false;
@@ -161,6 +165,14 @@ export async function refreshThirdParty(
   authority: OrgAuthorityAnswer | null
 ): Promise<ThirdPartyRefreshResult> {
   const grant = await readThirdPartyRefresh(tx, input.tokenHash, true);
+  if (grant && grant.orgId !== null)
+    await assertAuthorityVersionFence(
+      tx,
+      grant.accountId,
+      authority === null || authority.kind === 'unavailable'
+        ? undefined
+        : authority.authorityVersion
+    );
   const refreshRef = base64url(input.tokenHash.subarray(0, 6));
   if (!grant) {
     const rotated = await rotatedFamily(tx, input.tokenHash, true);

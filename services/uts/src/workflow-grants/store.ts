@@ -41,6 +41,7 @@ import {
 } from '../sso-authority/ports';
 import { lockSubject, lockSubjectShared } from '../subjects/authority-locks';
 import {
+  assertAuthorityFence,
   browserSessionSatisfiesOrgSso,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -244,6 +245,7 @@ export async function admitWorkflowAuthorizer(
     return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const live = state.session;
+  if (input.orgId !== null) await assertAuthorityFence(tx, live.accountId, authority);
   // A session whose original WorkOS connection has been disabled or rotated mints nothing,
   // for personal grants too: `browserSessionSatisfiesOrgSso` below passes open/personal orgs
   // without ever asking whether that connection is still live.
@@ -330,6 +332,7 @@ export async function migrateGitForgeGrant(
     idempotencyKey: input.idempotencyKey,
   });
   await lockSubject(tx, input.accountId);
+  await assertAuthorityFence(tx, input.accountId, authority);
   // One statement after the subject lock reads the account standing, its revocation cutoff and
   // any prepared authority hold together: the anchor keeps the row when the account is absent, so
   // a prepared hold still answers the retryable refusal below instead of `subject_not_found`.
@@ -717,6 +720,8 @@ export function identityStoreWorkflowGrants(
         const { workload, scope, purposes, lifetimeSeconds } = input;
         const grantId = input.grantId.toLowerCase();
         if (binding !== null) await lockSubjectShared(tx, binding.accountId);
+        if (binding !== null && binding.orgId !== null)
+          await assertAuthorityFence(tx, binding.accountId, authority);
         const [grant] =
           binding === null
             ? []

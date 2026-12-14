@@ -117,7 +117,7 @@ export async function mintBrowserToken(
     // Web's live answer already carries inherited memberships, so an asserted inherited role
     // proves nothing on its own: the live membership, its SSO proof and its role decide.
     authorityForBoundRow(orgId, authority);
-    await lockSelectedOrgAuthority(tx, live.accountId);
+    await lockSelectedOrgAuthority(tx, live.accountId, authority);
     if (!orgAuthorityIsMember(authority) || !browserSessionSatisfiesOrgSso(authority, live))
       return { outcome: 'org_denied' };
     orgRole = orgAuthorityRole(authority);

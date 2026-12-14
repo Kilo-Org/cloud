@@ -33,7 +33,7 @@ async function liveSourceExpiry(
   // hold fence applies to personal tickets too: lock order stays subject before grant/session
   // rows, exactly as the discord stream redemption does.
   if (ticket.orgId !== null) authorityForBoundRow(ticket.orgId, authority);
-  await lockSelectedOrgAuthority(tx, ticket.accountId);
+  await lockSelectedOrgAuthority(tx, ticket.accountId, authority);
   if (ticket.grantId !== null) {
     const [live] = await tx
       .select({

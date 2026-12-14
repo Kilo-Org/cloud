@@ -49,7 +49,7 @@ export async function issueWebSessionTicket(
   const live = read.session;
   if (input.orgId !== null) {
     authorityForBoundRow(input.orgId, authority);
-    await lockSelectedOrgAuthority(tx, live.accountId);
+    await lockSelectedOrgAuthority(tx, live.accountId, authority);
   }
   if (
     !browserSessionSatisfiesOrgSso(authority, live) ||

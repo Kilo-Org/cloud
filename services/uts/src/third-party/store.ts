@@ -30,7 +30,11 @@ import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
 } from '../sso-authority/ports';
-import { orgAuthorityUnavailable, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import {
+  authorityAnswerFenced,
+  orgAuthorityUnavailable,
+  selectedOrgSsoFromBrowser,
+} from '../subjects/selected-sso';
 import { grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
@@ -395,6 +399,8 @@ export function identityStoreThirdParty(
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
         const authority = await consentAuthority(orgs, sso, input.accountId, orgId, true);
         return store.transaction(async tx => {
+          // Read-only consent lookup: a fenced (stale) answer finds no consent.
+          if (await authorityAnswerFenced(tx, input.accountId, authority)) return null;
           const proof = await selectedOrgSsoFromBrowser(
             tx,
             authority,

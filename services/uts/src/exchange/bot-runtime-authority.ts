@@ -13,6 +13,7 @@ import {
 } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityAnswerFenced,
   authorityForBoundRow,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -96,6 +97,11 @@ export async function botRuntimeSource(
     .for('share', { of: grants });
   if (source === undefined) return null;
   authorityForBoundRow(source.organizationId, authority);
+  if (
+    source.organizationId !== null &&
+    (await authorityAnswerFenced(tx, source.subject, authority))
+  )
+    return null;
   if (
     source.organizationId !== null &&
     (!orgAuthorityIsMember(authority) ||

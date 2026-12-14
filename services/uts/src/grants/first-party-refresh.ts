@@ -15,6 +15,7 @@ import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
+  assertAuthorityVersionFence,
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
@@ -118,6 +119,14 @@ export async function refreshFirstParty(
   // revocation answers retryable instead of queueing): liveness decided from an unlocked
   // snapshot could still mint after that revocation commits.
   const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'no_wait');
+  if (grant && grant.orgId !== null)
+    await assertAuthorityVersionFence(
+      tx,
+      grant.accountId,
+      authority === null || authority.kind === 'unavailable'
+        ? undefined
+        : authority.authorityVersion
+    );
   // The proof check runs on the locked grant row before every other refusal: a grant whose
   // organization authority changed is refused before hold and liveness answers hide it.
   if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);

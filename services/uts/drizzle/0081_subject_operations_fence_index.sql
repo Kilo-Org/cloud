@@ -1,0 +1,1 @@
+CREATE INDEX "subject_operations_target_source_version_idx" ON "uts"."subject_operations" USING btree ("target","source_version");

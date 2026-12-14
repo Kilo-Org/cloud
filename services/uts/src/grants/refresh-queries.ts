@@ -16,7 +16,11 @@ import {
 } from '../db/schema';
 import type { DpopProof } from '../oauth/dpop';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
+import {
+  assertAuthorityVersionFence,
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+} from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
@@ -35,6 +39,12 @@ export async function grantAuthority(
   accountId: string,
   authority: OrgAuthorityAnswer | null
 ) {
+  // Version fence: a subject operation newer than the prefetched answer refuses retryable.
+  await assertAuthorityVersionFence(
+    tx,
+    accountId,
+    authority === null || authority.kind === 'unavailable' ? undefined : authority.authorityVersion
+  );
   const [account] = await tx
     .select({ status: accounts.status })
     .from(accounts)

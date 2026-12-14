@@ -28,6 +28,7 @@
     "./operation-ledger": "./src/operation-ledger.ts",
     "./worktree-session-manifest-backfill": "./src/worktree-session-manifest-backfill.ts",
     "./analytics-outbox": "./src/analytics-outbox.ts",
+    "./device-session-realtime-outbox": "./src/device-session-realtime-outbox.ts",
     "./external-side-effect-outbox": "./src/external-side-effect-outbox.ts",
     "./bouncer-credit-event-outbox": "./src/bouncer-credit-event-outbox.ts",
     "./bouncer-usage-event-outbox": "./src/bouncer-usage-event-outbox.ts",

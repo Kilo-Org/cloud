@@ -3347,6 +3347,13 @@
       "when": 1797270675155,
       "tag": "0477_web_session_revocation_and_play_budget",
       "breakpoints": true
+    },
+    {
+      "idx": 478,
+      "version": "7",
+      "when": 1797276800863,
+      "tag": "0478_device_session_realtime_closes",
+      "breakpoints": true
     }
   ]
 }

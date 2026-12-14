@@ -33,10 +33,18 @@ export type CreatePatInput = AccountSession & {
   tokenHash: Uint8Array;
   lastFour: string;
   scope: string;
+  /** Full scope list when minted as a multi-scope PAT; defaults to `[scope]`. */
+  scopes?: readonly [string, ...string[]];
   orgId: string | null;
   lifetimeDays: number;
 };
-export type CreatedCredential = { id: string; createdAt: Date; expiresAt: Date };
+export type CreatedCredential = {
+  id: string;
+  createdAt: Date;
+  expiresAt: Date;
+  /** WorkOS organization ID stamped when minted under a verified SSO authority (PATs only). */
+  ssoOrg?: string | null;
+};
 /**
  * `gate_required`: no sign-in and no passkey step-up within 10 minutes (design 5.11).
  * `org_denied`: the PAT names an organization the caller cannot act in.
@@ -150,7 +158,9 @@ const PatJsonSchema = z
     name: z.string(),
     audience: z.string(),
     scope: z.string(),
+    scopes: z.array(z.string()).min(1).optional(),
     org: z.uuid().nullable(),
+    sso_org: z.string().min(1).nullable().optional(),
     last_four: z.string(),
     created_at: JsonTimeSchema,
     expires_at: JsonTimeSchema,

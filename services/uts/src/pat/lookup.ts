@@ -27,7 +27,9 @@ export type PatRow = {
   accountId: string;
   audience: string;
   scope: string;
+  scopes?: readonly string[];
   orgId: string | null;
+  ssoOrg?: string | null;
   expiresAt: Date;
 };
 
@@ -133,7 +135,9 @@ export function identityStorePatLookup(
             accountId: row.account_id,
             audience: row.audience,
             scope: row.scope,
+            scopes: row.scopes,
             orgId: row.org_id,
+            ssoOrg: row.sso_organization_id,
             expiresAt: row.expires_at,
           };
     });
@@ -277,6 +281,7 @@ export async function lookupPatHash(
   const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now, targetKey);
   if (answer.status !== 'row') return answer;
   const { row } = answer;
+  const scopes = row.scopes !== undefined && row.scopes.length > 0 ? [...row.scopes] : [row.scope];
   return {
     status: 'found',
     record: {
@@ -284,7 +289,9 @@ export async function lookupPatHash(
       subject: row.accountId,
       audience: row.audience,
       scope: row.scope,
+      scopes,
       org: row.orgId,
+      ssoOrg: row.ssoOrg ?? null,
       expiresAt: Math.floor(row.expiresAt.getTime() / 1000),
     },
   };

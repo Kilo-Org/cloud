@@ -1991,14 +1991,23 @@ secrets: [APP_TWO_SECRET]
     expect(scopes.map(policy => policy.workload).sort()).toEqual(['ai-gateway', 'web']);
   });
 
-  it('grants PAT and org bot key lookups only to Gateway in production', () => {
-    for (const lookup of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
-      const granted = policyIndex
-        .forEnvironment('production')
-        .filter(policy => policy.scopes.includes(lookup.scope));
-      expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
-      expect(granted[0]?.audiences).toContain(lookup.audience);
-    }
+  it('grants unified PAT lookup to Gateway and Cloud Agent, and bot key lookup only to Gateway in production', () => {
+    const patGranted = policyIndex
+      .forEnvironment('production')
+      .filter(policy => policy.scopes.includes(STS_UTS_PAT_LOOKUP.scope));
+    expect(patGranted.map(policy => policy.workload).sort()).toEqual([
+      'ai-gateway',
+      'cloud-agent-next',
+    ]);
+    expect(
+      patGranted.every(policy => policy.audiences.includes(STS_UTS_PAT_LOOKUP.audience))
+    ).toBe(true);
+
+    const botGranted = policyIndex
+      .forEnvironment('production')
+      .filter(policy => policy.scopes.includes(STS_UTS_BOT_KEY_LOOKUP.scope));
+    expect(botGranted.map(policy => policy.workload)).toEqual(['ai-gateway']);
+    expect(botGranted[0]?.audiences).toContain(STS_UTS_BOT_KEY_LOOKUP.audience);
   });
 
   it('grants the sandbox PAT lookup only to Cloud Agent in production, never to Gateway', () => {

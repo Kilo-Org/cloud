@@ -52,7 +52,9 @@ describe('the PAT lookup', () => {
         subject: found.accountId,
         audience: KILO_GATEWAY_AUDIENCE,
         scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
         org: null,
+        ssoOrg: null,
         expiresAt: Math.floor(found.expiresAt.getTime() / 1000),
       },
     });

@@ -29,14 +29,33 @@ const CredentialNameSchema = z
 const LifetimeDaysSchema = z.number().int().min(1).max(UTS_CREDENTIAL_MAX_LIFETIME_DAYS);
 const TimeSchema = z.iso.datetime({ offset: true });
 
-export const CreatePatRequestSchema = z.strictObject({
+const CreatePatBaseFields = {
   name: CredentialNameSchema,
-  scope: UtsScopeSchema,
   /** Days until expiry; 90 when absent. */
   expires_in_days: LifetimeDaysSchema.optional(),
   /** The organization the PAT is bound to, when it acts inside one. */
   org: z.uuid().optional(),
-});
+};
+
+/**
+ * Create-PAT request: accepts either legacy single `scope` or multi-scope `scopes` (1–16 unique
+ * PAT-eligible scopes). Context (`org`) is immutable once minted.
+ */
+export const CreatePatRequestSchema = z.union([
+  z.strictObject({ ...CreatePatBaseFields, scope: UtsScopeSchema }),
+  z.strictObject({ ...CreatePatBaseFields, scopes: z.array(UtsScopeSchema).min(1).max(16) }),
+]);
+export type CreatePatRequest = z.infer<typeof CreatePatRequestSchema>;
+
+/** Deduplicated non-empty scope list from a parsed `CreatePatRequest`. */
+export function requestedPatScopes(request: CreatePatRequest): readonly [string, ...string[]] {
+  const raw = 'scopes' in request ? request.scopes : [request.scope];
+  const [first, ...rest] = [...new Set(raw)];
+  if (first === undefined) {
+    throw new Error('CreatePatRequest requires at least one scope');
+  }
+  return [first, ...rest];
+}
 
 const PatFieldsSchema = z.strictObject({
   id: z.uuid(),

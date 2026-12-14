@@ -1,3 +1,4 @@
+import { audienceOfScope } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { IdentityStore } from './client';
 import { botKeyStatus } from './tables';
@@ -14,7 +15,9 @@ export const PatLookupRowSchema = z.strictObject({
   account_id: z.string(),
   audience: z.string(),
   scope: z.string(),
+  scopes: z.array(z.string()).min(1),
   org_id: z.uuid().nullable(),
+  sso_organization_id: z.string().nullable(),
   expires_at: z.date(),
 });
 
@@ -39,31 +42,41 @@ export type PatLookupTarget = {
   scopes?: readonly string[];
 };
 
-export function lookupPat(store: IdentityStore, tokenHash: Uint8Array, target?: PatLookupTarget) {
+export async function lookupPat(
+  store: IdentityStore,
+  tokenHash: Uint8Array,
+  target?: PatLookupTarget
+) {
   const hash = TokenHashSchema.parse(tokenHash);
-  // The HTTPS wire record rounds expiry down to whole seconds.
-  if (target?.scopes !== undefined) {
-    return store.maybeOne(
-      {
-        text: `SELECT * FROM uts.lookup_pat($1)
-               WHERE audience = $2 AND scope = ANY($3::text[])
-                 AND expires_at >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
-        values: [hash, target.audience, [...target.scopes]],
-      },
-      PatLookupRowSchema
-    );
-  }
-  return store.maybeOne(
-    target === undefined || target.scope === undefined
-      ? { text: 'SELECT * FROM uts.lookup_pat($1)', values: [hash] }
+  // The HTTPS wire record rounds expiry down to whole seconds. Each STS caller workload receives
+  // only the subset of `pat.scopes` that matches its own allowed target scopes.
+  const allowed =
+    target?.scopes !== undefined
+      ? [...target.scopes]
+      : target?.scope !== undefined
+        ? [target.scope]
+        : null;
+  const row = await store.maybeOne(
+    allowed === null
+      ? { text: 'SELECT * FROM uts.lookup_pat_v2($1)', values: [hash] }
       : {
-          text: `SELECT * FROM uts.lookup_pat($1)
-                 WHERE audience = $2 AND scope = $3
+          text: `SELECT * FROM uts.lookup_pat_v2($1)
+                 WHERE scopes && $2::text[]
                    AND expires_at >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
-          values: [hash, target.audience, target.scope],
+          values: [hash, allowed],
         },
     PatLookupRowSchema
   );
+  if (row === null || allowed === null) return row;
+  const matchedScopes = row.scopes.filter(s => allowed.includes(s));
+  const primaryScope = matchedScopes[0];
+  if (primaryScope === undefined) return null;
+  return {
+    ...row,
+    audience: audienceOfScope(primaryScope),
+    scope: primaryScope,
+    scopes: matchedScopes,
+  };
 }
 
 export function lookupBotKey(

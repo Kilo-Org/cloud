@@ -309,7 +309,9 @@ describe('unified POST /internal/pats/lookup workload dispatch', () => {
                 subject: 'user-1',
                 audience: target.audience,
                 scope: target.scope ?? target.scopes?.[0] ?? KILO_GATEWAY_INFERENCE_SCOPE,
-                scopes: target.scopes ? [...target.scopes] : [target.scope ?? KILO_GATEWAY_INFERENCE_SCOPE],
+                scopes: target.scopes
+                  ? [...target.scopes]
+                  : [target.scope ?? KILO_GATEWAY_INFERENCE_SCOPE],
                 org: null,
                 ssoOrg: null,
                 expiresAt: Math.floor(Date.now() / 1000) + 3600,

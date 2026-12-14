@@ -1999,9 +1999,9 @@ secrets: [APP_TWO_SECRET]
       'ai-gateway',
       'cloud-agent-next',
     ]);
-    expect(
-      patGranted.every(policy => policy.audiences.includes(STS_UTS_PAT_LOOKUP.audience))
-    ).toBe(true);
+    expect(patGranted.every(policy => policy.audiences.includes(STS_UTS_PAT_LOOKUP.audience))).toBe(
+      true
+    );
 
     const botGranted = policyIndex
       .forEnvironment('production')

@@ -108,9 +108,16 @@ async function recordCreate(
   gatePassId: string,
   gateChecks: GateCheck[],
   ssoOrg?: string | null
-): Promise<{ outcome: 'created'; id: string; createdAt: Date; expiresAt: Date; ssoOrg?: string | null }> {
+): Promise<{
+  outcome: 'created';
+  id: string;
+  createdAt: Date;
+  expiresAt: Date;
+  ssoOrg?: string | null;
+}> {
   const { environment, accountId, orgId, scope, grantId, lifetimeDays, tokenHash } = input;
-  const patScopes = kind === 'pat' && 'scopes' in input && input.scopes !== undefined ? input.scopes : undefined;
+  const patScopes =
+    kind === 'pat' && 'scopes' in input && input.scopes !== undefined ? input.scopes : undefined;
   const ref = byteaParameter(tokenHash).toString('base64url', 0, 6);
   const expiresAt = new Date(row.expiresAt);
   const identifier = kind === 'pat' ? { patId: row.id } : { botKeyId: row.id };
@@ -213,8 +220,7 @@ export async function createPat(
   // a PAT bound to a non-SSO Org B.
   const ssoOrganizationId =
     authority !== null && orgId !== null ? held.selectedSsoOrganization : null;
-  const ssoConnectionId =
-    authority !== null && orgId !== null ? held.selectedSsoConnection : null;
+  const ssoConnectionId = authority !== null && orgId !== null ? held.selectedSsoConnection : null;
   const gatePassId = await insertPass(tx, accountId, held, 'pat_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${pats} (account_id, org_id, sso_organization_id, sso_connection_id, name,

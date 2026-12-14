@@ -19,6 +19,7 @@ import {
   CustomRouterServingPinSchema,
   CustomRouterSummarySchema,
   GatewayCustomRouterEntrySchema,
+  MAX_AUTO_DECISION_RECORD_BYTES,
   MAX_CLIENT_CONTEXT_LENGTH,
   MAX_CLIENT_INPUT_MODALITIES,
   MAX_CLIENT_INPUT_MODALITY_LENGTH,
@@ -41,6 +42,7 @@ import {
   parseCustomRouterCandidateModel,
   parseCustomRouterModelId,
   signAutoDecision,
+  openAutoDecisionRecord,
   toCustomRouterEntryRef,
   verifyAutoDecision,
   type AutoDecisionPayload,
@@ -506,6 +508,67 @@ describe('auto decision tokens', () => {
       ok: true,
       payload: decisionPayload,
     });
+  });
+
+  it('seals the optional routing record with a new nonce for each token', async () => {
+    const record = { task_type: 2, classification_source: 1, requires_tools: true };
+    const json = JSON.stringify(record);
+    const first = await signAutoDecision(decisionPayload, DECISION_SECRET, json);
+    const second = await signAutoDecision(decisionPayload, DECISION_SECRET, json);
+    expect(first).not.toBe(second);
+    const [, body] = first.split('.');
+    const visible = Buffer.from(body, 'base64url').toString('utf8');
+    expect(visible).not.toContain('classification_source');
+    expect(visible).not.toContain('requires_tools');
+    const verified = await verifyAutoDecision(first, DECISION_SECRET, 1_000);
+    if (!verified.ok || !verified.payload.encryptedRoutingUsage) {
+      throw new Error('Expected an encrypted decision record');
+    }
+    const ciphertext = verified.payload.encryptedRoutingUsage;
+    await expect(openAutoDecisionRecord(ciphertext, DECISION_SECRET)).resolves.toEqual(record);
+    await expect(openAutoDecisionRecord(ciphertext, 'wrong-secret')).resolves.toBeNull();
+  });
+
+  it('keeps the worst-case decision header well under the 16 KiB Node header limit', async () => {
+    const modelId = 'm'.repeat(MAX_CUSTOM_ROUTER_MODEL_ID_LENGTH);
+    const nowMs = 1_800_000_000_000;
+    const worstCase: AutoDecisionPayload = {
+      userId: `oauth/${'u'.repeat(250)}`,
+      organizationId: crypto.randomUUID(),
+      routerModelId: customRouterModelId('org', `a${'-'.repeat(38)}z`),
+      customRouterId: crypto.randomUUID(),
+      model: modelId,
+      variant: 'v'.repeat(MAX_CLIENT_VARIANT_LENGTH),
+      entryModel: modelId,
+      servingFallback: true,
+      servingPinModel: modelId,
+      servingFallbackTarget: modelId,
+      expiresAt: nowMs + 60_000,
+    };
+    const padding = JSON.stringify({ picked_model: '' }).length;
+    const largest = JSON.stringify({
+      picked_model: 'p'.repeat(MAX_AUTO_DECISION_RECORD_BYTES - padding),
+    });
+    expect(new TextEncoder().encode(largest).byteLength).toBe(MAX_AUTO_DECISION_RECORD_BYTES);
+
+    const token = await signAutoDecision(worstCase, DECISION_SECRET, largest);
+    const header = `${AUTO_DECISION_HEADER}: ${token}`;
+    expect(new TextEncoder().encode(header).byteLength).toBeLessThan(8 * 1024);
+    const verified = await verifyAutoDecision(token, DECISION_SECRET, nowMs);
+    if (!verified.ok || !verified.payload.encryptedRoutingUsage) {
+      throw new Error('Expected the largest record to be sealed');
+    }
+
+    // One byte over the cap drops the optional record, not the decision.
+    const oversized = JSON.stringify({
+      picked_model: 'p'.repeat(MAX_AUTO_DECISION_RECORD_BYTES - padding + 1),
+    });
+    const dropped = await verifyAutoDecision(
+      await signAutoDecision(worstCase, DECISION_SECRET, oversized),
+      DECISION_SECRET,
+      nowMs
+    );
+    expect(dropped).toEqual({ ok: true, payload: worstCase });
   });
 
   it('rejects a tampered payload in constant time', async () => {

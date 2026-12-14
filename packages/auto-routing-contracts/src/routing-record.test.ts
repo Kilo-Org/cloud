@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AutoRoutingDecisionSchema,
   AutoRoutingRecordSchema,
+  CustomRouterFallbackRecordSchema,
   MAX_ROUTING_RECORD_CANDIDATES,
   OptionalAutoRoutingRecordSchema,
 } from './index';
@@ -115,5 +116,48 @@ describe('routing candidate consumer recovery', () => {
       candidates: [candidate],
       candidateCount: 14,
     });
+  });
+});
+
+describe('producer routing records', () => {
+  it('requires a label source and an effective mode on a ranked record', () => {
+    expect(AutoRoutingRecordSchema.parse(routing)).toEqual(routing);
+    expect(AutoRoutingRecordSchema.parse({ ...routing, mode: null })).toEqual({
+      ...routing,
+      mode: null,
+    });
+
+    const { labelSource: _labelSource, ...withoutLabelSource } = routing;
+    const { effective: _effective, ...modeWithoutEffective } = routing.mode;
+    for (const record of [
+      withoutLabelSource,
+      { ...routing, labelSource: null },
+      { ...routing, mode: modeWithoutEffective },
+      { ...routing, mode: { ...routing.mode, effective: null } },
+    ]) {
+      expect(AutoRoutingRecordSchema.safeParse(record).success).toBe(false);
+    }
+  });
+
+  it('accepts a fallback record with the pool mode and an optional label source', () => {
+    const fallback = {
+      labelSource: 'cached',
+      mode: { configured: 'best_accuracy', source: 'org' },
+    };
+    expect(CustomRouterFallbackRecordSchema.parse(fallback)).toEqual(fallback);
+    expect(CustomRouterFallbackRecordSchema.parse({ ...fallback, labelSource: null })).toEqual({
+      ...fallback,
+      labelSource: null,
+    });
+
+    for (const record of [
+      { labelSource: 'cached' },
+      { ...fallback, mode: null },
+      { ...fallback, mode: { configured: 'best_accuracy' } },
+      { ...fallback, mode: { source: 'org' } },
+      { ...fallback, labelSource: 'unknown' },
+    ]) {
+      expect(CustomRouterFallbackRecordSchema.safeParse(record).success).toBe(false);
+    }
   });
 });

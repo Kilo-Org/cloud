@@ -197,6 +197,8 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
   providerMetadataCapture?: AiProviderMetadataCapture;
   /** Client parent session id from `X-KiloCode-Parent-TaskId`; null for root sessions. */
   parent_session_id?: string | null;
+  /** Immutable saved pool ID captured by the gateway at dispatch. */
+  custom_router_id?: string | null;
   /**
    * The Auto Efficient or Frontier decision behind this answer and the route that served it. Set
    * only on the answer's usage, never on classifier rows; each field is validated on its own.
@@ -288,6 +290,7 @@ export type UsageAccountingResult = {
 
 export type UsageMetaData = SharedUsageRecordFields &
   RoutingUsageMetadata & {
+    custom_router_id: string | null;
     id: string;
     created_at: string;
     http_x_forwarded_for: string | null;

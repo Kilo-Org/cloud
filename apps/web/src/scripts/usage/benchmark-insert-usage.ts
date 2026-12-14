@@ -163,6 +163,7 @@ function generateRandomRecord(
       pickRandom(['kilo-auto/frontier', 'kilo-auto/free', 'kilo-auto/small'], Math.random()),
       70
     ),
+    custom_router_id: null,
     reasoning_setting: null,
     inference_region: null,
     market_cost: core.cost,

@@ -2,7 +2,7 @@ import 'server-only';
 import { createHmac } from 'node:crypto';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { callerAddressFromHeaders } from './caller-address';
-import { checkFirewallRateLimit } from './firewall-rate-limit';
+import { checkFirewallRateLimit, type FirewallRateLimitResult } from './firewall-rate-limit';
 
 /**
  * Vercel Firewall rate limits for the native credential endpoints. The rules
@@ -13,10 +13,11 @@ import { checkFirewallRateLimit } from './firewall-rate-limit';
  * The address rule guards both native credential endpoints, sign-in at
  * `POST /api/auth/native/token` and exchange at `POST /api/auth/native/exchange`,
  * and each route counts it before its own admission gate and proceeds only on
- * `allowed`. The account rule runs once the account is known and takes no
- * refusal decision of its own, so an unconfigured rule and a blocked answer the
- * rule did not limit let the exchange finish. Both rules use source
- * `native_token_rate_limit`.
+ * `allowed`. The account rule runs once the account is known and likewise
+ * proceeds only on `allowed`: a limited account is refused as rate limited and
+ * a limiter that cannot answer is refused as retryable, so an unconfigured rule
+ * never lets credential issuance run unbounded per account. Both rules use
+ * source `native_token_rate_limit`.
  */
 const ADDRESS_RATE_LIMIT_ID = 'native-token-address';
 const USER_RATE_LIMIT_ID = 'native-token-user';
@@ -44,14 +45,25 @@ export async function isNativeTokenAddressRateLimited(request: Request): Promise
   return limit !== 'allowed';
 }
 
-export async function isNativeTokenUserRateLimited(
+/**
+ * The per-account verdict itself, so a route can answer a limited account with
+ * 429 and a limiter that cannot answer with a retryable 503 instead of
+ * collapsing both into one refusal.
+ */
+export async function checkNativeTokenUserRateLimit(
   request: Request,
   kiloUserId: string
-): Promise<boolean> {
-  const limit = await checkFirewallRateLimit(USER_RATE_LIMIT_ID, {
+): Promise<FirewallRateLimitResult> {
+  return checkFirewallRateLimit(USER_RATE_LIMIT_ID, {
     source: 'native_token_rate_limit',
     request,
     rateLimitKey: await accountRateLimitKey(kiloUserId),
   });
-  return limit === 'limited';
+}
+
+export async function isNativeTokenUserRateLimited(
+  request: Request,
+  kiloUserId: string
+): Promise<boolean> {
+  return (await checkNativeTokenUserRateLimit(request, kiloUserId)) !== 'allowed';
 }

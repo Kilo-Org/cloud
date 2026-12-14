@@ -199,6 +199,8 @@ describe('uts.create_workflow_grant', () => {
     const workosOrg = `org_${randomUUID()}`;
     authorityFixture.member(accountId, org, 'member');
     authorityFixture.policy(org, 'required');
+    authorityFixture.domain(org, `${org}.example`);
+    authorityFixture.domain(otherOrg, `${otherOrg}.example`);
     const other = authorityFixture.connection(otherOrg, {
       workosConnectionId: connection,
       workosOrganizationId: workosOrg,
@@ -238,6 +240,7 @@ describe('uts.create_workflow_grant', () => {
     const workosOrg = `org_${randomUUID()}`;
     authorityFixture.member(accountId, org, 'member');
     authorityFixture.policy(org, 'required');
+    authorityFixture.domain(org, `${org}.example`);
     const connection = authorityFixture.connection(org, {
       workosConnectionId: connectionId,
       workosOrganizationId: workosOrg,
@@ -276,6 +279,57 @@ describe('uts.create_workflow_grant', () => {
     expect(await grants.mint(mintInput)).toMatchObject({ outcome: 'issued' });
     authorityFixture.replaceConnection(org, `conn_${randomUUID()}`);
     expect(await grants.mint(mintInput)).toEqual({ outcome: 'membership_denied' });
+  });
+
+  it('stores the SSO proof on personal creation and refuses create and mint once the connection dies', async () => {
+    const org = randomUUID();
+    const accountId = await insertAccount(owner);
+    const session = await sessionFor(accountId);
+    const connectionId = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    authorityFixture.policy(org, 'optional');
+    authorityFixture.domain(org, `${org}.example`);
+    const connection = authorityFixture.connection(org, {
+      workosConnectionId: connectionId,
+      workosOrganizationId: workosOrg,
+    });
+    await owner.query(
+      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
+      [session.sessionId, connectionId, workosOrg, connection.selectedSsoActivation]
+    );
+    const create = () =>
+      grants.create({
+        environment,
+        handleHash: sha256(session.handle),
+        assertion: assertion(),
+        purpose: 'code-review',
+        requestingWorkload: 'web',
+        scopes: [SCOPE],
+        orgId: null,
+      });
+    const result = await create();
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+    const row = await owner.query(
+      'SELECT sso_connection_id, sso_organization_id FROM uts.workflow_grants WHERE id = $1',
+      [result.grantId]
+    );
+    expect(row.rows[0]).toEqual({
+      sso_connection_id: connectionId,
+      sso_organization_id: workosOrg,
+    });
+    const mintInput = {
+      environment,
+      workload: 'web',
+      grantId: result.grantId,
+      scope: SCOPE,
+      purposes: ['code-review'],
+      lifetimeSeconds: 300,
+    };
+    expect(await grants.mint(mintInput)).toMatchObject({ outcome: 'issued' });
+    authorityFixture.connectionStatus(connectionId, 'inactive');
+    expect((await create()).outcome).toBe('invalid_session');
+    expect(await grants.mint(mintInput)).toEqual({ outcome: 'grant_inactive' });
   });
 
   it('refuses an unknown handle, a replayed assertion and a non-member organization', async () => {

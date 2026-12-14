@@ -127,7 +127,7 @@ describe('denial stream', () => {
     expect(remaining).toBe(0);
   });
 
-  it('counts distinct denials past the per-minute limit in one overflow event', async () => {
+  it('counts distinct denials past the per-actor limit in that actor’s overflow event', async () => {
     const stub = getDenialStub(env, config);
     // One minute for every record, so a run that crosses a minute boundary still fills one window.
     const minute = now();
@@ -151,15 +151,29 @@ describe('denial stream', () => {
         },
       ]);
     }
+    // A second actor's distinct denial still gets its own named row after the flood.
+    await stub.record([
+      {
+        denial: { ...githubDenial('refs/heads/other'), actor: 'other-workload' },
+        count: 1,
+        overflow: false,
+        minute,
+      },
+    ]);
     await closeWindows();
     expect(await runDurableObjectAlarm(stub)).toBe(true);
 
     const written = await events();
-    expect(written).toHaveLength(MAX_DISTINCT_PER_MINUTE + 2);
+    // 20 named rows for the flooding actor, its two overflow events, and the other actor's row.
+    expect(written).toHaveLength(23);
     const overflow = written.filter(event => event.data.attributes.overflow === true);
     expect(overflow.map(event => event.data.attributes)).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ reason: 'identity_rejected', count: 5, claims: [] }),
+        expect.objectContaining({
+          reason: 'identity_rejected',
+          count: MAX_DISTINCT_PER_MINUTE + 5 - 20,
+          claims: [],
+        }),
         expect.objectContaining({
           reason: 'unknown_workload',
           count: MAX_DISTINCT_PER_MINUTE + 5,
@@ -167,6 +181,13 @@ describe('denial stream', () => {
         }),
       ])
     );
+    expect(
+      written.some(
+        event =>
+          event.data.attributes.overflow === false &&
+          (event.data.attributes.claims as string[]).includes('ref=refs/heads/other')
+      )
+    ).toBe(true);
   });
 
   it('writes one alarm budget of closed windows and keeps the rest for the next alarm', async () => {

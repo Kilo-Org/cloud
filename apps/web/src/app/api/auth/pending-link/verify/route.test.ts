@@ -27,6 +27,7 @@ import {
 } from '@/lib/auth/pending-link';
 import {
   commitSignInCode,
+  consumeSignInCode,
   createMagicLinkToken,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
@@ -46,6 +47,7 @@ const mockGetPending = jest.mocked(getPendingLinkBySecret);
 const mockComplete = jest.mocked(completePendingLink);
 const mockReserve = jest.mocked(reserveSignInCode);
 const mockCommit = jest.mocked(commitSignInCode);
+const mockConsume = jest.mocked(consumeSignInCode);
 const mockMagic = jest.mocked(createMagicLinkToken);
 const mockFindUser = jest.mocked(findUserById);
 const mockEligibility = jest.mocked(checkDomainSignInEligibility);
@@ -109,6 +111,20 @@ describe('POST /api/auth/pending-link/verify', () => {
     expect(response.status).toBe(200);
     expect(mockReserve).toHaveBeenCalledWith('user@example.com', '123456', 'challenge-1');
     expect(await response.json()).toMatchObject({ token: 'magic-1' });
+  });
+
+  it('mints no sign-in token when the code can no longer be settled', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('00000000-0000-4000-8000-000000000001'));
+    mockReserve.mockResolvedValue('ok');
+    mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
+    mockCommit.mockResolvedValue(false);
+    mockConsume.mockResolvedValue(false);
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: 'INVALID_CODE' });
+    expect(mockMagic).not.toHaveBeenCalled();
   });
 
   it('refuses an account whose block timestamp is set', async () => {

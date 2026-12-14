@@ -14,6 +14,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
   kiloclaw_inbound_email_aliases,
   kiloclaw_inbound_email_reserved_aliases,
@@ -156,7 +157,10 @@ jest.mock('@/lib/kiloclaw/install-dispatch', () => {
 let createCaller: (ctx: {
   user: Awaited<ReturnType<typeof insertTestUser>>;
   deviceSessionId?: string;
+  signedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
 }) => {
+  listAllInstances: () => Promise<Array<{ id: string; organizationId: string | null }>>;
   getGoogleSetupCommand: () => Promise<{ command: string }>;
   getStatus: () => Promise<unknown>;
   latestVersion: (input?: { currentImageTag?: string }) => Promise<unknown>;
@@ -219,6 +223,17 @@ async function createActivePersonalInstance(userId: string): Promise<string> {
   return instanceId;
 }
 
+async function createActiveOrgInstance(userId: string, organizationId: string): Promise<string> {
+  const instanceId = crypto.randomUUID();
+  await db.insert(kiloclaw_instances).values({
+    id: instanceId,
+    user_id: userId,
+    organization_id: organizationId,
+    sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
+  });
+  return instanceId;
+}
+
 function wttrFormat3Response(text: string, status = 200): Response {
   return new Response(text, {
     status,
@@ -247,6 +262,43 @@ function wttrLocationResponse(params: {
     { status: 200, headers: { 'Content-Type': 'application/json' } }
   );
 }
+
+describe('kiloclawRouter listAllInstances scope', () => {
+  beforeEach(async () => {
+    await cleanupDbForTest();
+    kiloclawClientMock.__getStatusMock.mockReset();
+    kiloclawClientMock.__getStatusMock.mockResolvedValue({
+      status: 'running',
+      botName: null,
+      botEmoji: null,
+    });
+  });
+
+  it('lists every context for a browser session but only the scoped context for delegated credentials', async () => {
+    const user = await insertTestUser({
+      google_user_email: `kiloclaw-listall-test-${Math.random()}@example.com`,
+    });
+    const organization = await createTestOrganization('ListAll Scope Org', user.id, 0);
+    const personalId = await createActivePersonalInstance(user.id);
+    const orgId = await createActiveOrgInstance(user.id, organization.id);
+
+    const all = await createCaller({ user }).listAllInstances();
+    expect(all.map(instance => instance.id).sort()).toEqual([orgId, personalId].sort());
+
+    const personalOnly = await createCaller({
+      user,
+      utsPersonalScopeOnly: true,
+    }).listAllInstances();
+    expect(personalOnly.map(instance => instance.id)).toEqual([personalId]);
+    expect(personalOnly.every(instance => instance.organizationId === null)).toBe(true);
+
+    const orgOnly = await createCaller({
+      user,
+      signedOrganizationId: organization.id,
+    }).listAllInstances();
+    expect(orgOnly.map(instance => instance.id)).toEqual([orgId]);
+  });
+});
 
 describe('kiloclawRouter validateWeatherLocation', () => {
   let fetchSpy: jest.SpiedFunction<typeof fetch>;

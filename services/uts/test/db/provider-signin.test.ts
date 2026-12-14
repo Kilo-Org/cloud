@@ -2996,15 +2996,17 @@ describe('email sign-in', () => {
     expect(untouched.rows).toEqual([{ attempts: 0 }]);
   });
 
-  it('counts a wrong code without a client address against no network', async () => {
+  it('counts a wrong code without a client address against the shared unknown network bucket', async () => {
     const email = address();
     await sendEmail(email);
     const unknown = { ...network, clientIp: null };
     expect((await enter(email, '000000', unknown)).result).toMatchObject({
       outcome: 'invalid_code',
     });
-    const counted = await owner.query('SELECT 1 FROM uts.network_email_code_failures');
-    expect(counted.rowCount).toBe(0);
+    const counted = await owner.query<{ client_network: string; failures: number }>(
+      'SELECT client_network::text, failures FROM uts.network_email_code_failures'
+    );
+    expect(counted.rows).toEqual([{ client_network: '0.0.0.0/32', failures: 1 }]);
   });
 });
 

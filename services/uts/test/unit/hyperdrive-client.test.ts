@@ -19,7 +19,13 @@ function configResponse(user: string, extra: Record<string, unknown> = {}): Resp
   });
 }
 
-type Seen = { method: string; url: string; authorization: string | null; body: unknown };
+type Seen = {
+  method: string;
+  url: string;
+  authorization: string | null;
+  body: unknown;
+  redirect: string;
+};
 
 function client(answers: (() => Response | Promise<Response>)[], seen: Seen[]): HyperdriveClient {
   return new HyperdriveClient(
@@ -31,6 +37,7 @@ function client(answers: (() => Response | Promise<Response>)[], seen: Seen[]): 
         url: request.url,
         authorization: request.headers.get('authorization'),
         body: request.method === 'GET' ? null : await request.json(),
+        redirect: request.redirect,
       });
       const next = answers.shift();
       if (next === undefined) throw new Error('unexpected request');
@@ -52,8 +59,38 @@ describe('HyperdriveClient', () => {
         url: 'https://api.example.test/client/v4/accounts/account-1/hyperdrive/configs/config-1',
         authorization: 'Bearer token-1',
         body: null,
+        redirect: 'manual',
       },
     ]);
+  });
+
+  it('refuses a redirect instead of forwarding the bearer token to its target', async () => {
+    const seen: Seen[] = [];
+    const moved = client(
+      [
+        () =>
+          new Response(null, {
+            status: 307,
+            headers: { location: 'https://elsewhere.test/configs' },
+          }),
+      ],
+      seen
+    );
+    expect(await moved.read('config-1')).toEqual({
+      status: 'refused',
+      detail: 'cloudflare GET answered 307',
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.redirect).toBe('manual');
+  });
+
+  it('refuses an oversized config answer instead of buffering it whole', async () => {
+    const seen: Seen[] = [];
+    const huge = client([() => new Response('x'.repeat(65 * 1024))], seen);
+    expect(await huge.read('config-1')).toEqual({
+      status: 'refused',
+      detail: 'config response did not match',
+    });
   });
 
   it('switches the login, keeps scheme, host, port and database, and checks it with a GET', async () => {

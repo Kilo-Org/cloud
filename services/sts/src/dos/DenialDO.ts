@@ -5,6 +5,8 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../../drizzle.denial/migrations';
 import {
   DenialCountsSchema,
+  HIGH_CARDINALITY_DENIAL_REASONS,
+  MAX_DISTINCT_PER_ACTOR_PER_MINUTE,
   denialKey,
   overflowDenial,
   overflowKey,
@@ -80,14 +82,18 @@ export class DenialDO extends DurableObject<Env> {
     const now = Date.now();
     for (const { denial, count, overflow, minute: claimed } of counts) {
       const minute = acceptedMinute(claimed, now);
-      if (overflow || denial.reason === 'unknown_workload') {
+      if (overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true) {
         this.#addOverflow(minute, denial, count);
         continue;
       }
       const key = denialKey(denial);
       // One conditional write for a known denial; only a miss counts the minute's rows.
       if (this.#increment(minute, key, count)) continue;
-      if (this.#distinctIn(minute) < MAX_DISTINCT_PER_MINUTE) {
+      if (
+        this.#distinctForActorIn(minute, denial.actor, denial.channel) <
+          MAX_DISTINCT_PER_ACTOR_PER_MINUTE &&
+        this.#distinctIn(minute) < MAX_DISTINCT_PER_MINUTE
+      ) {
         this.#db.insert(schema.denialWindow).values({ minute, key, count, denial }).run();
       } else {
         this.#addOverflow(minute, denial, count);
@@ -187,6 +193,21 @@ export class DenialDO extends DurableObject<Env> {
         .returning({ key: schema.denialWindow.key })
         .get() !== undefined
     );
+  }
+
+  /** Named rows one actor holds in a minute on one channel (the minute's rows are few). */
+  #distinctForActorIn(minute: string, actor: string, channel: Denial['channel']): number {
+    return this.#db
+      .select({ denial: schema.denialWindow.denial })
+      .from(schema.denialWindow)
+      .where(
+        and(
+          eq(schema.denialWindow.minute, minute),
+          sql`${schema.denialWindow.key} NOT GLOB 'overflow:*'`
+        )
+      )
+      .all()
+      .filter(row => row.denial.actor === actor && row.denial.channel === channel).length;
   }
 
   #distinctIn(minute: string): number {

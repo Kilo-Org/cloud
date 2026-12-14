@@ -120,8 +120,16 @@ async function verifyPendingLinkCode(
   }
 
   const committed = await commitSignInCode(user.google_user_email, parsed.data.code, challengeId);
-  if (!committed) {
-    await consumeSignInCode(user.google_user_email, parsed.data.code, challengeId);
+  const settled =
+    committed || (await consumeSignInCode(user.google_user_email, parsed.data.code, challengeId));
+  if (!settled) {
+    // The challenge can no longer be settled (expired, superseded, or spent
+    // by a competing request after the reservation): the sign-in credential
+    // below must not mint on an unsettled code.
+    return NextResponse.json(
+      { error: 'INVALID_CODE', attemptsLeft: await attemptsLeft(row.email_code_challenge_id) },
+      { status: 401 }
+    );
   }
 
   const magicLink = await createMagicLinkToken(user.google_user_email);

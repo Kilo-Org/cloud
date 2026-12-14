@@ -213,27 +213,68 @@ function parseBody<Body>(
   return parsed.success ? { status: 'ok', body: parsed.data } : { status: 'invalid_request' };
 }
 
+/** Plain-data in-flight markers for public key-set fills (never a promise; see `jwksSnapshot`). */
+let keySetInFlight: { key: string; startedAt: number; takeover: boolean } | null = null;
+let tokenKeySetInFlight: { key: string; startedAt: number; takeover: boolean } | null = null;
+
+/** Follower poll delays between cache checks while an owner fills a key set (465 ms max). */
+const KEY_SET_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+
+async function pollForFill(filled: () => boolean): Promise<boolean> {
+  for (const pollMs of KEY_SET_FOLLOWER_DELAYS_MS) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, pollMs);
+    await promise;
+    if (filled()) return true;
+  }
+  return filled();
+}
+
 /**
  * A request that finds no fresh copy makes its own SignerDO call and stores the key set when it
- * lands; concurrent misses each make one call. A failed call is not cached.
+ * lands. Concurrent misses coalesce on the plain-data marker: followers poll briefly for the
+ * owner's fill and answer retryable 503 past the poll window instead of each making a call.
+ * A failed call is not cached.
  */
 async function keySet(env: Env, config: StsConfig): Promise<Response> {
-  const cached = jwksCache;
-  if (
-    cached !== null &&
-    cached.environment === config.environment &&
-    cached.expiresAt > Date.now()
-  ) {
-    return jsonResponse(cached.jwks, 200, 'public, max-age=300');
+  const fresh = (): Response | null => {
+    const cached = jwksCache;
+    return cached !== null &&
+      cached.environment === config.environment &&
+      cached.expiresAt > Date.now()
+      ? jsonResponse(cached.jwks, 200, 'public, max-age=300')
+      : null;
+  };
+  const hit = fresh();
+  if (hit !== null) return hit;
+  const markerKey = config.environment;
+  const inFlight = keySetInFlight;
+  if (inFlight?.key === markerKey && Date.now() - inFlight.startedAt < TOKEN_KEY_SET_DEADLINE_MS) {
+    if (await pollForFill(() => fresh() !== null)) return fresh() ?? unavailableResponse();
+    const filled = fresh();
+    if (filled !== null) return filled;
+    // Allow at most one follower to take over when an earlier request was cancelled mid-fill
+    // (Workers tear down a cancelled request without running its `finally`); every other
+    // follower answers retryable 503 instead of fanning out.
+    if (keySetInFlight === inFlight) {
+      if (inFlight.takeover) return unavailableResponse();
+      inFlight.takeover = true;
+    }
   }
-  const outcome = await callWithDeadline(
-    async () => await getSignerStub(env, config).getJwks(),
-    TOKEN_KEY_SET_DEADLINE_MS
-  );
-  if (outcome.status !== 'answered') return unavailableResponse();
-  const jwks = outcome.value;
-  jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
-  return jsonResponse(jwks, 200, 'public, max-age=300');
+  const marker = { key: markerKey, startedAt: Date.now(), takeover: false };
+  keySetInFlight = marker;
+  try {
+    const outcome = await callWithDeadline(
+      async () => await getSignerStub(env, config).getJwks(),
+      TOKEN_KEY_SET_DEADLINE_MS
+    );
+    if (outcome.status !== 'answered') return unavailableResponse();
+    const jwks = outcome.value;
+    jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
+    return jsonResponse(jwks, 200, 'public, max-age=300');
+  } finally {
+    if (keySetInFlight === marker) keySetInFlight = null;
+  }
 }
 
 /**
@@ -243,8 +284,8 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
  * until `TOKEN_JWKS_CACHE_MS` after the shard reads that built that document, not after this
  * call, so the object's document and this copy together are never older than one period. A set
  * the object marks stale (a shard changed after the build read it, or a rebuild failed) answers
- * this request only and is not kept. Requests that find the copy stale at the same moment each
- * make the call (no promise is shared across requests). A kid listed in
+ * this request only and is not kept. Requests that find the copy stale at the same moment
+ * coalesce on one owner's call through a plain-data marker (no promise crosses requests). A kid listed in
  * `TOKEN_SIGNING_KIDS_REVOKED` is left out here as well as in the signer, so an emergency removal
  * never waits on an object, and a change of that list rebuilds the copy and the object's
  * document. The route answers `no-store`: a key-set removal is the only recall of an STS token
@@ -256,48 +297,76 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
  * verifier's 5 minutes.
  */
 async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] | null> {
-  const cached = tokenJwksCache;
   const revokedKids = config.revokedTokenKids.join(',');
-  let keys: TokenJwk[];
-  if (
-    cached !== null &&
-    cached.environment === config.environment &&
-    cached.revokedKids === revokedKids &&
-    cached.expiresAt > Date.now()
-  ) {
-    keys = cached.keys;
-  } else {
-    const outcome = await callWithDeadline(
-      async (): Promise<TokenKeySetRead> =>
-        await getTokenKeySetStub(env, config).read(config.revokedTokenKids),
-      TOKEN_KEY_SET_DEADLINE_MS
-    );
-    if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
-      console.warn('sts: token key set could not be loaded', {
-        outcome: outcome.status === 'answered' ? outcome.value.status : outcome.status,
-        reason: deadlineFailureReason(outcome),
-      });
-      return null;
+  const cachedKeys = (): TokenJwk[] | null => {
+    const cached = tokenJwksCache;
+    return cached !== null &&
+      cached.environment === config.environment &&
+      cached.revokedKids === revokedKids &&
+      cached.expiresAt > Date.now()
+      ? cached.keys
+      : null;
+  };
+  let keys = cachedKeys();
+  if (keys === null) {
+    const markerKey = `${config.environment}\0${revokedKids}`;
+    const inFlight = tokenKeySetInFlight;
+    if (
+      inFlight?.key === markerKey &&
+      Date.now() - inFlight.startedAt < TOKEN_KEY_SET_DEADLINE_MS
+    ) {
+      // Followers share the owner's fill; past the poll window they answer retryable
+      // unavailable rather than each fanning out to the key-set object.
+      if (await pollForFill(() => cachedKeys() !== null)) {
+        keys = cachedKeys();
+      } else if (tokenKeySetInFlight === inFlight) {
+        if (inFlight.takeover) return null;
+        inFlight.takeover = true;
+      }
     }
-    const { builtAt, stale } = outcome.value;
-    // A set past its period on arrival (it aged in transit) is no set: answer as if none came.
-    if (builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
-      console.warn('sts: token key set could not be loaded', {
-        outcome: 'expired_on_arrival',
-        reason: 'none',
-      });
-      return null;
-    }
-    keys = outcome.value.keys.map(key => ({ ...key }));
-    // A stale set answers this request only; whatever copy the isolate holds stays as it is.
-    if (!stale) {
-      tokenJwksCache = {
-        environment: config.environment,
-        revokedKids,
-        keys,
-        // On a clock behind the object's, the copy still expires one period after this call.
-        expiresAt: Math.min(builtAt, Date.now()) + TOKEN_JWKS_CACHE_MS,
-      };
+  }
+  if (keys === null) {
+    const marker = {
+      key: `${config.environment}\0${revokedKids}`,
+      startedAt: Date.now(),
+      takeover: false,
+    };
+    tokenKeySetInFlight = marker;
+    try {
+      const outcome = await callWithDeadline(
+        async (): Promise<TokenKeySetRead> =>
+          await getTokenKeySetStub(env, config).read(config.revokedTokenKids),
+        TOKEN_KEY_SET_DEADLINE_MS
+      );
+      if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
+        console.warn('sts: token key set could not be loaded', {
+          outcome: outcome.status === 'answered' ? outcome.value.status : outcome.status,
+          reason: deadlineFailureReason(outcome),
+        });
+        return null;
+      }
+      const { builtAt, stale } = outcome.value;
+      // A set past its period on arrival (it aged in transit) is no set: answer as if none came.
+      if (builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
+        console.warn('sts: token key set could not be loaded', {
+          outcome: 'expired_on_arrival',
+          reason: 'none',
+        });
+        return null;
+      }
+      keys = outcome.value.keys.map(key => ({ ...key }));
+      // A stale set answers this request only; whatever copy the isolate holds stays as it is.
+      if (!stale) {
+        tokenJwksCache = {
+          environment: config.environment,
+          revokedKids,
+          keys,
+          // On a clock behind the object's, the copy still expires one period after this call.
+          expiresAt: Math.min(builtAt, Date.now()) + TOKEN_JWKS_CACHE_MS,
+        };
+      }
+    } finally {
+      if (tokenKeySetInFlight === marker) tokenKeySetInFlight = null;
     }
   }
   return keys.filter(key => !config.revokedTokenKids.includes(key.kid));
@@ -524,6 +593,7 @@ async function bundleRequest(
       serveBundle(env, config, caller.workload, body, {
         channel: 'http',
         run: caller.run,
+        policies: authority.policies,
       }),
     respond: bundleRouteResponse,
   });

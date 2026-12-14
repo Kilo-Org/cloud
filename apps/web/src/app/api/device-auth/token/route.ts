@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
+import { checkRateLimit } from '@vercel/firewall';
+import crypto from 'node:crypto';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { consumeDeviceAuthByDeviceCode } from '@/lib/device-auth/device-auth';
 import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import * as z from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
@@ -10,9 +16,20 @@ import {
 } from '@/lib/auth/auth-audit';
 
 const TokenBodySchema = z.object({
-  deviceCode: z.string().min(1),
+  deviceCode: z.string().min(1).max(512),
   supportsRefresh: z.boolean().optional(),
 });
+
+const DEVICE_AUTH_POLL_RATE_LIMIT_ID = 'device-auth-deny';
+
+/** The poll secret never becomes a rate-limit key in the clear. */
+async function pollRateLimitKey(request: Request, deviceCode: string): Promise<string> {
+  const digest = crypto
+    .createHmac('sha256', await readNextAuthSecret())
+    .update(deviceCode)
+    .digest('base64url');
+  return `${callerAddressFromHeaders(request.headers)}:${digest}`;
+}
 
 export const POST = withRestTiming('/api/device-auth/token', async (request: Request) => {
   // A poll that redeems or is refused is a redemption attempt; a pending poll
@@ -26,10 +43,18 @@ export const POST = withRestTiming('/api/device-auth/token', async (request: Req
 });
 
 async function redeem(request: Request, attempt: AuthAuditAttempt): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) return refusal;
+
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    body = await readBoundedJson(request, 8 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    attempt.failureReason = 'payload_too_large';
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
+  if (body === undefined) {
     attempt.failureReason = 'invalid_json';
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
@@ -44,6 +69,20 @@ async function redeem(request: Request, attempt: AuthAuditAttempt): Promise<Resp
   }
 
   const { deviceCode, supportsRefresh } = validation.data;
+
+  // The same firewall rule the deny/cancel paths count, keyed on the caller
+  // address and a digest of the poll secret. The rule is configured outside
+  // this repo, so a limiter that cannot answer (or a rule not yet deployed)
+  // lets the poll proceed rather than taking CLI sign-in down with it; a
+  // limited verdict refuses before the secret is looked up.
+  const pollLimit = await checkRateLimit(DEVICE_AUTH_POLL_RATE_LIMIT_ID, {
+    request,
+    rateLimitKey: await pollRateLimitKey(request, deviceCode),
+  }).catch(() => null);
+  if (pollLimit?.rateLimited) {
+    attempt.failureReason = 'rate_limited';
+    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+  }
 
   const result = await consumeDeviceAuthByDeviceCode(deviceCode, { supportsRefresh });
   attempt.userId = result.userId ?? null;
@@ -68,7 +107,7 @@ async function redeem(request: Request, attempt: AuthAuditAttempt): Promise<Resp
             userEmail: result.userEmail,
             ...(result.pendingLink ? { pendingLink: result.pendingLink } : {}),
           },
-          { status: 200 }
+          { status: 200, headers: { 'Cache-Control': 'no-store' } }
         ),
         { route: 'device_auth_token', returnedRefresh: result.refreshToken !== undefined }
       );

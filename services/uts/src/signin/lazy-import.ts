@@ -13,6 +13,45 @@ import {
 import type { Env, UtsConfig } from '../env';
 import { postWeb } from '../web-internal';
 
+/** Web's resolve and create answers are small documents, never held whole beyond this. */
+const WEB_RESPONSE_MAX_BYTES = 64 * 1024;
+const LAZY_IMPORT_TEXT_DECODER = new TextDecoder();
+
+/**
+ * Reads a response body up to `maxBytes`, returning `null` and canceling on overflow while
+ * preserving any stream-abort `TimeoutError` / `AbortError` for structured timeout logging.
+ */
+async function readBoundedStreamText(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number
+): Promise<string | null> {
+  if (body === null) return '';
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return LAZY_IMPORT_TEXT_DECODER.decode(combined);
+}
+
 /**
  * What this Worker can tell Web about the sign-in it just completed, beside the strict request
  * body: the OAuth client it authenticated with (for a proof Web may record) and the answers this
@@ -123,14 +162,27 @@ export function signInResolver(
     }
     let text: string;
     try {
-      text = await response.text();
+      const bounded = await readBoundedStreamText(response.body, WEB_RESPONSE_MAX_BYTES);
+      if (bounded === null) {
+        logLazyImportFailed({
+          stage: 'response',
+          reason: 'invalid',
+          elapsedMs: elapsed(),
+          error: 'invalid_json',
+        });
+        return { outcome: 'retry' };
+      }
+      text = bounded;
     } catch (error) {
       logLazyImportFailed({
         stage: 'request',
         reason: 'body',
         elapsedMs: elapsed(),
         error:
-          error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+          typeof error === 'object' &&
+          error !== null &&
+          'name' in error &&
+          (error.name === 'TimeoutError' || error.name === 'AbortError')
             ? 'timeout'
             : 'network',
       });
@@ -203,7 +255,15 @@ export function signUpCreator(
       await response.body?.cancel();
       return failed('http', `status_${response.status}`);
     }
-    const body = await response.json().catch(() => undefined);
+    const text = await readBoundedStreamText(response.body, WEB_RESPONSE_MAX_BYTES).catch(
+      () => null
+    );
+    let body: unknown;
+    try {
+      body = text === null ? undefined : JSON.parse(text);
+    } catch {
+      body = undefined;
+    }
     const parsed = UtsSignInCreateResponseSchema.safeParse(body);
     if (!parsed.success) return failed('response', 'invalid');
     if (parsed.data.outcome === 'retry') return failed('outcome', 'retry');

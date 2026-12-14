@@ -1,12 +1,14 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  blacklisted_domains,
   device_auth_requests,
   device_sessions,
   kilocode_users,
   magic_link_tokens,
   pending_auth_links,
 } from '@kilocode/db/schema';
+import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { deleteTransactionalEmailLogForUsers } from '@kilocode/web-shared/tests/helpers/user.helper';
 import crypto from 'node:crypto';
@@ -225,9 +227,9 @@ describe('Device Auth', () => {
         await approveDeviceAuthRequest(created.userCode, testUserId);
 
         expect(created.userCode).toBe('BBBB-BBBB');
-        expect((await getDeviceAuthRequest(created.userCode))?.device_code_hash).toBe(
-          hashDeviceSecret(created.deviceCode)
-        );
+        const createdRow = await getDeviceAuthRequest(created.userCode);
+        expect(createdRow?.code).toBeNull();
+        expect(createdRow?.device_code_hash).toBe(`v2:${hashDeviceSecret(created.code)}`);
         expect(randomIntSpy).toHaveBeenCalledTimes(16);
       } finally {
         randomIntSpy.mockRestore();
@@ -272,9 +274,12 @@ describe('Device Auth', () => {
       const request = await getDeviceAuthRequest(result.userCode);
       expect(request).toBeDefined();
       expect(request?.status).toBe('pending');
-      expect(request?.code).toBe(result.code);
+      // Hash-only writes: the poll secret never lands in the row, only its
+      // `v2:`-prefixed digest does, so a leaked row cannot poll or redeem.
+      expect(request?.code).toBeNull();
       expect(request?.user_code).toBe(result.userCode);
-      expect(request?.device_code_hash).toBe(hashDeviceSecret(result.deviceCode));
+      const pollDigest = crypto.createHash('sha256').update(result.code).digest('hex');
+      expect(request?.device_code_hash).toBe(`v2:${pollDigest}`);
       expect(request?.user_agent).toBe('test-agent');
       expect(request?.ip_address).toBe('127.0.0.1');
     });
@@ -301,6 +306,48 @@ describe('Device Auth', () => {
         requestIds.push(request.requestId);
         return request;
       }
+
+      test('a pre-change plaintext row still polls until it expires (dual-read)', async () => {
+        const created = await initiate();
+        // Rewrite the row as a pre-change writer left it: plaintext `code`
+        // and the unprefixed device-secret digest, no poll digest.
+        await db
+          .update(device_auth_requests)
+          .set({ code: created.code, device_code_hash: hashDeviceSecret(created.deviceCode) })
+          .where(eq(device_auth_requests.id, created.requestId));
+
+        await expect(pollDeviceAuthRequest(created.code)).resolves.toEqual({
+          status: 'pending',
+          requestId: created.requestId,
+        });
+        await approveDeviceAuthRequest(created.userCode, testUserId);
+        await expect(pollDeviceAuthRequest(created.code)).resolves.toMatchObject({
+          status: 'approved',
+          userId: testUserId,
+        });
+      });
+
+      test('redemption is denied when the domain is blacklisted after approval', async () => {
+        const domain = `blocked-redeem-${Date.now()}.example`;
+        const created = await initiate();
+        await approveDeviceAuthRequest(created.userCode, testUserId);
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: `redeem@${domain}` })
+          .where(eq(kilocode_users.id, testUserId));
+        await db.insert(blacklisted_domains).values({ domain });
+        clearEmailBlacklistCache();
+        try {
+          await expect(pollDeviceAuthRequest(created.code)).resolves.toMatchObject({
+            status: 'denied',
+            userId: testUserId,
+          });
+          expect((await getDeviceAuthRequest(created.userCode))?.status).toBe('denied');
+        } finally {
+          await db.delete(blacklisted_domains).where(eq(blacklisted_domains.domain, domain));
+          clearEmailBlacklistCache();
+        }
+      });
 
       test('stores only the poll digest and lets the same client poll through approval', async () => {
         const request = await initiate();
@@ -1122,19 +1169,24 @@ describe('Device Auth', () => {
         const { userCode, deviceCode, requestId } = await createDeviceAuthRequest({});
         await approveDeviceAuthRequest(userCode, testUserId);
 
-        // Secret prefetch starts after redemption reads the owner and before it locks the row.
+        // First readNextAuthSecret() call is pollRateLimitKey(); the second is the signing
+        // secret prefetch inside consumeDeviceAuthByDeviceCode (after reading owner peppers,
+        // before acquiring the FOR UPDATE row lock).
         const secret = await readNextAuthSecret();
-        jest.mocked(readNextAuthSecret).mockImplementationOnce(async () => {
-          await db
-            .update(kilocode_users)
-            .set(
-              change === 'pepper rotation'
-                ? { api_token_pepper: crypto.randomUUID() }
-                : { blocked_at: new Date().toISOString(), blocked_reason: 'test block' }
-            )
-            .where(eq(kilocode_users.id, testUserId));
-          return secret;
-        });
+        jest
+          .mocked(readNextAuthSecret)
+          .mockResolvedValueOnce(secret)
+          .mockImplementationOnce(async () => {
+            await db
+              .update(kilocode_users)
+              .set(
+                change === 'pepper rotation'
+                  ? { api_token_pepper: crypto.randomUUID() }
+                  : { blocked_at: new Date().toISOString(), blocked_reason: 'test block' }
+              )
+              .where(eq(kilocode_users.id, testUserId));
+            return secret;
+          });
 
         const poll = () =>
           redeemDeviceAuthToken(

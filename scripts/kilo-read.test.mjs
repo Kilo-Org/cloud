@@ -291,6 +291,30 @@ test('main dispatches data commands through COMMANDS with their own service and 
   assert.match(writes.join(''), /"Plan"/);
 });
 
+test('main rejects an oversized proxy response without parsing it whole', async () => {
+  const prevToken = process.env.KILO_READ_TOKEN;
+  process.env.KILO_READ_TOKEN = tokenFor('db');
+  const fetchImpl = async () =>
+    new Response(
+      JSON.stringify({
+        status: 'ok',
+        columns: [{ name: 'v' }],
+        rows: [['x'.repeat(5 * 1024 * 1024)]],
+        rowCount: 1,
+        durationMs: 1,
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  try {
+    await assert.rejects(main(['sql', 'SELECT 1'], fetchImpl, { write: () => true }), {
+      message: 'Request failed (200): invalid_response',
+    });
+  } finally {
+    if (prevToken === undefined) delete process.env.KILO_READ_TOKEN;
+    else process.env.KILO_READ_TOKEN = prevToken;
+  }
+});
+
 test('main strips terminal escapes from a server error detail', async () => {
   const prevToken = process.env.KILO_READ_TOKEN;
   process.env.KILO_READ_TOKEN = tokenFor('db');

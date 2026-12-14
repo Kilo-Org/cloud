@@ -38,8 +38,14 @@ const rotationWriteCountsSchema = z.object({
  * when the OS suspends the app mid-request, the connection drops, or the
  * keychain write fails. The client then retries with the token it still holds.
  * Without this window, that retry is reuse and revokes the session.
+ *
+ * The window stays short on purpose: nothing records use of the replacement
+ * access token (it is a stateless JWT), so a stolen consumed token replayed
+ * inside the window mints a fresh pair and retires the legitimate one. A
+ * lost-response retry is immediate; a retry after the window falls back to
+ * re-sign-in instead of extending that replay opportunity to a day.
  */
-const LOST_ROTATION_GRACE_MS = 24 * 60 * 60 * 1000;
+const LOST_ROTATION_GRACE_MS = 10 * 60 * 1000;
 
 function isWithinLostRotationGrace(consumedAt: string, atMs = Date.now()): boolean {
   return atMs - new Date(consumedAt).getTime() < LOST_ROTATION_GRACE_MS;
@@ -309,11 +315,13 @@ export async function createDeviceSession(params: {
   userId: string;
   userAgent?: string;
   deviceAuthRequestId?: string;
+  expectedPeppers?: DeviceSessionOwnerPeppers;
 }): Promise<string>;
 export async function createDeviceSession(params: {
   userId: string;
   userAgent?: string;
   deviceAuthRequestId?: string;
+  expectedPeppers?: DeviceSessionOwnerPeppers;
   claim: DeviceSessionClaim;
 }): Promise<string | null>;
 /**
@@ -327,7 +335,12 @@ export async function createDeviceSession(params: {
  * displaces one.
  */
 export async function createDeviceSession(
-  params: { userId: string; userAgent?: string; deviceAuthRequestId?: string } & {
+  params: {
+    userId: string;
+    userAgent?: string;
+    deviceAuthRequestId?: string;
+    expectedPeppers?: DeviceSessionOwnerPeppers;
+  } & {
     claim?: DeviceSessionClaim;
   }
 ): Promise<string | null> {
@@ -512,7 +525,7 @@ export async function rotateRefreshToken(
   }
 
   // Anchor the lost-rotation grace check before waiting on STS secret revalidation so a slow
-  // prefetch right at the 24-hour boundary never turns an eligible retry into reuse revocation.
+  // prefetch right at the grace boundary never turns an eligible retry into reuse revocation.
   const graceCheckAtMs = Date.now();
   // Prefetch the signing secret outside the row-locked transaction so STS revalidation never
   // stalls under the session lock, while deferring any read error until Step 7 so non-minting
@@ -545,6 +558,18 @@ export async function rotateRefreshToken(
 
     if (lockedSession.revoked_at) {
       return { kind: 'session_revoked' } as const;
+    }
+
+    // Re-run the renewal policy now that the session lock is held: a domain
+    // that became SSO-required (or otherwise ineligible) between the
+    // pre-transaction verdict and this lock must refuse this rotation, not
+    // ride the earlier verdict through the consume below.
+    const lockedRenewalPolicy = await evaluateRenewalDomainPolicy(user);
+    if (lockedRenewalPolicy === 'unavailable') {
+      throw new Error('Domain sign-in policy could not be evaluated for refresh rotation');
+    }
+    if (lockedRenewalPolicy === 'revoke') {
+      return { kind: 'domain_ineligible' } as const;
     }
 
     // Step 5: Re-read the token under the session lock. Every rotation of
@@ -694,6 +719,14 @@ export async function rotateRefreshToken(
       },
     } as const;
   });
+
+  if (outcome.kind === 'domain_ineligible') {
+    await revokeDeviceSession(session.id, 'domain_ineligible');
+    console.warn('[native-refresh] domain not eligible; session revoked', {
+      deviceSessionId: session.id,
+    });
+    return { ok: false, error: 'USER_BLOCKED' };
+  }
 
   if (outcome.kind === 'session_revoked') {
     return { ok: false, error: 'SESSION_REVOKED' };

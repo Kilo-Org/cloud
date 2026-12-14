@@ -162,7 +162,7 @@ const SECRET = '[secret]';
 const IP = '[ip]';
 
 type PatternTier = { guard: (text: string) => boolean; pattern: RegExp; replacement: string };
-const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential/i;
+const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential|session/i;
 const JSON_SECRET_KEY =
   '[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_.-]*';
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
@@ -206,12 +206,26 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: `\\"$1\\":\\"${SECRET}\\"`,
   },
   {
+    // Whole-line Cookie/Set-Cookie headers: the bare tier below stops at the first `;`, which
+    // would leave every subsequent cookie in the header readable.
+    guard: text => /cookie/i.test(text),
+    pattern: /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi,
+    replacement: SECRET,
+  },
+  {
+    // Whole-line Authorization headers whose value is not a Bearer/Basic scheme (those keep
+    // their scheme via the dedicated tier below).
+    guard: text => /authorization/i.test(text),
+    pattern: /\b((?:proxy-)?authorization[ \t]*:[ \t]*)(?![ \t]*(?:Bearer|Basic)\s)[^\r\n]+/gi,
+    replacement: `$1${SECRET}`,
+  },
+  {
     guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
     // Lookaheads keep the dedicated auth-scheme tier (`Authorization: Bearer …`, handled
     // below) and already-complete placeholders (`[secret]` as the whole value) intact;
     // a placeholder with a tail (`[secret]tail`) is still consumed whole.
     pattern: new RegExp(
-      `\\b(${JSON_SECRET_KEY})\\s*:\\s*(?!(?:Bearer|Basic)\\s)(?!\\[(?:secret|email|ip)\\](?![A-Za-z0-9_-]))(?:"(?:[^"\\\\]|\\\\[\\s\\S])*?"|'(?:[^'\\\\]|\\\\[\\s\\S])*?'|\\[[^\\]]*\\][^\\s,;}]*|[^\\s,;}\\]]+)`,
+      `(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*(?![ \\t]*(?:Bearer|Basic)\\s)(?!\\[(?:secret|email|ip)\\](?![A-Za-z0-9_-]))(?:"(?:[^"\\\\]|\\\\[\\s\\S])*?"|'(?:[^'\\\\]|\\\\[\\s\\S])*?'|\\[[^\\]]*\\][^\\s,;}]*|[^\\s,;}\\]]+)`,
       'gi'
     ),
     replacement: `$1:${SECRET}`,
@@ -483,13 +497,21 @@ export function redactEmailAddresses(
     // Quoted local part (`"user name"@host`, `"user@host"@host`): extend the span to the
     // opening quote (honoring `\"` escapes) when one closes exactly at the separator.
     if (sepPos > cursor && value[sepPos - 1] === '"') {
+      // Cap the backward scan to 64 chars: a longer quoted local part is not a valid email
+      // local part, and an uncapped rescan per `@` is quadratic on crafted quote runs. A quote
+      // preceded by an odd number of backslashes is escaped and cannot open the local part.
+      const quoteFloor = Math.max(cursor, sepPos - 1 - 64);
       let quoteStart = -1;
-      for (let i = sepPos - 2; i >= cursor; i -= 1) {
-        if (value[i] === '"' && value[i - 1] !== '\\') {
-          quoteStart = i;
-          break;
-        }
+      for (let i = sepPos - 2; i >= quoteFloor; i -= 1) {
         if (value[i] === '\n' || value[i] === '\r') break;
+        if (value[i] === '"') {
+          let backslashes = 0;
+          for (let j = i - 1; j >= quoteFloor && value[j] === '\\'; j -= 1) backslashes += 1;
+          if (backslashes % 2 === 0) {
+            quoteStart = i;
+            break;
+          }
+        }
       }
       if (quoteStart >= cursor && quoteStart < sepPos - 1) localStart = quoteStart;
     }
@@ -643,8 +665,7 @@ export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
     assignRedactedProperty(
       out,
       redactSensitive(key),
-      isSensitiveFieldKey(key) &&
-        (typeof item === 'string' || (item !== null && typeof item === 'object'))
+      isSensitiveFieldKey(key) && item !== null && item !== undefined
         ? SECRET
         : redactSensitiveDeep(item, depth + 1),
       nextSuffix

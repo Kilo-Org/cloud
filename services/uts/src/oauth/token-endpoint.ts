@@ -45,7 +45,7 @@ import {
 } from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
-import { type TokenRefusals, auditTokenRefusal } from './refusals';
+import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } from './refusals';
 
 /**
  * POST /token (design 5.3 and 5.4). Grants: `authorization_code` (DPoP-bound for a first-party
@@ -798,9 +798,11 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     return failureResponse(error, 'token');
   }
   // Only a grant refusal keeps the reserved slot: a success, and a device poll still
-  // pending, release it and never spend the writer's refusal window.
+  // pending, release it and never spend the writer's refusal window. Every other 4xx keeps
+  // it, including refusals a grant statement already ran for (`access_denied` from an
+  // organization refusal, `invalid_scope`, a replayed proof's `invalid_dpop_proof`).
   let refusal = false;
-  if (response.status >= 400) {
+  if (response.status >= 400 && response.status < 500) {
     const error = await response
       .clone()
       .json()
@@ -808,7 +810,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
         body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined
       )
       .catch(() => undefined);
-    refusal = error === 'invalid_grant' || error === 'invalid_client';
+    refusal = tokenErrorKeepsRefusalSlot(response.status, error);
   }
   if (!refusal) releaseTokenExchangeRefusal(reservation.reservation);
   return response;

@@ -144,13 +144,16 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
         return serviceResponse(encodeRouteOutput(refusal));
       }
       const { reason, target } = refusal;
-      await auditAndRelease(
+      const { auditOk } = await auditAndRelease(
         buildQueryAuditEvent(config, 'ai.kilo.internal_read_proxy.query.denied', 'denied', actor, {
           ...attributes,
           reason,
           ...(target === undefined ? {} : { target }),
         })
       );
+      if (!auditOk) {
+        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+      }
       return serviceResponse(encodeRouteOutput({ status: 'forbidden', reason }));
     }
 

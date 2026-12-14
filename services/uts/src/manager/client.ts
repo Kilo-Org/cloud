@@ -1,6 +1,7 @@
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ManagerLoginJwtResult } from '../dos/UtsManagerAuthDO';
+import { readBoundedText } from '../request-body';
 import { IDENTITY_STORE_FOLDER, type ManagerConfig } from './config';
 
 /** One manager request; the rotation job retries on its next run, so a call never waits long. */
@@ -56,6 +57,17 @@ async function cancelBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined);
 }
 
+/** A manager JSON answer read to a byte cap, so a faulty upstream cannot exhaust the isolate. */
+async function boundedJson(response: Response): Promise<unknown> {
+  const text = await readBoundedText(response.body, 64 * 1024).catch(() => null);
+  if (text === null) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 /** Status-only detail: no body is kept, because a body can echo request data. */
 function failureFor(response: Response, action: string): ManagerError {
   const detail = `manager ${action} failed with status ${response.status}`;
@@ -109,7 +121,7 @@ export class ManagerClient {
         await cancelBody(response);
         throw failureFor(response, 'create');
       }
-      const parsed = CreateResponseSchema.safeParse(await response.json().catch(() => null));
+      const parsed = CreateResponseSchema.safeParse(await boundedJson(response));
       if (!parsed.success) {
         return { status: 'refused', detail: 'manager create response did not match' };
       }
@@ -223,7 +235,7 @@ export class ManagerClient {
       await cancelBody(response);
       throw failureFor(response, 'login');
     }
-    const parsed = LoginResponseSchema.safeParse(await response.json().catch(() => null));
+    const parsed = LoginResponseSchema.safeParse(await boundedJson(response));
     if (!parsed.success) {
       throw new ManagerError({ status: 'refused', detail: 'manager login response did not match' });
     }

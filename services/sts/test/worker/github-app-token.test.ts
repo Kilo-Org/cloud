@@ -628,6 +628,37 @@ describe('mint', () => {
     }
   });
 
+  it('revokes an outstanding token on the alarm when its grant is withdrawn', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    // The sealed revocation material never holds the token in the clear.
+    const sealed = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) =>
+        JSON.stringify(
+          [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].map(([, v]) => v)
+        )
+    );
+    expect(sealed).not.toContain(token.token);
+    // Still covered by its grant: an alarm revokes nothing.
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    GithubAppTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (environment, workload) => {
+        const policy = authority.policies.get(environment, workload);
+        return policy !== null && workload === 'ci-app-token' ? { ...policy, dynamic: [] } : policy;
+      },
+    };
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].path).toBe('/installation/token');
+    expect(deletes[0].authorization).toBe(`token ${token.token}`);
+  });
+
   it('narrows repositories and permissions to a subset', async () => {
     const installed = fake();
     const { status, result } = await mint(

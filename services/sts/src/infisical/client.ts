@@ -92,6 +92,8 @@ const SecretImportsResponseSchema = z.looseObject({
 type SecretImport = { importPath: string; importEnvSlug: string; importProjectId: string };
 
 const CRUD_MAX_FOLDERS = 512;
+/** Aggregate inventory ceiling across every folder of one metadata read. */
+export const CRUD_INVENTORY_MAX_ENTRIES = 50_000;
 const CRUD_MAX_FOLDER_DEPTH = 20;
 const CRUD_FOLDER_CONCURRENCY = 8;
 
@@ -332,7 +334,7 @@ export class InfisicalClient {
       deadlineMs
     );
     if (!response.ok) throw unreachableFor(response, 'login');
-    const parsed = LoginResponseSchema.safeParse(await response.json().catch(() => null));
+    const parsed = LoginResponseSchema.safeParse(await readCappedJson(response, 64 * 1024));
     if (!parsed.success) {
       throw new ManagerUnreachableError('manager login response did not match', null);
     }
@@ -549,13 +551,22 @@ export class InfisicalClient {
     //    bare `${KEY}` in either a consumer or any template imported into a consumer resolves to
     //    the delete target.
     const targetKey = folderKey(params.targetEnvironmentSlug, params.targetFolder);
+    // Reverse adjacency built once: importer lookup per node stays linear in the edge count.
+    const importersOf = new Map<string, string[]>();
+    for (const [importer, importedSources] of importEdges) {
+      for (const source of importedSources) {
+        const importers = importersOf.get(source);
+        if (importers === undefined) importersOf.set(source, [importer]);
+        else importers.push(importer);
+      }
+    }
     const consumers = new Set([targetKey]);
     const consumerQueue = [targetKey];
     while (consumerQueue.length > 0) {
       const current = consumerQueue.pop();
       if (current === undefined) continue;
-      for (const [importer, importedSources] of importEdges) {
-        if (consumers.has(importer) || !importedSources.includes(current)) continue;
+      for (const importer of importersOf.get(current) ?? []) {
+        if (consumers.has(importer)) continue;
         consumers.add(importer);
         consumerQueue.push(importer);
       }
@@ -787,16 +798,28 @@ export class InfisicalClient {
   }
 
   /** Metadata-only inventory: values are never fetched (`viewSecretValue=false`). */
-  async listMetadataForCrud(environmentSlug: string): Promise<CrudMetadataRead> {
-    const folders = await this.enumerateFolders(environmentSlug);
+  async listMetadataForCrud(
+    environmentSlug: string,
+    deadlineMs?: number
+  ): Promise<CrudMetadataRead> {
+    const folders = await this.enumerateFolders(environmentSlug, deadlineMs);
     if (folders.status !== 'fresh') return folders;
     const secrets: CrudMetadata[] = [];
     let hidden = 0;
     const failure = await forEachBatch(
       folders.folders,
       folder =>
-        this.performCrudRead({ folder, recursive: false, environmentSlug, viewValues: false }),
+        this.performCrudRead({
+          folder,
+          recursive: false,
+          environmentSlug,
+          viewValues: false,
+          deadlineMs,
+        }),
       reads => {
+        if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+          return { status: 'unreachable', detail: 'manager operation deadline exceeded' } as const;
+        }
         for (const read of reads) {
           if (read.status !== 'fresh') return read;
           hidden += read.hidden;
@@ -807,6 +830,12 @@ export class InfisicalClient {
               version: entry.version,
               updatedAt: entry.updatedAt,
             });
+          }
+          if (secrets.length > CRUD_INVENTORY_MAX_ENTRIES) {
+            return {
+              status: 'unreachable',
+              detail: 'manager inventory too large',
+            } as const;
           }
         }
         return undefined;
@@ -1009,7 +1038,7 @@ export class InfisicalClient {
     if (response.status === 404) {
       // Infisical names a missing folder `SecretPathNotFound`; any other 404 (a project or
       // environment that does not exist) is a misconfiguration and keeps the last copy.
-      const body = NotFoundSchema.safeParse(await response.json().catch(() => null));
+      const body = NotFoundSchema.safeParse(await readCappedJson(response, 64 * 1024));
       if (body.success && body.data.error === 'SecretPathNotFound') {
         return { status: 'fresh', entries: [], hidden: 0, etag: null };
       }
@@ -1021,7 +1050,9 @@ export class InfisicalClient {
     }
     if (!response.ok) throw unreachableFor(response, 'read');
 
-    const parsed = ListResponseSchema.safeParse(await response.json().catch(() => null));
+    const parsed = ListResponseSchema.safeParse(
+      await readCappedJson(response, CRUD_READ_MAX_BYTES)
+    );
     if (!parsed.success) {
       throw new ManagerUnreachableError('manager read response did not match', null);
     }

@@ -5,6 +5,9 @@ import { NextRequest } from 'next/server';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 
 jest.mock('@/lib/auth/device-sessions');
+jest.mock('@/lib/auth/native-token-rate-limit', () => ({
+  isNativeTokenAddressRateLimited: jest.fn(async () => false),
+}));
 
 import { POST } from './route';
 import { rotateRefreshToken } from '@/lib/auth/device-sessions';

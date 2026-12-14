@@ -163,6 +163,13 @@ export function isAllowedSentryQuery(query: string): boolean {
     if (colon === -1) continue;
     const key = stripped.slice(0, colon).toLowerCase();
     if (key.length === 0) return false;
+    const value = stripped.slice(colon + 1);
+    if (
+      (value.includes('[') || value.includes(']')) &&
+      !/^\[(?:[^[\]":,]+(?:,[^[\]":,]+)*)?\]$/.test(value)
+    ) {
+      return false;
+    }
     if (key === 'has') {
       const target = stripped
         .slice(colon + 1)

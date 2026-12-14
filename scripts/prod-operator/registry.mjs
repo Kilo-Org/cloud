@@ -227,7 +227,12 @@ export const SCRIPTS = {
         `--created-before=${createdBefore}`,
         ...(batchSize === undefined ? [] : [`--batch-size=${assertInteger(batchSize, 1, 10_000)}`]),
         ...(flags.has('--retry-realtime-closes') ? ['--retry-realtime-closes'] : []),
-        ...(flags.has('--require-realtime-close') ? ['--require-realtime-close'] : []),
+        // Apply mode always requires confirmed realtime close: revoking
+        // device sessions while their sockets stay open must fail the run,
+        // never report success. The flag stays opt-in for dry-run only.
+        ...(mode === 'apply' || flags.has('--require-realtime-close')
+          ? ['--require-realtime-close']
+          : []),
         ...(mode === 'apply' ? ['--execute', '--yes'] : []),
       ];
     },

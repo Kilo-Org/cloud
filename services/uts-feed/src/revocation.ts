@@ -710,6 +710,14 @@ async function listFromObjects(
     );
     const answer = timed.status === 'ok' ? timed.data : null;
     if (answer?.status === 'ok') {
+      // Reject an over-limit list before encoding or hashing it; UTF-8 byte length is
+      // always >= UTF-16 code-unit length. The wire schema already caps the string,
+      // so this guards the encode even if a caller bypasses that parse.
+      if (answer.list.length > UTS_FEED_LIST_BODY_LIMIT) {
+        console.error(JSON.stringify({ event: 'uts_feed.list.too_large', feed }));
+        state.failedAt[feed] = Date.now();
+        continue;
+      }
       // `encodeUtf8` narrows the TextEncoder output's ArrayBuffer without copying;
       // the same bytes are cached in the isolate and served, with no copy for either.
       const bytes = encodeUtf8(answer.list);

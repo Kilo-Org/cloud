@@ -1,6 +1,7 @@
 import { AudienceSchema, ScopeSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
+  WaiterGate,
   abandoned,
   liveness,
   retryAfterSeconds,
@@ -354,6 +355,7 @@ export function createCredentialResolver<R>(
   const running = new Map<string, Attempt<R>>();
   const failures = new Map<string, Failure>();
   const windows = new Map<string, { startedAt: number; count: number }>();
+  const waiters = new WaiterGate();
   let nextAttemptId = 1;
 
   function held(hash: string): Entry<R> | undefined {
@@ -508,6 +510,18 @@ export function createCredentialResolver<R>(
     request: PatRequest,
     prefetched: Promise<CachedAnswer<R> | null> | null
   ): Promise<CredentialResolution<R>> {
+    try {
+      return await resolveLoop(hash, request, prefetched);
+    } finally {
+      waiters.release(request.scope);
+    }
+  }
+
+  async function resolveLoop(
+    hash: string,
+    request: PatRequest,
+    prefetched: Promise<CachedAnswer<R> | null> | null
+  ): Promise<CredentialResolution<R>> {
     let sharedRead = prefetched;
     let sharedChecked = false;
     let awaited: Attempt<R> | null = null;
@@ -565,6 +579,9 @@ export function createCredentialResolver<R>(
 
       if (attempt !== undefined) {
         awaited ??= attempt;
+        if (attempt.owner !== request.scope.id && !waiters.acquire(request.scope)) {
+          return { status: 'unavailable', retryAfterSeconds: 1 };
+        }
         await sleep(request.scope, attempt.startedAt + PAT_LOOKUP_TIMEOUT_MS);
         continue;
       }

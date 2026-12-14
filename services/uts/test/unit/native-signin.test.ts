@@ -775,14 +775,14 @@ describe('native email start attestation', () => {
     expect(result.status).toBe(200);
   });
 
-  it('refuses a Play token that is not a compact JWE before any decode', async () => {
+  it('refuses a Play token that is not a compact JWE before any decode or network charge', async () => {
     let decodes = 0;
     const store = keyStore();
     const service = await verifiedAttestation(store.access, async () => {
       decodes += 1;
       throw new Error('unexpected decode');
     });
-    const { deps, provider } = emailStartDeps({ attestation: service.attestation });
+    const { deps, provider, signIn } = emailStartDeps({ attestation: service.attestation });
     const challenge = await issueEmailChallenge(deps);
     const result = await call(
       deps,
@@ -791,6 +791,10 @@ describe('native email start attestation', () => {
     );
     expect(result).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
     expect(decodes).toBe(0);
+    // A malformed proof spends none of the shared network's few daily attestation attempts.
+    expect(signIn.calls.map(call => call.method)).not.toContain(
+      'countEmailStartAttestationAttempt'
+    );
     expect(provider.calls).toHaveLength(0);
   });
 

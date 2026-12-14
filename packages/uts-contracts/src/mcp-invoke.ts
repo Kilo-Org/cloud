@@ -85,6 +85,11 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'githubApps.cancelPendingInstallation': true,
   'githubApps.connectUserAuthorization': true,
   'githubApps.disconnectUserAuthorization': true,
+  'githubApps.disconnectConnection': true,
+  'githubApps.uninstallApp': true,
+  'claudeBilling.remove': true,
+  'openAiChatGpt.disconnect': true,
+  'openAiChatGpt.setEnabled': true,
   'byok.create': true,
   'byok.update': true,
   'byok.delete': true,
@@ -113,6 +118,9 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'moderation.acceptTerms': true,
   // Account-wide organization discovery and membership mutations.
   'organizations.list': true,
+  // Cross-organization instance discovery: it lists personal and every-org
+  // instances with org names, so a delegated caller never reads it.
+  'kiloclaw.listAllInstances': true,
   'organizations.members.invite': true,
   'organizations.members.update': true,
   'organizations.members.remove': true,

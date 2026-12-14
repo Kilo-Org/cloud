@@ -247,6 +247,45 @@ describe('playIntegrityDecoder', () => {
     expect(await decode(playIntegrityToken())).toEqual({ status: 'invalid_token' });
   });
 
+  it('answers retryable for oversized Google bodies and never follows a redirect', async () => {
+    const { key } = await serviceAccount();
+    const redirects: (string | undefined)[] = [];
+    let oversized: 'token' | 'decode' = 'decode';
+    const fetcher: typeof fetch = async (input, init) => {
+      redirects.push(init?.redirect);
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url === endpoints.tokenUri) {
+        return oversized === 'token'
+          ? new Response(JSON.stringify({ access_token: 'x'.repeat(20_000), expires_in: 3599 }), {
+              status: 200,
+            })
+          : Response.json({ access_token: 'stand-in', expires_in: 3599 });
+      }
+      return new Response(
+        JSON.stringify({ tokenPayloadExternal: rawVerdict(), pad: 'x'.repeat(70_000) }),
+        { status: 200 }
+      );
+    };
+    const decode = playIntegrityDecoder({
+      key,
+      packageName: PACKAGE,
+      endpoints,
+      fetcher,
+      now: Date.now,
+    });
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'upstream',
+    });
+    clearAccessTokens();
+    oversized = 'token';
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'credential',
+    });
+    expect(redirects).toEqual(['error', 'error', 'error']);
+  });
+
   it('drops an access token Google refuses, so the next decode gets a new one', async () => {
     const { key } = await serviceAccount();
     const refused = standIn(401);

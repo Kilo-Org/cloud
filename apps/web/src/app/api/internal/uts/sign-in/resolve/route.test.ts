@@ -344,6 +344,48 @@ it('refuses a new email method for a hold-enrolled account instead of answering 
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
+it('retries mailbox enrollment during an active import handoff hold and enrolls after it expires', async () => {
+  const fixture = await seed('google');
+  const handoffId = randomUUID();
+  await db.insert(uts_auth_import_handoffs).values({
+    id: handoffId,
+    user_id: fixture.id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    cancelled: false,
+    receipt_provider: 'google',
+    receipt_method: fixture.subject,
+    receipt_at: new Date().toISOString(),
+    hold_until: new Date(Date.now() + 60_000).toISOString(),
+  });
+
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'retry',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+  const duringHold = await db
+    .select({ provider: user_auth_provider.provider })
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(duringHold).toEqual([{ provider: 'google' }]);
+
+  await db
+    .update(uts_auth_import_handoffs)
+    .set({
+      hold_until: new Date(Date.now() - 3_600_000).toISOString(),
+      receipt_at: new Date(Date.now() - 3_600_000).toISOString(),
+    })
+    .where(eq(uts_auth_import_handoffs.id, handoffId));
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'ready',
+    accountId: fixture.id,
+  });
+  const afterHold = await db
+    .select({ provider: user_auth_provider.provider })
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(afterHold).toContainEqual({ provider: 'email' });
+});
+
 it('does not commit a mailbox method when UTS already reserves the address', async () => {
   const fixture = await seed('linkedin');
   mockEmailReserved.mockResolvedValue(true);

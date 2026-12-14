@@ -23,7 +23,7 @@ import {
   type SharedPatCache,
   type VerifyResult,
 } from '../src/index';
-import { newCallScope } from '../src/flight';
+import { MAX_WAITERS_PER_DEPENDENCY, newCallScope } from '../src/flight';
 import {
   MAX_INSTANCE_ENTRIES,
   MAX_TRACKED_ADDRESSES,
@@ -946,6 +946,24 @@ describe('bounded bookkeeping', () => {
     for (let i = 0; i < 100; i++) void resolver.resolve(`new-${i}`, request(`b-${i}`), null);
     await vi.advanceTimersByTimeAsync(1);
     expect(resolver.sizes().pending).toBe(100);
+  });
+
+  it('bounds non-owner waiters on one in-flight lookup and refuses the excess', async () => {
+    const lookupGate = Promise.withResolvers<PatLookupResult>();
+    const resolver = createPatResolver({ lookup: () => lookupGate.promise, workload: 'w' });
+    const owner = resolver.resolve('same-hash', request('owner'), null);
+    await vi.waitFor(() => expect(resolver.sizes().pending).toBe(1));
+    const waiters = Array.from({ length: MAX_WAITERS_PER_DEPENDENCY + 2 }, (_, i) =>
+      resolver.resolve('same-hash', request(`w-${i}`), null)
+    );
+    const excess = waiters.slice(MAX_WAITERS_PER_DEPENDENCY);
+    for (const pendingExcess of excess) {
+      expect(await pendingExcess).toEqual({ status: 'unavailable', retryAfterSeconds: 1 });
+    }
+    lookupGate.resolve({ status: 'not_found' });
+    expect(await owner).toEqual({ status: 'not_found' });
+    const admitted = await Promise.all(waiters.slice(0, MAX_WAITERS_PER_DEPENDENCY));
+    expect(admitted.every(answer => answer.status === 'not_found')).toBe(true);
   });
 
   it(`keeps at most ${MAX_INSTANCE_ENTRIES} failure records, dropping the oldest first`, async () => {

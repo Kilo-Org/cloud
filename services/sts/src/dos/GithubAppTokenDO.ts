@@ -28,6 +28,7 @@ import {
   TOKEN_SIGNER_DEADLINE_MS,
   type GithubAppInstallationConfig,
 } from '../constants';
+import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../crypto/aes';
 import * as schema from '../db/github-app-token-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { importAppPrivateKey, pkcs8Der, signAppJwt } from '../github/app-jwt';
@@ -113,6 +114,22 @@ const InstallationRecordSchema = z.strictObject({
   readAt: z.number(),
 });
 type InstallationRecord = z.infer<typeof InstallationRecordSchema>;
+
+/** KV key of the object-local key sealing outstanding-token revocation material. */
+const TOKEN_SEAL_KEY = 'github-token-seal-key';
+/** KV prefix of one sealed outstanding installation token per minted slot. */
+const TOKEN_REVOKE_PREFIX = 'github-token-revoke:';
+/** How often the alarm revalidates outstanding tokens against the compiled grants. */
+const TOKEN_REVOKE_CHECK_MS = 60_000;
+const SealedRevocationSchema = z.strictObject({
+  sealed: z.strictObject({ iv: z.string().min(1), ciphertext: z.string().min(1) }),
+  workload: z.string().min(1),
+  installation: z.string().min(1),
+  repositories: z.array(z.string()),
+  permissions: z.record(z.string(), z.enum(['read', 'write'])),
+  expiresAt: z.number().int().positive(),
+});
+type SealedRevocation = z.infer<typeof SealedRevocationSchema>;
 /** `signAppJwt`'s lifetime: `exp` is this long after the signing time (plus sub-second truncation). */
 const APP_JWT_TTL_MS = 9 * 60 * 1000;
 
@@ -157,7 +174,9 @@ type InstallationLookupOutcome =
  * `MINTING_FOLDER`, signs the App JWT itself, enforces each workload's hourly and run-attempt
  * limits, and owns the `sts:<environment>:github-app-tokens` audit stream. A token is returned
  * only with its `github_app_token.minted` row committed. The App private key and its imported
- * CryptoKey live in memory only; no row or log ever holds them, the App JWT or the token. A stub
+ * CryptoKey live in memory only; no row or log ever holds them or the App JWT. A minted token is
+ * kept sealed under an object-local key until it expires, solely so the alarm can revoke it when
+ * its grant is withdrawn or narrowed; it never enters a row, a log or an audit event. A stub
  * can call every prototype method, so everything but `mint` and `alarm` is ECMAScript-private.
  */
 export class GithubAppTokenDO extends DurableObject<Env> {
@@ -180,6 +199,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     string,
     MintingSecretCache<{ key: CryptoKey; thumbprint: string }>
   >();
+  /** When the alarm next revalidates outstanding tokens; null while none are outstanding. */
+  #nextRevokeCheckAt: number | null = null;
 
   /** The key cache for one installation, created on first use. */
   #privateKeyFor(
@@ -570,6 +591,30 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       .set({ state: 'minted', expiresAt: created.token.expiresAt })
       .where(eq(schema.githubAppToken.slot, slot))
       .run();
+    try {
+      const sealed: SealedPayload = await sealJson(await this.#tokenSealKey(), {
+        token: created.token.token,
+      });
+      const revocation: SealedRevocation = {
+        sealed,
+        workload: caller.workload,
+        installation: grant.installation,
+        repositories: created.token.repositories,
+        permissions: created.token.permissions,
+        expiresAt: created.token.expiresAt,
+      };
+      this.ctx.storage.kv.put(`${TOKEN_REVOKE_PREFIX}${slot}`, revocation);
+      const checkAt = Date.now() + TOKEN_REVOKE_CHECK_MS;
+      if (this.#nextRevokeCheckAt === null || checkAt < this.#nextRevokeCheckAt) {
+        this.#nextRevokeCheckAt = checkAt;
+      }
+    } catch (error) {
+      // The token is audited and handed over either way; only early revocation is lost.
+      console.error('sts: github app token revocation material could not be sealed', {
+        workload: caller.workload,
+        reason: errorName(error),
+      });
+    }
     return {
       status: 'minted',
       token: created.token.token,
@@ -888,6 +933,79 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     return null;
   }
 
+  /** The object-local sealing key for outstanding-token revocation material, made on first use. */
+  async #tokenSealKey(): Promise<string> {
+    const stored = this.ctx.storage.kv.get<string>(TOKEN_SEAL_KEY);
+    if (stored !== undefined) return stored;
+    const created = createEncryptionKey();
+    this.ctx.storage.kv.put(TOKEN_SEAL_KEY, created);
+    return created;
+  }
+
+  /**
+   * Revokes every outstanding installation token whose workload no longer holds a grant
+   * covering its installation, repositories and permissions, and drops expired material.
+   * Withdrawing or narrowing a grant stops new mints in `mint`; this closes the rest.
+   */
+  async #revokeWithdrawnTokens(now: number): Promise<number | null> {
+    const stored = this.ctx.storage.kv.list<unknown>({ prefix: TOKEN_REVOKE_PREFIX });
+    let nextCheck: number | null = null;
+    const index = GithubAppTokenDO.policyIndexOverride ?? policyIndex;
+    for (const [key, value] of stored) {
+      const parsed = SealedRevocationSchema.safeParse(value);
+      if (!parsed.success) {
+        this.ctx.storage.kv.delete(key);
+        continue;
+      }
+      const entry = parsed.data;
+      if (entry.expiresAt <= now) {
+        this.ctx.storage.kv.delete(key);
+        continue;
+      }
+      nextCheck =
+        nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, entry.expiresAt);
+      const policy = index.get(this.#config.environment, entry.workload);
+      const grants = policy === null ? [] : githubAppTokenGrants(policy);
+      const covered = grants.some(
+        grant =>
+          grant.installation === entry.installation &&
+          entry.repositories.every(repository =>
+            grant.repositories.some(listed => listed.toLowerCase() === repository.toLowerCase())
+          ) &&
+          Object.entries(entry.permissions).every(([name, level]) => {
+            // GitHub adds `metadata: read` to every installation token, grant or not.
+            if (name === 'metadata' && level === 'read') return true;
+            const allowedByName: Readonly<Record<string, 'read' | 'write' | undefined>> =
+              grant.permissions;
+            const allowed = allowedByName[name];
+            return allowed !== undefined && (level === 'read' || allowed === 'write');
+          })
+      );
+      if (covered) continue;
+      let revoked = false;
+      try {
+        const opened = z
+          .strictObject({ token: z.string().min(1) })
+          .safeParse(await openJson(await this.#tokenSealKey(), entry.sealed));
+        if (opened.success) {
+          revoked = await this.#github.revokeInstallationToken(opened.data.token);
+        }
+      } catch (error) {
+        console.error('sts: github app token grant-withdrawn revocation failed', {
+          workload: entry.workload,
+          reason: errorName(error),
+        });
+      }
+      console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
+        workload: entry.workload,
+        revoked,
+      });
+      // One attempt per alarm until expiry: a failed revoke keeps its material for the next.
+      if (revoked) this.ctx.storage.kv.delete(key);
+    }
+    return nextCheck;
+  }
+
   async alarm(): Promise<void> {
     this.#alarm.clear();
     const now = Date.now();
@@ -900,6 +1018,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         reason: errorName(error),
       });
     }
+    this.#nextRevokeCheckAt = await this.#revokeWithdrawnTokens(now);
     this.#db
       .delete(schema.githubAppToken)
       .where(lt(schema.githubAppToken.createdAt, now - GITHUB_APP_TOKEN_ROW_RETENTION_MS))
@@ -917,7 +1036,15 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       .orderBy(asc(schema.githubAppToken.createdAt))
       .limit(1)
       .get();
+    if (
+      this.#nextRevokeCheckAt === null &&
+      [...this.ctx.storage.kv.list({ prefix: TOKEN_REVOKE_PREFIX, limit: 1 })].length > 0
+    ) {
+      // A cold instance with sealed tokens from an earlier one still owes their revalidation.
+      this.#nextRevokeCheckAt = now + TOKEN_REVOKE_CHECK_MS;
+    }
     const candidates = [
+      this.#nextRevokeCheckAt,
       this.#audit.nextAlarmAt(now, failed),
       // One past retention: the alarm deletes rows strictly older than the cutoff.
       oldest === undefined ? null : oldest.createdAt + GITHUB_APP_TOKEN_ROW_RETENTION_MS + 1,

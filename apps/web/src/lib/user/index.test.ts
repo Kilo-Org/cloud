@@ -203,6 +203,7 @@ import {
   linkAccountToExistingUser,
   linkAuthProviderToUser,
   prepareUnlinkAccountCopy,
+  settleWorkosMethod,
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
@@ -10840,6 +10841,91 @@ describe('User', () => {
         .from(user_auth_provider)
         .where(eq(user_auth_provider.kilo_user_id, blocked.id));
       expect(rows).toHaveLength(0);
+    });
+
+    test('a WorkOS settlement revokes the delegated grants of the methods it replaces', async () => {
+      const user = await insertTestUser();
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'openai',
+        provider_account_id: `openai-settle-${user.id}`,
+        email: user.google_user_email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+      await db.insert(openai_chatgpt_connections).values({
+        kilo_user_id: user.id,
+        organization_id: null,
+        ...chatGptConnectionColumns('settle-token'),
+        created_by: user.id,
+      });
+      const grantId = randomUUID();
+      await db.insert(platform_bot_grants).values({
+        grant_id: grantId,
+        environment: 'development',
+        platform: 'discord',
+        platform_integration_id: randomUUID(),
+        provider_installation_id: 'test-guild',
+        provider_account_id: 'test-discord-user',
+        kilo_user_id: user.id,
+      });
+
+      await db.transaction(async tx =>
+        settleWorkosMethod(
+          tx,
+          user,
+          {
+            google_user_email: user.google_user_email,
+            google_user_name: 'SSO User',
+            google_user_image_url: '',
+            hosted_domain: 'example.com',
+            provider: 'workos',
+            provider_account_id: `workos-settle-${user.id}`,
+            organization_id: 'org_1',
+            connection_id: 'conn_1',
+          },
+          { retireRemovedMethods: true }
+        )
+      );
+
+      const connections = await db
+        .select()
+        .from(openai_chatgpt_connections)
+        .where(
+          and(
+            eq(openai_chatgpt_connections.kilo_user_id, user.id),
+            isNull(openai_chatgpt_connections.organization_id)
+          )
+        );
+      expect(connections).toEqual([]);
+      const [grant] = await db
+        .select()
+        .from(platform_bot_grants)
+        .where(eq(platform_bot_grants.grant_id, grantId));
+      expect(grant).toMatchObject({ provider_account_id: null, revoked_at: expect.any(String) });
+    });
+
+    test('signup_ip trusts the platform header, not a spoofed forwarded hop', async () => {
+      const email = `signup-ip-${randomUUID()}@example.test`;
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Platform Ip',
+          google_user_image_url: '',
+          hosted_domain: null,
+          provider: 'email',
+          provider_account_id: email,
+        },
+        undefined,
+        false,
+        new Headers({
+          'x-forwarded-for': '198.51.100.9, 203.0.113.44',
+          'x-vercel-forwarded-for': '203.0.113.44',
+        })
+      );
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.user.signup_ip).toBe('203.0.113.44');
     });
   });
 });

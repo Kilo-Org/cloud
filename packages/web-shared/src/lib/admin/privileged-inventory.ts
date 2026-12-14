@@ -1586,7 +1586,106 @@ const DERIVED_TARGET_BY_ADMIN_PROCEDURE: Record<string, DerivedTarget> = {
   'admin.readProxy.mintToken': { kind: 'service', id: readProxyMintScope },
   'admin.bulkUserCredits.grantBulkCredits': { kind: 'none', id: bulkCreditsDigest },
   'admin.supportAccess.emergencyIssue': { kind: 'organization', id: emergencyIssueScope },
+  'admin.secrets.executeWrite': { kind: 'none', id: secretWriteDigest },
+  'admin.users.setAdminPermissions': { kind: 'user', id: adminPermissionsDigest },
+  'admin.users.setPlatformAdminAccess': { kind: 'user', id: platformAdminAccessDigest },
+  'admin.internalBotUsers.provisionCiBots': { kind: 'none', id: provisionCiBotsDigest },
 };
+
+function recordOf(input: unknown): Record<string, unknown> | null {
+  return typeof input === 'object' && input !== null && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : null;
+}
+
+function payloadDigest(payload: unknown): string {
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+/**
+ * The target a secret-write proof names: the change request and a digest of
+ * the exact value and duplicate acknowledgement the passkey confirmed, so a
+ * proof minted for one value never writes another. Only the digest is
+ * stored, never the secret itself.
+ */
+function secretWriteDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const { requestId, value, acknowledgeDuplicateOfShared } = record;
+  if (typeof requestId !== 'string' || requestId.length === 0) return null;
+  if (typeof value !== 'string' || typeof acknowledgeDuplicateOfShared !== 'boolean') return null;
+  return `${requestId}/value/${payloadDigest({ value, acknowledgeDuplicateOfShared })}`;
+}
+
+const ADMIN_PERMISSION_KEYS = [
+  'isSuperadmin',
+  'canViewSessions',
+  'canManageCredits',
+  'canExportApiRequestLogs',
+  'canUseInternalReadProxy',
+] as const;
+
+/**
+ * The target a permissions proof names: the account and a digest of the
+ * exact permission changes confirmed, in a fixed key order, so a proof for
+ * one grant set never applies another.
+ */
+function adminPermissionsDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const { userId } = record;
+  if (typeof userId !== 'string' || userId.length === 0) return null;
+  const permissions = recordOf(record.permissions);
+  if (permissions === null) return null;
+  const canonical: Record<string, boolean> = {};
+  for (const key of ADMIN_PERMISSION_KEYS) {
+    const value = permissions[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'boolean') return null;
+    canonical[key] = value;
+  }
+  if (Object.keys(canonical).length === 0) return null;
+  return `${userId}/permissions/${payloadDigest(canonical)}`;
+}
+
+const PLATFORM_ADMIN_INPUT_FIELD = 'isAdmin';
+
+/** The target a platform-admin grant/revoke proof names: the account and the direction. */
+function platformAdminAccessDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const userId = record.userId;
+  const targetGrant = record[PLATFORM_ADMIN_INPUT_FIELD];
+  if (typeof userId !== 'string' || userId.length === 0) return null;
+  if (typeof targetGrant !== 'boolean') return null;
+  return `${userId}/isAdmin/${payloadDigest({ [PLATFORM_ADMIN_INPUT_FIELD]: targetGrant })}`;
+}
+
+/**
+ * The target a CI-bot provisioning proof names: a digest of the requested
+ * per-bot limits (sorted by bot) and the overwrite flag the passkey
+ * confirmed, so a proof for one limit set never provisions another.
+ */
+function provisionCiBotsDigest(input: unknown): string | null {
+  const record = recordOf(input);
+  if (record === null) return null;
+  const { limits, overwriteLimits } = record;
+  if (overwriteLimits !== undefined && typeof overwriteLimits !== 'boolean') return null;
+  const canonicalLimits: { bot: string; dailyLimitUsd: number }[] = [];
+  if (limits !== undefined) {
+    if (!Array.isArray(limits)) return null;
+    for (const entry of limits) {
+      const limit = recordOf(entry);
+      if (limit === null) return null;
+      const { bot, dailyLimitUsd } = limit;
+      if (typeof bot !== 'string' || bot.length === 0) return null;
+      if (typeof dailyLimitUsd !== 'number' || !Number.isFinite(dailyLimitUsd)) return null;
+      canonicalLimits.push({ bot, dailyLimitUsd });
+    }
+    canonicalLimits.sort((a, b) => a.bot.localeCompare(b.bot));
+  }
+  return payloadDigest({ limits: canonicalLimits, overwriteLimits: overwriteLimits === true });
+}
 
 /**
  * The target an emergency-issue proof names: the organization and the exact
@@ -1759,7 +1858,14 @@ export function actionClassForRoute(params: {
     access,
   });
   return {
-    actionClass: actionClassForEntry(entry, access),
+    // An unmatched privileged REST write fails closed to the operation
+    // policy (a single-use, target-bound proof) instead of the session
+    // policy: a route spelling that misses the inventory must never
+    // downgrade the proof a listed spelling of the same route requires.
+    actionClass:
+      entry === undefined && access === 'write'
+        ? 'sensitive_write'
+        : actionClassForEntry(entry, access),
     inventoryId: entry?.id ?? null,
     targetKind: targetKindForEntry(entry),
   };

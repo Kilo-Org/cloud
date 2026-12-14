@@ -71,6 +71,21 @@ function session(): BrowserSession {
 }
 
 describe('secret-crud confirmation', () => {
+  it('answers 405 to a POST before any session is read', async () => {
+    const { deps, calls } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => CANONICAL;
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        method: 'POST',
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('GET, HEAD');
+    expect(calls).toEqual([]);
+  });
+
   it('shows the canonical STS change (never query-supplied fields) to its approver', async () => {
     const { deps } = fakeSignIn({ readSession: async () => session() });
     deps.secretCrudChallenge = async () => CANONICAL;

@@ -238,7 +238,7 @@ export async function verifyEmailCode(
   // the charge, and a correct code only proves the network is under its cap. Concurrent entries
   // serialize on the network's counter row, so none compares a guess past the cap for free.
   // An entry against a stopped mailbox always spends a failure slot (never rolled back on a match).
-  if (ip !== null && !(await chargeEmailCodeEntry(tx, ip, !stopped && correct)))
+  if (!(await chargeEmailCodeEntry(tx, ip, !stopped && correct)))
     return { outcome: 'network_limited' };
   if (stopped) return { outcome: 'codes_stopped', bound: false };
   if (!row || row.codeHash === null)

@@ -1170,6 +1170,7 @@ describe.skipIf(!PG17_SUPER_URL)(
             CREATE VIEW public.microdollar_usage_view AS SELECT 1 AS usage;
             CREATE FUNCTION public.fixture_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
             CREATE FUNCTION public.fixture_invoker() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+            GRANT TRUNCATE, REFERENCES, TRIGGER ON TABLE public.kilocode_users TO sts_fixture_web;
             REVOKE EXECUTE ON FUNCTION public.fixture_invoker() FROM PUBLIC;
             GRANT EXECUTE ON FUNCTION public.fixture_definer() TO sts_fixture_web;
             RESET ROLE;
@@ -1178,7 +1179,7 @@ describe.skipIf(!PG17_SUPER_URL)(
             GRANT EXECUTE ON FUNCTION public.external_definer() TO sts_fixture_web;
           `);
 
-          const cutover = () =>
+          const cutover = (attestPoolRecycle = true) =>
             runPsqlFile(
               {
                 host: url.hostname,
@@ -1195,8 +1196,21 @@ describe.skipIf(!PG17_SUPER_URL)(
                 readonly_role: 'sts_fixture_reader',
                 apply_runtime_strip: 'true',
                 runtime_ddl_relocated: 'true',
+                ...(attestPoolRecycle ? { pool_recycle_attested: 'true' } : {}),
               }
             );
+          // A certified Stage 2 must drain the pooled sessions or attest the pool recycle.
+          expect(() => cutover(false)).toThrow(
+            /certified Stage 2 requires terminate_runtime_sessions=true/
+          );
+          // A PUBLIC default ACL reaches the reporting login on every future table.
+          await admin.query(
+            'ALTER DEFAULT PRIVILEGES FOR ROLE sts_fixture_owner IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC'
+          );
+          expect(cutover).toThrow(/or PUBLIC appears in .* default ACL/);
+          await admin.query(
+            'ALTER DEFAULT PRIVILEGES FOR ROLE sts_fixture_owner IN SCHEMA public REVOKE SELECT ON TABLES FROM PUBLIC'
+          );
           expect(cutover).toThrow(
             /runtime role sts_fixture_web can execute SECURITY DEFINER routine public\.external_definer/
           );
@@ -1205,6 +1219,12 @@ describe.skipIf(!PG17_SUPER_URL)(
           );
           expect(cutover).toThrow(/runtime role sts_fixture_web holds privileged role attributes/);
           await admin.query('ALTER ROLE sts_fixture_web NOBYPASSRLS');
+          // Any surviving membership is an unverified privilege path for a stripped login.
+          await admin.query('CREATE ROLE sts_fixture_extra NOLOGIN');
+          await admin.query('GRANT sts_fixture_extra TO sts_fixture_worker');
+          expect(cutover).toThrow(/sts_fixture_worker still holds 1 role membership/);
+          await admin.query('REVOKE sts_fixture_extra FROM sts_fixture_worker');
+          await admin.query('DROP ROLE sts_fixture_extra');
           cutover();
 
           const { rows } = await admin.query(`
@@ -1218,12 +1238,39 @@ describe.skipIf(!PG17_SUPER_URL)(
             { rolname: 'sts_fixture_web', invoker: true, definer: false },
             { rolname: 'sts_fixture_worker', invoker: true, definer: false },
           ]);
+          // The direct excess privileges granted in the fixture do not survive the strip,
+          // and neither runtime login keeps any role membership.
+          const excess = await admin.query(`
+            SELECT rolname,
+                   has_table_privilege(oid, 'public.kilocode_users', 'TRUNCATE') AS truncate,
+                   has_table_privilege(oid, 'public.kilocode_users', 'REFERENCES') AS refs,
+                   has_table_privilege(oid, 'public.kilocode_users', 'TRIGGER') AS trigger,
+                   (SELECT count(*)::int FROM pg_auth_members WHERE member = pg_roles.oid) AS memberships
+            FROM pg_roles WHERE rolname IN ('sts_fixture_web', 'sts_fixture_worker')
+            ORDER BY rolname
+          `);
+          expect(excess.rows).toEqual([
+            {
+              rolname: 'sts_fixture_web',
+              truncate: false,
+              refs: false,
+              trigger: false,
+              memberships: 0,
+            },
+            {
+              rolname: 'sts_fixture_worker',
+              truncate: false,
+              refs: false,
+              trigger: false,
+              memberships: 0,
+            },
+          ]);
         });
       } finally {
         await withClient(PG17_SUPER_URL!, async admin => {
           await admin.query(`DROP DATABASE ${dbName} WITH (FORCE)`);
           await admin.query(
-            'DROP ROLE IF EXISTS sts_fixture_reader, sts_fixture_web, sts_fixture_worker, sts_fixture_owner'
+            'DROP ROLE IF EXISTS sts_fixture_reader, sts_fixture_web, sts_fixture_worker, sts_fixture_extra, sts_fixture_owner'
           );
         });
       }

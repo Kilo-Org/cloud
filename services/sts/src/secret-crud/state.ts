@@ -98,8 +98,19 @@ export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRo
       updatedAt: now,
     };
   }
-  if (row.slotExpiresAt === null) return row;
-  if (row.status === 'approved_awaiting_write' && now >= row.slotExpiresAt) {
+  if (row.status !== 'approved_awaiting_write') return row;
+  // The approval window ends at the stored slot expiry or 8 hours after the first approval,
+  // whichever comes first. Legacy delete rows approved before a slot expiry was stored carry
+  // none, so the approval time alone must still bound them.
+  const approvalDeadline =
+    row.approver1At === null ? null : row.approver1At + BLIND_WRITE_SLOT_TTL_MS;
+  const deadline =
+    row.slotExpiresAt === null
+      ? approvalDeadline
+      : approvalDeadline === null
+        ? row.slotExpiresAt
+        : Math.min(row.slotExpiresAt, approvalDeadline);
+  if (deadline !== null && now >= deadline) {
     return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
   }
   return row;

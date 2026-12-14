@@ -2160,11 +2160,13 @@ describe('revoke', () => {
       event.data.attributes.reason,
       event.data.attributes.tokenId,
     ]);
+    // Revoke probes count as per-actor overflow: the caller-chosen token id never
+    // reaches the row, but the probing workload and reason still do.
     expect(denials).toEqual(
       expect.arrayContaining([
-        ['ci-deploy-other', 'not_owner', token.tokenId],
-        ['ci-deploy-bouncer', 'other_run', token.tokenId],
-        ['ci-deploy-bouncer', 'unknown_token', '1'.repeat(32)],
+        ['ci-deploy-other', 'not_owner', undefined],
+        ['ci-deploy-bouncer', 'other_run', undefined],
+        ['ci-deploy-bouncer', 'unknown_token', undefined],
       ])
     );
   });
@@ -2306,6 +2308,27 @@ describe('reaper', () => {
     // The reaped token no longer counts against maxActive.
     issued((await mint()).result);
     issued((await mint()).result);
+  });
+
+  it('deletes an outstanding token on the next alarm when its grant is narrowed', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    DeployTokenDO.policyIndexOverride = grantIndex({
+      ...bouncerGrant(),
+      permissionSet: 'narrowed-set',
+    });
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+    const revoked = (await tokenEvents()).filter(
+      event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+    );
+    expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
   });
 
   it('keeps retrying an expired token Cloudflare will not delete, at most a bounded number per alarm', async () => {
@@ -2771,9 +2794,9 @@ describe('window check', () => {
     expect(await deployTokenEvents('unexpected_script')).toHaveLength(1);
   });
 
-  it('logs how many listed scripts it dropped for a missing name or time', async () => {
+  it('leaves the window unchecked when the script list drops unreadable scripts', async () => {
     const cloudflare = installFakes(github);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const token = issued((await mint()).result);
     expect((await revoke(token.tokenId)).status).toBe(200);
     cloudflare.scripts.push(
@@ -2783,7 +2806,16 @@ describe('window check', () => {
     );
     advanceClock(3 * 60_000);
     await alarmNow();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('dropped'), { dropped: 2 });
+    // An incomplete list is no check: the window stays open for a later complete list.
+    expect(await windowCheckOf(token.tokenId)).toEqual({
+      window_check: null,
+      window_check_attempts: 1,
+    });
+    cloudflare.scripts.length = 0;
+    cloudflare.scripts.push({ id: 'bouncer', modified_on: cloudflareIso(Date.now()) });
+    advanceClock(DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1000);
+    await alarmNow();
+    expect((await windowCheckOf(token.tokenId))?.window_check).toBe('checked');
   });
 
   it('audits a route that points at a script no token of its zone intended, against the previous list', async () => {
@@ -2798,10 +2830,17 @@ describe('window check', () => {
     expect((await revoke(first.tokenId)).status).toBe(200);
     advanceClock(3 * 60_000);
     await alarmNow();
-    // No earlier list of the zone: every route outside the intended scripts counts, once.
+    // No earlier list of the zone: every route outside the intended scripts counts, once —
+    // including the route that runs no Worker, which no token intended either.
     expect(
       (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes)
     ).toEqual([
+      expect.objectContaining({
+        routeId: 'route-off',
+        removed: false,
+        firstListOfZone: true,
+        tokenIds: [first.tokenId],
+      }),
       expect.objectContaining({
         routeId: 'route-site',
         script: 'site-worker',
@@ -2823,8 +2862,18 @@ describe('window check', () => {
     const flagged = (await deployTokenEvents('unexpected_route')).map(
       event => event.data.attributes
     );
-    expect(flagged).toHaveLength(2);
-    expect(flagged[1]).toEqual({
+    // The repointed route and the removed `route-off` both count in this check.
+    expect(flagged).toHaveLength(4);
+    expect(flagged[2]).toEqual(
+      expect.objectContaining({
+        routeId: 'route-off',
+        removed: true,
+        firstListOfZone: false,
+        tokenIds: [second.tokenId],
+        unexpectedInCheck: 2,
+      })
+    );
+    expect(flagged[3]).toEqual({
       environment: 'development',
       provider: 'cloudflare',
       zone: ZONE_ID,
@@ -2837,7 +2886,7 @@ describe('window check', () => {
       workloads: ['ci-deploy-bouncer'],
       runIds: ['9001'],
       intendedScripts: ['bouncer', 'bouncer-watch'],
-      unexpectedInCheck: 1,
+      unexpectedInCheck: 2,
     });
   });
 
@@ -2865,9 +2914,9 @@ describe('window check', () => {
     const flagged = (await deployTokenEvents('unexpected_route')).map(
       event => event.data.attributes
     );
-    expect(flagged.map(route => [route.routeId, route.pattern, route.script])).toEqual([
-      ['route-own', '*.example.invalid/*', 'bouncer'],
+    expect(flagged.map(route => [route.routeId, route.pattern, route.script]).sort()).toEqual([
       ['route-new', 'admin.example.invalid/*', 'bouncer'],
+      ['route-own', '*.example.invalid/*', 'bouncer'],
     ]);
   });
 
@@ -2936,6 +2985,11 @@ describe('window check', () => {
     const flagged = await deployTokenEvents('unexpected_route');
     expect(flagged).toHaveLength(DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK);
     expect(flagged.every(event => event.data.attributes.unexpectedInCheck === 25)).toBe(true);
+    // The remaining evidence is paged on the retry instead of dropped with the baseline.
+    advanceClock(DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_route')).toHaveLength(25);
+    expect((await windowCheckOf(first.tokenId))?.window_check).toBe('checked');
 
     cloudflare.routes.set(ZONE_ID, strays(DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX + 1));
     const second = issued((await mint()).result);
@@ -2946,9 +3000,7 @@ describe('window check', () => {
       window_check: null,
       window_check_attempts: 1,
     });
-    expect(await deployTokenEvents('unexpected_route')).toHaveLength(
-      DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK
-    );
+    expect(await deployTokenEvents('unexpected_route')).toHaveLength(25);
   });
 
   it('lists at most 8 zones per check and leaves the windows with further zones for the next alarm', async () => {

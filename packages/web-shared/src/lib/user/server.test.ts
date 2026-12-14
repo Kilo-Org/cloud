@@ -1903,6 +1903,47 @@ describe('credential exchange bearer authentication guard', () => {
     expect(result.deviceSessionId).toBe(session!.id);
   });
 
+  test('refuses to exchange after a revocation another instance wrote, without waiting out the cache', async () => {
+    const user = await insertTestUser({ api_token_pepper: 'cache-window-exchange-pepper' });
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: user.id })
+      .returning({ id: device_sessions.id });
+    const now = Math.floor(Date.now() / 1000);
+    const token = signPolicyClaims({
+      version: 3,
+      kiloUserId: user.id,
+      apiTokenPepper: user.api_token_pepper,
+      env: process.env.NODE_ENV,
+      iat: now,
+      exp: now + 157_680_000,
+      deviceSessionId: session!.id,
+    });
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+
+    // The first exchange admits the live session (and would populate the
+    // per-instance device-session cache on the cached read path).
+    const first = await getUserFromBearerForCredentialExchange(headers, {
+      legacy: 'five-year-api',
+    });
+    expect(first.user?.id).toBe(user.id);
+
+    // Revoke as another instance would: a primary write with no local
+    // cache invalidation on this instance.
+    await db
+      .update(device_sessions)
+      .set({ revoked_at: new Date().toISOString(), revoked_reason: 'logout' })
+      .where(eq(device_sessions.id, session!.id));
+
+    const second = await getUserFromBearerForCredentialExchange(headers, {
+      legacy: 'five-year-api',
+    });
+
+    expect(second.authFailedResponse?.status).toBe(401);
+    expect(second.user).toBeNull();
+    expect(second.credentialsRejected).toBe(true);
+  });
+
   test('refuses to exchange a five-year bearer token whose device session is revoked', async () => {
     const user = await insertTestUser({ api_token_pepper: 'revoked-exchange-pepper' });
     const [session] = await db
@@ -2087,7 +2128,7 @@ describe('binary step-up enforcement (REST)', () => {
       admin,
       { webSessionId },
       {
-        'x-pathname': '/admin/api/private-users',
+        'x-pathname': '/admin/api/enrichment-data',
         ...headers,
       }
     );
@@ -2168,7 +2209,7 @@ describe('binary step-up enforcement (REST)', () => {
     mockHeaders.mockResolvedValue(
       new Headers({
         Authorization: `Bearer ${signTestApiToken(admin, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
-        'x-pathname': '/admin/api/private-users',
+        'x-pathname': '/admin/api/enrichment-data',
       })
     );
 
@@ -2238,7 +2279,7 @@ describe('binary step-up enforcement (REST)', () => {
     mockHeaders.mockResolvedValue(
       new Headers({
         Authorization: `Bearer ${signTestApiToken(admin, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
-        'x-pathname': '/admin/api/private-users',
+        'x-pathname': '/admin/api/enrichment-data',
       })
     );
 

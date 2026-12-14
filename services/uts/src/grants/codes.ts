@@ -313,8 +313,9 @@ export async function exchangeCode(
   // Reuse detection runs before the authority checks: a consumed code replayed after the org's
   // authority changed must still end its grant and record the reuse, not answer a quiet refusal.
   const retry = code.status === 'consumed';
-  const same =
-    fresh &&
+  // The binding alone, without the code's remaining lifetime: it is what proves the caller
+  // holds the verifier (and, for a first-party code, the DPoP key) the code was issued to.
+  const bindingMatches =
     code.clientId === clientId &&
     code.redirectUri === input.redirectUri &&
     code.codeChallenge === input.codeChallenge &&
@@ -322,8 +323,15 @@ export async function exchangeCode(
     (binding.kind === 'first_party'
       ? code.dpopJkt?.equals(binding.proof.jkt) === true
       : code.dpopJkt === null);
+  const same = fresh && bindingMatches;
   const codeRef = base64url(codeHash.subarray(0, 6));
-  if (retry && (!same || code.grantId !== grantId || code.clientKind !== 'first_party')) {
+  // A replay whose binding does not match proves nothing about the legitimate exchange: the
+  // code string alone (a redirect URL in a log or a browser history) must not let a stranger
+  // revoke the victim's grant. Only a replay that fully matches the binding — the caller
+  // demonstrably held the verifier and key — yet is no legitimate retry (the code expired,
+  // the derived grant differs, or a third-party code, which has no retry) ends the grant.
+  if (retry && !bindingMatches) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (retry && (!fresh || code.grantId !== grantId || code.clientKind !== 'first_party')) {
     if (
       code.grantId !== null &&
       (await endGrant(tx, code.clientKind, code.grantId, 'reuse_detected')) !== null
@@ -536,6 +544,9 @@ export async function exchangeCode(
         : null;
     }
   } else {
+    // Lock the grant row (subject, then code, then grant, as every revocation locks it), so a
+    // revocation committing while this retry decides cannot be followed by fresh tokens: the
+    // retry waits, then re-reads the row the revocation left and refuses.
     const [grant] = await tx
       .select({
         deadline: sql<string>`least(${refreshGrants.idleExpiresAt}, ${refreshGrants.expiresAt})`,
@@ -547,7 +558,8 @@ export async function exchangeCode(
           eq(refreshGrants.status, 'active'),
           sql`${refreshGrants.tokenHash} = ${refreshTokenHash}`
         )
-      );
+      )
+      .for('update');
     if (!grant) return { outcome: 'invalid_grant', feedEntries: [] };
     deadline = grant.deadline;
     if (binding.kind === 'first_party') {

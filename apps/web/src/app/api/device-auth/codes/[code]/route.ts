@@ -19,6 +19,8 @@ import {
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 
 type RouteContext = {
   params: Promise<{ code: string }>;
@@ -34,16 +36,36 @@ export const GET = withRestTiming(ROUTE, async (request: Request, context?: Rout
   // records nothing.
   const attempt: AuthAuditAttempt = { action: 'auth.device_auth.redeem', method: 'legacy_poll' };
   return auditAuthRoute(authAuditRequestFromHeaders(request.headers, ROUTE), attempt, () =>
-    pollLegacy(attempt, context)
+    pollLegacy(request, attempt, context)
   );
 });
 
-async function pollLegacy(attempt: AuthAuditAttempt, context?: RouteContext): Promise<Response> {
+async function pollLegacy(
+  request: Request,
+  attempt: AuthAuditAttempt,
+  context?: RouteContext
+): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) return refusal;
+
   const code = (await context?.params)?.code;
 
-  if (!code) {
+  if (!code || code.length > 512) {
     attempt.failureReason = 'invalid_request';
     return NextResponse.json({ error: 'Code parameter is required' }, { status: 400 });
+  }
+
+  // Counted on the same rule and secret-digest keying as the device cancel
+  // below, plus the caller address, so one address cannot poll guesses
+  // unbounded. A limiter that cannot answer lets the poll proceed (the rule
+  // is deployed outside this repo); a limited verdict refuses up front.
+  const pollLimit = await checkRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+    request,
+    rateLimitKey: `${callerAddressFromHeaders(request.headers)}:${await getDeviceCancelRateLimitKey(code)}`,
+  }).catch(() => null);
+  if (pollLimit?.rateLimited) {
+    attempt.failureReason = 'rate_limited';
+    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
   }
 
   const result = await pollDeviceAuthRequest(code);
@@ -69,7 +91,7 @@ async function pollLegacy(attempt: AuthAuditAttempt, context?: RouteContext): Pr
             clientConfirmed: result.clientConfirmed === true,
             ...(result.pendingLink ? { pendingLink: result.pendingLink } : {}),
           },
-          { status: 200 }
+          { status: 200, headers: { 'Cache-Control': 'no-store' } }
         ),
         { route: 'device_auth_codes', returnedRefresh: false }
       );

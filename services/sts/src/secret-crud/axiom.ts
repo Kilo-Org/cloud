@@ -1,4 +1,4 @@
-import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 
 /**
@@ -254,7 +254,10 @@ async function aplQuery(
     void response.body?.cancel().catch(() => undefined);
     throw new Error('axiom query failed');
   }
-  return response.json();
+  if (response.body === null) throw new Error('axiom query failed');
+  const read = await readBoundedBody(response.body, 1024 * 1024);
+  if (!read.ok) throw new Error('axiom query failed');
+  return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
 }
 
 export async function checkAxiomZeroReads(params: {

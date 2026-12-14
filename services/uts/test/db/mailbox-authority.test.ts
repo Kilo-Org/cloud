@@ -362,11 +362,118 @@ it('counts a WorkOS method only for the organization whose policy requires SSO',
   ]);
   const tx = createUtsDb(owner);
   expect(
-    await remainingMethods(tx, subject, email, { kind: 'required', orgId: 'org-a' }, unmirrored)
+    await remainingMethods(
+      tx,
+      subject,
+      email,
+      { kind: 'required', orgId: 'org-a', workosOrganizationId: 'workos-org-a' },
+      unmirrored
+    )
   ).toMatchObject({ sso: false, usable: false });
   expect(
-    await remainingMethods(tx, subject, email, { kind: 'required', orgId: 'org-b' }, unmirrored)
+    await remainingMethods(
+      tx,
+      subject,
+      email,
+      { kind: 'required', orgId: 'org-b', workosOrganizationId: 'workos-org-b' },
+      unmirrored
+    )
   ).toMatchObject({ sso: true, usable: true });
+});
+
+it('settles a confirmed move into an SSO-required domain even with no email method to delete', async () => {
+  const original = snapshot();
+  const subject = original.app_user_id;
+  expect(await receive(original)).toEqual({ outcome: 'imported' });
+  const session = await insertBrowserSession(owner, subject);
+  const domain = `required-${randomUUID()}.example.test`;
+  const orgId = randomUUID();
+  authorityFixture.policy(orgId, 'required');
+  authorityFixture.connection(orgId, {
+    workosConnectionId: `conn_${randomUUID()}`,
+    workosOrganizationId: `org_${randomUUID()}`,
+  });
+  authorityFixture.domain(orgId, domain);
+  // The account holds only a Google method, so no email method row is deleted by the move:
+  // the settlement (and its quarantine check) must still run.
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...caller,
+      actor,
+      subject,
+      operationId: randomUUID(),
+      sourceVersion: 2,
+      primaryEmail: `account@${domain}`,
+    })
+  ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+  const { rows } = await owner.query(
+    `SELECT status::text FROM uts.browser_sessions WHERE id = $1
+     UNION ALL SELECT status::text FROM uts.accounts WHERE id = $2`,
+    [session, subject]
+  );
+  expect(rows).toEqual([{ status: 'revoked' }, { status: 'blocked' }]);
+});
+
+it('ends foreign-organization SSO sessions and server-migrated grants on a required-domain move', async () => {
+  const original = snapshot();
+  const subject = original.app_user_id;
+  expect(await receive(original)).toEqual({ outcome: 'imported' });
+  const domain = `required-${randomUUID()}.example.test`;
+  const primaryEmail = `account@${domain}`;
+  const orgId = randomUUID();
+  const connection = `conn_${randomUUID()}`;
+  const workosOrganizationId = `org_${randomUUID()}`;
+  authorityFixture.policy(orgId, 'required');
+  authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId });
+  authorityFixture.domain(orgId, domain);
+  // A WorkOS method of the requiring organization keeps the account usable after the move.
+  await owner.query(
+    `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email,
+       workos_connection_id)
+     VALUES ($1, 'workos', $2, $3, $4)`,
+    [subject, randomUUID(), primaryEmail, connection]
+  );
+  const foreign = await insertBrowserSession(owner, subject);
+  const own = await insertBrowserSession(owner, subject);
+  await owner.query(
+    `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = 'conn_foreign',
+       sso_organization_id = 'org_foreign' WHERE id = $1`,
+    [foreign]
+  );
+  await owner.query(
+    `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = $2,
+       sso_organization_id = $3 WHERE id = $1`,
+    [own, connection, workosOrganizationId]
+  );
+  const migrated = randomUUID();
+  await owner.query(
+    `INSERT INTO uts.workflow_grants
+      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, server_migration)
+     VALUES ($1, $2, 'git-forge', 'web', 'kilo-web', '{uts:probe.read}', true)`,
+    [migrated, subject]
+  );
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...caller,
+      actor,
+      subject,
+      operationId: randomUUID(),
+      sourceVersion: 2,
+      primaryEmail,
+    })
+  ).toMatchObject({ outcome: 'applied' });
+  const { rows } = await owner.query(
+    `SELECT id, status::text FROM uts.browser_sessions WHERE account_id = $1
+     UNION ALL SELECT id, status::text FROM uts.workflow_grants WHERE account_id = $1`,
+    [subject]
+  );
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      { id: foreign, status: 'revoked' },
+      { id: own, status: 'active' },
+      { id: migrated, status: 'revoked' },
+    ])
+  );
 });
 
 it('reserves an unconfirmed moved address for the same account without enrolling it', async () => {

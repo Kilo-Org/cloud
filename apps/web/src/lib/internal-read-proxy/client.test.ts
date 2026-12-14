@@ -209,6 +209,34 @@ describe('internal-read-proxy web client', () => {
     ).rejects.toMatchObject({ status: 502, code: 'unexpected_response', reason: 'upstream' });
   });
 
+  it('cancels the body of a declared-oversize response', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(JSON.stringify({ status: 'revoked', revokedCount: 1 }))
+        );
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        new Response(stream, { headers: { 'content-length': String(2 * 1024 * 1024) } })
+      );
+    await expect(
+      revokeInternalReadProxySubject({
+        operationId: 'op-1',
+        subject: 'user-1',
+        maxGeneration: 1,
+        reason: 'permission_revoked',
+      })
+    ).rejects.toMatchObject({ status: 502, code: 'unexpected_response', reason: 'upstream' });
+    expect(cancelled).toBe(true);
+  });
+
   it('rejects a streamed response that crosses the decoded-byte cap', async () => {
     const body = JSON.stringify({ status: 'revoked', revokedCount: 1 });
     const stream = new ReadableStream<Uint8Array>({

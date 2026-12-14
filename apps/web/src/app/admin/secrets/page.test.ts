@@ -1019,6 +1019,21 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(lastMutateVariables('executeWrite')).toMatchObject({ value: 'second padded' });
   });
 
+  it('clears the prod blind-write draft when the viewer changes', () => {
+    mockRequests = [approvedRequest('33333333-3333-4333-8333-333333333333', 'FIRST_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('FIRST_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'typed-prod-secret');
+    expect(textareaByLabel('Secret value').value).toBe('typed-prod-secret');
+
+    mockBrowserUserId = 'admin-two';
+    renderPage();
+
+    expect(() => textareaByLabel('Secret value')).toThrow();
+    expect(container.textContent).not.toContain('typed-prod-secret');
+  });
+
   it('dev value shows no whitespace notice when clean and submits the exact value', () => {
     renderPage();
     typeInto(inputByLabel('Key'), 'MY_KEY');

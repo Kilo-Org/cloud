@@ -1,6 +1,7 @@
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ClientGeoContext } from '@kilocode/worker-utils/client-geo';
+import { readBoundedText } from '../../request-body';
 import type { TurnstileSettings } from '../providers/config';
 
 /**
@@ -31,6 +32,8 @@ const MAX_TOKEN_LENGTH = 2048;
  * `PROVIDER_TIMEOUT_MS`), so it gets 3 s of its own and counts as retryable after that.
  */
 const TURNSTILE_TIMEOUT_MS = 3_000;
+/** Siteverify answers a small document; a larger body is never held whole in memory. */
+const SITEVERIFY_MAX_BYTES = 16 * 1024;
 
 export type TurnstileOutcome = 'passed' | 'refused' | 'retryable' | 'misconfigured';
 export type TurnstileCheck = (
@@ -104,6 +107,8 @@ export function turnstileCheck(
         {
           method: 'POST',
           body,
+          // A redirect must never re-POST the secret to another origin.
+          redirect: 'error',
         },
         TURNSTILE_TIMEOUT_MS
       );
@@ -114,7 +119,14 @@ export function turnstileCheck(
       await response.body?.cancel().catch(() => undefined);
       return settle('retryable', `status_${response.status}`, [], geo);
     }
-    const answer = SiteverifySchema.safeParse(await response.json().catch(() => undefined));
+    const text = await readBoundedText(response.body, SITEVERIFY_MAX_BYTES).catch(() => null);
+    let document: unknown;
+    try {
+      document = text === null ? undefined : JSON.parse(text);
+    } catch {
+      document = undefined;
+    }
+    const answer = SiteverifySchema.safeParse(document);
     if (!answer.success) return settle('retryable', 'invalid_answer', [], geo);
     const errorCodes = answer.data['error-codes'];
     if (!answer.data.success) {

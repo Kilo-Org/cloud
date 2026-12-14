@@ -1007,6 +1007,38 @@ describe('provider routes', () => {
     }
   });
 
+  it('keeps the binder cookie when the callback matches no live flow', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const callback = () =>
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      });
+    const { methods } = methodsWith({ readFlow: async () => null });
+    // With an identity: an unmatched callback must not clear another flow's binder.
+    const refused = await finishFlow(callback(), methods, 'google', state, async () => {
+      throw new Error('the provider code must not be exchanged');
+    });
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get('Set-Cookie')).toBeNull();
+    // Cancelled (no identity) and unmatched: the cancellation page clears nothing either.
+    const cancelled = await finishFlow(callback(), methods, 'google', state, null);
+    expect(cancelled.status).toBe(400);
+    expect(cancelled.headers.get('Set-Cookie')).toBeNull();
+    // No binder at all: still nothing to end, and nothing is cleared.
+    const binderless = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`),
+      methods,
+      'google',
+      state,
+      async () => {
+        throw new Error('the provider code must not be exchanged');
+      }
+    );
+    expect(binderless.status).toBe(400);
+    expect(binderless.headers.get('Set-Cookie')).toBeNull();
+  });
+
   it('checks a named WorkOS connection before spending the provider code, and keeps the binder', async () => {
     const state = 'S'.repeat(43);
     const flowCookie = flowCookieName(await sha256(state));

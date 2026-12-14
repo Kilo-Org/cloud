@@ -579,6 +579,16 @@ describe('scoped browser binding selection', () => {
     expect(mockLimit).toHaveBeenCalledTimes(3);
   });
 
+  test('binding presence mirrors the strict parser: unprefixed and case-variant spellings are absent on HTTPS', () => {
+    const secureRuntime = { VERCEL: '1' };
+    expect(hasBrowserBinding('kilo-web-binding-abc=planted', secureRuntime)).toBe(false);
+    expect(hasBrowserBinding('__HOST-kilo-web-binding-abc=planted', secureRuntime)).toBe(false);
+    expect(hasBrowserBinding('__Host-KILO-WEB-BINDING-abc=planted', secureRuntime)).toBe(false);
+    expect(hasBrowserBinding('__Host-kilo-web-binding-abc=real', secureRuntime)).toBe(true);
+    // Local development (no Vercel runtime) keeps the bare name.
+    expect(hasBrowserBinding('kilo-web-binding-abc=local', {})).toBe(true);
+  });
+
   test('an authority cookie without its binding cookie reads as signed out and is expired', async () => {
     const candidate = await bootstrap();
     const binding = responsePair(candidate.result);

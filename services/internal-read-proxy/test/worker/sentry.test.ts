@@ -561,6 +561,8 @@ describe('Sentry internal read proxy', () => {
       `"token":"${marker}`,
       'after malformed line',
     ].join('\n');
+    // Unterminated quoted secret values intentionally scrub across newlines so multiline
+    // secrets cannot leak line 2+.
     expect(Event.parse({ eventID: EVENT_ID, message }).message).toBe(
       [
         '["[redacted-header]","[secret]"]',
@@ -568,7 +570,6 @@ describe('Sentry internal read proxy', () => {
         '{"[redacted-header]":"[secret]"}',
         'Authorization: [secret]',
         '"[redacted-header]":"[secret]"',
-        'after malformed line',
       ].join('\n')
     );
     const secretFields = [
@@ -623,6 +624,25 @@ describe('Sentry internal read proxy', () => {
     ).toMatchObject({
       message: '[email] user@[email] a@b@[email] web@2.0.0-beta.1',
     });
+  });
+
+  it('redacts multiline, escaped-quote, PEM, session, and jwt secrets in event text', () => {
+    const marker = 'opaque-marker-value';
+    const pem = ['-----BEGIN PRIVATE KEY-----', marker, '-----END PRIVATE KEY-----', 'after'].join(
+      '\n'
+    );
+    for (const raw of [
+      pem,
+      `password: "line1\n${marker}\nline3" tail`,
+      `\\"password\\":\\"${marker} tail\\"`,
+      `session_id: "${marker}"`,
+      `jwt: "${marker}"`,
+      `-----BEGIN RSA PRIVATE KEY-----\n${marker}`,
+    ]) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      expect(scrubbed, raw).not.toContain(marker);
+    }
+    expect(Event.parse({ eventID: EVENT_ID, message: pem }).message).toContain('after');
   });
 
   it('scans a 50 KB unterminated quoted array within the CPU budget', async () => {
@@ -1022,6 +1042,40 @@ describe('Sentry internal read proxy', () => {
     expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
   });
 
+  it('release.get answers not_found for an out-of-scope release, like a missing one', async () => {
+    const proxy = await setup(
+      stubFetch(
+        Response.json({
+          version: 'v1.2.3',
+          projects: [{ slug: 'other' }],
+          lastCommit: { id: 'abc123' },
+        })
+      )
+    );
+    const result = await proxy.post(PATHS.sentryReleasesGet, { version: 'v1.2.3' });
+    expect(result.status).toBe(404);
+    expect(result.body).toEqual({ status: 'not_found' });
+    expect(result.text).not.toContain('abc123');
+  });
+
+  it('does not expose a next cursor when project filtering dropped every issue', async () => {
+    const fetchUpstream = stubFetch(
+      Response.json([{ ...ISSUE, project: { ...ISSUE.project, slug: 'other' } }], {
+        headers: {
+          Link: '<https://ignored.test/next>; rel="next"; results="true"; cursor="0:20:0"',
+        },
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesList, {});
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      issues: [],
+      rowCount: 0,
+      nextCursor: null,
+    });
+  });
+
   it('release.get maps an upstream 404 to not_found', async () => {
     const proxy = await setup(stubFetch(new Response('missing', { status: 404 })));
     const result = await proxy.post(PATHS.sentryReleasesGet, { version: 'v9.9.9' });
@@ -1281,11 +1335,19 @@ describe('Sentry internal read proxy', () => {
         projects: [{ slug: 'web' }],
       }).version
     ).toBe('[secret]Bearer [secret]');
-    // A release scoped only to a non-allowlisted project fails projection (fail closed).
-    expect(() =>
-      releaseProjection.parse({ version: 'v1', projects: [{ slug: 'other' }] })
-    ).toThrow();
-    expect(() => releaseProjection.parse({ version: 'v1' })).toThrow();
+    // A release scoped only to a non-allowlisted project (or with missing scope) projects as
+    // out of scope; the route answers `not_found` for it instead of `unavailable`.
+    expect(releaseProjection.parse({ version: 'v1', projects: [{ slug: 'other' }] }).inScope).toBe(
+      false
+    );
+    expect(releaseProjection.parse({ version: 'v1' }).inScope).toBe(false);
+    expect(
+      releaseProjection.parse({
+        version: 'v1',
+        lastCommit: { id: 'abc123' },
+        projects: [{ slug: 'web' }, { slug: 'other' }],
+      }).lastCommit
+    ).toBeUndefined();
   });
 
   it('stops array projection at the 2 MiB envelope without projecting later elements', async () => {

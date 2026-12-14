@@ -79,6 +79,7 @@ beforeEach(() => {
     blockedAt: null,
     deviceSessionActive: false,
     organizationAccess: true,
+    localSessionSyncPolicy: 'allow',
   };
   // The account read embeds two `exists(...)` subqueries; `mapWith` keeps that construction
   // working while the one executed statement answers the row.

@@ -30,6 +30,7 @@ export const wiringSuites = [
   'scripts/sts-bundle-action.test.mjs',
   'scripts/sts-db-lease-action.test.mjs',
   'scripts/prod-operator-runner.test.mjs',
+  'scripts/prod-operator-http-loop.test.mjs',
   'scripts/sts-github-app-token.test.mjs',
   'scripts/vercel-oidc-token-action.test.mjs',
   'scripts/ci/mcp-catalog-token.test.mjs',

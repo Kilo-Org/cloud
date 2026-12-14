@@ -26,6 +26,7 @@ import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import {
   consumeProof,
+  FIRST_PARTY_REFRESH_LIFETIMES,
   readFirstPartyRefresh,
   readThirdPartyRefresh,
   selectTokenScopes,
@@ -248,7 +249,7 @@ export async function refreshFirstParty(
       .set({
         lastUsedAt: sql`now()`,
         idleExpiresAt: sql`least(${refreshGrants.expiresAt}, now() +
-        CASE ${refreshGrants.clientClass} WHEN 'desktop' THEN interval '30 days' ELSE interval '60 days' END)`,
+        CASE ${refreshGrants.clientClass} WHEN 'desktop' THEN make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.desktop.idleDays}) ELSE make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.mobile.idleDays}) END)`,
       })
       .where(
         and(

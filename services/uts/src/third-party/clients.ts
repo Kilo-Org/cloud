@@ -6,6 +6,7 @@ import {
   type MetadataFetcher,
   clientIdUrlProblem,
   fetchClientMetadata,
+  THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
 } from './metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './store';
 
@@ -43,7 +44,7 @@ export type ThirdPartyClients = (
 ) => Promise<ClientResolution>;
 
 const PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS = new Map<string, string>([
-  ['client id too long', 'client_id URL exceeds 2048 characters'],
+  ['client id too long', `client_id URL exceeds ${THIRD_PARTY_CLIENT_ID_MAX_LENGTH} characters`],
   ['client id not a URL', 'client_id must be a valid HTTPS URL'],
   ['client id not HTTPS', 'client_id must use the https scheme'],
   ['client id not in canonical form', 'client_id URL must be in canonical form'],
@@ -92,7 +93,8 @@ export function publicClientRefusalDescription(reason: string): string {
  * `'unknown client'` for non-URL client IDs (such as typos of first-party IDs).
  */
 export function publicUnknownClientDescription(clientId: string): string {
-  if (!clientId.includes('://') && clientId.length <= 2048) return 'unknown client';
+  if (!clientId.includes('://') && clientId.length <= THIRD_PARTY_CLIENT_ID_MAX_LENGTH)
+    return 'unknown client';
   const problem = clientIdUrlProblem(clientId);
   return problem === null
     ? 'unknown client'

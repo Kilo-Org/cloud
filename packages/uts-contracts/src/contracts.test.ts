@@ -71,6 +71,7 @@ import {
   encodeBase64Url,
   FEED_HEAD_TYPE,
   FEED_READS_LIST_MAX_LENGTH,
+  FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
   FeedReaderHeadSchema,
   FeedReadsHeadSchema,
@@ -564,6 +565,40 @@ describe('revocation feed shapes', () => {
     ).toBe(false);
     expect(RevocationListWireSchema.parse(list)).toEqual(list);
     expect(RevocationListWireSchema.safeParse({ ...list, revoked_sids: [''] }).success).toBe(false);
+  });
+
+  it('fixes the shard count at 16 and accepts exactly that many shard hashes beside list_hash', () => {
+    expect(FEED_SHARD_COUNT).toBe(16);
+    const shards = Array.from({ length: FEED_SHARD_COUNT }, () => THUMBPRINT);
+    // Absent is the legacy head every earlier release sends and accepts.
+    expect(FeedHeadPayloadSchema.parse({ iat: 1, list_hash: THUMBPRINT })).toEqual({
+      iat: 1,
+      list_hash: THUMBPRINT,
+    });
+    expect(FeedHeadPayloadSchema.parse({ iat: 1, list_hash: THUMBPRINT, rev: 3, shards })).toEqual({
+      iat: 1,
+      list_hash: THUMBPRINT,
+      rev: 3,
+      shards,
+    });
+    expect(
+      FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: THUMBPRINT, shards: shards.slice(1) })
+        .success
+    ).toBe(false);
+    expect(
+      FeedHeadPayloadSchema.safeParse({
+        iat: 1,
+        list_hash: THUMBPRINT,
+        shards: [...shards, THUMBPRINT],
+      }).success
+    ).toBe(false);
+    expect(
+      FeedHeadPayloadSchema.safeParse({
+        iat: 1,
+        list_hash: THUMBPRINT,
+        shards: [...shards.slice(1), 'x'],
+      }).success
+    ).toBe(false);
   });
 
   it('accept a FeedReads head with no list, with the opt-in list, and nothing beyond the bound', () => {

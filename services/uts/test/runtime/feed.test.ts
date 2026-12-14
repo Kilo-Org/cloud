@@ -5,6 +5,7 @@ import {
 } from 'cloudflare:test';
 import {
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_SHARD_COUNT,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   feedOfFeedKid,
@@ -19,6 +20,7 @@ import {
   feedAlarmIntervalMs,
   type UtsFeedDO,
 } from '../../src/feed/UtsFeedDO';
+import { serializeList, serializeShards } from '../../src/revocation/entries';
 import { feedPublisher } from '../../src/revocation/publish';
 import { feedAnswer, resetKeySetShards } from './support';
 import { grantEntry } from './oauth-support';
@@ -106,6 +108,18 @@ describe('feed objects', () => {
     expect(await stub.head()).toEqual({ status: 'unavailable' });
     expect(await stub.list('A'.repeat(43))).toEqual({ status: 'not_found' });
     expect(await stub.list('not a hash')).toEqual({ status: 'not_found' });
+  });
+
+  it('serve each of the 16 shards by its hash beside the whole list', async () => {
+    const stub = feedStub(0);
+    const batch = [grantEntry('shard-g-1'), grantEntry('shard-g-2')];
+    const shards = serializeShards(batch, FEED_SHARD_COUNT);
+    const whole = serializeList(batch);
+    expect(await stub.publish(batch)).toEqual({ status: 'stored', vouching: false });
+    expect(await stub.list(whole.hash)).toEqual({ status: 'ok', list: whole.text });
+    for (const shard of shards) {
+      expect(await stub.list(shard.hash)).toEqual({ status: 'ok', list: shard.text });
+    }
   });
 
   it('arms the backfill deadline with a clearable timer and clears it when the read lands', async () => {

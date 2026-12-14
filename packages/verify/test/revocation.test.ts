@@ -7,6 +7,7 @@ import {
   FEED_MAX_RETRY_MS,
   FEED_REFRESH_AFTER_MS,
   FEED_RETRY_MS,
+  FEED_SHARD_COUNT,
   FEED_WAIT_AFTER_MS,
   createVerifier,
   type VerifyResult,
@@ -759,6 +760,111 @@ describe('signed feed revision (rev)', () => {
       status: 'ok',
       headAt: (issuedAt + 1) * 1000,
     });
+  });
+});
+
+describe('sharded heads', () => {
+  async function shardFeed() {
+    const tokenSigner = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    const keys = await importKeySet({ keys: [tokenSigner.jwk, signer.jwk] }, 'uts');
+    const feed = fakeFeed(signer);
+    const revocation = createRevocationFeed(feed.source, kid => keys.feedKeys.get(kid) ?? null);
+    return { feed, revocation };
+  }
+
+  it('accepts exactly FEED_SHARD_COUNT shard hashes in the head payload and no other count', () => {
+    expect(FEED_SHARD_COUNT).toBe(16);
+    const hash = 'A'.repeat(43);
+    const shards = Array.from({ length: FEED_SHARD_COUNT }, () => hash);
+    expect(FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: hash, shards }).success).toBe(true);
+    expect(
+      FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: hash, shards: shards.slice(1) }).success
+    ).toBe(false);
+    expect(FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: hash }).success).toBe(true);
+  });
+
+  it('fetches each distinct shard once, then at most one shard for a one-entry update', async () => {
+    const { feed, revocation } = await shardFeed();
+    feed.sharded = true;
+    feed.rev = 1;
+    feed.list = {
+      ...emptyList(),
+      revokedSids: new Set(['grant-1', 'grant-2', 'grant-3']),
+    };
+    const first = await revocation.read(newCallScope(), true);
+    if (first.status !== 'ok') throw new Error(first.status);
+    expect(first.list.revokedSids.has('grant-1')).toBe(true);
+    expect(first.list.revokedSids.has('grant-2')).toBe(true);
+    expect(first.list.revokedSids.has('grant-3')).toBe(true);
+    expect(feed.shardHashes).toHaveLength(FEED_SHARD_COUNT);
+    // Multiple non-empty shards + shared empty shards (each distinct hash fetched once, never wholeHash).
+    expect(new Set(feed.shardHashes).size).toBeGreaterThanOrEqual(3);
+    expect(new Set(feed.shardHashes).size).toBeLessThan(FEED_SHARD_COUNT);
+    expect(feed.listFetches).toHaveLength(new Set(feed.shardHashes).size);
+    expect(new Set(feed.listFetches)).toEqual(new Set(feed.shardHashes));
+    expect(feed.listFetches).not.toContain(feed.wholeHash);
+
+    feed.listFetches.length = 0;
+    feed.rev = 2;
+    feed.list = {
+      ...emptyList(),
+      revokedSids: new Set(['grant-1', 'grant-2', 'grant-3', 'grant-4']),
+    };
+    advance(2_000);
+    const second = await revocation.read(newCallScope(), true);
+    if (second.status !== 'ok') throw new Error(second.status);
+    expect(second.list.revokedSids.has('grant-1')).toBe(true);
+    expect(second.list.revokedSids.has('grant-4')).toBe(true);
+    expect(feed.listFetches.length).toBeLessThanOrEqual(1);
+    expect(feed.listFetches.every(hash => feed.shardHashes.includes(hash))).toBe(true);
+    expect(feed.listFetches).not.toContain(feed.wholeHash);
+  });
+
+  it('refuses a tampered shard body and keeps the held list', async () => {
+    const { feed, revocation } = await shardFeed();
+    feed.sharded = true;
+    feed.rev = 1;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    expect(await revocation.read(newCallScope(), true)).toMatchObject({ status: 'ok' });
+    feed.tamperShard = true;
+    feed.rev = 2;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1', 'grant-3']) };
+    advance(2_000);
+    expect(await revocation.read(newCallScope(), true)).toMatchObject({ status: 'unavailable' });
+    const held = revocation.held();
+    if (held.status !== 'ok') throw new Error(held.status);
+    expect(held.list.revokedSids.has('grant-1')).toBe(true);
+    expect(held.list.revokedSids.has('grant-3')).toBe(false);
+  });
+
+  it('uses the whole-list path for a head without shards, before and after a sharded head', async () => {
+    const { feed, revocation } = await shardFeed();
+    feed.rev = 1;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    expect(await revocation.read(newCallScope(), true)).toMatchObject({ status: 'ok' });
+    expect(feed.listFetches).toEqual([feed.wholeHash]);
+
+    feed.listFetches.length = 0;
+    feed.sharded = true;
+    feed.rev = 2;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1', 'grant-2']) };
+    advance(2_000);
+    const sharded = await revocation.read(newCallScope(), true);
+    if (sharded.status !== 'ok') throw new Error(sharded.status);
+    expect(sharded.list.revokedSids.has('grant-2')).toBe(true);
+    expect(feed.listFetches.every(hash => feed.shardHashes.includes(hash))).toBe(true);
+    expect(feed.listFetches).not.toContain(feed.wholeHash);
+
+    feed.listFetches.length = 0;
+    feed.sharded = false;
+    feed.rev = 3;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1', 'grant-2', 'grant-3']) };
+    advance(2_000);
+    const legacy = await revocation.read(newCallScope(), true);
+    if (legacy.status !== 'ok') throw new Error(legacy.status);
+    expect(legacy.list.revokedSids.has('grant-3')).toBe(true);
+    expect(feed.listFetches).toEqual([feed.wholeHash]);
   });
 });
 

@@ -19,13 +19,24 @@ const Base64Url32Schema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const FeedListHashSchema = Base64Url32Schema;
 
 /**
+ * The fixed number of shards the whole revocation list is also served as: each entry belongs to
+ * one shard, a signed head names every shard's hash beside the whole list's, and a verifier that
+ * understands shards fetches only the shards that changed. The count is part of the wire shape:
+ * a head carrying any other number of shard hashes is refused.
+ */
+export const FEED_SHARD_COUNT = 16;
+
+/**
  * The payload UTS signs: when the feed object signed it, as a JWT NumericDate in seconds, and the
- * base64url SHA-256 of the list bytes it covers.
+ * base64url SHA-256 of the list bytes it covers. `shards` names the same list per shard (exactly
+ * `FEED_SHARD_COUNT` shard list hashes, in shard order) beside `list_hash`, which stays required
+ * so a verifier that knows only the whole list keeps working unchanged.
  */
 export const FeedHeadPayloadSchema = z.strictObject({
   iat: z.number().int().nonnegative(),
   list_hash: FeedListHashSchema,
   rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  shards: z.array(FeedListHashSchema).length(FEED_SHARD_COUNT).optional(),
 });
 export type FeedHeadPayload = z.infer<typeof FeedHeadPayloadSchema>;
 

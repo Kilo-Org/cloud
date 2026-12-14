@@ -1,6 +1,10 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import type { RevocationListWire } from '@kilocode/uts-contracts';
+import {
+  FEED_SHARD_COUNT,
+  RevocationListWireSchema,
+  type RevocationListWire,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { revocationKind } from '../db/tables';
 
@@ -198,6 +202,14 @@ export function serializeList(entries: Iterable<FeedEntry>): SerializedList {
       ids[LIST_FIELD[entry.kind]].add(entry.id);
     }
   }
+  return emitList(revokedBefore, ids);
+}
+
+/** The canonical list text of one set of fields: what `serializeList` writes, by hand. */
+function emitList(
+  revokedBefore: ReadonlyMap<string, number>,
+  ids: Readonly<Record<Exclude<keyof RevocationListWire, 'revoked_before'>, ReadonlySet<string>>>
+): SerializedList {
   const sorted = (values: Iterable<string>) => [...values].sort();
   const members = sorted(revokedBefore.keys()).map(
     subject => `${JSON.stringify(subject)}:${String(revokedBefore.get(subject))}`
@@ -213,4 +225,61 @@ export function serializeList(entries: Iterable<FeedEntry>): SerializedList {
     hash: createHash('sha256').update(text, 'utf8').digest('base64url'),
     bytes: Buffer.byteLength(text, 'utf8'),
   };
+}
+
+/**
+ * The shard one entry belongs to: the first nibble (top 4 bits) of the SHA-256 of
+ * `${kind}\0${id}`, the same key the entry map uses, so an entry lands in the same shard in
+ * every feed object and every rebuild. `% shardCount` is the identity at the wire count
+ * (`FEED_SHARD_COUNT`, a power of two) and keeps any other count deterministic.
+ */
+export function shardIndexOf(entry: Pick<FeedEntry, 'kind' | 'id'>, shardCount: number): number {
+  const digest = createHash('sha256').update(`${entry.kind}\u0000${entry.id}`, 'utf8').digest();
+  return ((digest[0] ?? 0) >> 4) % shardCount;
+}
+
+/**
+ * `entries` as `shardCount` serialized lists, shard `i` holding the entries `shardIndexOf`
+ * assigns to it. Each shard is a whole canonical list under its own hash, and the union of the
+ * shards is the whole list: every entry feeds exactly one wire field in exactly one shard, and
+ * a subject's `revoked_before` seconds are in its shard alone. Equal entry sets give equal
+ * shard hashes in both feed objects, as the whole list does.
+ */
+export function serializeShards(
+  entries: Iterable<FeedEntry>,
+  shardCount: number = FEED_SHARD_COUNT
+): SerializedList[] {
+  const buckets: FeedEntry[][] = Array.from({ length: shardCount }, () => []);
+  for (const entry of entries) {
+    buckets[shardIndexOf(entry, shardCount)].push(entry);
+  }
+  return buckets.map(bucket => serializeList(bucket));
+}
+
+/**
+ * The whole list the serialized `shards` union to, byte for byte: every shard parsed, its
+ * fields merged (a subject's seconds take the largest, each id array the sorted union), and
+ * the result emitted in the same canonical form `serializeList` writes. A feed object keeps
+ * only the shards of a replaced list and rebuilds its whole text from them on demand, so the
+ * bytes — and therefore the hash a legacy verifier checks — are exactly the replaced list's.
+ */
+export function mergeSerializedShards(shards: readonly SerializedList[]): SerializedList {
+  const revokedBefore = new Map<string, number>();
+  const ids: Record<Exclude<keyof RevocationListWire, 'revoked_before'>, Set<string>> = {
+    revoked_sids: new Set(),
+    revoked_kids: new Set(),
+    revoked_pat_ids: new Set(),
+    blocked_accounts: new Set(),
+  };
+  for (const shard of shards) {
+    const wire = RevocationListWireSchema.parse(JSON.parse(shard.text));
+    for (const [subject, seconds] of Object.entries(wire.revoked_before)) {
+      revokedBefore.set(subject, Math.max(revokedBefore.get(subject) ?? 0, seconds));
+    }
+    for (const id of wire.revoked_sids) ids.revoked_sids.add(id);
+    for (const id of wire.revoked_kids) ids.revoked_kids.add(id);
+    for (const id of wire.revoked_pat_ids) ids.revoked_pat_ids.add(id);
+    for (const id of wire.blocked_accounts) ids.blocked_accounts.add(id);
+  }
+  return emitList(revokedBefore, ids);
 }

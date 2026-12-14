@@ -485,7 +485,7 @@ describe('StepUpDialog', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
-  it('redirects session-class step-up on a UTS browser session directly to UTS passkey step-up', async () => {
+  it('redirects session-class step-up on UTS-backed admin pages directly to UTS passkey step-up', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
     mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
@@ -504,7 +504,71 @@ describe('StepUpDialog', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('keeps local WebAuthn verification for operation-class step-up even on a UTS browser session', async () => {
+  it('redirects session-class step-up on /admin/secrets with query directly to UTS passkey step-up', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/secrets', search: '?tab=production', assign },
+    });
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fsecrets%3Ftab%3Dproduction&session_id=${sessionId}`
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps local WebAuthn verification for session-class step-up on ordinary admin pages even on a UTS browser session', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ challengeId: 'c', options: { challenge: 'c' } }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
+    mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
+    mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/users', search: '?q=test', assign },
+    });
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(assign).not.toHaveBeenCalled();
+    expect(onVerified).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('still redirects to UTS when an unenrolled admin clicks Verify with existing passkey on an ordinary admin page', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.enrolled = false;
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/users', search: '', assign },
+    });
+
+    act(() => button('Verify with existing passkey')?.click());
+    await flush();
+
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fusers&session_id=${sessionId}`
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps local WebAuthn verification for operation-class step-up even on a UTS-backed admin page', async () => {
     mockStatus.utsStepUp = {
       issuer: 'https://uts.kiloapps.io',
       sessionId: '11111111-1111-4111-8111-111111111111',
@@ -528,10 +592,16 @@ describe('StepUpDialog', () => {
         targetId: 'org-1',
       },
     });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/read-proxy', search: '', assign },
+    });
 
     act(() => button('Verify with passkey')?.click());
     await flush();
 
+    expect(assign).not.toHaveBeenCalled();
     expect(onVerified).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });

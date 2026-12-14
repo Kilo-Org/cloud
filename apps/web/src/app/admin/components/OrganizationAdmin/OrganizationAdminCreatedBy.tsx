@@ -166,7 +166,6 @@ export function OrganizationAdminCreatedBy({ organizationId }: OrganizationAdmin
                 <div className="space-y-1">
                   <Link
                     href={`/admin/users/${encodeURIComponent(organization.created_by_kilo_user_id)}`}
-                    target="_blank"
                     className="cursor-pointer hover:text-blue-600"
                   >
                     {organization.created_by_user_email}

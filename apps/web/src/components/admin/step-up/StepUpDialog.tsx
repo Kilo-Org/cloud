@@ -25,6 +25,7 @@ import {
   type StepUpOptions,
 } from './step-up-ceremony';
 import { StepUpSignInAgainButton } from './StepUpSignInAgainButton';
+import { isUtsStepUpAdminPath } from './admin-return-path';
 import {
   buildUtsPasskeyStepUpUrl,
   currentAdminReturnPath,
@@ -202,20 +203,23 @@ export function StepUpCeremonyContent({
     return () => window.removeEventListener('pageshow', onPageShow);
   }, []);
 
-  async function runCeremony() {
+  async function runCeremony(options?: { preferUts?: boolean }) {
     if (isRunning) return;
     if (utsStepUp !== null) {
-      setIsRunning(true);
-      setError(null);
-      try {
-        navigateToUtsStepUp(
-          buildUtsPasskeyStepUpUrl(utsStepUp.issuer, currentAdminReturnPath(), utsStepUp.sessionId)
-        );
-      } catch {
-        setIsRunning(false);
-        setError('Could not open passkey verification. Try again.');
+      const returnPath = currentAdminReturnPath();
+      if (options?.preferUts || isUtsStepUpAdminPath(returnPath)) {
+        setIsRunning(true);
+        setError(null);
+        try {
+          navigateToUtsStepUp(
+            buildUtsPasskeyStepUpUrl(utsStepUp.issuer, returnPath, utsStepUp.sessionId)
+          );
+        } catch {
+          setIsRunning(false);
+          setError('Could not open passkey verification. Try again.');
+        }
+        return;
       }
-      return;
     }
     setIsRunning(true);
     setError(null);
@@ -342,7 +346,7 @@ export function StepUpCeremonyContent({
               {utsStepUp !== null && !enrolled && statusKnown && !unavailable ? (
                 <Button
                   variant="outline"
-                  onClick={() => void runCeremony()}
+                  onClick={() => void runCeremony({ preferUts: true })}
                   disabled={actionDisabled}
                 >
                   Verify with existing passkey

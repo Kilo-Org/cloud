@@ -157,8 +157,6 @@ export function HistoricalUserIdsForm({
                   {'requestId' in result && result.requestId ? (
                     <Link
                       href={`/admin/deletion-queue/${encodeURIComponent(result.requestId)}`}
-                      target="_blank"
-                      rel="noreferrer"
                       className="text-link hover:text-link-hover text-xs underline"
                     >
                       View request

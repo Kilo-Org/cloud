@@ -693,8 +693,6 @@ function OrphanVolumesSection() {
                       <TableCell>
                         <Link
                           href={`/admin/users/${encodeURIComponent(volume.user_id)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
                           className="text-blue-600 hover:underline"
                         >
                           {volume.user_email || volume.user_id}
@@ -1086,8 +1084,6 @@ export function KiloclawOrphansTab() {
                       <TableCell>
                         <Link
                           href={`/admin/users/${encodeURIComponent(orphan.user_id)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
                           className="text-blue-600 hover:underline"
                         >
                           {orphan.user_email || orphan.user_id}

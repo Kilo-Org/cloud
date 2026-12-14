@@ -535,9 +535,10 @@ describe('HistoricalUserIdsForm', () => {
     expect(resultText()).toContain('Queued');
     expect(resultText()).toContain('refused-user');
     expect(resultText()).toContain('This is not a recognized soft-deleted account.');
-    expect(dom.container.querySelector('a')?.getAttribute('href')).toBe(
-      `/admin/deletion-queue/${requestId}`
-    );
+    const requestLink = dom.container.querySelector('a');
+    expect(requestLink?.getAttribute('href')).toBe(`/admin/deletion-queue/${requestId}`);
+    expect(requestLink?.getAttribute('target')).toBeNull();
+    expect(requestLink?.getAttribute('rel')).toBeNull();
     expect(textarea().disabled).toBe(false);
     expect(button('Confirm ID-only cleanup').disabled).toBe(true);
     expect(findButton('Retry check')).toBeUndefined();

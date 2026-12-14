@@ -477,6 +477,7 @@ describe('admitsSsoPolicy', () => {
               {
                 id: PARENT_ID,
                 domain: 'example.com',
+                matchedDomain: 'example.com',
                 parentOrganizationId: null,
                 workosOrganizationId: null,
               },

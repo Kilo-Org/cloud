@@ -6,6 +6,7 @@
  * stored result. The replay runs only inside the caller's added-wait budget.
  */
 import { TRPCError } from '@trpc/server';
+import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { ControlPlaneSendResult } from '../control-plane/session/session-do.js';
 import { logger } from '../logger.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
@@ -13,9 +14,6 @@ import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol
 import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
 import type { Env } from '../types.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
-
-/** The answer when neither the send nor its replay reached a definite outcome. */
-export const UNCONFIRMED_MESSAGE_SEND_MESSAGE = 'Message delivery could not be confirmed';
 
 export type SessionSendEnv = Pick<
   Env,

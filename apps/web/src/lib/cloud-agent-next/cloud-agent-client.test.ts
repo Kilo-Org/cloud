@@ -15,6 +15,7 @@ import type {
   SendMessageInput,
 } from './cloud-agent-client';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
+import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import { currentWorkerCallScope } from './worker-call-scope';
 import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
@@ -1110,6 +1111,30 @@ describe('CloudAgentNextClient sandbox selection', () => {
         .catch(realCloudAgentClientModule.rethrowCloudAgentError)
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
     expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an unconfirmed message send a retryable 503', () => {
+    const message = UNCONFIRMED_MESSAGE_SEND_MESSAGE;
+    const error = new TRPCClientError(message, {
+      result: {
+        error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+      },
+    });
+
+    let thrown: unknown;
+    try {
+      realCloudAgentClientModule.rethrowCloudAgentError(error);
+    } catch (caught) {
+      thrown = caught;
+    }
+
+    expect(thrown).not.toBe(error);
+    expect(thrown).toMatchObject({
+      name: 'TRPCError',
+      code: 'SERVICE_UNAVAILABLE',
+      message,
+      cause: error,
+    });
   });
 
   it('relays a retryable authorization-unavailable prepare rejection as unavailable', async () => {

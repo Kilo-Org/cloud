@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import type { ControlPlaneSendResult } from '../control-plane/session/session-do.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import { createDOReplayBudget } from '../utils/do-replay-budget.js';
-import {
-  sendSessionDO,
-  UNCONFIRMED_MESSAGE_SEND_MESSAGE,
-  type SessionSendEnv,
-} from './session-send-rpc.js';
+import { sendSessionDO, type SessionSendEnv } from './session-send-rpc.js';
 
 const { logFields, info, warn } = vi.hoisted(() => ({
   logFields: vi.fn(),
@@ -27,7 +25,7 @@ const intent = {
 
 function setupEnv(
   envExtras: Partial<Pick<SessionSendEnv, 'ENVIRONMENT' | 'DEV_FAULT_SESSION_SEND_RESET'>>,
-  sends: Array<(intent: ControlPlanePromptPayload) => Promise<{ type: 'ok' }>>
+  sends: Array<(intent: ControlPlanePromptPayload) => Promise<ControlPlaneSendResult>>
 ) {
   const id = {};
   const idFromName = vi.fn(() => id);
@@ -43,7 +41,9 @@ function setupEnv(
   return { stubs, idFromName, id, get, send };
 }
 
-function setup(...sends: Array<(intent: ControlPlanePromptPayload) => Promise<{ type: 'ok' }>>) {
+function setup(
+  ...sends: Array<(intent: ControlPlanePromptPayload) => Promise<ControlPlaneSendResult>>
+) {
   return setupEnv({}, sends);
 }
 
@@ -136,6 +136,22 @@ describe('scoped session send', () => {
     expect(logFields).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
     expect(warn).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['queue-full', 'session-not-found'] as const)(
+    'returns a definite %s refusal from the replay unchanged',
+    async refusal => {
+      const { send } = setup(
+        async () => {
+          throw reset;
+        },
+        async () => ({ type: refusal })
+      );
+      const pending = send();
+      await vi.advanceTimersByTimeAsync(25);
+      await expect(pending).resolves.toEqual({ type: refusal });
+      expect(logFields).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'recovered' }));
+    }
+  );
 
   it('does not start a replay after cancellation during jitter', async () => {
     const controller = new AbortController();

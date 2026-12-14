@@ -344,6 +344,9 @@ async function queueControlPlaneMessage(
     }
     throw error;
   }
+  // Callback, workspace and v1 callers pass no budget: this fallback is
+  // intentionally free of a caller deadline. Its added wait is bounded by the
+  // budget itself, and the replay repeats an idempotent payload.
   const result = await sendSessionDO(
     ctx.env,
     ctx.userId,

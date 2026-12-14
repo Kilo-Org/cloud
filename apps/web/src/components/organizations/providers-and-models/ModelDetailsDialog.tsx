@@ -18,8 +18,8 @@ import { MarkdownProse } from '@/components/security-agent/MarkdownProse';
 import {
   ByokOnlyPriceCell,
   ByokOnlyTag,
-  MODEL_RETENTION_DESCRIPTION,
   PolicyPill,
+  PromptRetentionLegend,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { GatewayAvailabilityList } from '@/components/organizations/providers-and-models/GatewayAvailabilityList';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
@@ -120,7 +120,7 @@ export function ModelDetailsDialog({
             </div>
           ) : null}
 
-          <p className="text-muted-foreground text-xs">{MODEL_RETENTION_DESCRIPTION}</p>
+          <PromptRetentionLegend />
 
           <Table>
             <TableHeader>

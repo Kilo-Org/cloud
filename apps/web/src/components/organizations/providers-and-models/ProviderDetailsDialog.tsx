@@ -19,8 +19,8 @@ import {
   BYOK_ONLY_DESCRIPTION,
   ByokOnlyPriceCell,
   ByokOnlyTag,
-  MODEL_RETENTION_DESCRIPTION,
   PolicyPill,
+  PromptRetentionLegend,
   ProviderPolicyTag,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import {
@@ -170,7 +170,7 @@ export function ProviderDetailsDialog({
             </div>
           </div>
 
-          <p className="text-muted-foreground text-xs">{MODEL_RETENTION_DESCRIPTION}</p>
+          <PromptRetentionLegend />
 
           <div className="relative overflow-x-auto">
             <Table>

@@ -624,6 +624,9 @@ ORDER BY r.rolname;
                 OR pg_catalog.has_table_privilege(v_oid, c.oid, 'INSERT')
                 OR pg_catalog.has_table_privilege(v_oid, c.oid, 'UPDATE')
                 OR pg_catalog.has_table_privilege(v_oid, c.oid, 'DELETE')
+                OR pg_catalog.has_table_privilege(v_oid, c.oid, 'TRUNCATE')
+                OR pg_catalog.has_table_privilege(v_oid, c.oid, 'REFERENCES')
+                OR pg_catalog.has_table_privilege(v_oid, c.oid, 'TRIGGER')
                 OR pg_catalog.has_any_column_privilege(v_oid, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
               ))
             );

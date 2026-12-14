@@ -5,6 +5,7 @@ import {
   Area,
   AreaChart,
   CartesianGrid,
+  type DotItemDotProps,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -13,6 +14,8 @@ import {
 import { isDateOnlyString } from '@/lib/utils';
 import { OTHER_COLOR, colorForIndex as paletteColorForIndex } from './colors';
 import { formatMetric } from './format';
+import type { DateRange, UsageCoverage } from './hooks';
+import { buildTrendData, OTHER_KEY } from './trend-data';
 import {
   metricLabelForCostSource,
   type CostSource,
@@ -22,13 +25,20 @@ import {
   type UsageTimeseries,
 } from './types';
 
-const TOP_SERIES = 10;
-const OTHER_KEY = '__other__';
+// An isolated measurement between two gaps has no line segment to draw.
+function isolatedDot({ points, index, cx, cy, stroke }: DotItemDotProps) {
+  if (cx == null || cy == null || points[index - 1]?.y != null || points[index + 1]?.y != null) {
+    return null;
+  }
+  return <circle cx={cx} cy={cy} r={3} fill={stroke} />;
+}
 
 type PrimaryChartProps = {
   metric: MetricKey;
   costSource: CostSource;
   data: UsageTimeseries | undefined;
+  dateRange: DateRange;
+  coverage: UsageCoverage | null | undefined;
   loading: boolean;
   splitByLabel?: string;
   /** Optional transform applied to series keys when labeling (legend + tooltip). */
@@ -46,53 +56,18 @@ export function PrimaryChart({
   metric,
   costSource,
   data,
+  dateRange,
+  coverage,
   loading,
   splitByLabel,
   seriesLabelFor,
   period,
   granularity,
 }: PrimaryChartProps) {
-  const { chartData, seriesKeys, otherCount } = useMemo(() => {
-    const series = data?.timeseries ?? [];
-    if (series.length === 0) return { chartData: [], seriesKeys: [] as string[], otherCount: 0 };
-
-    // When splitBy is set, labels are present. Pivot into wide format.
-    const hasLabels = series.some(s => s.label);
-    if (hasLabels) {
-      // Rank keys by total value across the period; keep top N and aggregate the rest into "Other".
-      const totals = new Map<string, number>();
-      for (const p of series) {
-        const key = p.label || '';
-        totals.set(key, (totals.get(key) ?? 0) + (p.value || 0));
-      }
-      const ranked = Array.from(totals.entries()).sort((a, b) => b[1] - a[1]);
-      const topKeys = ranked.slice(0, TOP_SERIES).map(([k]) => k);
-      const topKeySet = new Set(topKeys);
-      const otherKeyCount = Math.max(0, ranked.length - TOP_SERIES);
-
-      const byDatetime = new Map<string, Record<string, number | string>>();
-      for (const p of series) {
-        const rawKey = p.label || '';
-        const bucketKey = topKeySet.has(rawKey) ? rawKey : OTHER_KEY;
-        const row = byDatetime.get(p.datetime) ?? { datetime: p.datetime };
-        row[bucketKey] = ((row[bucketKey] as number) ?? 0) + (p.value || 0);
-        byDatetime.set(p.datetime, row);
-      }
-      const displayKeys = otherKeyCount > 0 ? [...topKeys, OTHER_KEY] : topKeys;
-      const chartRows = Array.from(byDatetime.values())
-        .map(r => {
-          for (const k of displayKeys) {
-            if (r[k] === undefined) r[k] = 0;
-          }
-          return r;
-        })
-        .sort((a, b) => String(a.datetime).localeCompare(String(b.datetime)));
-      return { chartData: chartRows, seriesKeys: displayKeys, otherCount: otherKeyCount };
-    }
-
-    const chartRows = series.map(p => ({ datetime: p.datetime, value: p.value }));
-    return { chartData: chartRows, seriesKeys: ['value'], otherCount: 0 };
-  }, [data]);
+  const { chartData, seriesKeys, otherCount } = useMemo(
+    () => buildTrendData(data, metric, dateRange, coverage),
+    [data, metric, dateRange, coverage]
+  );
 
   const yFormatter = (v: number) => formatMetric(metric, v);
   const xFormatter = (v: string) => {
@@ -200,7 +175,7 @@ export function PrimaryChart({
                   strokeWidth={2}
                   isAnimationActive={false}
                   name={labelForKey(key)}
-                  dot={false}
+                  dot={isolatedDot}
                   activeDot={hasSplit ? { r: 3 } : { r: 4 }}
                 />
               ))}

@@ -1021,6 +1021,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                             metric={chartMetric}
                             costSource={costSource}
                             data={timeseries}
+                            dateRange={dateRange}
+                            coverage={coverageState?.coverage}
                             loading={timeseriesLoading}
                             splitByLabel={
                               splitByDimension

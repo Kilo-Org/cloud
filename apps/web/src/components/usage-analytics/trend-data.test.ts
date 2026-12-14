@@ -1,0 +1,95 @@
+import { buildTrendData, OTHER_KEY } from './trend-data';
+import type { UsageTimeseries } from './types';
+
+const range = { startDate: '2026-12-12T09:00:00Z', endDate: '2026-12-14T10:00:00Z' };
+const sparse: UsageTimeseries = {
+  effectiveGranularity: 'day',
+  timeseries: [
+    { datetime: '2026-12-12', value: 21 },
+    { datetime: '2026-12-14', value: 37 },
+  ],
+};
+
+describe('usage trends', () => {
+  it('keeps an inactive day between two days of spend', () => {
+    expect(buildTrendData(sparse, 'cost', range, range).chartData).toEqual([
+      { datetime: '2026-12-12', value: 21 },
+      { datetime: '2026-12-13', value: 0 },
+      { datetime: '2026-12-14', value: 37 },
+    ]);
+  });
+
+  it('fills only covered edges and respects the exclusive end', () => {
+    const requested = { startDate: '2026-12-01T00:00:00Z', endDate: '2026-12-16T00:00:00Z' };
+    const coverage = { startDate: '2026-12-11T11:00:00Z', endDate: '2026-12-17T00:00:00Z' };
+    expect(buildTrendData(sparse, 'requests', requested, coverage).chartData).toEqual([
+      { datetime: '2026-12-11', value: 0 },
+      { datetime: '2026-12-12', value: 21 },
+      { datetime: '2026-12-13', value: 0 },
+      { datetime: '2026-12-14', value: 37 },
+      { datetime: '2026-12-15', value: 0 },
+    ]);
+  });
+
+  it('does not invent measurements or trim observed data while coverage loads', () => {
+    const requested = { startDate: '2026-12-01T00:00:00Z', endDate: '2026-12-16T00:00:00Z' };
+    expect(buildTrendData(sparse, 'avgLatencyMs', requested, undefined).chartData).toEqual([
+      { datetime: '2026-12-12', value: 21 },
+      { datetime: '2026-12-13', value: null },
+      { datetime: '2026-12-14', value: 37 },
+    ]);
+  });
+
+  it('fills all split series, including Other, without changing their totals', () => {
+    const timeseries = Array.from({ length: 12 }, (_, i) => ({
+      datetime: '2026-12-12',
+      label: `model-${i}`,
+      value: i + 1,
+    }));
+    timeseries.push({ datetime: '2026-12-14', label: 'model-11', value: 5 });
+    const result = buildTrendData({ ...sparse, timeseries }, 'tokens', range, range);
+    expect(result.otherCount).toBe(2);
+    expect(result.chartData[0]).toMatchObject({ 'model-11': 12, [OTHER_KEY]: 3 });
+    expect(result.chartData[1]).toMatchObject({
+      datetime: '2026-12-13',
+      'model-11': 0,
+      [OTHER_KEY]: 0,
+    });
+    expect(result.chartData[2]).toMatchObject({ 'model-11': 5, 'model-10': 0, [OTHER_KEY]: 0 });
+  });
+
+  it('matches the API’s UTC hour keys across midnight', () => {
+    const hours = { startDate: '2026-12-12T23:00:00Z', endDate: '2026-12-13T02:00:00Z' };
+    const data: UsageTimeseries = {
+      effectiveGranularity: 'hour',
+      timeseries: [{ datetime: '2026-12-13 00:00:00', value: 2 }],
+    };
+    expect(buildTrendData(data, 'requests', hours, hours).chartData).toEqual([
+      { datetime: '2026-12-12T23:00:00.000Z', value: 0 },
+      { datetime: '2026-12-13T00:00:00.000Z', value: 2 },
+      { datetime: '2026-12-13T01:00:00.000Z', value: 0 },
+    ]);
+  });
+
+  it.each([
+    ['week', '2026-12-28', '2027-01-04', '2027-01-11'],
+    ['month', '2026-12-01', '2027-01-01', '2027-02-01'],
+  ] as const)(
+    'uses UTC calendar boundaries for %s buckets',
+    (effectiveGranularity, first, gap, last) => {
+      const timeseries = [
+        { datetime: first, value: 3 },
+        { datetime: last, value: 7 },
+      ];
+      const dates = { startDate: '2026-12-30T12:00:00Z', endDate: `${last}T12:00:00Z` };
+      const result = buildTrendData({ timeseries, effectiveGranularity }, 'cost', dates, dates);
+      expect(result.chartData).toEqual([timeseries[0], { datetime: gap, value: 0 }, timeseries[1]]);
+    }
+  );
+
+  it('keeps the empty state for a query with no results', () => {
+    expect(buildTrendData({ ...sparse, timeseries: [] }, 'cost', range, range).chartData).toEqual(
+      []
+    );
+  });
+});

@@ -1053,6 +1053,7 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
     const results = {
       'stage-app': app,
       'db-gate': database,
+      'firewall-gate': 'success',
       'stage-ai-gateway': stage,
       'promote-ai-gateway': promotion,
     };
@@ -1145,7 +1146,12 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   assert.equal(stageAiGateway.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
 
   const promoteAiGateway = production.jobs['promote-ai-gateway'];
-  assert.deepEqual(promoteAiGateway.needs, ['stage-ai-gateway', 'db-gate', 'vercel-cli']);
+  assert.deepEqual(promoteAiGateway.needs, [
+    'stage-ai-gateway',
+    'db-gate',
+    'firewall-gate',
+    'vercel-cli',
+  ]);
   assert.deepEqual(promoteAiGateway.with, {
     deployment_url: '${{ needs.stage-ai-gateway.outputs.deployment_url }}',
     axiom_annotation_dataset: 'vercel',
@@ -3585,6 +3591,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
           ? [
               ['db-gate', 'write'],
               ['decide-apps', 'write'],
+              ['firewall-gate', 'write'],
               ['deploy-workers', 'write'],
               ['detect-workers', 'write'],
             ]

@@ -76,7 +76,7 @@ export type SendUpstreamAttemptInput = {
   dataRegion: OrganizationDataRegion | null;
   /** What remains of `UPSTREAM_DURATION_BUDGET_MS` for this attempt. */
   upstreamDurationBudgetMs: number;
-  /** Only inspect a stream when another route is authorized to serve the request. */
+  /** Only hold back a stream when another route is authorized to serve the request. */
   hasFailoverRoute?: boolean;
   /** Sent on Kilo-paid Claude attempts; BYOK and subscription routes never carry it. */
   anthropicUserProfileId?: string | null;
@@ -211,25 +211,45 @@ export async function sendUpstreamAttempt({
   });
   if (result.type === 'error') return result;
 
-  // Check before updating subscription state: HTTP 200 alone must not clear a known refusal.
-  const refusal = hasFailoverRoute
-    ? await readStreamAdmissionError(request, result.response, signal)
-    : undefined;
-  if (providerContext.provider.type === OPENAI_CHATGPT_PROVIDER_ID) {
-    const owner = providerContext.provider.chatGptOwner;
-    // The token that served this request names the connection the report
-    // belongs to; a reconnect during the request replaces it.
-    const accessToken = extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER];
-    await syncChatGptUsageLimit(result.response, owner, accessToken, refusal);
-    await recordChatGptNotEligible(
-      result.response,
-      owner,
-      accessToken,
-      providerContext.provider.chatGptCredentialKeyId
-    );
-  }
-  if (providerContext.provider.type === CLAUDE_BILLING_PROVIDER_ID) {
-    await recordClaudeBillingRefusalResponse(result.response, providerContext.provider, refusal);
+  const { provider } = providerContext;
+  const accessToken = extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER];
+  const tracksNotices =
+    (provider.type === OPENAI_CHATGPT_PROVIDER_ID && provider.chatGptOwner && accessToken) ||
+    (provider.type === CLAUDE_BILLING_PROVIDER_ID && provider.claudeBillingUserProfileId);
+  // Start the probe before returning the body, but only block on it for routing. A
+  // delegated final route still needs the result before clearing a stored notice.
+  const probe =
+    hasFailoverRoute || tracksNotices
+      ? readStreamAdmissionError(request, result.response, signal)
+      : undefined;
+  const refusal = hasFailoverRoute ? await probe : undefined;
+  if (
+    provider.type === OPENAI_CHATGPT_PROVIDER_ID ||
+    provider.type === CLAUDE_BILLING_PROVIDER_ID
+  ) {
+    const syncConnection = async () => {
+      const error = await probe;
+      if (provider.type === CLAUDE_BILLING_PROVIDER_ID) {
+        await recordClaudeBillingRefusalResponse(result.response, provider, error);
+      } else {
+        await syncChatGptUsageLimit(result.response, provider.chatGptOwner, accessToken, error);
+        await recordChatGptNotEligible(
+          result.response,
+          provider.chatGptOwner,
+          accessToken,
+          provider.chatGptCredentialKeyId
+        );
+      }
+    };
+    if (!result.response.ok || refusal) {
+      await syncConnection();
+    } else if (tracksNotices) {
+      try {
+        after(syncConnection);
+      } catch {
+        // No request scope. The next observation can update the notice.
+      }
+    }
   }
 
   return {
@@ -273,14 +293,8 @@ async function recordClaudeBillingRefusalResponse(
       }
       return;
     }
-    if (response.status < 400) {
-      after(async () => {
-        try {
-          await clearClaudeBillingRefusal(userProfileId, connectedAt);
-        } catch {
-          // Best-effort, like the refusal paths below.
-        }
-      });
+    if (response.ok) {
+      await clearClaudeBillingRefusal(userProfileId, connectedAt);
       return;
     }
     if (!isClaudeBillingRefusedStatus(response.status)) return;
@@ -335,25 +349,12 @@ async function syncChatGptUsageLimit(
 ): Promise<void> {
   if (!owner || !accessToken) return;
 
-  if (!refusal && response.status < 400) {
-    try {
-      after(async () => {
-        try {
-          await clearOpenAiChatGptUsageLimit(owner, accessToken);
-        } catch {
-          // Best-effort, exactly like the record path below.
-        }
-      });
-    } catch {
-      // `after` needs a request scope. Without one the request keeps its
-      // outcome, and the next request through the connection clears the record.
-    }
-    return;
-  }
-
-  if (!refusal && response.status !== 429) return;
-
   try {
+    if (!refusal && response.ok) {
+      await clearOpenAiChatGptUsageLimit(owner, accessToken);
+      return;
+    }
+    if (!refusal && response.status !== 429) return;
     const limit = refusal
       ? chatGptUsageLimitFromMetadata(refusal)
       : readChatGptUsageLimit(response.status, await response.clone().json());

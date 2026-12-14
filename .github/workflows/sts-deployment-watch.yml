@@ -7,8 +7,12 @@ name: STS deployment watch
 # sts.kiloapps.io (routes run before Custom Domains), the sts.kiloapps.io Custom Domain must
 # point only to `sts`, the `sts` script tag must stay pinned, and — when the
 # STS_WATCH_ALLOWED_TOKEN_IDS repo variable is set — no other active account API token may
-# exist. Every enabled check fails closed: a Cloudflare read error fails the run, and health
-# pages the outage. Its token and webhook must not come from the STS
+# exist. The route and Custom Domain checks are gated on
+# vars.STS_WATCH_ROUTES_DOMAINS_ENABLED (default unset/false): they run only after the watch
+# token gains Workers Routes Read and Workers Custom Domains Read and that variable is flipped
+# to `true`, so scheduled runs keep passing until then; the script-tag check always runs on the
+# existing Workers Scripts Read scope. Every enabled check fails closed: a Cloudflare read
+# error fails the run, and health pages the outage. Its token and webhook must not come from the STS
 # deployment it monitors: STS cannot report a replacement of itself. The minting
 # credential STS holds can delete or roll this job's Cloudflare token, so a run that cannot check
 # fails, and sts-deployment-watch-health.yml pages once when no scheduled run on main has succeeded
@@ -42,12 +46,18 @@ jobs:
       - name: Compare STS deployments with deploy jobs
         id: watch
         env:
-          # The watch token needs Workers Scripts Read, Workers Routes Read on the kiloapps.io
-          # zone, and Workers Custom Domains read; add Account API Tokens Read when setting
+          # The watch token needs Workers Scripts Read (always checked). The Workers Routes
+          # Read and Workers Custom Domains Read checks run only when
+          # STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true': add those two read scopes to
+          # STS_WATCH_CLOUDFLARE_TOKEN first, then flip vars.STS_WATCH_ROUTES_DOMAINS_ENABLED
+          # to 'true' — until then the route/domain checks stay off (and cannot break
+          # scheduled runs on a token without those scopes), while an enabled read error
+          # still fails the run closed. Add Account API Tokens Read when setting
           # STS_WATCH_ALLOWED_TOKEN_IDS (comma-separated allowlist). Empty vars keep the
           # script's pinned defaults.
           CLOUDFLARE_TOKEN: ${{ secrets.STS_WATCH_CLOUDFLARE_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
+          STS_WATCH_ROUTES_DOMAINS_ENABLED: ${{ vars.STS_WATCH_ROUTES_DOMAINS_ENABLED }}
           STS_WATCH_ALLOWED_TOKEN_IDS: ${{ vars.STS_WATCH_ALLOWED_TOKEN_IDS }}
           STS_WATCH_ZONE_ID: ${{ vars.STS_WATCH_ZONE_ID }}
           STS_WATCH_EXPECTED_SCRIPT_TAG: ${{ vars.STS_WATCH_EXPECTED_SCRIPT_TAG }}

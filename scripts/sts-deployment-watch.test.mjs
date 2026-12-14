@@ -562,6 +562,9 @@ const ENV = {
   GITHUB_TOKEN: 'gh',
   GITHUB_REPOSITORY: 'Kilo-Org/cloud',
   GITHUB_RUN_ID: '9',
+  // Enabled by default in these tests so the routes/Custom Domains checks run; the disabled
+  // gate has its own test below.
+  STS_WATCH_ROUTES_DOMAINS_ENABLED: 'true',
 };
 
 const GH = { api: 'https://api.github.com/repos/Kilo-Org/cloud', headers: {} };
@@ -601,7 +604,11 @@ function stubFetch({
   cloudflareStatus = 200,
   routes = [{ id: 'route-clean', pattern: 'kilo.kiloapps.io/*', script: 'kilo' }],
   domains = [{ id: 'dom-sts', hostname: 'sts.kiloapps.io', service: 'sts' }],
+  domainPages = null,
+  domainResultInfo = null,
+  tokenResultInfo = null,
   scriptTag = PINNED_STS_SCRIPT_TAG,
+  scriptList = null,
   tokens = [],
   integrityStatus = {},
   deployRuns = [],
@@ -646,18 +653,29 @@ function stubFetch({
     if (url.includes('api.cloudflare.com')) {
       if (url.endsWith('/workers/routes'))
         return respond(integrityStatus.routes ?? 200, { success: true, result: routes });
-      if (url.endsWith('/workers/domains'))
-        return respond(integrityStatus.domains ?? 200, { success: true, result: domains });
+      if (url.includes('/workers/domains?') || url.endsWith('/workers/domains'))
+        return respond(integrityStatus.domains ?? 200, {
+          success: true,
+          result: domainPages ? (domainPages[pageOf(url) - 1] ?? []) : domains,
+          result_info: domainResultInfo ?? {
+            total_pages: domainPages ? domainPages.length : 1,
+          },
+        });
       if (url.includes('/tokens?'))
         return respond(integrityStatus.tokens ?? 200, {
           success: true,
           result: tokens,
-          result_info: { total_pages: 1 },
+          result_info: tokenResultInfo ?? { total_pages: 1 },
         });
-      if (/\/workers\/scripts\/[^/]+$/.test(url))
+      // The script tag comes from the LIST endpoint (one answer for every script), not the
+      // single-script download endpoint.
+      if (url.endsWith('/workers/scripts'))
         return respond(integrityStatus.script ?? 200, {
           success: true,
-          result: { id: 'sts', tag: scriptTag },
+          result: scriptList ?? [
+            { id: 'kilo', tag: 'other-script-tag' },
+            { id: 'sts', tag: scriptTag },
+          ],
         });
       return respond(cloudflareStatus, cloudflare(url));
     }
@@ -1719,9 +1737,25 @@ test('a route that can intercept sts.kiloapps.io is a finding, an unrelated rout
     '*.kiloapps.io/*',
     '*sts.kiloapps.io*',
     'sts.kiloapps.io',
+    'https://sts.kiloapps.io/*',
+    'http://sts.kiloapps.io/*',
+    '*://sts.kiloapps.io/*',
+    'https://sts.kiloapps.io/oauth*',
+    'sts.kiloapps.io/v1/*',
+    'sts.kiloapps.io/.well-known/*',
+    '*.kiloapps.io/token*',
+    '*',
+    'STS.KILOAPPS.IO/*',
   ])
     assert.equal(routeInterceptsSts(pattern), true, pattern);
-  for (const pattern of ['kilo.kiloapps.io/*', 'sts.kiloapps.io.evil.example/*', '*.kiloclaw.ai/*'])
+  for (const pattern of [
+    'kilo.kiloapps.io/*',
+    'sts.kiloapps.io.evil.example/*',
+    '*.kiloclaw.ai/*',
+    'other.kiloapps.io/*',
+    'evil-sts.kiloapps.io/*',
+    'https://other.kiloapps.io/*',
+  ])
     assert.equal(routeInterceptsSts(pattern), false, pattern);
   const findings = integrityFindings({
     routes: [{ id: 'r1', pattern: 'sts.kiloapps.io/*', script: 'evil-worker' }],
@@ -1767,6 +1801,21 @@ test('an STS script tag other than the pinned tag pages through watch', async ()
   assert.equal(outputs.integrity, '1');
   assert.match(outputs.payload, /script tag is deadbeef/);
   assert.match(outputs.payload, /deleted and recreated/);
+  // The tag is read from the script LIST endpoint, never the single-script download.
+  assert.ok(stub.calls.some(url => url.endsWith('/workers/scripts')));
+  assert.ok(!stub.calls.some(url => /\/workers\/scripts\/sts$/.test(url)));
+
+  // An absent `sts` list entry, or a non-string tag, is a missing tag finding.
+  for (const scriptList of [
+    [{ id: 'kilo', tag: 'other-script-tag' }],
+    [{ id: 'sts', tag: 42 }],
+    [{ id: 'sts' }],
+  ]) {
+    const missing = stubFetch({ scriptList });
+    const out = await watch({ env: ENV, fetch: missing.fetchImpl, now: NOW });
+    assert.equal(out.integrity, '1');
+    assert.match(out.payload, /script tag is missing/);
+  }
 });
 
 test('an unallowlisted active account token pages; allowlisted and ephemeral STS tokens do not', async () => {
@@ -1811,6 +1860,65 @@ test('a Cloudflare read failure in an enabled integrity check fails the run, nev
   }
 });
 
+test('Custom Domains are paged to the last page: a sts domain only on page 2 is seen', async () => {
+  const stub = stubFetch({
+    domainPages: [
+      [{ id: 'dom-kilo', hostname: 'kilo.kiloapps.io', service: 'kilo' }],
+      [{ id: 'dom-sts', hostname: 'sts.kiloapps.io', service: 'sts' }],
+    ],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  // Reading only page 1 would report the Custom Domain missing.
+  assert.equal(outputs.integrity, '0');
+  assert.ok(stub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=1')));
+  assert.ok(stub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=2')));
+});
+
+test('malformed result_info fails closed in the domains and account-tokens paging', async () => {
+  for (const domainResultInfo of [{}, { total_pages: '2' }]) {
+    const stub = stubFetch({ domainResultInfo });
+    await assert.rejects(watch({ env: ENV, fetch: stub.fetchImpl, now: NOW }));
+  }
+  for (const tokenResultInfo of [{}, { total_pages: '1' }]) {
+    const stub = stubFetch({ tokenResultInfo });
+    await assert.rejects(watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW }));
+  }
+});
+
+test('routes and Custom Domains checks are off unless STS_WATCH_ROUTES_DOMAINS_ENABLED is true', async () => {
+  for (const value of [undefined, 'false', '']) {
+    const env = { ...ENV };
+    if (value === undefined) delete env.STS_WATCH_ROUTES_DOMAINS_ENABLED;
+    else env.STS_WATCH_ROUTES_DOMAINS_ENABLED = value;
+    const stub = stubFetch({
+      routes: [{ id: 'r-evil', pattern: 'sts.kiloapps.io/*', script: 'evil-worker' }],
+      domains: [],
+      integrityStatus: { routes: 403, domains: 500 },
+    });
+    const outputs = await watch({ env, fetch: stub.fetchImpl, now: NOW });
+    // No route/domain finding (a missing domain is not a finding while gated off) and no
+    // read failure: neither endpoint is read at all.
+    assert.equal(outputs.integrity, '0');
+    assert.equal(outputs.payload, undefined);
+    assert.ok(!stub.calls.some(url => url.endsWith('/workers/routes')));
+    assert.ok(!stub.calls.some(url => url.includes('/workers/domains')));
+    // The script-tag check always runs.
+    assert.ok(stub.calls.some(url => url.endsWith('/workers/scripts')));
+  }
+
+  // Direct findings with null routes/domains produce no route or domain findings.
+  const findings = integrityFindings({
+    routes: null,
+    domains: null,
+    scriptTag: PINNED_STS_SCRIPT_TAG,
+    expectedTag: PINNED_STS_SCRIPT_TAG,
+    tokens: null,
+    allowedTokenIds: [],
+    now: NOW,
+  });
+  assert.deepEqual(findings, []);
+});
+
 test('a handled integrity finding is acknowledged in the ledger and not re-paged', async () => {
   const stub = stubFetch({
     routes: [{ id: 'r-evil', pattern: 'sts.kiloapps.io/*', script: 'evil-worker' }],
@@ -1823,6 +1931,10 @@ test('a handled integrity finding is acknowledged in the ledger and not re-paged
 
 test('the watch workflow wires the integrity env vars', () => {
   const check = watchWorkflow.jobs.watch.steps.find(item => item.id === 'watch');
+  assert.equal(
+    check.env.STS_WATCH_ROUTES_DOMAINS_ENABLED,
+    '${{ vars.STS_WATCH_ROUTES_DOMAINS_ENABLED }}'
+  );
   assert.equal(check.env.STS_WATCH_ALLOWED_TOKEN_IDS, '${{ vars.STS_WATCH_ALLOWED_TOKEN_IDS }}');
   assert.equal(check.env.STS_WATCH_ZONE_ID, '${{ vars.STS_WATCH_ZONE_ID }}');
   assert.equal(

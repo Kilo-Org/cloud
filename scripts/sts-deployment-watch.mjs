@@ -3,7 +3,8 @@
 // this job, run by GitHub on a schedule, lists the Cloudflare deployments of `sts` and
 // `sts-staging` and reports each one that no STS deploy job of this repository made.
 //
-// `watch` reads Cloudflare with a token that holds only Workers Scripts Read, and GitHub with the
+// `watch` reads Cloudflare with a token that holds Workers Scripts Read (the routes and Custom
+// Domains reads are gated on `STS_WATCH_ROUTES_DOMAINS_ENABLED`, below), and GitHub with the
 // job's own token (actions: read). The window opens at the start of the newest automatic (attempt
 // 1) scheduled success less five minutes, and the run skips the deployments the newest successful
 // check logged as handled: reported or acknowledged. A quiet run therefore carries its receipts
@@ -25,7 +26,9 @@ export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
  * Worker Custom Domain, so no Workers route may intercept that hostname: routes run before
  * Custom Domains. The zone id and the pinned script `tag` (the tag `ci-deploy-sts` may write,
  * services/sts/src/policy/... scriptTags) are overridable by env: `STS_WATCH_ZONE_ID` and
- * `STS_WATCH_EXPECTED_SCRIPT_TAG`. A recreated STS script answers with a new tag.
+ * `STS_WATCH_EXPECTED_SCRIPT_TAG`. A recreated STS script answers with a new tag. The route and
+ * Custom Domain checks run only when `STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true'` (see
+ * `readIntegrityFindings`); the script-tag check always runs.
  */
 export const STS_HOSTNAME = 'sts.kiloapps.io';
 export const KILOAPPS_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
@@ -343,20 +346,28 @@ function ledgerKeyPart(value) {
 
 /**
  * Whether a Workers route pattern can intercept `sts.kiloapps.io`. Patterns are globs (`*`
- * crosses labels and paths), so the pattern is tested against the hostname and against a
- * hostname-plus-path candidate: `sts.kiloapps.io/*`, `*.kiloapps.io/*` and `*sts.kiloapps.io*`
- * all match, while `other.kiloapps.io/*` does not.
+ * crosses labels and paths) and may carry a scheme (`https://sts.kiloapps.io/oauth*`) or a
+ * path scope (`sts.kiloapps.io/v1/*`): any path on a host glob matching `sts.kiloapps.io`
+ * intercepts STS, because a route on that host runs before the Custom Domain. So the scheme
+ * is stripped, the pattern is split on its first `/`, and only the host glob is matched
+ * (case-insensitively) against the hostname: `sts.kiloapps.io/*`, `*.kiloapps.io/token*`,
+ * `*sts.kiloapps.io*` and `*` all match, while `other.kiloapps.io/*` and
+ * `evil-sts.kiloapps.io/*` do not.
  */
 export function routeInterceptsSts(pattern) {
   if (typeof pattern !== 'string' || pattern === '') return false;
+  const stripped = pattern.replace(/^(?:https?|\*):\/\//i, '');
+  const slash = stripped.indexOf('/');
+  const hostGlob = slash === -1 ? stripped : stripped.slice(0, slash);
+  if (hostGlob === '') return false;
   const glob = new RegExp(
-    `^${pattern
+    `^${hostGlob
       .toLowerCase()
       .split('*')
       .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
       .join('.*')}$`
   );
-  return glob.test(STS_HOSTNAME) || glob.test(`${STS_HOSTNAME}/`);
+  return glob.test(STS_HOSTNAME);
 }
 
 /**
@@ -367,7 +378,9 @@ export function routeInterceptsSts(pattern) {
  * is reached by Custom Domain), so every intercepting route is a finding, whatever it points
  * at. An ephemeral STS token carries the `sts-<environment>-` name prefix and an expiry (STS
  * always sets one); a same-named token without an expiry is not one STS handed over.
- * `tokens` is null when the token check is not configured.
+ * `tokens` is null when the token check is not configured. `routes` and `domains` are null
+ * when the routes/Custom Domains checks are not enabled (`STS_WATCH_ROUTES_DOMAINS_ENABLED`
+ * is not `true`), and then produce no findings at all.
  */
 export function integrityFindings({
   routes,
@@ -386,7 +399,7 @@ export function integrityFindings({
     seen.add(key);
     findings.push({ kind, key, message });
   };
-  for (const route of routes) {
+  for (const route of routes ?? []) {
     if (!routeInterceptsSts(route.pattern)) continue;
     add(
       'route',
@@ -394,14 +407,14 @@ export function integrityFindings({
       `Workers route ${route.pattern} can intercept ${STS_HOSTNAME} and points to ${route.script ?? 'no Worker'} (route id ${route.id ?? 'unknown'}); routes run before Custom Domains`
     );
   }
-  const stsDomains = domains.filter(domain => domain.hostname === STS_HOSTNAME);
-  if (stsDomains.length === 0) {
+  const stsDomains = domains ? domains.filter(domain => domain.hostname === STS_HOSTNAME) : null;
+  if (stsDomains !== null && stsDomains.length === 0) {
     add(
       'custom-domain-missing',
       STS_HOSTNAME,
       `Worker Custom Domain ${STS_HOSTNAME} is missing; ${STS_HOSTNAME} does not resolve to the sts Worker`
     );
-  } else {
+  } else if (stsDomains !== null) {
     if (stsDomains.length > 1)
       add(
         'custom-domain-duplicate',
@@ -944,8 +957,13 @@ async function priorHealthReceipt(env, fetchImpl, gh, currentWatermarkId) {
  * Reads the same-account integrity surface and returns its findings. Every read is fail-closed,
  * like the deployments read: a non-200 (getJson throws), `success !== true`, or a result of the
  * wrong shape throws, so the run fails and health pages the outage — a read failure is never
- * quiet. The token check runs only when `STS_WATCH_ALLOWED_TOKEN_IDS` is set (comma-separated
- * allowlist): until the watch token holds Account API Tokens Read, the other checks still run.
+ * quiet. The script-tag check always runs: the existing watch token already holds Workers
+ * Scripts Read. The Workers Routes and Workers Custom Domains checks run only when
+ * `STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true'`, so scheduled runs keep passing until the watch
+ * token gains those two read scopes and `vars.STS_WATCH_ROUTES_DOMAINS_ENABLED` is flipped to
+ * `true`; when enabled, any Cloudflare read error still fails the run closed. The token check
+ * runs only when `STS_WATCH_ALLOWED_TOKEN_IDS` is set (comma-separated allowlist): until the
+ * watch token holds Account API Tokens Read, the other checks still run.
  * `STS_WATCH_ZONE_ID` and `STS_WATCH_EXPECTED_SCRIPT_TAG` override the pinned defaults when set.
  */
 async function readIntegrityFindings(env, fetchImpl, now) {
@@ -953,39 +971,53 @@ async function readIntegrityFindings(env, fetchImpl, now) {
   const account = `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}`;
   const zoneId = env.STS_WATCH_ZONE_ID || KILOAPPS_ZONE_ID;
   const expectedTag = env.STS_WATCH_EXPECTED_SCRIPT_TAG || PINNED_STS_SCRIPT_TAG;
+  const routesDomainsEnabled = env.STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true';
   const cfList = async (url, what) => {
     const body = await getJson(fetchImpl, url, headers);
     if (body?.success !== true || !Array.isArray(body.result))
       throw new Error(`Cloudflare ${what} could not be read`);
     return body.result;
   };
-  const routes = await cfList(
-    `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/workers/routes`,
-    'routes of the kiloapps.io zone'
-  );
-  for (const route of routes)
-    if (typeof route?.pattern !== 'string')
-      throw new Error('Cloudflare routes of the kiloapps.io zone could not be read');
-  const domains = await cfList(`${account}/workers/domains`, 'Worker Custom Domains');
-  for (const domain of domains)
-    if (typeof domain?.hostname !== 'string' || typeof domain?.service !== 'string')
-      throw new Error('Cloudflare Worker Custom Domains could not be read');
-  const scriptBody = await getJson(
-    fetchImpl,
-    `${account}/workers/scripts/${STS_SCRIPTS.production}`,
-    headers,
-    { allowNotFound: true }
-  );
-  let scriptTag = null;
-  if (scriptBody !== NOT_FOUND) {
-    if (
-      scriptBody?.success !== true ||
-      typeof scriptBody.result !== 'object' ||
-      scriptBody.result === null
-    )
-      throw new Error('Cloudflare sts script could not be read');
-    scriptTag = typeof scriptBody.result.tag === 'string' ? scriptBody.result.tag : null;
+  // A missing or non-numeric `result_info.total_pages` is malformed paging information, not
+  // the end of the list: fail closed instead of silently stopping after page 1.
+  const totalPagesOf = (body, what) => {
+    const totalPages = body.result_info?.total_pages;
+    if (!Number.isInteger(totalPages) || totalPages < 1)
+      throw new Error(`Cloudflare ${what} could not be read`);
+    return totalPages;
+  };
+  let routes = null;
+  let domains = null;
+  if (routesDomainsEnabled) {
+    routes = await cfList(
+      `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/workers/routes`,
+      'routes of the kiloapps.io zone'
+    );
+    for (const route of routes)
+      if (typeof route?.pattern !== 'string')
+        throw new Error('Cloudflare routes of the kiloapps.io zone could not be read');
+    domains = [];
+    for (let page = 1; page <= 20; page += 1) {
+      const url = `${account}/workers/domains?page=${page}&per_page=100`;
+      const body = await getJson(fetchImpl, url, headers);
+      if (body?.success !== true || !Array.isArray(body.result))
+        throw new Error('Cloudflare Worker Custom Domains could not be read');
+      for (const domain of body.result)
+        if (typeof domain?.hostname !== 'string' || typeof domain?.service !== 'string')
+          throw new Error('Cloudflare Worker Custom Domains could not be read');
+      domains.push(...body.result);
+      const totalPages = totalPagesOf(body, 'Worker Custom Domains');
+      if (page >= totalPages) break;
+      if (page === 20) throw new Error('Cloudflare Worker Custom Domains could not be read');
+    }
   }
+  // The tag comes from the script LIST endpoint: `GET /workers/scripts` answers
+  // `{ success: true, result: [{ id, tag, ... }] }` (services/sts listScripts). The
+  // single-script download endpoint carries no `tag`. An absent `sts` entry, or a non-string
+  // tag, is a missing tag (null), reported as a finding — not a read failure.
+  const scripts = await cfList(`${account}/workers/scripts`, 'sts script list');
+  const stsScript = scripts.find(entry => entry?.id === STS_SCRIPTS.production);
+  const scriptTag = typeof stsScript?.tag === 'string' ? stsScript.tag : null;
   let tokens = null;
   let allowedTokenIds = [];
   if (env.STS_WATCH_ALLOWED_TOKEN_IDS) {
@@ -1002,8 +1034,8 @@ async function readIntegrityFindings(env, fetchImpl, now) {
         if (typeof token?.id !== 'string' || typeof token?.name !== 'string')
           throw new Error('Cloudflare account API tokens could not be read');
       tokens.push(...body.result);
-      const totalPages = body.result_info?.total_pages;
-      if (typeof totalPages !== 'number' || page >= totalPages) break;
+      const totalPages = totalPagesOf(body, 'account API tokens');
+      if (page >= totalPages) break;
       if (page === 20) throw new Error('Cloudflare account API tokens could not be read');
     }
   }

@@ -126,7 +126,14 @@ export type TokenCreation =
   /** Cloudflare made the token `tokenId` but its answer cannot be read otherwise: delete it. */
   | { status: 'unverified'; tokenId: string }
   /** A timeout, a transport error, a 5xx or a 200 that names no token: a token may exist. */
-  | { status: 'unknown'; detail: string; retryAfterMs: number | null; httpStatus: number | null };
+  | {
+      status: 'unknown';
+      detail: string;
+      retryAfterMs: number | null;
+      httpStatus: number | null;
+      /** True for transient Cloudflare 5xx or timeout/transport failures; false for unreadable 200/3xx. */
+      retryable: boolean;
+    };
 
 /** A call that could not reach Cloudflare, or that Cloudflare refused. */
 export type CloudflareUnreachable = {
@@ -281,7 +288,13 @@ export class CloudflareTokens {
       });
     } catch (error) {
       if (error instanceof CloudflareTransportError) {
-        return { status: 'unknown', detail: error.detail, retryAfterMs: null, httpStatus: null };
+        return {
+          status: 'unknown',
+          detail: error.detail,
+          retryAfterMs: null,
+          httpStatus: null,
+          retryable: true,
+        };
       }
       throw error;
     }
@@ -302,6 +315,7 @@ export class CloudflareTokens {
         detail: `cloudflare token create failed with status ${response.status}`,
         retryAfterMs: retry,
         httpStatus: response.status,
+        retryable: response.status >= 500 && response.status < 600,
       };
     }
     const body: unknown = await readCappedJson(response, 1024 * 1024);
@@ -314,6 +328,7 @@ export class CloudflareTokens {
         detail: 'cloudflare token create response did not match',
         retryAfterMs: null,
         httpStatus: null,
+        retryable: false,
       };
     }
     const { result } = parsed.data;

@@ -823,11 +823,10 @@ export class DeployTokenDO extends DurableObject<Env> {
         );
       }
       await this.#auditMintFailed(caller, grant.permissionSet, slot, 'unknown', null);
-      const isRetryable5xx =
-        created.httpStatus !== null && created.httpStatus >= 500 && created.httpStatus < 600;
-      const retryDelayMs = isRetryable5xx
+      const retryDelayMs = created.retryable
         ? Math.max(DEPLOY_TOKEN_CREATE_RETRY_DELAY_MS, created.retryAfterMs ?? 0)
         : null;
+
       return {
         result: await this.#failCreation(slot, created.retryAfterMs),
         retryDelayMs,

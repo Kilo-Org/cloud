@@ -296,11 +296,18 @@ it('leaves bulk unblock behind an unsettled block and keeps the invalidation flo
   expect(unblocked?.version).toBeGreaterThan(floor?.version ?? 0);
   expect(unblocked?.lastInvalidatingVersion).toBe(floor?.lastInvalidatingVersion);
   const effects = await db
-    .select({ kind: authorityOutbox.kind })
+    .select({ kind: authorityOutbox.kind, source_version: authorityOutbox.source_version })
     .from(authorityOutbox)
     .where(eq(authorityOutbox.subject, id))
     .orderBy(authorityOutbox.source_version);
   expect(effects.map(row => row.kind)).toEqual(['revoke', 'unblock']);
+  // The explicit `unblock` subject operation lands strictly before the blocked-to-active
+  // mirror snapshot the unblock queued: the snapshot carries the copy marker's version.
+  const marker = await db.query.uts_account_import_outbox.findFirst({
+    where: eq(copyOutbox.user_id, id),
+  });
+  expect(marker?.source_version).toBe(unblocked?.version);
+  expect(effects[1]?.source_version).toBeLessThan(marker?.source_version ?? 0);
 });
 
 it('holds a claimed copy until its pending session end settles', async () => {

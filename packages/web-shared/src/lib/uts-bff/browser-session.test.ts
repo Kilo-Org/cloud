@@ -1206,27 +1206,48 @@ describe('readBrowserSessionForRequest', () => {
     });
   });
 
-  test('an in-flight ordinary read cannot overwrite passkey freshness', async () => {
-    const { sessionCookie } = await signIn();
-    const delayed = gatedSetup();
-    const pending = readBrowserSessionForRequest(delayed.setup, sessionCookie);
-    await delayed.reached;
-    for (const session of uts.sessions.values()) session.amr = ['email', 'passkey'];
+  test.each([
+    ['fresh', 0],
+    ['fresh', 1],
+    ['reuse', 0],
+    ['reuse', 1],
+  ] as const)(
+    'a delayed %s read cannot overwrite step-up completed %i seconds after sign-in',
+    async (olderPolicy, seconds) => {
+      const { sessionCookie } = await signIn();
+      const session = [...uts.sessions.values()].find(value => value.subject === SUBJECT);
+      if (session === undefined) throw new Error('Expected the issuer session');
+      const originalAuthTime = session.auth_time;
+      const delayed = gatedSetup();
+      const [olderRead, newerRead] =
+        olderPolicy === 'fresh'
+          ? [readBrowserSession, readBrowserSessionForRequest]
+          : [readBrowserSessionForRequest, readBrowserSession];
+      const pending = olderRead(delayed.setup, sessionCookie);
+      await delayed.reached;
 
-    try {
-      expect(await readBrowserSession(setup, sessionCookie)).toMatchObject({
+      clock += seconds * 1000;
+      session.auth_time += seconds;
+      session.amr = ['email', 'passkey'];
+      const steppedUp = {
         status: 'active',
-        session: { amr: ['email', 'passkey'] },
+        session: { auth_time: session.auth_time, amr: ['email', 'passkey'] },
+      };
+      try {
+        expect(await newerRead(setup, sessionCookie)).toMatchObject(steppedUp);
+      } finally {
+        delayed.release();
+      }
+
+      expect(await pending).toMatchObject({
+        status: 'active',
+        session: { auth_time: originalAuthTime, amr: ['email'] },
       });
-    } finally {
-      delayed.release();
+      const calls = readCalls();
+      expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject(steppedUp);
+      expect(readCalls()).toBe(calls);
     }
-    expect(await pending).toMatchObject({ status: 'active', session: { amr: ['email'] } });
-    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject({
-      status: 'active',
-      session: { amr: ['email', 'passkey'] },
-    });
-  });
+  );
 
   test('a fresh read that finds the session ended drops the cached answer', async () => {
     const { sessionCookie } = await signIn();

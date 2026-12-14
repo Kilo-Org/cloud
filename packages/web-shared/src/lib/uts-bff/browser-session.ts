@@ -1345,9 +1345,20 @@ function sessionIsLive(session: BrowserSession, now: number): boolean {
   return session.expires_at > seconds && session.idle_expires_at > seconds;
 }
 
-function rememberSessionRead(key: string, session: BrowserSession, now: number): void {
+function rememberSessionRead(key: string, session: BrowserSession, readAt: number): void {
+  const current = sessionReadCache.get(key)?.session;
+  // UTS adds passkey to an existing handle and reports auth_time in whole seconds.
+  if (
+    current !== undefined &&
+    (current.auth_time > session.auth_time ||
+      (current.auth_time === session.auth_time &&
+        current.amr.includes('passkey') &&
+        !session.amr.includes('passkey')))
+  ) {
+    return;
+  }
   sessionReadCache.delete(key);
-  sessionReadCache.set(key, { session, readAt: now, usedAt: now });
+  sessionReadCache.set(key, { session, readAt, usedAt: readAt });
   if (sessionReadCache.size > MAX_CACHED_SESSION_READS) {
     const oldest = sessionReadCache.keys().next();
     if (!oldest.done) sessionReadCache.delete(oldest.value);

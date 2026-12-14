@@ -109,14 +109,9 @@ async function main() {
     console.log(
       `Stale removal tombstones before: ${preview.rows} (organizations: ${preview.organizations})`
     );
-    const confirmed = await cliConfirm(
+    await cliConfirm(
       `Delete ${preview.rows} stale removal tombstones across ${preview.organizations} organizations?`
     );
-    if (!confirmed) {
-      console.log('Aborted.');
-      process.exitCode = 1;
-      return;
-    }
   }
 
   const outcome = await db.transaction(async tx => {

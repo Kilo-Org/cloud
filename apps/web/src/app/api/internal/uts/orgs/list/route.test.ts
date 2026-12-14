@@ -530,6 +530,7 @@ describe('pending WorkOS restoration invitation header on sign-in checks', () =>
       organization_id: organizationId,
       email,
       role: 'member',
+      invited_by: userId,
       token: `tok-${randomUUID()}`,
       created_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
       expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
@@ -581,12 +582,14 @@ describe('pending WorkOS restoration invitation header on sign-in checks', () =>
       organization_id: organizationId,
       email,
       role: 'member',
+      invited_by: userId,
       token: `tok-${randomUUID()}`,
       created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
       expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
       authentication_requirement: 'workos',
       sso_source_organization_id: organizationId,
     });
+
 
     const signin = await call(
       { appUserId: userId, appOrganizationId: organizationId },

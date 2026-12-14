@@ -741,6 +741,7 @@ it('admits a removed WorkOS user with a newer live WorkOS restoration invite wit
     organization_id: input.appOrganizationId,
     email: input.email,
     role: 'member',
+    invited_by: id,
     token: `tok-${randomUUID()}`,
     expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
     created_at: daysAgo(1),
@@ -814,11 +815,13 @@ it.each([
     organization_id: input.appOrganizationId,
     email: input.email,
     role: 'member',
+    invited_by: id,
     token: `tok-${randomUUID()}`,
     sso_source_organization_id:
       invitePatch.authentication_requirement === 'workos' ? input.appOrganizationId : null,
     ...invitePatch,
   });
+
 
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
   expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();

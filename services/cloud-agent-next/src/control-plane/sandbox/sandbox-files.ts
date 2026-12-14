@@ -321,33 +321,8 @@ export class SandboxFileTransfers {
   }
 
   async remove(path: string): Promise<SandboxFileResult<null>> {
-    return this.simpleOperation('remove', path);
-  }
-
-  async mkdir(path: string): Promise<SandboxFileResult<null>> {
-    return this.simpleOperation('mkdir', path);
-  }
-
-  async rename(from: string, to: string): Promise<SandboxFileResult<null>> {
     const result = await this.ports.request(
-      {
-        type: 'sandbox.file.op',
-        requestId: crypto.randomUUID(),
-        op: 'rename',
-        path: from,
-        to,
-      },
-      TRANSFER_TIMEOUT_MS
-    );
-    return result.ok ? { ok: true, value: null } : { ok: false, error: wrapperFailure(result) };
-  }
-
-  private async simpleOperation(
-    op: 'remove' | 'mkdir',
-    path: string
-  ): Promise<SandboxFileResult<null>> {
-    const result = await this.ports.request(
-      { type: 'sandbox.file.op', requestId: crypto.randomUUID(), op, path },
+      { type: 'sandbox.file.op', requestId: crypto.randomUUID(), op: 'remove', path },
       TRANSFER_TIMEOUT_MS
     );
     return result.ok ? { ok: true, value: null } : { ok: false, error: wrapperFailure(result) };

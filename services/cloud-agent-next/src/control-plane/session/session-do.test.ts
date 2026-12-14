@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 import * as utsSocketRevocation from '../../uts-socket-revocation.js';
-import { SandboxControlV2 } from '../sandbox/sandbox-do.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../socket-alarm.js';
 import { SandboxSessionV2 } from './session-do.js';
 
@@ -17,7 +16,6 @@ afterEach(() => {
 it.each([
   { prototype: SandboxSessionV2.prototype, tag: 'stream', maintenanceIn: 10_000 },
   { prototype: SandboxSessionV2.prototype, tag: 'terminal', maintenanceIn: null },
-  { prototype: SandboxControlV2.prototype, tag: 'sandbox-status', maintenanceIn: 60_000 },
 ])('rechecks an idle $tag socket and re-arms without running maintenance', async fixture => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(200_000);

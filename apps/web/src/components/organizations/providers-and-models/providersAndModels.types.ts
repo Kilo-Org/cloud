@@ -36,18 +36,21 @@ export type ProviderOffering = OfferingPricing & {
   providerIconUrl: string | null;
   trains: boolean;
   retainsPrompts: boolean;
+  safetyRetention: boolean;
   byokOnly?: boolean;
   /** Why the offering is BYOK only, when the provider itself is not (see `IsKiloByokOnlyOffering`). */
   byokOnlyDescription?: string;
-  /** The regions Vercel AI Gateway can pin the model to at this provider. */
-  vercelInferenceRegions: OrganizationDataRegion[];
+  /** The regions where inference can be pinned for this model and provider. */
+  inferenceRegions: OrganizationDataRegion[];
 };
 
 export type ProviderModelRow = OfferingPricing & {
+  inferenceRegions: OrganizationDataRegion[];
   modelId: string;
   modelName: string;
   preferredIndex: number | undefined;
   sourceIndex: number;
   trains: boolean;
   retainsPrompts: boolean;
+  safetyRetention: boolean;
 };

@@ -178,14 +178,9 @@ import {
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
-import {
-  kilo_pass_issuances,
-  kilo_pass_issuance_items,
-  microdollar_usage,
-  type User,
-} from '@kilocode/db/schema';
+import { kilo_pass_issuances, kilo_pass_issuance_items, type User } from '@kilocode/db/schema';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { sum } from 'drizzle-orm';
+import { readAdminKiloPassUsageMicrodollars } from '@/lib/kilo-pass/admin-period-usage';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { revalidatePath } from 'next/cache';
@@ -1526,20 +1521,15 @@ export const adminRouter = createTRPCRouter({
 
         let currentPeriodUsageUsd: number | null = null;
         if (latestBaseIssuance) {
-          const result = await db
-            .select({
-              totalCost_mUsd: sql<unknown>`COALESCE(${sum(microdollar_usage.cost)}, 0)`,
-            })
-            .from(microdollar_usage)
-            .where(
-              and(
-                eq(microdollar_usage.kilo_user_id, input.userId),
-                isNull(microdollar_usage.organization_id),
-                sql`${microdollar_usage.created_at} >= ${latestBaseIssuance.itemCreatedAt}`,
-                sql`${microdollar_usage.created_at} < now()`
-              )
-            );
-          const raw = Number(result[0]?.totalCost_mUsd);
+          const raw = await db.transaction(
+            tx =>
+              readAdminKiloPassUsageMicrodollars(
+                tx,
+                input.userId,
+                latestBaseIssuance.itemCreatedAt
+              ),
+            { isolationLevel: 'repeatable read', accessMode: 'read only' }
+          );
           currentPeriodUsageUsd = isNaN(raw) ? 0 : Math.round(fromMicrodollars(raw) * 100) / 100;
         }
 

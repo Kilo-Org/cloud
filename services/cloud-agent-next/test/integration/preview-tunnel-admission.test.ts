@@ -22,6 +22,7 @@ import {
   startTunnelSandbox,
   type TunnelSandbox,
 } from './helpers/preview-tunnel-sandbox.js';
+import { expireAllocation } from './helpers/sandbox-control.js';
 
 afterEach(async () => {
   await reset();
@@ -130,9 +131,9 @@ describe('Preview tunnel admission', () => {
 
   it('refuses a connect for a stopped allocation', async () => {
     const sandbox = await startTunnelSandbox({ previewTunnel: true });
-    await sandbox.stub.reportProviderGone();
+    sandbox.wrapper.close();
+    await expireAllocation(sandbox.stub);
     expect((await sandbox.stub.getAllocationState()).kind).toBe('stopped');
     expect((await connect(sandbox.sandboxId, bearer(sandbox.launchCredential))).status).toBe(403);
-    sandbox.wrapper.close();
   });
 });

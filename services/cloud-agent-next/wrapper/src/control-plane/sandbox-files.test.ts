@@ -368,6 +368,80 @@ describe('files', () => {
     expect(read.result.ok).toBe(false);
   });
 
+  it('creates missing parents for a write only, as mkdir -p would', async () => {
+    const files = service();
+    expect(
+      files.beginWrite({
+        type: 'sandbox.file.write.begin',
+        requestId: 'w-deep',
+        path: 'new/deeper/file.txt',
+        size: 2,
+      }).ok
+    ).toBe(true);
+    files.writeChunk({
+      type: 'sandbox.file.write.chunk',
+      requestId: 'w-deep',
+      seq: 0,
+      data: Buffer.from('hi').toString('base64'),
+    });
+    expect(files.endWrite({ type: 'sandbox.file.write.end', requestId: 'w-deep' }).ok).toBe(true);
+    expect(await fs.readFile(path.join(workspace, 'new/deeper/file.txt'), 'utf8')).toBe('hi');
+    expect((await fs.stat(path.join(workspace, 'new/deeper'))).isDirectory()).toBe(true);
+
+    // Reads, listings and deletes still answer not found and create nothing.
+    const read = await files.operate(op({ op: 'read', path: 'absent/file.txt' }));
+    if (!('data' in read)) throw new Error('expected a read reply');
+    expect(read.result).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(plain(await files.operate(op({ op: 'remove', path: 'absent/file.txt' }))).ok).toBe(
+      false
+    );
+    expect(fsSync.existsSync(path.join(workspace, 'absent'))).toBe(false);
+  });
+
+  it('refuses a parent name too long to create as an invalid path, not a permission', () => {
+    const files = service();
+    const begin = files.beginWrite({
+      type: 'sandbox.file.write.begin',
+      requestId: 'w-long',
+      path: `${'n'.repeat(256)}/file.txt`,
+      size: 1,
+    });
+    expect(begin).toMatchObject({ ok: false, error: { code: 'invalid_path', retryable: false } });
+  });
+
+  // Root may give a directory to any owner, so only an unprivileged run can see the refusal.
+  it.skipIf(process.getuid?.() === 0)(
+    'removes a parent it created but could not give to the workload',
+    () => {
+      const files = service({ owner: { uid: 0, gid: 0 } });
+      const begin = files.beginWrite({
+        type: 'sandbox.file.write.begin',
+        requestId: 'w-owner',
+        path: 'unowned/file.txt',
+        size: 1,
+      });
+      expect(begin.ok).toBe(false);
+      // A retry must create the directory again, so it can give it away then.
+      expect(fsSync.existsSync(path.join(workspace, 'unowned'))).toBe(false);
+    }
+  );
+
+  it('never creates a parent through a symlink or over a file', async () => {
+    await fs.symlink(outside, path.join(workspace, 'escape'));
+    await fs.writeFile(path.join(workspace, 'plain'), 'file');
+    const files = service();
+    for (const [requestId, target] of [
+      ['w-link', 'escape/sub/x.txt'],
+      ['w-file', 'plain/sub/x.txt'],
+    ] as const) {
+      expect(
+        files.beginWrite({ type: 'sandbox.file.write.begin', requestId, path: target, size: 1 }).ok
+      ).toBe(false);
+    }
+    expect(fsSync.existsSync(path.join(outside, 'sub'))).toBe(false);
+    expect(await fs.readFile(path.join(workspace, 'plain'), 'utf8')).toBe('file');
+  });
+
   it('refuses to remove the workspace root', async () => {
     const files = service();
     expect(plain(await files.operate(op({ op: 'remove', path: '' }))).ok).toBe(false);

@@ -191,8 +191,9 @@ async function computeAIAdoptionTimeseries(
 
   // Fetch all component data in parallel
   const [agentInteractionsData, cloudAgentSessionsData, codeReviewsData] = await Promise.all([
-    withBoundedReplicaRead(tx =>
-      getAgentInteractionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    withBoundedReplicaRead(
+      tx => getAgentInteractionsPerDay(organizationId, extendedStartDateStr, endDate, tx),
+      { snapshot: true }
     ),
     withBoundedReplicaRead(tx =>
       getCloudAgentSessionsPerDay(organizationId, extendedStartDateStr, endDate, tx)

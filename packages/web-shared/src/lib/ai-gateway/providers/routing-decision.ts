@@ -364,7 +364,7 @@ const ByokFailoverAttemptSchema = z.object({
   status: z.number().int(),
   /** A machine-readable code from the error body, such as `rate_limit_error`; never its message. */
   error_code: z.string().optional(),
-  /** Until the upstream answered with response headers, or failed without them. */
+  /** Until the attempt returned, including any bounded check for a streamed refusal. */
   duration_ms: z.number().int().nonnegative(),
   /** `failed-over`: the next BYOK key took the request. The last attempt is `served` or `failed`. */
   outcome: z.enum(['failed-over', 'served', 'failed']),

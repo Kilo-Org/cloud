@@ -1,8 +1,5 @@
 import { readRoute } from '../../src/control-plane/sandbox/routes.js';
-import {
-  RUNTIME_CONTRACT_KEY,
-  readRuntimeContract,
-} from '../../src/control-plane/sandbox/runtime-contract.js';
+import { readRuntimeContract } from '../../src/control-plane/sandbox/runtime-contract.js';
 import { createExecutionContext, runInDurableObject, env, reset } from 'cloudflare:test';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
@@ -55,6 +52,8 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { createTestStsDouble } from './helpers/session-sync-double.js';
 import { waitFor } from './wait-for.js';
+import { expireAllocation } from './helpers/sandbox-control.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const { issueFaults } = vi.hoisted(() => ({
   issueFaults: new Map<string, { status: 'denied' | 'unavailable'; attempts: number }>(),
@@ -268,10 +267,7 @@ async function installSandbox(
       KILO_OPENROUTER_BASE: WORKER_URL,
       KILO_SESSION_INGEST_URL: WORKER_URL,
     });
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
+    installFakeProvider(instance, provider.adapter);
   });
   return sandboxStub;
 }
@@ -360,8 +356,8 @@ async function createSharedScope(
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
   const { credential, allocationId } = launchIdentity(provider);
   if (options.allocation === 'existing') {
-    await runInDurableObject(sandbox, instance => {
-      instance.ctx.storage.kv.delete(RUNTIME_CONTRACT_KEY);
+    await runInDurableObject(sandbox, (_instance, state) => {
+      state.storage.kv.delete('allocation_runtime_contract');
     });
   }
   const wrapper = await FakeWrapper.connect({
@@ -449,8 +445,8 @@ async function seedAccepted(
 ): Promise<void> {
   const handleDigest = await digestRuntimeProxyHandle(handle);
   const scopeId = scopeGrantId.split(':')[0] ?? scopeGrantId;
-  await runInDurableObject(sandbox, instance => {
-    addAcceptedHandleSync(instance.ctx.storage.kv, scopeGrantId, {
+  await runInDurableObject(sandbox, (_instance, state) => {
+    addAcceptedHandleSync(state.storage.kv, scopeGrantId, {
       handleDigest,
       handle,
       issuerSessionId: issuer.sessionId,
@@ -458,6 +454,62 @@ async function seedAccepted(
       exp,
       fence,
     });
+  });
+}
+
+/**
+ * Starts a fresh prepare attempt for `member` on the same wrapper, which runs the adopted-scope
+ * claim again. With `mint`, the member's Session DO answers the canonical mint with that string,
+ * so the claim sees it as its candidate.
+ */
+async function reprepare(
+  sandbox: DurableObjectStub<SandboxControlV2>,
+  member: Member,
+  mint?: string
+): Promise<void> {
+  const input = await runInDurableObject(sandbox, async (instance, state) => {
+    if (mint !== undefined) {
+      const peerFor = instance.sessionPeerFor;
+      instance.sessionPeerFor = (ownerId, sessionId, options) => {
+        const peer = peerFor(ownerId, sessionId, options);
+        if (peer === null || sessionId !== member.sessionId) return peer;
+        // The peer is a Durable Object stub, whose methods are RPC stubs bound to it already.
+        return new Proxy(peer, {
+          get: (target, key) =>
+            key === 'issueRuntimeCredentialProxyGrant'
+              ? async () => mint
+              : Reflect.get(target, key),
+        });
+      };
+    }
+    const db = drizzle(state.storage);
+    const route = await readRoute(db, member.sessionId);
+    if (!route?.credentialSource) throw new Error('missing route');
+    db.update(routes).set({ state: 'failed' }).where(eq(routes.session_id, member.sessionId)).run();
+    const { kilo: _kilo, ...spec } = route.spec;
+    const git = spec.git;
+    return {
+      spec: {
+        ...spec,
+        ...(git
+          ? { git: { url: git.url, ...(git.platform ? { platform: git.platform } : {}) } }
+          : {}),
+      },
+      credentials: route.credentialSource,
+    };
+  });
+  await sandbox.prepare(input);
+}
+
+/** The digests the accepted set holds, across every scope. */
+async function acceptedDigests(sandbox: DurableObjectStub<SandboxControlV2>): Promise<string[]> {
+  return runInDurableObject(sandbox, (_instance, state) => {
+    const store = state.storage.kv.get<Record<string, Array<{ handleDigest: string }>>>(
+      'runtime_proxy_accepted_handles'
+    );
+    return Object.values(store ?? {})
+      .flat()
+      .map(entry => entry.handleDigest);
   });
 }
 
@@ -510,10 +562,7 @@ describe('rolling runtime compatibility', () => {
     expect(jwt.decode(second!.handle)).toMatchObject({ sessionId: second!.sessionId });
     await runInDurableObject(sandbox, async (instance, state) => {
       const restored = new SandboxControlV2(state, instance.env);
-      Object.assign(restored, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(restored, provider.adapter);
       expect((await restored.getAllocationState()).kind).toBe('connected');
       for (const member of members) {
         expect((await restored.status({ sessionId: member.sessionId })).view.state).toBe('ready');
@@ -523,8 +572,8 @@ describe('rolling runtime compatibility', () => {
     // A newer wrapper reconnecting to this allocation must not enable sharing.
     const replacement = await FakeWrapper.connect({ sandboxId, credential });
     expect((await replacement.hello({ wrapperId: 'wr_1', allocationId }))?.type).toBe('welcome');
-    await runInDurableObject(sandbox, instance => {
-      expect(readRuntimeContract(instance.ctx.storage.kv, allocationId)).toBe('legacy');
+    await runInDurableObject(sandbox, (_instance, state) => {
+      expect(readRuntimeContract(state.storage.kv, allocationId)).toBe('legacy');
     });
     expect((await sandbox.status({ sessionId: first!.sessionId })).view.state).toBe('ready');
     expect((await sandbox.status({ sessionId: second!.sessionId })).view.state).toBe('ready');
@@ -533,7 +582,7 @@ describe('rolling runtime compatibility', () => {
   });
 
   it('enables sharing when an old allocation ends through its normal lifecycle', async () => {
-    const { sandbox, provider, sandboxId, members } = await createSharedScope(2, {
+    const { sandbox, provider, wrapper, sandboxId, members } = await createSharedScope(2, {
       wrapper: 'legacy',
     });
     const inputs = await runInDurableObject(sandbox, async (_instance, state) => {
@@ -556,7 +605,8 @@ describe('rolling runtime compatibility', () => {
         })
       );
     });
-    await sandbox.reportProviderGone();
+    wrapper.close();
+    await expireAllocation(sandbox);
     await sandbox.prepare(inputs[0]!);
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
     const launch = provider.launchEnvs[1]!;
@@ -838,8 +888,8 @@ describe('SandboxControlV2 scope-handle resolution', () => {
     });
     const foreignHandle = await issueRuntimeCredentialProxyHandle(env, grant);
     const handleDigest = await digestRuntimeProxyHandle(foreignHandle);
-    await runInDurableObject(sandbox, instance => {
-      addAcceptedHandleSync(instance.ctx.storage.kv, scopeGrantId, {
+    await runInDurableObject(sandbox, (_instance, state) => {
+      addAcceptedHandleSync(state.storage.kv, scopeGrantId, {
         handleDigest,
         issuerSessionId: issuer!.sessionId,
         scopeId: scopeGrantId.split(':')[0] ?? scopeGrantId,
@@ -893,6 +943,32 @@ describe('SandboxControlV2 scope-handle resolution', () => {
   });
 });
 
+/** Signs a handle for `session` under `fence`, as the Session DO's mint would. */
+function signFenceHandle(
+  session: Member,
+  fence: AcceptedHandleFence,
+  options: { userId?: string; leaseExpiresAt?: number } = {}
+): Promise<string> {
+  return issueRuntimeCredentialProxyHandle(
+    env,
+    createRuntimeProxyGrant({
+      plane: 'control',
+      authorizationId: crypto.randomUUID(),
+      sessionId: session.sessionId,
+      kiloSessionId: session.kiloId,
+      userId: options.userId ?? USER_ID,
+      orgId: ORG_ID,
+      mode: 'direct',
+      allocationId: fence.allocationId,
+      providerInstanceId: fence.providerInstanceId,
+      connectionId: fence.connectionId,
+      wrapperInstanceId: fence.wrapperInstanceId,
+      leaseExpiresAt: options.leaseExpiresAt ?? Date.now() + 3_600_000,
+      state: 'active',
+    })
+  );
+}
+
 describe('adopted-handle claim and accepted-set consistency', () => {
   it('records and serves the handle the member rows already hold', async () => {
     const { sandbox, wrapper, scopeGrantId, members, origin } = await createSharedScope(2);
@@ -902,50 +978,15 @@ describe('adopted-handle claim and accepted-set consistency', () => {
 
     // A live accepted entry for a string no member row holds keeps the scope
     // adopted under this fence while the rows' own string has no entry.
-    const other = createRuntimeProxyGrant({
-      plane: 'control',
-      authorizationId: crypto.randomUUID(),
-      sessionId: creator.sessionId,
-      kiloSessionId: creator.kiloId,
-      userId: USER_ID,
-      orgId: ORG_ID,
-      mode: 'direct',
-      allocationId: fence.allocationId,
-      providerInstanceId: fence.providerInstanceId,
-      connectionId: fence.connectionId,
-      wrapperInstanceId: fence.wrapperInstanceId,
-      leaseExpiresAt: Date.now() + 3_600_000,
-      state: 'active',
-    });
-    const markerHandle = await issueRuntimeCredentialProxyHandle(env, other);
-    await runInDurableObject(sandbox, instance => {
-      instance.ctx.storage.kv.delete('runtime_proxy_accepted_handles');
+    const markerHandle = await signFenceHandle(creator, fence);
+    await runInDurableObject(sandbox, (_instance, state) => {
+      state.storage.kv.delete('runtime_proxy_accepted_handles');
     });
     await seedAccepted(sandbox, scopeGrantId, markerHandle, creator, fence);
 
     // A fresh attempt for the creator re-runs prepare on the same wrapper, so the
     // mint returns the fence's persisted grant: the string its row already holds.
-    const input = await runInDurableObject(sandbox, async (_instance, state) => {
-      const db = drizzle(state.storage);
-      const route = await readRoute(db, creator.sessionId);
-      if (!route?.credentialSource) throw new Error('missing route');
-      db.update(routes)
-        .set({ state: 'failed' })
-        .where(eq(routes.session_id, creator.sessionId))
-        .run();
-      const { kilo: _kilo, ...spec } = route.spec;
-      const git = spec.git;
-      return {
-        spec: {
-          ...spec,
-          ...(git
-            ? { git: { url: git.url, ...(git.platform ? { platform: git.platform } : {}) } }
-            : {}),
-        },
-        credentials: route.credentialSource,
-      };
-    });
-    await sandbox.prepare(input);
+    await reprepare(sandbox, creator);
     const frame = await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials']);
     if (frame?.type !== 'session.prepare') throw new Error(`expected prepare, got ${frame?.type}`);
     const served = frame.credentials?.proxy?.handle ?? '';
@@ -962,8 +1003,8 @@ describe('adopted-handle claim and accepted-set consistency', () => {
 
     // And the accepted set carries it, so a later resolution still works.
     const servedDigest = await digestRuntimeProxyHandle(served);
-    const stored = await runInDurableObject(sandbox, instance => {
-      const store = instance.ctx.storage.kv.get<
+    const stored = await runInDurableObject(sandbox, (_instance, state) => {
+      const store = state.storage.kv.get<
         Record<string, Array<{ handleDigest: string; exp: number }>>
       >('runtime_proxy_accepted_handles');
       return (store?.[scopeGrantId] ?? []).filter(
@@ -974,96 +1015,36 @@ describe('adopted-handle claim and accepted-set consistency', () => {
   });
 
   it('returns fail and serves nothing when the candidate handle does not verify for the owner', async () => {
-    const { sandbox, scopeGrantId, members } = await createSharedScope(2);
+    const { sandbox, wrapper, scopeGrantId, members } = await createSharedScope(2);
     const [member] = members;
     if (!member) throw new Error('Expected a scope member');
     const fence = await currentFence(sandbox);
 
     // A live accepted entry for a string no member row holds keeps the scope
     // adoptable under this fence, so the claim below reaches its candidate branch.
-    const gate = createRuntimeProxyGrant({
-      plane: 'control',
-      authorizationId: crypto.randomUUID(),
-      sessionId: member.sessionId,
-      kiloSessionId: member.kiloId,
-      userId: USER_ID,
-      orgId: ORG_ID,
-      mode: 'direct',
-      allocationId: fence.allocationId,
-      providerInstanceId: fence.providerInstanceId,
-      connectionId: fence.connectionId,
-      wrapperInstanceId: fence.wrapperInstanceId,
-      leaseExpiresAt: Date.now() + 3_600_000,
-      state: 'active',
-    });
-    const gateHandle = await issueRuntimeCredentialProxyHandle(env, gate);
-    await runInDurableObject(sandbox, instance => {
-      instance.ctx.storage.kv.delete('runtime_proxy_accepted_handles');
+    const gateHandle = await signFenceHandle(member, fence);
+    await runInDurableObject(sandbox, (_instance, state) => {
+      state.storage.kv.delete('runtime_proxy_accepted_handles');
     });
     await seedAccepted(sandbox, scopeGrantId, gateHandle, member, fence);
 
-    const foreign = await issueRuntimeCredentialProxyHandle(
-      env,
-      createRuntimeProxyGrant({
-        plane: 'control',
-        authorizationId: crypto.randomUUID(),
-        sessionId: member.sessionId,
-        kiloSessionId: member.kiloId,
-        userId: OTHER_USER_ID,
-        orgId: ORG_ID,
-        mode: 'direct',
-        allocationId: fence.allocationId,
-        providerInstanceId: fence.providerInstanceId,
-        connectionId: fence.connectionId,
-        wrapperInstanceId: fence.wrapperInstanceId,
-        leaseExpiresAt: Date.now() + 3_600_000,
-        state: 'active',
-      })
+    const foreign = await signFenceHandle(member, fence, { userId: OTHER_USER_ID });
+    // The member's row holds no accepted string, so its prepare mints and claims the foreign one.
+    await reprepare(sandbox, member, foreign);
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId: member.sessionId })).view.state).toBe('failed')
     );
-    const exp = (jwt.decode(foreign) as { exp: number }).exp * 1000;
-    const outcome = await runInDurableObject(sandbox, async (instance, state) => {
-      const holder = instance as unknown as {
-        claimAdoptedScopeHandle(input: {
-          sessionId: string;
-          attemptId: string;
-          ownerId: string;
-          kiloSessionId: string;
-          candidate: { handle: string; exp: number; issuerSessionId: string } | null;
-          mintFence: AcceptedHandleFence;
-        }): Promise<{ kind: string; handle?: string }>;
-      };
-      const db = drizzle(state.storage);
-      const route = await readRoute(db, member.sessionId);
-      if (route === null) throw new Error('missing route');
-      db.update(routes)
-        .set({ state: 'preparing' })
-        .where(eq(routes.session_id, member.sessionId))
-        .run();
-      return holder.claimAdoptedScopeHandle({
-        sessionId: member.sessionId,
-        attemptId: route.attemptId,
-        ownerId: USER_ID,
-        kiloSessionId: member.kiloId,
-        candidate: { handle: foreign, exp, issuerSessionId: member.sessionId },
-        mintFence: fence,
-      });
-    });
-    expect(outcome.kind).toBe('fail');
-    expect(outcome.handle).toBeUndefined();
+    // The claim failed the attempt and served nothing.
+    expect(
+      await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials'], 200)
+    ).toBeNull();
 
     // Nothing was accepted for the rejected string.
-    const foreignDigest = await digestRuntimeProxyHandle(foreign);
-    const entries = await runInDurableObject(sandbox, instance => {
-      const store = instance.ctx.storage.kv.get<Record<string, Array<{ handleDigest: string }>>>(
-        'runtime_proxy_accepted_handles'
-      );
-      return Object.values(store ?? {}).flat();
-    });
-    expect(entries.some(entry => entry.handleDigest === foreignDigest)).toBe(false);
+    expect(await acceptedDigests(sandbox)).not.toContain(await digestRuntimeProxyHandle(foreign));
   });
 
   it('serves the canonical the row holds when a full accepted set rejects the candidate and the canonical issuer left', async () => {
-    const { sandbox, scopeGrantId, members } = await createSharedScope(2);
+    const { sandbox, wrapper, scopeGrantId, members } = await createSharedScope(2);
     const [creator, sibling] = members;
     if (!creator || !sibling) throw new Error('Expected two scope members');
     // Both rows already serve the same canonical, minted by the creator.
@@ -1106,29 +1087,12 @@ describe('adopted-handle claim and accepted-set consistency', () => {
       Date.now() + 3_540_000
     );
     for (let index = 1; index < ACCEPTED_HANDLES_MAX; index += 1) {
-      const extra = await issueRuntimeCredentialProxyHandle(
-        env,
-        createRuntimeProxyGrant({
-          plane: 'control',
-          authorizationId: crypto.randomUUID(),
-          sessionId: creator.sessionId,
-          kiloSessionId: creator.kiloId,
-          userId: USER_ID,
-          orgId: ORG_ID,
-          mode: 'direct',
-          allocationId: fence.allocationId,
-          providerInstanceId: fence.providerInstanceId,
-          connectionId: fence.connectionId,
-          wrapperInstanceId: fence.wrapperInstanceId,
-          leaseExpiresAt: Date.now() + 3_600_000,
-          state: 'active',
-        })
-      );
+      const extra = await signFenceHandle(creator, fence);
       await seedAccepted(sandbox, scopeGrantId, extra, creator, fence);
     }
     // The set is at the cap, so the candidate cannot be appended.
-    const acceptedCount = await runInDurableObject(sandbox, instance => {
-      const store = instance.ctx.storage.kv.get<Record<string, unknown[]>>(
+    const acceptedCount = await runInDurableObject(sandbox, (_instance, state) => {
+      const store = state.storage.kv.get<Record<string, unknown[]>>(
         'runtime_proxy_accepted_handles'
       );
       return (store?.[scopeGrantId] ?? []).length;
@@ -1137,93 +1101,38 @@ describe('adopted-handle claim and accepted-set consistency', () => {
 
     // The canonical is near its reissue threshold and the candidate outlives it,
     // so the claim adopts-candidate and the full set rejects the candidate.
-    const candidate = await issueRuntimeCredentialProxyHandle(
-      env,
-      createRuntimeProxyGrant({
-        plane: 'control',
-        authorizationId: crypto.randomUUID(),
-        sessionId: sibling.sessionId,
-        kiloSessionId: sibling.kiloId,
-        userId: USER_ID,
-        orgId: ORG_ID,
-        mode: 'direct',
-        allocationId: fence.allocationId,
-        providerInstanceId: fence.providerInstanceId,
-        connectionId: fence.connectionId,
-        wrapperInstanceId: fence.wrapperInstanceId,
-        leaseExpiresAt: Date.now() + 5 * 3_600_000,
-        state: 'active',
-      })
-    );
-    expect(candidate).not.toBe(sibling.handle);
-    // The fixture minted this handle, so its signed `exp` is the field the claim
-    // compares; `jwt.decode` types its result only as an object.
-    const candidateClaims = jwt.decode(candidate) as { exp: number };
-    const exp = candidateClaims.exp * 1000;
-
-    const outcome = await runInDurableObject(sandbox, async (instance, state) => {
-      const holder = instance as unknown as {
-        claimAdoptedScopeHandle(input: {
-          sessionId: string;
-          attemptId: string;
-          ownerId: string;
-          kiloSessionId: string;
-          candidate: { handle: string; exp: number; issuerSessionId: string } | null;
-          mintFence: AcceptedHandleFence;
-        }): Promise<{ kind: string; handle?: string }>;
-      };
-      const db = drizzle(state.storage);
-      const route = await readRoute(db, sibling.sessionId);
-      if (route === null) throw new Error('missing route');
-      db.update(routes)
-        .set({ state: 'preparing' })
-        .where(eq(routes.session_id, sibling.sessionId))
-        .run();
-      return holder.claimAdoptedScopeHandle({
-        sessionId: sibling.sessionId,
-        attemptId: route.attemptId,
-        ownerId: USER_ID,
-        kiloSessionId: sibling.kiloId,
-        candidate: { handle: candidate, exp, issuerSessionId: sibling.sessionId },
-        mintFence: fence,
-      });
+    const candidate = await signFenceHandle(sibling, fence, {
+      leaseExpiresAt: Date.now() + 5 * 3_600_000,
     });
+    expect(candidate).not.toBe(sibling.handle);
+
+    await reprepare(sandbox, sibling, candidate);
+    const frame = await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials']);
+    if (frame?.type !== 'session.prepare') throw new Error(`expected prepare, got ${frame?.type}`);
 
     // The row already serves the canonical, so the claim serves that string
     // rather than the rejected candidate or a failure.
-    expect(outcome).toEqual({ kind: 'handle', handle: sibling.handle });
+    expect(frame.credentials?.proxy?.handle).toBe(sibling.handle);
   });
 
   it('returns fail for a candidate the member row already holds when the accepted set does not carry it', async () => {
-    const { sandbox, scopeGrantId, members, origin } = await createSharedScope(1);
+    const { sandbox, wrapper, scopeGrantId, members, origin } = await createSharedScope(1);
     const [member] = members;
     if (!member) throw new Error('Expected a scope member');
     const fence = await currentFence(sandbox);
 
-    await runInDurableObject(sandbox, instance => {
-      instance.ctx.storage.kv.delete('runtime_proxy_accepted_handles');
+    await runInDurableObject(sandbox, (_instance, state) => {
+      state.storage.kv.delete('runtime_proxy_accepted_handles');
     });
     // A live accepted entry for a string no member row holds keeps the scope
     // adoptable under this fence, so the claim below reaches its candidate branch.
-    const gate = createRuntimeProxyGrant({
-      plane: 'control',
-      authorizationId: crypto.randomUUID(),
-      sessionId: member.sessionId,
-      kiloSessionId: member.kiloId,
-      userId: USER_ID,
-      orgId: ORG_ID,
-      mode: 'direct',
-      allocationId: fence.allocationId,
-      providerInstanceId: fence.providerInstanceId,
-      connectionId: fence.connectionId,
-      wrapperInstanceId: fence.wrapperInstanceId,
-      leaseExpiresAt: Date.now() + 3_600_000,
-      state: 'active',
-    });
-    const markerHandle = await issueRuntimeCredentialProxyHandle(env, gate);
+    const markerHandle = await signFenceHandle(member, fence);
     await seedAccepted(sandbox, scopeGrantId, markerHandle, member, fence);
 
-    const opaque = `opaque-unverifiable-handle-${crypto.randomUUID()}`;
+    // A string that verifies for this fence but belongs to another owner. Only the
+    // accepted-set check stands between the row holding it and serving it; the
+    // owner check behind that check refuses it.
+    const unaccepted = await signFenceHandle(member, fence, { userId: OTHER_USER_ID });
     await runInDurableObject(sandbox, (_instance, state) => {
       const db = drizzle(state.storage);
       const grant = readScopeGrant(db, scopeGrantId);
@@ -1237,62 +1146,31 @@ describe('adopted-handle claim and accepted-set consistency', () => {
           runtimeProxy: {
             ...proxy,
             members: proxy.members.map(row =>
-              row.sessionId === member.sessionId ? { ...row, handle: opaque } : row
+              row.sessionId === member.sessionId ? { ...row, handle: unaccepted } : row
             ),
           },
         },
       });
     });
 
-    const outcome = await runInDurableObject(sandbox, async (instance, state) => {
-      const holder = instance as unknown as {
-        claimAdoptedScopeHandle(input: {
-          sessionId: string;
-          attemptId: string;
-          ownerId: string;
-          kiloSessionId: string;
-          candidate: { handle: string; exp: number; issuerSessionId: string } | null;
-          mintFence: AcceptedHandleFence;
-        }): Promise<{ kind: string; handle?: string }>;
-      };
-      const db = drizzle(state.storage);
-      const route = await readRoute(db, member.sessionId);
-      if (route === null) throw new Error('missing route');
-      db.update(routes)
-        .set({ state: 'preparing' })
-        .where(eq(routes.session_id, member.sessionId))
-        .run();
-      // The member row already carries the candidate string, but that string is
-      // not registered for the current fence, so the claim must refuse rather
-      // than serve a value the facade would not resolve.
-      return holder.claimAdoptedScopeHandle({
-        sessionId: member.sessionId,
-        attemptId: route.attemptId,
-        ownerId: USER_ID,
-        kiloSessionId: member.kiloId,
-        candidate: {
-          handle: opaque,
-          exp: Date.now() + 3_600_000,
-          issuerSessionId: member.sessionId,
-        },
-        mintFence: fence,
-      });
-    });
-    expect(outcome.kind).toBe('fail');
-    expect(outcome.handle).toBeUndefined();
+    // The member row already carries the string its Session DO mints, but that
+    // string is not registered for the current fence, so the prepare must fail
+    // rather than serve a value the facade would not resolve.
+    await reprepare(sandbox, member, unaccepted);
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId: member.sessionId })).view.state).toBe('failed')
+    );
+    expect(
+      await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials'], 200)
+    ).toBeNull();
 
     // The facade denies the refused string for this fence.
-    await expect(resolveHandle(sandbox, opaque, origin)).resolves.toEqual({ type: 'denied' });
+    await expect(resolveHandle(sandbox, unaccepted, origin)).resolves.toEqual({ type: 'denied' });
 
     // Nothing was accepted for the refused string, anywhere.
-    const opaqueDigest = await digestRuntimeProxyHandle(opaque);
-    const entries = await runInDurableObject(sandbox, instance => {
-      const store = instance.ctx.storage.kv.get<Record<string, Array<{ handleDigest: string }>>>(
-        'runtime_proxy_accepted_handles'
-      );
-      return Object.values(store ?? {}).flat();
-    });
-    expect(entries.some(entry => entry.handleDigest === opaqueDigest)).toBe(false);
+    expect(await acceptedDigests(sandbox)).not.toContain(
+      await digestRuntimeProxyHandle(unaccepted)
+    );
 
     // And the claim changed no member row: the string is still there.
     const stored = await runInDurableObject(sandbox, (_instance, state) => {
@@ -1301,7 +1179,7 @@ describe('adopted-handle claim and accepted-set consistency', () => {
       return grant.kilo.runtimeProxy?.members.find(row => row.sessionId === member.sessionId)
         ?.handle;
     });
-    expect(stored).toBe(opaque);
+    expect(stored).toBe(unaccepted);
   });
 });
 

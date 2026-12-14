@@ -1,5 +1,5 @@
 import type { ControlPlaneSandboxPeer } from '../../../src/control-plane/session/session-do.js';
-import type { ControlRuntimeCredentialProxyFenceScope } from '../../../src/control-plane/sandbox/sandbox-do.js';
+import type { ControlRuntimeCredentialProxyFenceScope } from '../../../src/control-plane/sandbox/session-peers.js';
 import {
   initialAllocationState,
   type AllocationView,

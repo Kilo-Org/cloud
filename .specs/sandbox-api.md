@@ -106,7 +106,7 @@ the existing Cloud Agent lifecycle, including deletion with the last chat.
    credential MUST NOT carry more than one of these scopes.
 2. Every authenticated `/v1` route MUST map through one static, auditable
    route-to-allowed-scopes table (`SANDBOX_V1_ROUTE_SCOPES` in
-   `src/v1/auth.ts`). The table MUST declare the explicit, non-empty set of
+   `src/v1/scopes.ts`). The table MUST declare the explicit, non-empty set of
    scopes the route accepts, and the route MUST refuse a credential whose single
    scope is not in that set:
    - Passive sandbox, chat, event, digest, tool, interaction, and options reads

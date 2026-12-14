@@ -11,7 +11,13 @@ import {
 } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { eq } from 'drizzle-orm';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { ALARM_FAILURE_BACKOFF_MS } from '../../src/control-plane/alarm-failure-backoff.js';
+import {
+  setUtsSocketHeaders,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+} from '../../src/uts-socket-revocation.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { buildControlPlaneSessionRegistration } from '../../src/control-plane/session/registration.js';
 import { chatMetadata } from '../../src/v1/chats.js';
@@ -31,6 +37,9 @@ import {
   readWorkspaceSpec,
   type WorkspaceSpecPayload,
 } from '../../src/control-plane/sandbox/workspace-spec.js';
+import { mergeWorkspaceEnsure } from '../../src/control-plane/sandbox/workspace-placement.js';
+import { loadWorktreeDeletionJournal } from '../../src/control-plane/sandbox/worktree-deletion.js';
+import type { EnsureAllocationInput } from '../../src/control-plane/sandbox/provider-pin.js';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -64,6 +73,24 @@ import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 import { DEADLINE_MS } from '../../src/sandbox-control/deadlines.js';
+import type {
+  SandboxPrepareCredentials,
+  SandboxPrepareSpec,
+} from '../../src/shared/control-plane-protocol.js';
+import {
+  alarmAt,
+  defaultTimers,
+  failAlarmCall,
+  holdQueue,
+  installUtsFixture,
+  maintenanceAlarmAt,
+  seedAlarm,
+  sandboxDb,
+  seedAllocation,
+  startQueued,
+  storedProviderPin,
+} from './helpers/sandbox-control.js';
+import { installFakeProvider, setComputeAdmission, setTimers } from './helpers/sandbox-seams.js';
 
 const SANDBOX_ID = 'sbx__sandbox_v1_spec';
 const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -163,9 +190,10 @@ const prepareSpec = {
   attemptId: 'attempt-1',
 };
 
-const fakeComputeAdmission = {
-  v1ComputeAdmission: async () => ({ ok: true }),
-};
+const admitted = async () => ({ ok: true }) as const;
+
+/** The preparation's session, typed as the credentials schema has it. */
+const preparationSession = prepareSpec.sessionId as SandboxPrepareCredentials['sessionId'];
 
 /** The preparation of a two-repository environment under `/workspace`. */
 function environmentPreparation() {
@@ -246,11 +274,8 @@ async function installTestDoubles(
       RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2ReleaseDescriptor(),
       ...testEnv,
     });
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-      ...fakeComputeAdmission,
-    });
+    installFakeProvider(instance, provider.adapter);
+    setComputeAdmission(instance, admitted);
   });
 }
 
@@ -289,13 +314,14 @@ async function prepareToReady(
   provider: { launchEnvs: Record<string, string>[] },
   wrapperId = 'wr_new',
   workspaceSnapshots = false,
-  preparation = prepareSpec,
+  preparation: Omit<typeof prepareSpec, 'mode'> & {
+    mode: SandboxPrepareSpec['mode'];
+  } = prepareSpec,
   credentials?: Parameters<
     Awaited<ReturnType<typeof adoptedStub>>['stub']['prepareWorkspaceSandbox']
   >[0]['credentials']
 ) {
   await stub.prepareWorkspaceSandbox({
-    ensure: {},
     spec: preparation,
     ...(credentials === undefined ? {} : { credentials }),
   });
@@ -317,46 +343,79 @@ async function prepareToReady(
 
 const EC2_CREDENTIAL_ID = '55555555-5555-4555-8555-555555555555';
 
+const ec2Placement = {
+  provider: 'aws-ec2',
+  allocation: 'aws-ec2-8g',
+  providerBinding: {
+    kind: 'aws-ec2',
+    source: { kind: 'byoc', userId: USER_ID, credentialId: EC2_CREDENTIAL_ID },
+  },
+} satisfies Partial<WorkspaceSpecPayload>;
+
 /**
- * A prepared blank EC2 workspace with a retained disk, stopped, whose
- * retained-disk check answers `stopping` from the moment this helper returns.
+ * Makes the fake provider keep the workspace disk across a stop, as EC2 does, so a stop needs a
+ * verified disk. The counts say what the DO asked; `available` and `stopVerified` answer it and
+ * may be replaced.
  */
-async function stoppedEc2Workspace(overrides: Partial<WorkspaceSpecPayload> = {}) {
-  const { stub, provider } = await adoptedStub({
-    mode: 'blank',
-    provider: 'aws-ec2',
-    allocation: 'aws-ec2-8g',
-    providerBinding: {
-      kind: 'aws-ec2',
-      source: { kind: 'byoc', userId: USER_ID, credentialId: EC2_CREDENTIAL_ID },
-    },
-    ...overrides,
-  });
-  let available = true;
+function retainDisk(provider: ReturnType<typeof fakeProvider>) {
+  const disk = {
+    availableCalls: 0,
+    verifyCalls: 0,
+    available: async (): Promise<boolean> => true,
+    stopVerified: async (): Promise<'terminal'> => 'terminal',
+  };
   Object.assign(provider.adapter, {
     retainedWorkspace: {
       available: async () => {
-        if (!available) throw new ProviderCreationError('stopping');
-        return true;
+        disk.availableCalls++;
+        return disk.available();
       },
       generation: async () => undefined,
-      verifyCurrentDisk: async () => true,
-      stopVerified: async () => 'terminal' as const,
+      verifyCurrentDisk: async () => {
+        disk.verifyCalls++;
+        return true;
+      },
+      stopVerified: () => disk.stopVerified(),
       destroy: async () => 'terminal' as const,
     },
   });
-  const { wrapper } = await prepareToReady(stub, provider, 'wr_ec2_retained', true, prepareSpec, {
-    sessionId: prepareSpec.sessionId,
+  return disk;
+}
+
+/**
+ * A prepared EC2 workspace with a retained disk, connected, whose wrapper reported the idle
+ * heartbeat a disk-verified stop needs.
+ */
+async function readyEc2Workspace(
+  overrides: Partial<WorkspaceSpecPayload> = {},
+  preparation: Parameters<typeof prepareToReady>[4] = prepareSpec
+) {
+  const { stub, provider } = await adoptedStub({ mode: 'blank', ...ec2Placement, ...overrides });
+  const disk = retainDisk(provider);
+  const { wrapper } = await prepareToReady(stub, provider, 'wr_ec2_retained', true, preparation, {
+    sessionId: preparationSession,
     git: { token: 'prepare-token', platform: 'github' },
   });
   wrapper.heartbeat(false, false, []);
   await waitFor(async () =>
     runInDurableObject(stub, async (_instance, state) => {
-      const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
-      expect(disk).toMatchObject({ prepared: true });
-      expect(disk?.idleConnectionId).toBeTruthy();
+      const current = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+      expect(current).toMatchObject({ prepared: true });
+      expect(current?.idleConnectionId).toBeTruthy();
     })
   );
+  return { stub, provider, wrapper, disk };
+}
+
+/**
+ * A prepared EC2 workspace with a retained disk, stopped, whose
+ * retained-disk check answers `stopping` from the moment this helper returns.
+ */
+async function stoppedEc2Workspace(
+  overrides: Partial<WorkspaceSpecPayload> = {},
+  preparation: Parameters<typeof prepareToReady>[4] = prepareSpec
+) {
+  const { stub, provider, wrapper, disk } = await readyEc2Workspace(overrides, preparation);
   await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
   await waitFor(async () => {
     const state = await stub.getAllocationState();
@@ -364,8 +423,10 @@ async function stoppedEc2Workspace(overrides: Partial<WorkspaceSpecPayload> = {}
     expect(state.unconfirmedProviderRef).toBeNull();
   });
   wrapper.close();
-  available = false;
-  return { stub, provider };
+  disk.available = async () => {
+    throw new ProviderCreationError('stopping');
+  };
+  return { stub, provider, disk };
 }
 
 afterEach(async () => {
@@ -390,12 +451,8 @@ afterEach(async () => {
     );
     await step(
       'teardown-drain',
-      runInDurableObject(stub, async instance => {
-        const internals = instance as unknown as {
-          enqueue<T>(task: () => Promise<T>): Promise<T>;
-        };
-        await internals.enqueue(async () => undefined);
-      }),
+      // A read on the serial queue: it returns once the work queued before it has run.
+      stub.getWrapperId(),
       5_000
     );
   } finally {
@@ -447,9 +504,10 @@ describe('sandbox v1 admission and previews without chats', () => {
     const { stub, provider } = await adoptedStub();
     const { wrapper } = await prepareToReady(stub, provider);
     await runInDurableObject(stub, async (instance, state) => {
-      Object.assign(instance, {
-        v1ComputeAdmission: async () => ({ ok: false, reason: 'managed_compute_not_paid' }),
-      });
+      setComputeAdmission(instance, async () => ({
+        ok: false,
+        reason: 'managed_compute_not_paid',
+      }));
       await state.storage.put('workspace_compute_admission_check', Date.now());
       expect(await state.storage.getAlarm()).not.toBeNull();
     });
@@ -462,6 +520,42 @@ describe('sandbox v1 admission and previews without chats', () => {
       error: { code: 'compute_not_entitled' },
     });
     expect(provider.launchEnvs).toHaveLength(1);
+    wrapper.close();
+  });
+
+  it('schedules the first admission check of a connected workspace that has none', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const key = 'workspace_compute_admission_check';
+    let checks = 0;
+    const expectScheduled = (scheduled: number | undefined, from: number) => {
+      expect(scheduled).toBeGreaterThanOrEqual(from + 60_000);
+      expect(scheduled).toBeLessThanOrEqual(Date.now() + 60_000);
+    };
+    await runInDurableObject(stub, (instance, state) => {
+      setComputeAdmission(instance, async () => {
+        checks += 1;
+        return { ok: true };
+      });
+      state.storage.kv.delete(key);
+    });
+    // A tick does not take a missing check time as due.
+    let from = Date.now();
+    await alarmAt(stub);
+    await runInDurableObject(stub, (_instance, state) => {
+      expectScheduled(state.storage.kv.get<number>(key), from);
+      state.storage.kv.delete(key);
+    });
+    expect(checks).toBe(0);
+    // Arming the alarm after a heartbeat schedules it too.
+    from = Date.now();
+    wrapper.heartbeat(false, false, []);
+    await wrapper.next();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const scheduled = state.storage.kv.get<number>(key);
+      expectScheduled(scheduled, from);
+      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(scheduled ?? 0);
+    });
     wrapper.close();
   });
 
@@ -524,38 +618,44 @@ describe('sandbox v1 admission and previews without chats', () => {
         );
       }
       let expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin + 10_000;
+      const leaseKey = 'workspace_provider_lease';
+      const scheduleKey = 'workspace_compute_admission_check';
       await runInDurableObject(stub, async (instance, state) => {
-        const leaseKey = 'workspace_provider_lease';
-        const scheduleKey = 'workspace_compute_admission_check';
         state.storage.kv.put(leaseKey, { allocationId, expiresAt });
-        Object.assign(instance, {
-          v1ComputeAdmission: async () => ({
-            ok: false,
-            reason: outcome === 'denies' ? 'managed_compute_not_paid' : 'billing_unavailable',
-            retryable: outcome !== 'denies',
-          }),
-        });
-        await instance['runLease'](allocationId);
-        expect(provider.leases).toHaveLength(1);
-        if (outcome === 'denies') return;
-        expect(actions).toEqual([]);
-        const stopBy = expiresAt - DEADLINE_MS.idleStopLeaseMargin;
-        const retryAt = state.storage.kv.get<number>(scheduleKey) ?? Infinity;
-        expect(retryAt).toBeLessThan(stopBy);
-        expect(state.storage.kv.get(leaseKey)).toMatchObject({ retryUntil: stopBy });
-        if (outcome === 'recovers') Object.assign(instance, fakeComputeAdmission);
-        else {
-          // Represent the scheduled deadline arriving while the service remains unavailable.
-          expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin;
-          state.storage.kv.put(leaseKey, {
-            allocationId,
-            expiresAt,
-            retryUntil: Date.now(),
-          });
-        }
+        // The admission check is due, so the next alarm rechecks the lease.
         state.storage.kv.put(scheduleKey, Date.now());
+        setComputeAdmission(instance, async () =>
+          outcome === 'denies'
+            ? { ok: false, reason: 'managed_compute_not_paid' }
+            : { ok: false, reason: 'billing_unavailable', retryable: true }
+        );
       });
-      if (outcome !== 'denies') await runDurableObjectAlarm(stub);
+      // A refused lease starts a stop that waits for the wrapper to quiesce, which this test
+      // answers below, so that alarm does not wait for its background work.
+      if (outcome === 'denies') expect(await runDurableObjectAlarm(stub)).toBe(true);
+      else await alarmAt(stub);
+      expect(provider.leases).toHaveLength(1);
+      if (outcome !== 'denies') {
+        await runInDurableObject(stub, async (instance, state) => {
+          expect(actions).toEqual([]);
+          const stopBy = expiresAt - DEADLINE_MS.idleStopLeaseMargin;
+          const retryAt = state.storage.kv.get<number>(scheduleKey) ?? Infinity;
+          expect(retryAt).toBeLessThan(stopBy);
+          expect(state.storage.kv.get(leaseKey)).toMatchObject({ retryUntil: stopBy });
+          if (outcome === 'recovers') setComputeAdmission(instance, admitted);
+          else {
+            // Represent the scheduled deadline arriving while the service remains unavailable.
+            expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin;
+            state.storage.kv.put(leaseKey, {
+              allocationId,
+              expiresAt,
+              retryUntil: Date.now(),
+            });
+          }
+          state.storage.kv.put(scheduleKey, Date.now());
+        });
+        await runDurableObjectAlarm(stub);
+      }
       if (outcome === 'recovers') {
         await waitFor(() => expect(provider.leases).toHaveLength(2));
         expect(actions).toEqual([]);
@@ -643,15 +743,21 @@ describe('sandbox v1 admission and previews without chats', () => {
     expect(await stub.getWorkspaceProcesses()).toEqual([]);
 
     const ignored = ['heartbeat_ack', 'sandbox.process.credit'] as const;
-    await runInDurableObject(stub, instance => instance['quiesceWorkspaceLeaseStop']('stale'));
+    // Drains the serial queue behind the active heartbeat.
+    await stub.getWrapperId();
     const expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin;
     await runInDurableObject(stub, async (instance, state) => {
       state.storage.kv.put('workspace_provider_lease', { allocationId, expiresAt });
-      Object.assign(instance, {
-        v1ComputeAdmission: async () => ({ ok: false, reason: 'managed_compute_not_paid' }),
-      });
-      await instance['runLease'](allocationId);
+      // The admission check is due, so the next alarm rechecks the lease.
+      state.storage.kv.put('workspace_compute_admission_check', Date.now());
+      setComputeAdmission(instance, async () => ({
+        ok: false,
+        reason: 'managed_compute_not_paid',
+      }));
     });
+    // The refused lease starts a stop that waits for the wrapper to quiesce, which this test
+    // answers below, so the alarm does not wait for its background work.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await wrapper.nextSkipping(ignored)).toMatchObject({ type: 'session.abort', sessionId });
     expect(await wrapper.nextSkipping(ignored, 350)).toBeNull();
     expect(actions).toEqual([]);
@@ -672,12 +778,11 @@ describe('sandbox v1 admission and previews without chats', () => {
     const { stub, provider } = await adoptedStub();
     let checks = 0;
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, {
-        v1ComputeAdmission: async () =>
-          ++checks === 1 ? { ok: true } : { ok: false, reason: 'managed_compute_not_paid' },
-      });
+      setComputeAdmission(instance, async () =>
+        ++checks === 1 ? { ok: true } : { ok: false, reason: 'managed_compute_not_paid' }
+      );
     });
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     await waitFor(async () => {
       expect(checks).toBe(2);
       expect((await stub.getAllocationState()).kind).toBe('stopped');
@@ -685,15 +790,16 @@ describe('sandbox v1 admission and previews without chats', () => {
     expect(provider.launchEnvs).toHaveLength(0);
     await runInDurableObject(stub, async instance => {
       await expect(instance.ensureAllocation()).rejects.toMatchObject({
-        code: 'compute_not_entitled',
+        refusal: { code: 'compute_not_entitled' },
       });
-      Object.assign(instance, fakeComputeAdmission);
+      setComputeAdmission(instance, admitted);
     });
     const { wrapper } = await prepareToReady(stub, provider);
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, {
-        v1ComputeAdmission: async () => ({ ok: false, reason: 'managed_compute_not_paid' }),
-      });
+      setComputeAdmission(instance, async () => ({
+        ok: false,
+        reason: 'managed_compute_not_paid',
+      }));
     });
     await expect(
       stub.deliver({
@@ -891,7 +997,7 @@ describe('sandbox v1 workspace spec', () => {
       });
     });
 
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
     if (frame?.type !== 'sandbox.prepare') throw new Error('expected sandbox.prepare');
     expect(frame.spec.workspaceSnapshot).toEqual({
@@ -905,16 +1011,12 @@ describe('sandbox v1 workspace spec', () => {
 
   it('refuses a chat selection that would re-place the workspace', async () => {
     const { stub } = await adoptedStub();
-    const placement = await runInDurableObject(stub, async instance => {
-      const doInstance = instance as unknown as {
-        mergeWorkspaceEnsure(input: unknown): {
-          provider?: string;
-          allocationName?: string;
-          configuration?: { provider: string; instance?: string };
-          egressMode?: string;
-        };
-      };
-      const stored = doInstance.mergeWorkspaceEnsure(undefined);
+    const placement = await runInDurableObject(stub, async (instance, state) => {
+      const workspace = readWorkspaceSpec(drizzle(state.storage, { logger: false }));
+      const sandboxId = state.id.name ?? state.id.toString();
+      const merge = (input: unknown) =>
+        mergeWorkspaceEnsure(workspace, sandboxId, input as EnsureAllocationInput);
+      const stored = merge(undefined);
       expect(stored.provider).toBe('cloudflare-containers');
       expect(stored.allocationName).toBeUndefined();
       expect(stored.configuration).toEqual({
@@ -927,7 +1029,7 @@ describe('sandbox v1 workspace spec', () => {
         { provider: 'cloudflare-containers', egressMode: 'allowlist', egressAllowlist: ['a'] },
       ];
       for (const selection of conflicts) {
-        expect(() => doInstance.mergeWorkspaceEnsure(selection)).toThrow(
+        expect(() => merge(selection)).toThrow(
           'The sandbox placement conflicts with the workspace record'
         );
       }
@@ -1447,7 +1549,7 @@ describe('sandbox v1 workspace spec', () => {
 
   it('refuses a wrapper without the workspace-first runtime', async () => {
     const { stub, provider } = await adoptedStub();
-    const prepared = await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    const prepared = await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     expect(prepared.state).toBe('preparing');
     const { wrapper, allocationId } = await connect(provider);
     const reply = await wrapper.hello({ wrapperId: 'wr_old', allocationId });
@@ -1457,7 +1559,7 @@ describe('sandbox v1 workspace spec', () => {
 
   it('prepares a blank workspace with no chat route', async () => {
     const { stub, provider } = await adoptedStub();
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const { wrapper, allocationId } = await connect(provider);
     const welcome = await wrapper.hello({
       wrapperId: 'wr_new',
@@ -1490,9 +1592,29 @@ describe('sandbox v1 workspace spec', () => {
     });
   });
 
+  it('answers an expired preparation credential as a coded refusal, not an RPC failure', async () => {
+    const { stub } = await adoptedStub();
+    await expect(
+      stub.prepareV1WorkspaceSandbox({
+        spec: prepareSpec,
+        credentials: {
+          sessionId: prepareSpec.sessionId,
+          git: { token: 'expired-token', platform: 'github' },
+          expiresAt: Date.now() - 1000,
+        },
+      })
+    ).resolves.toEqual({
+      error: {
+        code: 'credential_expired',
+        message: 'The preparation credential has expired',
+        retryable: true,
+      },
+    });
+  });
+
   it('runs a bounded command and returns its output', async () => {
     const { stub, provider } = await adoptedStub();
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const { wrapper, allocationId } = await connect(provider);
     await wrapper.hello({ wrapperId: 'wr_new', allocationId, sandboxV1: true });
     const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -1538,7 +1660,7 @@ describe('sandbox v1 workspace spec', () => {
 
   it('writes and reads a workspace file over the wrapper', async () => {
     const { stub, provider } = await adoptedStub();
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const { wrapper, allocationId } = await connect(provider);
     await wrapper.hello({ wrapperId: 'wr_new', allocationId, sandboxV1: true });
     const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -1597,6 +1719,67 @@ describe('sandbox v1 workspace spec', () => {
     if (readResult.ok) expect(Buffer.from(readResult.value).toString('utf8')).toBe('hello');
   });
 
+  it('credits exec output back to the socket that sent it', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const exec = stub.execWorkspaceCommand({ processId: 'p-credit', argv: ['echo', 'hello'] });
+    const start = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (start?.type !== 'sandbox.process.start') throw new Error('expected process start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: start.requestId,
+      ok: true,
+      result: { processId: 'p-credit' },
+    });
+    wrapper.send({
+      type: 'sandbox.process.output',
+      processId: 'p-credit',
+      seq: 0,
+      stream: 'stdout',
+      data: Buffer.from('hello\n').toString('base64'),
+    });
+    // The start opens a credit window of its own; the output's credit comes after it.
+    let credit = await wrapper.nextSkipping(['heartbeat_ack']);
+    while (credit?.type === 'sandbox.process.credit' && credit.bytes !== 6)
+      credit = await wrapper.nextSkipping(['heartbeat_ack']);
+    expect(credit).toEqual({ type: 'sandbox.process.credit', processId: 'p-credit', bytes: 6 });
+    wrapper.send({ type: 'sandbox.process.exit', processId: 'p-credit', exitCode: 0 });
+    await expect(exec).resolves.toMatchObject({ ok: true, exitCode: 0, stdout: 'hello\n' });
+  });
+
+  it('ends an upload on a replaced connection and writes on the new one', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const stale = stub.writeWorkspaceFile('stale.txt', Buffer.from('old'));
+    const staleBegin = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (staleBegin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
+
+    const { wrapper: replacement } = await connect(provider);
+    await replacement.hello({ wrapperId: 'wr_replacement', allocationId, sandboxV1: true });
+    await expect(wrapper.waitForClose()).resolves.toBe(1000);
+    await expect(stale).resolves.toEqual({
+      ok: false,
+      error: { code: 'not_ready', message: 'Wrapper disconnected', retryable: true },
+    });
+
+    const write = stub.writeWorkspaceFile('fresh.txt', Buffer.from('new'));
+    const begin = await replacement.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (begin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
+    replacement.send({ type: 'sandbox.result', requestId: begin.requestId, ok: true, result: {} });
+    const chunk = await replacement.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (chunk?.type !== 'sandbox.file.write.chunk') throw new Error('expected write chunk');
+    expect(chunk.requestId).toBe(begin.requestId);
+    const end = await replacement.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (end?.type !== 'sandbox.file.write.end') throw new Error('expected write end');
+    replacement.send({
+      type: 'sandbox.result',
+      requestId: end.requestId,
+      ok: true,
+      result: { size: 3 },
+    });
+    await expect(write).resolves.toEqual({ ok: true, value: { size: 3 } });
+  });
+
   it('keeps a 30-minute lease and extends idle only after successful mutations', async () => {
     const idleTimeoutMs = 30 * 60_000;
     const leaseMs = idleTimeoutMs + DEADLINE_MS.idleStopLeaseMargin;
@@ -1604,14 +1787,13 @@ describe('sandbox v1 workspace spec', () => {
     const { wrapper } = await prepareToReady(stub, provider);
     expect(provider.launchOptions[0]?.leaseAtLeastMs).toBe(leaseMs);
     await waitFor(() => expect(provider.leases).toEqual([leaseMs]));
-    await runInDurableObject(stub, async instance => {
+    await runInDurableObject(stub, async (instance, ctx) => {
       const state = await instance.getAllocationState();
-      const at = Date.now();
-      await instance['writeAllocation']({ ...state, lastActivityAt: at - 12 * 60_000 }, state);
-      await instance['applyEvent']({ type: 'tick', at });
-      expect((await instance.getAllocationState()).kind).toBe('connected');
-      expect(instance['workspaceIdleDue'](await instance.getAllocationState(), at)).toBe(false);
+      seedAllocation(ctx, { ...state, lastActivityAt: Date.now() - 12 * 60_000 });
     });
+    await alarmAt(stub);
+    expect((await stub.getAllocationState()).kind).toBe('connected');
+    expect((await stub.getStatusSnapshot()).estimatedSleepAt).toBeGreaterThan(Date.now());
     expect(provider.leases).toEqual([leaseMs]);
     expect((await stub.getStatusSnapshot()).inactivityTimeoutMs).toBe(idleTimeoutMs);
     const firstActivity = (await stub.getAllocationState()).lastActivityAt;
@@ -1641,25 +1823,23 @@ describe('sandbox v1 workspace spec', () => {
     await expect(failed).resolves.toMatchObject({ ok: false });
     expect((await stub.getAllocationState()).lastActivityAt).toBe(firstActivity);
 
-    const mkdir = stub.mkdirWorkspacePath('new-directory');
-    const createDirectory = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
-    if (createDirectory?.type !== 'sandbox.file.op') throw new Error('expected mkdir');
-    expect(createDirectory.op).toBe('mkdir');
+    const removed = stub.removeWorkspacePath('stale-file');
+    const removal2 = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (removal2?.type !== 'sandbox.file.op') throw new Error('expected remove');
     wrapper.send({
       type: 'sandbox.result',
-      requestId: createDirectory.requestId,
+      requestId: removal2.requestId,
       ok: true,
       result: {},
     });
-    await expect(mkdir).resolves.toMatchObject({ ok: true });
+    await expect(removed).resolves.toMatchObject({ ok: true });
     await waitFor(() => expect(provider.leases).toEqual([leaseMs, leaseMs]));
-    await runInDurableObject(stub, async instance => {
-      const state = await instance.getAllocationState();
-      expect(state.lastActivityAt).toBeGreaterThan(firstActivity!);
-      const oldDeadline = firstActivity! + idleTimeoutMs;
-      expect(instance['workspaceIdleDue'](state, oldDeadline)).toBe(false);
-      expect(instance['workspaceIdleDue'](state, state.lastActivityAt! + idleTimeoutMs)).toBe(true);
-    });
+    const state = await stub.getAllocationState();
+    expect(state.lastActivityAt).toBeGreaterThan(firstActivity!);
+    // The idle stop moved past the old deadline, to the last activity plus the idle timeout.
+    expect((await stub.getStatusSnapshot()).estimatedSleepAt).toBe(
+      state.lastActivityAt! + idleTimeoutMs
+    );
   });
 
   it('renews the managed lease on accepted preparation and the first exit between heartbeats', async () => {
@@ -1689,14 +1869,10 @@ describe('sandbox v1 workspace spec', () => {
     const completed = await stub.getAllocationState();
     expect(completed.lastFrameAt).toBe(prepared.lastFrameAt);
     expect(completed.lastActivityAt).toBeGreaterThan(prepared.lastActivityAt!);
-    await runInDurableObject(stub, async instance => {
-      expect(
-        instance['workspaceIdleDue'](completed, prepared.lastActivityAt! + idleTimeoutMs)
-      ).toBe(false);
-      expect(
-        instance['workspaceIdleDue'](completed, completed.lastActivityAt! + idleTimeoutMs)
-      ).toBe(true);
-    });
+    // The idle stop moved past the prepared deadline, to the exit plus the idle timeout.
+    expect((await stub.getStatusSnapshot()).estimatedSleepAt).toBe(
+      completed.lastActivityAt! + idleTimeoutMs
+    );
 
     const assertReplayDoesNotRenew = async (peer: FakeWrapper) => {
       const before = (await stub.getAllocationState()).lastFrameAt!;
@@ -1991,6 +2167,188 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
   });
 
+  it('keeps a deletion retry that shares a status socket alarm out of the socket-only path', async () => {
+    const fixture = await createUtsFixture();
+    const { stub, provider } = await adoptedStub({ mode: 'blank', ...ec2Placement });
+    retainDisk(provider);
+    // Installed before the adoption, the fixture fails it with a cross-object I/O error.
+    await runInDurableObject(stub, instance => installUtsFixture(instance, fixture));
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sub: USER_ID,
+        sid: crypto.randomUUID(),
+        issuedAt: Math.floor(now / 1000),
+      });
+      const response = await stub.fetch(
+        new Request(
+          `https://sandbox.internal/status-stream?ownerId=${USER_ID}&sessionId=workspace_status`,
+          { headers }
+        )
+      );
+      const socket = response.webSocket;
+      if (!socket) throw new Error('Missing sandbox status socket');
+      socket.accept();
+      // The socket's recheck is due when the deletion starts, and no maintenance is scheduled.
+      now += UTS_SOCKET_RECHECK_INTERVAL_MS;
+      const retryAt = now + ALARM_FAILURE_BACKOFF_MS;
+      const socketAlarm = await runInDurableObject(stub, async (_instance, state) => {
+        expect(maintenanceAlarmAt(state)).toBeNull();
+        return state.storage.getAlarm();
+      });
+      expect(socketAlarm).toBeLessThanOrEqual(now);
+
+      await runInDurableObject(stub, async (instance, state) => {
+        // The deletion waits on the provider after its tombstone, holding the serial queue.
+        const entered = Promise.withResolvers<void>();
+        const held = Promise.withResolvers<void>();
+        const retained = provider.adapter.retainedWorkspace!;
+        const generation = retained.generation;
+        retained.generation = async () => {
+          entered.resolve();
+          await held.promise;
+          return generation();
+        };
+        const deleted = instance.deleteWorkspaceSandbox({
+          workspaceId: WORKSPACE_ID,
+          kiloUserId: USER_ID,
+        });
+        await entered.promise;
+        try {
+          // The earlier socket alarm stays, and the full pass it now owes is recorded.
+          expect(await state.storage.getAlarm()).toBe(socketAlarm);
+          expect(maintenanceAlarmAt(state)).toBe(retryAt);
+
+          // At the retry the alarm takes the full pass, which waits for the queue, instead of
+          // only rechecking the socket and returning.
+          now = retryAt;
+          const alarm = instance.alarm();
+          const outcome = await Promise.race([
+            alarm.then(() => 'returned'),
+            new Promise(resolve => setTimeout(() => resolve('waiting'), 500)),
+          ]);
+          expect(outcome).toBe('waiting');
+          held.resolve();
+          await alarm;
+        } finally {
+          held.resolve();
+        }
+        await deleted;
+      });
+      await waitFor(async () => {
+        const journal = await runInDurableObject(stub, (_instance, state) =>
+          loadWorktreeDeletionJournal(state.storage, WORKSPACE_ID)
+        );
+        expect(journal).toMatchObject({ resourcesCleaned: true, destroyed: true });
+      });
+      socket.close();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  // The stored alarm before the deletion, its maintenance pass, and both once the tombstone is
+  // written. `retry` is the deletion's first retry, one backoff after it starts.
+  it.each([
+    { alarm: 'none', pass: 'unset', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'none', pass: 'none', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'later', pass: 'unset', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'later', pass: 'alarm', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'earlier', pass: 'unset', expected: { alarm: 'earlier', pass: 'earlier' } },
+    { alarm: 'earlier', pass: 'none', expected: { alarm: 'earlier', pass: 'retry' } },
+    { alarm: 'earlier', pass: 'alarm', expected: { alarm: 'earlier', pass: 'earlier' } },
+  ] as const)(
+    'arms the deletion retry over $alarm alarm with $pass pass',
+    async ({ alarm, pass, expected }) => {
+      const { stub, provider } = await adoptedStub({ mode: 'blank', ...ec2Placement });
+      retainDisk(provider);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        const times = {
+          retry: now + ALARM_FAILURE_BACKOFF_MS,
+          earlier: now + 1_000,
+          later: now + ALARM_FAILURE_BACKOFF_MS + 60_000,
+        };
+        const stored = alarm === 'none' ? null : times[alarm];
+        await runInDurableObject(stub, async (instance, state) => {
+          await seedAlarm(
+            state,
+            stored,
+            pass === 'unset' ? undefined : pass === 'none' ? null : stored
+          );
+          // The deletion waits on the provider after its tombstone, before it rearms the alarm.
+          const entered = Promise.withResolvers<void>();
+          const held = Promise.withResolvers<void>();
+          const retained = provider.adapter.retainedWorkspace!;
+          const generation = retained.generation;
+          retained.generation = async () => {
+            entered.resolve();
+            await held.promise;
+            return generation();
+          };
+          const deleted = instance.deleteWorkspaceSandbox({
+            workspaceId: WORKSPACE_ID,
+            kiloUserId: USER_ID,
+          });
+          await entered.promise;
+          try {
+            expect({
+              alarm: await state.storage.getAlarm(),
+              pass: maintenanceAlarmAt(state),
+            }).toEqual({ alarm: times[expected.alarm], pass: times[expected.pass] });
+          } finally {
+            held.resolve();
+            // The deletion finishes inside the test either way; a failed check stays the result.
+            await deleted.catch(() => undefined);
+          }
+          await deleted;
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
+  // The tombstone is the deletion's only durable intent, and with no other wake only its retry
+  // alarm brings the deletion back: a failed delete leaves either no tombstone, or the tombstone
+  // with that alarm armed.
+  it.each([
+    { method: 'getAlarm', call: 1, expected: { deleted: false, alarm: 'none' } },
+    { method: 'setAlarm', call: 1, expected: { deleted: false, alarm: 'none' } },
+    { method: 'getAlarm', call: 2, expected: { deleted: true, alarm: 'retry' } },
+  ] as const)(
+    'leaves a tombstone only with its retry armed when $method call $call fails',
+    async ({ method, call, expected }) => {
+      const { stub, provider } = await adoptedStub({ mode: 'blank', ...ec2Placement });
+      retainDisk(provider);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        await runInDurableObject(stub, async (instance, state) => {
+          await seedAlarm(state, null, undefined);
+          const failure = failAlarmCall(state, method, call, new Error('storage outage'));
+          await expect(
+            instance.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+          ).rejects.toThrow('storage outage');
+          expect(failure.fired()).toBe(true);
+          const status = await instance.getWorkspaceSandboxStatus();
+          expect({
+            deleted: status.workspace?.desiredState === 'deleted',
+            alarm: await state.storage.getAlarm(),
+          }).toEqual({
+            deleted: expected.deleted,
+            alarm: expected.alarm === 'none' ? null : now + ALARM_FAILURE_BACKOFF_MS,
+          });
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
   it.each(['direct', 'alarm'])(
     'purges process rows before %s exclusive deletion completes',
     async path => {
@@ -2019,14 +2377,12 @@ describe('sandbox v1 lifecycle and eviction', () => {
         await evictDurableObject(stub);
         expect(await runDurableObjectAlarm(stub)).toBe(true);
       }
+      // The deletion journal records the cleanup as finished.
       await waitFor(async () => {
-        await runInDurableObject(stub, async instance => {
-          const internals = instance as unknown as {
-            workspaceDeletionPending(record: unknown): Promise<boolean>;
-            workspaceSpec(): unknown;
-          };
-          expect(await internals.workspaceDeletionPending(internals.workspaceSpec())).toBe(false);
-        });
+        const journal = await runInDurableObject(stub, (_instance, state) =>
+          loadWorktreeDeletionJournal(state.storage, WORKSPACE_ID)
+        );
+        expect(journal).toMatchObject({ resourcesCleaned: true, destroyed: true });
       });
       expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
       expect(await stub.getWorkspaceProcesses()).toEqual([]);
@@ -2038,29 +2394,51 @@ describe('sandbox v1 lifecycle and eviction', () => {
     const { wrapper } = await prepareToReady(stub, provider);
     const frames: string[] = [];
     wrapper.onFrame(frame => frames.push(frame.type));
+    // With the serial queue held, the deletion is queued before the preparation can queue its
+    // handoff to the wrapper.
     await runInDurableObject(stub, async instance => {
-      const entered = Promise.withResolvers<void>();
-      const resume = Promise.withResolvers<void>();
-      const internals = instance as unknown as {
-        workspacePrepareSpecWithProvenance(spec: typeof prepareSpec): Promise<typeof prepareSpec>;
-      };
-      const original = internals.workspacePrepareSpecWithProvenance.bind(instance);
-      internals.workspacePrepareSpecWithProvenance = async value => {
-        entered.resolve();
-        await resume.promise;
-        return value;
-      };
-      try {
-        await instance.prepareWorkspaceSandbox({ spec: prepareSpec });
-        await entered.promise;
-        await instance.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID });
-      } finally {
-        resume.resolve();
-        internals.workspacePrepareSpecWithProvenance = original;
-      }
+      const release = await holdQueue(instance, provider.adapter);
+      const prepared = instance.prepareWorkspaceSandbox({ spec: prepareSpec });
+      // The preparation reaches the queue behind the held read before the deletion does.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const deleted = instance.deleteWorkspaceSandbox({
+        workspaceId: WORKSPACE_ID,
+        kiloUserId: USER_ID,
+      });
+      await release();
+      await prepared;
+      await deleted;
     });
     expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
     expect(frames).not.toContain('sandbox.prepare');
+  });
+
+  it('refuses a preparation queued behind a deletion as a fault, while the one it overtook still answers', async () => {
+    const { stub, provider } = await adoptedStub();
+    await prepareToReady(stub, provider);
+    const answers = await runInDurableObject(stub, async instance => {
+      const release = await holdQueue(instance, provider.adapter);
+      const overtaken = answerOf(instance.prepareV1WorkspaceSandbox({ spec: preparation }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const deleted = answerOf(
+        instance
+          .deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+          .then(() => ({}))
+      );
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // Checked before the queue against the live record, then again on the queue after the deletion.
+      const queued = answerOf(instance.prepareV1WorkspaceSandbox({ spec: preparation }));
+      await release();
+      return { overtaken: await overtaken, deleted: await deleted, queued: await queued };
+    });
+    expect(answers).toEqual({
+      overtaken: 'ok',
+      deleted: 'ok',
+      queued: 'fault: The workspace is deleted',
+    });
+    await expect(answerOf(stub.prepareV1WorkspaceSandbox({ spec: preparation }))).resolves.toBe(
+      'fault: The workspace is deleted'
+    );
   });
 
   it('wakes an environment workspace from its verified disk without its current configuration', async () => {
@@ -2298,25 +2676,21 @@ describe('sandbox v1 lifecycle and eviction', () => {
         expect(disk?.idleConnectionId).toBeTruthy();
       })
     );
+    // Exercise the allocation alarm with the actual persisted idle deadline.
+    const idle = await stub.getAllocationState();
+    await runInDurableObject(stub, (_instance, ctx) => {
+      seedAllocation(ctx, { ...idle, lastActivityAt: Date.now() - idleTimeoutMs + 5000 });
+    });
+    await alarmAt(stub);
+    expect(captures).toBe(0);
+    await runInDurableObject(stub, (_instance, ctx) => {
+      seedAllocation(ctx, { ...idle, lastActivityAt: Date.now() - idleTimeoutMs - 5000 });
+    });
+    // The idle stop captures first; the failed capture keeps the sandbox.
+    await alarmAt(stub);
+    expect(captures).toBeGreaterThan(0);
+    expect(stops).toBe(0);
     await runInDurableObject(stub, async instance => {
-      // Exercise the allocation alarm's tick with the actual persisted idle deadline.
-      const state = await instance.getAllocationState();
-      const at = Date.now();
-      await instance['writeAllocation'](
-        { ...state, lastActivityAt: at - idleTimeoutMs + 5000 },
-        state
-      );
-      await instance['applyEvent']({ type: 'tick', at });
-      expect(instance['workspaceStopFlight']).toBeNull();
-      await instance['writeAllocation'](
-        { ...state, lastActivityAt: at - idleTimeoutMs - 5000 },
-        state
-      );
-      await instance['applyEvent']({ type: 'tick', at });
-      expect(instance['workspaceStopFlight']).not.toBeNull();
-      await expect(instance['workspaceStopFlight']).resolves.toBe(false);
-      expect(captures).toBeGreaterThan(0);
-      expect(stops).toBe(0);
       await expect(instance.stopWorkspaceSandbox()).resolves.toMatchObject({
         stopRequested: false,
         error: { code: 'capture_failed', retryable: true },
@@ -2431,42 +2805,40 @@ describe('sandbox v1 lifecycle and eviction', () => {
       installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
         RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2ReleaseDescriptor(),
       });
-      const timers = instance['sandboxTimers']();
-      Object.assign(instance, {
-        provider: provider.adapter,
-        createProviderAdapter: () => provider.adapter,
-        ...fakeComputeAdmission,
-        sandboxTimers: () => ({
-          ...timers,
-          providerStopAttemptMs: 100,
-          providerStopLadderMs: [60_000],
-        }),
-      });
+      installFakeProvider(instance, provider.adapter);
+      setComputeAdmission(instance, admitted);
+      setTimers(instance, { providerStopAttemptMs: 100, providerStopLadderMs: [60_000] });
     };
     await evictDurableObject(stub);
-    const retryAt = await runInDurableObject(stub, async (instance, state) => {
+    const reconnectMs = defaultTimers().reconnectMs;
+    const expired = await runInDurableObject(stub, async (instance, state) => {
       await reattachProvider(instance);
       const current = await instance.getAllocationState();
       expect(current.lastFrameAt).toBe(disconnected.lastFrameAt);
-      const reconnectMs = instance['sandboxTimers']().reconnectMs;
-      const deadline = current.lastFrameAt! + reconnectMs;
-      expect(instance['allocationAlarmAt'](current)).toBe(deadline);
-      await instance['applyEvent']({ type: 'tick', at: deadline - 1 });
-      expect(instance['workspaceStopFlight']).toBeNull();
-      expect(verify).toEqual([]);
-      const expired = Date.now() - reconnectMs;
-      await instance['writeAllocation']({ ...current, lastFrameAt: expired }, current);
-      await instance['applyEvent']({ type: 'tick', at: Date.now() });
-      await expect(instance['workspaceStopFlight']).resolves.toBe(false);
-      const afterTimeout = await instance.getAllocationState();
-      expect(afterTimeout.lastFrameAt).toBe(expired);
-      expect(verify).toEqual([disconnected.providerRef]);
-      expect(retainedStops).toEqual([]);
-      const retryAt = instance['allocationAlarmAt'](afterTimeout)!;
-      expect((await state.storage.getAlarm())!).toBeLessThanOrEqual(retryAt);
-      return retryAt;
+      // The stored alarm fires no later than the reconnect deadline.
+      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(
+        current.lastFrameAt! + reconnectMs
+      );
+      return current;
     });
-    // An earlier pending alarm is kept until delivery, then the handler arms the retry.
+    await alarmAt(stub, expired.lastFrameAt! + reconnectMs - 1);
+    expect(verify).toEqual([]);
+    const lastFrameAt = Date.now() - reconnectMs;
+    await runInDurableObject(stub, (_instance, state) => {
+      seedAllocation(state, { ...expired, lastFrameAt });
+    });
+    await alarmAt(stub);
+    const afterTimeout = await stub.getAllocationState();
+    expect(afterTimeout.lastFrameAt).toBe(lastFrameAt);
+    expect(verify).toEqual([disconnected.providerRef]);
+    expect(retainedStops).toEqual([]);
+    const retryAt = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        state.storage.kv.get<{ nextAt: number }>('control_plane_workspace_reconnect_retry')!.nextAt
+    );
+    expect(retryAt).toBeGreaterThan(Date.now());
+    // The handler arms the retry.
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await runInDurableObject(stub, async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBe(retryAt);
@@ -2478,15 +2850,15 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
     expect(provider.launchEnvs).toHaveLength(1);
     await evictDurableObject(stub);
-    await runInDurableObject(stub, async instance => {
+    await runInDurableObject(stub, async (instance, state) => {
       await reattachProvider(instance);
-      expect(instance['allocationAlarmAt'](await instance.getAllocationState())).toBe(retryAt);
-      await instance['applyEvent']({ type: 'tick', at: retryAt - 1 });
-      expect(instance['workspaceStopFlight']).toBeNull();
-      expect(verify).toEqual([disconnected.providerRef]);
-      await instance['applyEvent']({ type: 'tick', at: retryAt });
-      await expect(instance['workspaceStopFlight']).resolves.toBe(true);
+      expect(await state.storage.getAlarm()).toBe(retryAt);
     });
+    await alarmAt(stub, retryAt - 1);
+    expect(verify).toEqual([disconnected.providerRef]);
+    expect(retainedStops).toEqual([]);
+    await alarmAt(stub, retryAt);
+    expect(retainedStops).toEqual([disconnected.providerRef]);
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
     expect(verify).toEqual([disconnected.providerRef, disconnected.providerRef]);
     expect(retainedStops).toEqual([disconnected.providerRef]);
@@ -2542,15 +2914,13 @@ describe('sandbox v1 lifecycle and eviction', () => {
     wrapper.close();
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
     const { providerRef } = await stub.getAllocationState();
-    await runInDurableObject(stub, async instance => {
-      const timers = instance['sandboxTimers']();
-      Object.assign(instance, { sandboxTimers: () => ({ ...timers, providerStopLadderMs: [] }) });
+    const reconnectMs = defaultTimers().reconnectMs;
+    await runInDurableObject(stub, async (instance, ctx) => {
+      setTimers(instance, { providerStopLadderMs: [] });
       const state = await instance.getAllocationState();
-      const at = Date.now();
-      await instance['writeAllocation']({ ...state, lastFrameAt: at - timers.reconnectMs }, state);
-      await instance['applyEvent']({ type: 'tick', at });
-      await expect(instance['workspaceStopFlight']).resolves.toBe(true);
+      seedAllocation(ctx, { ...state, lastFrameAt: Date.now() - reconnectMs });
     });
+    await alarmAt(stub);
     await waitFor(async () =>
       expect(await stub.getAllocationState()).toMatchObject({
         kind: 'stopped',
@@ -2562,11 +2932,10 @@ describe('sandbox v1 lifecycle and eviction', () => {
       error: { code: 'disk_recovery_pending' },
     });
     expect(provider.launchEnvs).toHaveLength(1);
-    const verifiedDisk = await runInDurableObject(stub, async (instance, state) => {
-      expect((await instance['readWorkspaceStop']()).retainedDisk).toEqual({
-        providerRef,
-        allocationId,
-      });
+    const verifiedDisk = await runInDurableObject(stub, async (_instance, state) => {
+      expect(
+        await state.storage.get<{ retainedDisk?: unknown }>('control_plane_workspace_stop')
+      ).toMatchObject({ retainedDisk: { providerRef, allocationId } });
       // A physical provider ref can also be used by a newer allocation.
       const db = drizzle(state.storage, { logger: false });
       const disk = readWorkspaceSnapshotAllocation(db)!;
@@ -2622,12 +2991,11 @@ describe('sandbox v1 lifecycle and eviction', () => {
     };
     wrapper.close();
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
-    await runInDurableObject(stub, async (instance, state) => {
+    const reconnectMs = defaultTimers().reconnectMs;
+    const retryKey = 'control_plane_workspace_reconnect_retry';
+    const { descriptor, expired } = await runInDurableObject(stub, async (instance, state) => {
       if (exhausted) {
-        const timers = instance['sandboxTimers']();
-        Object.assign(instance, {
-          sandboxTimers: () => ({ ...timers, providerStopLadderMs: [60_000] }),
-        });
+        setTimers(instance, { providerStopLadderMs: [60_000] });
       }
       const db = drizzle(state.storage, { logger: false });
       const disk = readWorkspaceSnapshotAllocation(db)!;
@@ -2661,20 +3029,27 @@ describe('sandbox v1 lifecycle and eviction', () => {
               if (mode === 'missing') return false;
               if (mode === 'stale') throw new Error('Root no longer matches the allocation');
               if (exhausted) throw new AwsRequestError(503, 'ServiceUnavailable');
-              // Model a newer authenticated connection or allocation arriving during the provider read.
-              await instance['enqueue'](async () => {
-                const current = await instance.getAllocationState();
-                await instance['writeAllocation'](
-                  reconnected
-                    ? { ...current, kind: 'connected', connectionId: 'connection-fixture' }
-                    : {
-                        ...current,
-                        allocationId: 'new-allocation-fixture',
-                        lastFrameAt: Date.now(),
-                      },
-                  current
-                );
-              });
+              // Model a newer authenticated connection or allocation arriving during the provider
+              // read, after the work already on the serial queue.
+              await instance.getWrapperId();
+              const current = await instance.getAllocationState();
+              seedAllocation(
+                state,
+                reconnected
+                  ? {
+                      ...current,
+                      kind: 'connected',
+                      connectionId: 'connection-fixture',
+                      // A connection that just said hello. An old frame time would let the
+                      // runtime's next alarm close it as silent and verify the disk again.
+                      lastFrameAt: Date.now(),
+                    }
+                  : {
+                      ...current,
+                      allocationId: 'new-allocation-fixture',
+                      lastFrameAt: Date.now(),
+                    }
+              );
               if (mode.endsWith('transient-failure'))
                 throw new AwsRequestError(503, 'ServiceUnavailable');
               return true;
@@ -2682,33 +3057,40 @@ describe('sandbox v1 lifecycle and eviction', () => {
           },
         });
       const current = await instance.getAllocationState();
-      const at = Date.now();
-      const expired = { ...current, lastFrameAt: at - instance['sandboxTimers']().reconnectMs };
-      await instance['writeAllocation'](expired, current);
-      await instance['applyEvent']({ type: 'tick', at });
-      const flight = instance['workspaceStopFlight'];
-      expect(flight).not.toBeNull();
-      await expect(flight).resolves.toBe(safe);
-      if (exhausted) {
-        const retryAt = instance['allocationAlarmAt'](await instance.getAllocationState())!;
-        expect(retryAt).toBeGreaterThan(at);
-        await instance['applyEvent']({ type: 'tick', at: retryAt });
-        await expect(instance['workspaceStopFlight']).resolves.toBe(false);
-      }
-      expect(readWorkspaceSnapshot(db, WORKSPACE_ID)).toEqual(descriptor);
-      if (safe) return;
-      const latest = await instance.getAllocationState();
-      expect(instance['workspaceReconnectRetry'](expired)).toBeUndefined();
+      const expired = { ...current, lastFrameAt: Date.now() - reconnectMs };
+      seedAllocation(state, expired);
+      return { descriptor, expired };
+    });
+    await alarmAt(stub);
+    if (exhausted) {
+      expect(checks).toBe(1);
+      const retryAt = await runInDurableObject(
+        stub,
+        (_instance, state) => state.storage.kv.get<{ nextAt: number }>(retryKey)!.nextAt
+      );
+      expect(retryAt).toBeGreaterThan(expired.lastFrameAt! + reconnectMs);
+      await alarmAt(stub, retryAt);
+    }
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(
+        readWorkspaceSnapshot(drizzle(state.storage, { logger: false }), WORKSPACE_ID)
+      ).toEqual(descriptor);
+    });
+    if (!safe) {
+      const latest = await stub.getAllocationState();
+      // The expired reconnect leaves no verification retry behind.
+      expect(
+        await runInDurableObject(stub, (_instance, state) => state.storage.kv.get(retryKey))
+      ).toBeUndefined();
       if (reconnected) expect(latest.connectionId).toBe('connection-fixture');
       else if (replaced) expect(latest.allocationId).not.toBe(allocationId);
       else {
         expect(latest.allocationId).toBe(allocationId);
         expect(latest.lastFrameAt).toBeNull();
-        expect(instance['allocationAlarmAt'](latest)).toBeNull();
-        await instance['applyEvent']({ type: 'tick', at: at + 1 });
-        expect(instance['workspaceStopFlight']).toBeNull();
+        // The consumed reconnect deadline starts no second stop.
+        await alarmAt(stub);
       }
-    });
+    }
     expect(checks).toBe(managed ? 0 : exhausted ? 2 : 1);
     if (safe) {
       await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
@@ -2722,6 +3104,12 @@ describe('sandbox v1 lifecycle and eviction', () => {
         error: { code: 'disk_recovery_pending', retryable: true },
       });
     expect(provider.launchEnvs).toHaveLength(1);
+    // The fixture connection has no socket to close, so end it as a close would.
+    if (reconnected) {
+      await runInDurableObject(stub, async (instance, state) =>
+        seedAllocation(state, { ...(await instance.getAllocationState()), kind: 'disconnected' })
+      );
+    }
   });
 
   it.each([true, false])(
@@ -2915,7 +3303,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
     expect(deleted.deleted).toBe(true);
     expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
     const afterDelete = await stub
-      .prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec })
+      .prepareWorkspaceSandbox({ spec: prepareSpec })
       .catch(error => error as Error);
     expect(afterDelete).toBeInstanceOf(Error);
   });
@@ -2926,7 +3314,7 @@ describe('sandbox v1 process and prepare fencing', () => {
     'checks %s before admitting a retry with an expired process key',
     async code => {
       const { stub, provider } = await adoptedStub();
-      await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+      await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
       const { wrapper, allocationId } = await connect(provider);
       await wrapper.hello({ wrapperId: 'wr_retry', allocationId, sandboxV1: true });
       const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -3167,7 +3555,7 @@ describe('sandbox v1 process and prepare fencing', () => {
 
   it('does not complete a preparation after the workspace stopped', async () => {
     const { stub, provider } = await adoptedStub();
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const { wrapper, allocationId } = await connect(provider);
     await wrapper.hello({ wrapperId: 'wr_fence', allocationId, sandboxV1: true });
     const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -3350,8 +3738,8 @@ describe('sandbox v1 workspace credential grant', () => {
         url: 'https://api.example.com/data',
       });
     const initial = await finish();
-    await runInDurableObject(stub, async instance => {
-      expect(Reflect.get(instance, 'providerPin')).toMatchObject({
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await storedProviderPin(state)).toMatchObject({
         provider: 'aws-ec2',
         configuration: { instanceType: 'm7i.large' },
         networkSecretHosts: ['api.example.com'],
@@ -3434,7 +3822,6 @@ describe('sandbox v1 workspace credential grant', () => {
   it('stores the least-privilege grant and revokes it with the workspace', async () => {
     const { stub, provider } = await adoptedStub();
     await stub.prepareWorkspaceSandbox({
-      ensure: {},
       spec: prepareSpec,
       credentials: {
         sessionId: prepareSpec.sessionId,
@@ -3581,3 +3968,1098 @@ describe('sandbox v1 process inventory budget', () => {
     await expect(started).resolves.toMatchObject({ ok: true });
   });
 });
+
+/*
+ * Refusal order is public API: a request that trips two checks gets the first one's answer. Each
+ * row arranges state that trips two adjacent checks of one operation and expects the first. An
+ * answer reads `code: message` for a coded refusal, `fault: message` for an error the RPC throws
+ * (a 500 at the route), and `ok` when nothing refused.
+ */
+
+const OTHER_WORKSPACE_ID = 'worktree_22222222-2222-4222-8222-222222222222';
+const OTHER_SESSION = 'workspace_22222222-2222-4222-8222-222222222222';
+const AWS_INSTALLATION = '66666666-6666-4666-8666-666666666666';
+
+const preparation = prepareSpec as SandboxPrepareSpec;
+const repositoryWorkspace = {
+  mode: 'repository',
+  repositories: [{ fullName: 'o/r' }],
+} satisfies Partial<WorkspaceSpecPayload>;
+const repositoryPreparation: SandboxPrepareSpec = {
+  ...preparation,
+  mode: 'repository',
+  git: { url: 'https://github.com/o/r' },
+};
+const gitCredentials: SandboxPrepareCredentials = {
+  sessionId: preparationSession,
+  git: { token: 'git-fixture' },
+};
+
+/** A network secret stored in the EC2 stack, which only an EC2 workspace accepts. */
+function awsSecret(host: string) {
+  return {
+    SERVICE_TOKEN: {
+      aws: {
+        installation: AWS_INSTALLATION,
+        parameter: `/kilo/${AWS_INSTALLATION}/secrets/77777777-7777-4777-8777-777777777777`,
+        version: 1,
+      },
+      allowedHosts: [host],
+      locations: ['header'],
+    },
+  };
+}
+
+type RefusalRow = {
+  first: string;
+  second: string;
+  answer: string | RegExp;
+  run: () => Promise<string>;
+};
+
+/**
+ * The answer as one string: `ok`, a coded refusal with whether the client may retry it
+ * (`code (retryable): message` or `code (final): message`), or a thrown fault.
+ */
+async function answerOf(
+  call: Promise<{ error?: { code: string; message: string; retryable: boolean } }>
+): Promise<string> {
+  try {
+    const { error } = await call;
+    if (error === undefined) return 'ok';
+    return `${error.code} (${error.retryable ? 'retryable' : 'final'}): ${error.message}`;
+  } catch (error) {
+    return `fault: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+function expectAnswer(actual: string, answer: string | RegExp) {
+  if (typeof answer === 'string') expect(actual).toBe(answer);
+  else expect(actual).toMatch(answer);
+}
+
+type SandboxStub = ReturnType<SandboxControlNamespace['getByName']>;
+
+function prepareAnswer(
+  stub: SandboxStub,
+  spec: SandboxPrepareSpec,
+  credentials?: SandboxPrepareCredentials
+): Promise<string> {
+  return runInDurableObject(stub, instance =>
+    answerOf(
+      instance.prepareV1WorkspaceSandbox({
+        spec,
+        ...(credentials === undefined ? {} : { credentials }),
+      })
+    )
+  );
+}
+
+function wakeAnswer(
+  stub: SandboxStub,
+  input: Parameters<SandboxControlV2['wakeWorkspaceSandbox']>[0] = {}
+): Promise<string> {
+  return runInDurableObject(stub, instance => answerOf(instance.wakeWorkspaceSandbox(input)));
+}
+
+function stopAnswer(stub: SandboxStub): Promise<string> {
+  return runInDurableObject(stub, instance => answerOf(instance.stopWorkspaceSandbox()));
+}
+
+/** A blank sandbox the test never adopted a workspace on. */
+function freshStub(): SandboxStub {
+  return sandboxNamespace.getByName(SANDBOX_ID);
+}
+
+/** A prepared workspace on the default (ephemeral) provider, stopped, with no wrapper. */
+async function stoppedWorkspace(
+  overrides: Partial<WorkspaceSpecPayload> = {},
+  spec: SandboxPrepareSpec = preparation,
+  credentials?: SandboxPrepareCredentials
+) {
+  const { stub, provider } = await adoptedStub(overrides);
+  const { wrapper } = await prepareToReady(stub, provider, 'wr_refusal', false, spec, credentials);
+  await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+  await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+  wrapper.close();
+  return { stub, provider };
+}
+
+/** Leaves the stopped allocation's stop unconfirmed, as an exhausted stop ladder does. */
+async function seedUnconfirmedStop(stub: SandboxStub): Promise<void> {
+  await runInDurableObject(stub, async (instance, state) => {
+    const current = await instance.getAllocationState();
+    expect(current.kind).toBe('stopped');
+    seedAllocation(state, { ...current, unconfirmedProviderRef: 'mem_unconfirmed' });
+  });
+}
+
+function seedDeleted(stub: SandboxStub): Promise<void> {
+  return runInDurableObject(stub, (_instance, state) => {
+    markWorkspaceDeleted(sandboxDb(state));
+  });
+}
+
+/** Moves the stored spec to a newer revision, as a re-adopted placement does. */
+function bumpSpecRevision(state: DurableObjectState): void {
+  sandboxDb(state).update(workspaceSpecTable).set({ spec_revision: 2 }).run();
+}
+
+/** Rewrites the stored provider binding to the retired Cloudflare one, which the placement refuses. */
+function retireProviderBinding(state: DurableObjectState): void {
+  const db = sandboxDb(state);
+  const row = db.select().from(workspaceSpecTable).get();
+  if (row === undefined) throw new Error('The sandbox has no workspace record');
+  const spec = JSON.parse(row.spec_json) as Record<string, unknown>;
+  db.update(workspaceSpecTable)
+    .set({ spec_json: JSON.stringify({ ...spec, providerBinding: { kind: 'cloudflare' } }) })
+    .run();
+}
+
+/**
+ * Runs `call` with the serial queue held: its checks before the queue run at once, and its queued
+ * checks run after `meanwhile` changed the state. Work `meanwhile` queues runs after the call's.
+ */
+function whileQueued(
+  stub: SandboxStub,
+  provider: ReturnType<typeof fakeProvider>,
+  call: (instance: SandboxControlV2) => Promise<string>,
+  meanwhile: (instance: SandboxControlV2, state: DurableObjectState) => Promise<void> | void
+): Promise<string> {
+  return runInDurableObject(stub, async (instance, state) => {
+    const release = await holdQueue(instance, provider.adapter);
+    let started: { answer: Promise<string> };
+    try {
+      started = await startQueued(instance, () => call(instance));
+      await meanwhile(instance, state);
+    } finally {
+      await release();
+    }
+    return started.answer;
+  });
+}
+
+/** Denies compute the first time the DO asks, after `meanwhile` changed the state. */
+function denyComputeOnce(
+  stub: SandboxStub,
+  meanwhile: (instance: SandboxControlV2, state: DurableObjectState) => void = () => {}
+): Promise<void> {
+  return computeCheckRuns(stub, (instance, state) => {
+    meanwhile(instance, state);
+    return { ok: false, reason: 'managed_compute_not_paid' } as const;
+  });
+}
+
+/**
+ * Runs `meanwhile` inside the first compute admission check, which `ensureAllocation` makes on
+ * the queue after the preparation's own queued checks passed, then answers it.
+ */
+function computeCheckRuns(
+  stub: SandboxStub,
+  meanwhile: (
+    instance: SandboxControlV2,
+    state: DurableObjectState
+  ) =>
+    | Awaited<ReturnType<SandboxControlV2['computeAdmissionFor']>>
+    | Promise<Awaited<ReturnType<SandboxControlV2['computeAdmissionFor']>>>
+): Promise<void> {
+  return runInDurableObject(stub, (instance, state) => {
+    let first = true;
+    setComputeAdmission(instance, async () => {
+      if (!first) return { ok: true };
+      first = false;
+      return meanwhile(instance, state);
+    });
+  });
+}
+
+/** Makes the provider refuse a start because the account holds its maximum containers. */
+function refuseQuota(provider: ReturnType<typeof fakeProvider>): void {
+  provider.adapter.admitStart = async () => {
+    throw new ContainerUsageAdmissionError('container_limit_reached', 'Quota exceeded');
+  };
+}
+
+/** Starts an explicit Stop from inside a queued task and lets it set its in-flight fence. */
+async function stopMeanwhile(instance: SandboxControlV2): Promise<void> {
+  void instance.stopWorkspaceSandbox();
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+/** A connected EC2 workspace whose provider pin carries the hosts of `api.example.com`'s secret. */
+async function runningEc2WithSecretHost() {
+  const { stub, provider } = await adoptedStub(ec2Placement);
+  const { wrapper } = await prepareToReady(stub, provider, 'wr_ec2_secret', false, prepareSpec, {
+    sessionId: preparationSession,
+    networkSecrets: awsSecret('api.example.com'),
+  });
+  return { stub, provider, wrapper };
+}
+
+describe('sandbox v1 refusal order', () => {
+  const prepareRows: RefusalRow[] = [
+    {
+      first: 'the spec schema',
+      second: 'the credentials schema',
+      answer: /^fault: .*specRevision/s,
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return prepareAnswer(
+          stub,
+          { ...preparation, specRevision: -1 },
+          { sessionId: 'not-a-session' as SandboxPrepareCredentials['sessionId'] }
+        );
+      },
+    },
+    {
+      first: 'the credentials schema',
+      second: 'a Git token in the spec',
+      answer: /^fault: .*sessionId/s,
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return prepareAnswer(
+          stub,
+          { ...preparation, git: { url: 'https://github.com/o/r', token: 'spec-token' } },
+          { sessionId: 'not-a-session' as SandboxPrepareCredentials['sessionId'] }
+        );
+      },
+    },
+    {
+      first: 'a Git token in the spec',
+      second: 'a credential-bearing Git URL',
+      answer: 'fault: The preparation spec must not carry a Git token',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return prepareAnswer(stub, {
+          ...preparation,
+          git: { url: 'https://user@github.com/o/r', token: 'spec-token' },
+        });
+      },
+    },
+    {
+      first: 'a credential-bearing Git URL',
+      second: 'disk provenance in the spec',
+      answer: 'fault: The workspace Git URL must be a credential-free HTTP URL',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return prepareAnswer(stub, {
+          ...preparation,
+          git: { url: 'https://user@github.com/o/r' },
+          retainedAllocationId: 'alloc-earlier',
+        });
+      },
+    },
+    {
+      first: 'disk provenance in the spec',
+      second: 'no workspace record',
+      answer: 'fault: The preparation spec must not carry disk provenance',
+      run: () =>
+        prepareAnswer(freshStub(), { ...preparation, retainedAllocationId: 'alloc-earlier' }),
+    },
+    {
+      first: 'no workspace record',
+      second: 'another session',
+      answer: 'fault: The workspace has no persisted spec',
+      run: () => prepareAnswer(freshStub(), { ...preparation, sessionId: OTHER_SESSION }),
+    },
+    {
+      first: 'a deleted workspace',
+      second: 'another session',
+      answer: 'fault: The workspace is deleted',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        await seedDeleted(stub);
+        return prepareAnswer(stub, { ...preparation, sessionId: OTHER_SESSION });
+      },
+    },
+    {
+      first: 'another session',
+      second: 'another workspace',
+      answer: 'fault: The preparation session does not match the workspace',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return prepareAnswer(stub, {
+          ...preparation,
+          sessionId: OTHER_SESSION,
+          workspaceId: OTHER_WORKSPACE_ID,
+        });
+      },
+    },
+    {
+      first: 'another workspace',
+      second: 'another directory',
+      answer: 'fault: The workspace spec names another workspace',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return prepareAnswer(stub, {
+          ...preparation,
+          workspaceId: OTHER_WORKSPACE_ID,
+          directory: '/workspace/elsewhere',
+        });
+      },
+    },
+    {
+      first: 'another directory',
+      second: 'another spec revision',
+      answer: 'fault: The workspace directory does not match its record',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return prepareAnswer(stub, {
+          ...preparation,
+          directory: '/workspace/elsewhere',
+          specRevision: 2,
+        });
+      },
+    },
+    {
+      first: 'another spec revision',
+      second: 'a repository the stored preparation did not clone',
+      answer: 'fault: The preparation does not match the workspace spec',
+      run: async () => {
+        const { stub } = await stoppedWorkspace();
+        return prepareAnswer(stub, {
+          ...preparation,
+          specRevision: 2,
+          git: { url: 'https://github.com/o/r' },
+        });
+      },
+    },
+    {
+      first: 'a repository the stored preparation did not clone',
+      second: 'no admitted repository',
+      answer: 'fault: The preparation repository does not match the workspace spec',
+      run: async () => {
+        const { stub } = await stoppedWorkspace();
+        return prepareAnswer(stub, { ...preparation, git: { url: 'https://github.com/o/r' } });
+      },
+    },
+    {
+      first: 'no admitted repository',
+      second: 'workspace_stopping',
+      answer: 'fault: The workspace has no admitted repository',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        await seedUnconfirmedStop(stub);
+        return prepareAnswer(stub, { ...preparation, git: { url: 'https://github.com/o/r' } });
+      },
+    },
+    {
+      first: 'workspace_stopping',
+      second: 'credential_expired for a clone without credentials',
+      answer: 'workspace_stopping (retryable): The workspace is stopping',
+      run: async () => {
+        const { stub } = await adoptedStub(repositoryWorkspace);
+        await seedUnconfirmedStop(stub);
+        return prepareAnswer(stub, repositoryPreparation);
+      },
+    },
+    {
+      first: 'credential_expired for a clone without credentials',
+      second: 'invalid_network_secrets',
+      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
+      run: async () => {
+        const { stub } = await adoptedStub(repositoryWorkspace);
+        return prepareAnswer(stub, repositoryPreparation, {
+          sessionId: preparationSession,
+          networkSecrets: awsSecret('api.example.com'),
+        });
+      },
+    },
+    {
+      first: 'credential_expired for a clone without credentials',
+      second: 'a placement read that throws on a retired provider binding',
+      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
+      run: async () => {
+        const { stub } = await adoptedStub(repositoryWorkspace);
+        await runInDurableObject(stub, (_instance, state) => retireProviderBinding(state));
+        return prepareAnswer(stub, repositoryPreparation);
+      },
+    },
+    {
+      first: 'that credential check’s retained-disk probe answering stopping',
+      second: 'invalid_network_secrets',
+      // Today: a fault, a 500 at the route (bug: wake answers the same probe as
+      // disk_recovery_pending; a create, or a wake whose own probe passed, does not).
+      answer: 'fault: Sandbox is stopping',
+      run: async () => {
+        const { stub } = await stoppedEc2Workspace(repositoryWorkspace, repositoryPreparation);
+        return prepareAnswer(stub, repositoryPreparation, {
+          sessionId: preparationSession,
+          networkSecrets: { SERVICE_TOKEN: { envelope: {}, allowedHosts: ['api.example.com'] } },
+        });
+      },
+    },
+    {
+      first: 'invalid_network_secrets',
+      second: 'credentials for another session',
+      answer: /^invalid_network_secrets \(final\): /,
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return prepareAnswer(stub, preparation, {
+          sessionId: OTHER_SESSION,
+          networkSecrets: awsSecret('api.example.com'),
+        });
+      },
+    },
+    {
+      first: 'credentials for another session',
+      second: 'expired credentials',
+      answer: 'fault: The preparation credential names another workspace identity',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return prepareAnswer(stub, preparation, {
+          sessionId: OTHER_SESSION,
+          expiresAt: Date.now() - 1_000,
+        });
+      },
+    },
+    {
+      first: 'expired credentials',
+      second: 'the queued workspace_stopping of a Stop in flight',
+      answer: 'credential_expired (retryable): The preparation credential has expired',
+      run: async () => {
+        const { stub, provider } = await stoppedWorkspace();
+        return runInDurableObject(stub, async instance => {
+          const release = await holdQueue(instance, provider.adapter);
+          try {
+            void instance.stopWorkspaceSandbox();
+            return await answerOf(
+              instance.prepareV1WorkspaceSandbox({
+                spec: preparation,
+                credentials: { sessionId: preparationSession, expiresAt: Date.now() - 1_000 },
+              })
+            );
+          } finally {
+            await release();
+          }
+        });
+      },
+    },
+    {
+      first: 'the queued check for a deleted workspace',
+      second: 'the queued workspace_stopping',
+      answer: 'fault: The workspace is deleted',
+      run: async () => {
+        const { stub, provider } = await stoppedWorkspace();
+        return whileQueued(
+          stub,
+          provider,
+          instance => answerOf(instance.prepareV1WorkspaceSandbox({ spec: preparation })),
+          async (instance, state) => {
+            markWorkspaceDeleted(sandboxDb(state));
+            const current = await instance.getAllocationState();
+            seedAllocation(state, { ...current, unconfirmedProviderRef: 'mem_unconfirmed' });
+          }
+        );
+      },
+    },
+    {
+      first: 'the queued workspace_stopping of a Stop in flight',
+      second: 'prepare_superseded',
+      answer: 'workspace_stopping (retryable): The workspace is stopping',
+      run: async () => {
+        const { stub, provider } = await stoppedWorkspace();
+        let stopped: Promise<unknown> | undefined;
+        const answer = await whileQueued(
+          stub,
+          provider,
+          instance => answerOf(instance.prepareV1WorkspaceSandbox({ spec: preparation })),
+          (instance, state) => {
+            bumpSpecRevision(state);
+            stopped = instance.stopWorkspaceSandbox();
+          }
+        );
+        await stopped;
+        return answer;
+      },
+    },
+    {
+      first: 'prepare_superseded',
+      second: 'the queued credential_expired of a grant that ends at once',
+      answer: 'prepare_superseded (retryable): The preparation was superseded',
+      run: async () => {
+        const { stub, provider } = await stoppedWorkspace();
+        await runInDurableObject(stub, instance => setTimers(instance, { credentialGrantMs: 0 }));
+        return whileQueued(
+          stub,
+          provider,
+          instance =>
+            answerOf(
+              instance.prepareV1WorkspaceSandbox({
+                spec: preparation,
+                credentials: gitCredentials,
+              })
+            ),
+          (_instance, state) => bumpSpecRevision(state)
+        );
+      },
+    },
+    {
+      first: 'the queued credential_expired of a grant that ends at once',
+      second: 'compute_not_entitled',
+      answer: 'credential_expired (retryable): The preparation credential has expired',
+      run: async () => {
+        const { stub } = await stoppedWorkspace();
+        await runInDurableObject(stub, instance => setTimers(instance, { credentialGrantMs: 0 }));
+        await denyComputeOnce(stub);
+        return prepareAnswer(stub, preparation, gitCredentials);
+      },
+    },
+    {
+      first: 'the queued credential_expired of a grant that ends at once',
+      second: 'restart_required',
+      answer: 'credential_expired (retryable): The preparation credential has expired',
+      run: async () => {
+        const { stub, wrapper } = await runningEc2WithSecretHost();
+        await runInDurableObject(stub, instance => setTimers(instance, { credentialGrantMs: 0 }));
+        const answer = await prepareAnswer(stub, preparation, {
+          sessionId: preparationSession,
+          networkSecrets: awsSecret('other.example.com'),
+        });
+        wrapper.close();
+        return answer;
+      },
+    },
+    {
+      // The second prepare_superseded (no journal row to begin) follows, but the same queued
+      // task already refused a missing or deleted workspace, so nothing reaches it.
+      first: 'restart_required',
+      second: 'nothing later on a running allocation',
+      answer: 'restart_required (final): The new network secret hosts require a workspace restart',
+      run: async () => {
+        const { stub, wrapper } = await runningEc2WithSecretHost();
+        const answer = await prepareAnswer(stub, preparation, {
+          sessionId: preparationSession,
+          networkSecrets: awsSecret('other.example.com'),
+        });
+        wrapper.close();
+        return answer;
+      },
+    },
+    {
+      first: 'compute_not_entitled',
+      second: 'ensureAllocation’s check for a deleted workspace',
+      answer: 'compute_not_entitled (final): The workspace is not entitled to sandbox compute',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        await denyComputeOnce(stub, (_instance, state) => markWorkspaceDeleted(sandboxDb(state)));
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'ensureAllocation’s check for a deleted workspace',
+      second: 'no active preparation',
+      answer: 'fault: The workspace is deleted',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        await computeCheckRuns(stub, (_instance, state) => {
+          markWorkspaceDeleted(sandboxDb(state));
+          return { ok: true };
+        });
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'no active preparation',
+      second: 'a Stop in flight',
+      // Today: a fault (bug: a Stop that commits while the compute check is out turns a
+      // create into a 500 instead of workspace_stopping).
+      answer: 'fault: The workspace has no active preparation',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        await computeCheckRuns(stub, async (instance, state) => {
+          sandboxDb(state).update(workspaceSpecTable).set({ desired_state: 'stopped' }).run();
+          await stopMeanwhile(instance);
+          return { ok: true };
+        });
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'a Stop in flight',
+      second: 'quota_exceeded',
+      // Today: a fault (bug: a Stop that arrives while the compute check is out turns a
+      // create into a 500 instead of workspace_stopping).
+      answer: 'fault: The workspace is stopping',
+      run: async () => {
+        const { stub, provider } = await adoptedStub();
+        refuseQuota(provider);
+        await computeCheckRuns(stub, async instance => {
+          await stopMeanwhile(instance);
+          return { ok: true };
+        });
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'compute_not_entitled',
+      second: 'quota_exceeded',
+      answer: 'compute_not_entitled (final): The workspace is not entitled to sandbox compute',
+      run: async () => {
+        const { stub, provider } = await adoptedStub();
+        refuseQuota(provider);
+        await denyComputeOnce(stub);
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'compute_admission_unavailable for an entitlement check that may pass later',
+      second: 'quota_exceeded',
+      answer: 'compute_admission_unavailable (retryable): Compute admission is unavailable',
+      run: async () => {
+        const { stub, provider } = await adoptedStub();
+        refuseQuota(provider);
+        await computeCheckRuns(stub, () => ({
+          ok: false,
+          reason: 'entitlement_check_unavailable',
+          retryable: true,
+        }));
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'quota_exceeded',
+      second: 'nothing',
+      answer: 'quota_exceeded (final): The account holds the maximum active containers',
+      run: async () => {
+        const { stub, provider } = await adoptedStub();
+        refuseQuota(provider);
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'compute_admission_unavailable for a billing admission that failed',
+      second: 'nothing',
+      answer: 'compute_admission_unavailable (retryable): Compute admission is unavailable',
+      run: async () => {
+        const { stub, provider } = await adoptedStub();
+        provider.adapter.admitStart = async () => {
+          throw new Error('Billing is unavailable');
+        };
+        return prepareAnswer(stub, preparation);
+      },
+    },
+  ];
+
+  it.each(prepareRows)('prepare: $first before $second', async ({ run, answer }) => {
+    expectAnswer(await run(), answer);
+  });
+
+  const wakeRows: RefusalRow[] = [
+    {
+      first: 'a deleted workspace',
+      second: 'disk_recovery_pending for an unconfirmed stop',
+      answer: 'fault: The workspace is deleted',
+      run: async () => {
+        const { stub, provider } = await adoptedStub(ec2Placement);
+        retainDisk(provider);
+        await seedUnconfirmedStop(stub);
+        await seedDeleted(stub);
+        return wakeAnswer(stub);
+      },
+    },
+    {
+      first: 'disk_recovery_pending for an unconfirmed stop',
+      second: 'not_ready',
+      answer:
+        'disk_recovery_pending (retryable): The current workspace disk needs a confirmed stop or wrapper reconnect',
+      run: async () => {
+        const { stub, provider } = await adoptedStub(ec2Placement);
+        retainDisk(provider);
+        await seedUnconfirmedStop(stub);
+        return wakeAnswer(stub);
+      },
+    },
+    {
+      first: 'not_ready',
+      second: 'the retained-disk probe answering stopping',
+      answer: 'not_ready (retryable): The workspace needs a valid preparation before wake',
+      run: async () => {
+        const { stub, provider } = await adoptedStub({
+          ...ec2Placement,
+          profileId: '22222222-2222-4222-8222-222222222222',
+        });
+        const disk = retainDisk(provider);
+        disk.available = async () => {
+          throw new ProviderCreationError('stopping');
+        };
+        const answer = await wakeAnswer(stub);
+        expect(disk.availableCalls).toBe(0);
+        return answer;
+      },
+    },
+    // The probe answering stopping before layers_required is pinned by 'answers a stopping
+    // retained-disk check as retryable for a layered fresh-disk wake'.
+    {
+      first: 'layers_required',
+      second: 'credential_expired',
+      answer:
+        'layers_required (retryable): The workspace needs its environment and profile layers to prepare a fresh disk',
+      run: async () => {
+        const { stub } = await stoppedWorkspace(
+          { ...repositoryWorkspace, profileId: '22222222-2222-4222-8222-222222222222' },
+          repositoryPreparation,
+          gitCredentials
+        );
+        return wakeAnswer(stub);
+      },
+    },
+    {
+      first: 'credential_expired',
+      second: 'the refusals of the preparation it starts',
+      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
+      run: async () => {
+        const { stub } = await stoppedWorkspace(
+          repositoryWorkspace,
+          repositoryPreparation,
+          gitCredentials
+        );
+        // The preparation alone would refuse this revision as a fault.
+        return wakeAnswer(stub, { spec: { ...repositoryPreparation, specRevision: 99 } });
+      },
+    },
+    {
+      first: 'the coded refusals of the preparation it starts',
+      second: 'nothing',
+      answer: 'workspace_stopping (retryable): The workspace is stopping',
+      run: async () => {
+        // Ephemeral compute skips wake's own disk check, so the preparation refuses.
+        const { stub } = await stoppedWorkspace();
+        await seedUnconfirmedStop(stub);
+        return wakeAnswer(stub);
+      },
+    },
+    {
+      first: 'the preparation’s second retained-disk probe answering stopping',
+      second: 'nothing',
+      // Today: a fault, a 500 at the route (bug: the same probe answers disk_recovery_pending
+      // when it is wake's own; wake also asks the provider twice).
+      answer: 'fault: Sandbox is stopping',
+      run: async () => {
+        const { stub, disk } = await stoppedEc2Workspace(
+          repositoryWorkspace,
+          repositoryPreparation
+        );
+        const before = disk.availableCalls;
+        disk.available = async () => {
+          if (disk.availableCalls === before + 1) return true;
+          throw new ProviderCreationError('stopping');
+        };
+        const answer = await wakeAnswer(stub);
+        expect(disk.availableCalls).toBe(before + 2);
+        return answer;
+      },
+    },
+  ];
+
+  it.each(wakeRows)('wake: $first before $second', async ({ run, answer }) => {
+    expectAnswer(await run(), answer);
+  });
+
+  // A live process or an unfinished request or upload names itself; every other gate refusal
+  // still reads capture_failed with the same message, including the ones a retry cannot fix (bug:
+  // the client cannot tell them apart).
+  const captureFailed =
+    'capture_failed (retryable): There is no verified recoverable disk for the current allocation';
+
+  const stopRows: RefusalRow[] = [
+    {
+      first: 'not_found',
+      second: 'the gate’s refusal of a missing workspace',
+      answer: 'not_found (final): The workspace does not exist',
+      run: () => stopAnswer(freshStub()),
+    },
+    {
+      first: 'workspace_deleted',
+      second: 'the gate’s refusal of a deleted workspace',
+      answer: 'workspace_deleted (final): The workspace is deleted',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        await seedDeleted(stub);
+        return stopAnswer(stub);
+      },
+    },
+    {
+      first: 'an unconfirmed stop the provider cannot resume',
+      second: 'the gate’s already-stopped answer',
+      answer: captureFailed,
+      run: async () => {
+        const { stub } = await adoptedStub();
+        await seedUnconfirmedStop(stub);
+        return stopAnswer(stub);
+      },
+    },
+    {
+      first: 'already stopped',
+      second: 'the verified disk durable compute needs',
+      answer: 'ok',
+      run: async () => {
+        const { stub, provider } = await adoptedStub(ec2Placement);
+        const disk = retainDisk(provider);
+        const answer = await stopAnswer(stub);
+        expect(disk.verifyCalls).toBe(0);
+        return answer;
+      },
+    },
+    {
+      first: 'already stopping',
+      second: 'the verified disk durable compute needs',
+      answer: 'ok',
+      run: async () => {
+        const { stub, wrapper, disk } = await readyEc2Workspace();
+        const providerStop = Promise.withResolvers<'terminal'>();
+        disk.stopVerified = () => providerStop.promise;
+        await expect(stopAnswer(stub)).resolves.toBe('ok');
+        await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopping'));
+        const verified = disk.verifyCalls;
+        const answer = await stopAnswer(stub);
+        expect(disk.verifyCalls).toBe(verified);
+        providerStop.resolve('terminal');
+        wrapper.close();
+        return answer;
+      },
+    },
+    {
+      first: 'ephemeral compute',
+      second: 'a live process',
+      answer: 'ok',
+      run: async () => {
+        const { stub, provider } = await adoptedStub();
+        const { wrapper } = await prepareToReady(stub, provider);
+        wrapper.heartbeat(false, false, [{ processId: 'p-live', status: 'running' }]);
+        await waitFor(async () =>
+          expect(await stub.getWorkspaceProcesses()).toContainEqual(
+            expect.objectContaining({ pid: 'p-live', status: 'running' })
+          )
+        );
+        const answer = await stopAnswer(stub);
+        wrapper.close();
+        return answer;
+      },
+    },
+    {
+      first: 'a creating allocation with no provider ref',
+      second: 'the verified disk durable compute needs',
+      answer: 'ok',
+      run: async () => {
+        const { stub, provider } = await adoptedStub(ec2Placement);
+        const disk = retainDisk(provider);
+        const create = provider.adapter.create.bind(provider.adapter);
+        const created = Promise.withResolvers<void>();
+        let createCalled = false;
+        provider.adapter.create = async intent => {
+          createCalled = true;
+          await created.promise;
+          return create(intent);
+        };
+        // One callback holds the create and answers it, so its promises stay in one context.
+        const answer = await runInDurableObject(stub, async instance => {
+          const prepared = instance.prepareWorkspaceSandbox({ spec: preparation });
+          await waitFor(() => expect(createCalled).toBe(true));
+          expect(await instance.getAllocationState()).toMatchObject({
+            kind: 'creating',
+            providerRef: null,
+          });
+          const stopped = await answerOf(instance.stopWorkspaceSandbox());
+          created.resolve();
+          await prepared;
+          return stopped;
+        });
+        expect(disk.verifyCalls).toBe(0);
+        return answer;
+      },
+    },
+    {
+      first: 'a starting allocation with a provider ref',
+      second: 'nothing: durable compute needs a verified disk',
+      answer: captureFailed,
+      run: async () => {
+        const { stub, provider } = await adoptedStub(ec2Placement);
+        retainDisk(provider);
+        await runInDurableObject(stub, instance =>
+          instance.prepareWorkspaceSandbox({ spec: preparation })
+        );
+        await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+        const state = await stub.getAllocationState();
+        expect(state.kind).toBe('starting');
+        expect(state.providerRef).not.toBeNull();
+        return stopAnswer(stub);
+      },
+    },
+    {
+      first: 'a disconnected allocation past its reconnect window',
+      second: 'the refusal of an allocation with no wrapper',
+      answer: 'ok',
+      run: async () => {
+        const { stub, wrapper, disk } = await readyEc2Workspace();
+        wrapper.close();
+        await waitFor(async () =>
+          expect((await stub.getAllocationState()).kind).toBe('disconnected')
+        );
+        await runInDurableObject(stub, async (instance, state) => {
+          const current = await instance.getAllocationState();
+          seedAllocation(state, {
+            ...current,
+            lastFrameAt: Date.now() - defaultTimers().reconnectMs,
+          });
+        });
+        const answer = await stopAnswer(stub);
+        expect(disk.verifyCalls).toBe(1);
+        return answer;
+      },
+    },
+    {
+      first: 'a disconnected allocation in its reconnect window',
+      second: 'nothing: durable compute needs a verified disk',
+      answer: captureFailed,
+      run: async () => {
+        const { stub, wrapper, disk } = await readyEc2Workspace();
+        wrapper.close();
+        await waitFor(async () =>
+          expect((await stub.getAllocationState()).kind).toBe('disconnected')
+        );
+        const answer = await stopAnswer(stub);
+        expect(disk.verifyCalls).toBe(0);
+        return answer;
+      },
+    },
+    {
+      first: 'a live process',
+      second: 'the disk capture',
+      answer:
+        'processes_running (retryable): A process is still running in the sandbox; kill it or let it exit, then stop again',
+      run: async () => {
+        const { stub, wrapper, disk } = await readyEc2Workspace();
+        wrapper.heartbeat(false, false, [{ processId: 'p-live', status: 'running' }]);
+        await waitFor(async () =>
+          expect(await stub.getWorkspaceProcesses()).toContainEqual(
+            expect.objectContaining({ pid: 'p-live', status: 'running' })
+          )
+        );
+        const answer = await stopAnswer(stub);
+        expect(disk.verifyCalls).toBe(0);
+        wrapper.close();
+        return answer;
+      },
+    },
+    {
+      first: 'a request still in flight',
+      second: 'the disk capture',
+      answer:
+        'sandbox_busy (retryable): A request or upload is still in progress; stop again once it finishes',
+      run: async () => {
+        const { stub, wrapper, disk } = await readyEc2Workspace();
+        const read = stub.readWorkspaceFile('notes.txt');
+        const op = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+        if (op?.type !== 'sandbox.file.op') throw new Error('expected file op');
+        const answer = await stopAnswer(stub);
+        expect(disk.verifyCalls).toBe(0);
+        wrapper.send({
+          type: 'sandbox.result',
+          requestId: op.requestId,
+          ok: false,
+          error: { code: 'not_found', message: 'The path does not exist', retryable: false },
+        });
+        await read;
+        wrapper.close();
+        return answer;
+      },
+    },
+    {
+      first: 'the disk capture of an idle connected allocation',
+      second: 'nothing',
+      answer: 'ok',
+      run: async () => {
+        const { stub, wrapper, disk } = await readyEc2Workspace();
+        const answer = await stopAnswer(stub);
+        expect(disk.verifyCalls).toBe(1);
+        wrapper.close();
+        return answer;
+      },
+    },
+  ];
+
+  it.each(stopRows)('stop: $first before $second', async ({ run, answer }) => {
+    expectAnswer(await run(), answer);
+  });
+
+  it('stop: a stop in flight answers an explicit Stop before its own gate does', async () => {
+    const { stub, wrapper, disk } = await readyEc2Workspace();
+    const { allocationId } = await stub.getAllocationState();
+    const processId = 'p-live';
+    wrapper.heartbeat(false, false, [{ processId, status: 'running' }]);
+    await waitFor(async () =>
+      expect(await stub.getWorkspaceProcesses()).toContainEqual(
+        expect.objectContaining({ pid: processId, status: 'running' })
+      )
+    );
+    // A denied entitlement starts a lease stop, which waits for the live process to end.
+    await runInDurableObject(stub, (instance, state) => {
+      state.storage.kv.put('workspace_provider_lease', {
+        allocationId,
+        expiresAt: Date.now() + DEADLINE_MS.idleStopLeaseMargin + 10_000,
+      });
+      state.storage.kv.put('workspace_compute_admission_check', Date.now());
+      setComputeAdmission(instance, async () => ({
+        ok: false,
+        reason: 'managed_compute_not_paid',
+      }));
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    let settled = false;
+    const explicit = stopAnswer(stub).then(answer => {
+      settled = true;
+      return answer;
+    });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    // Alone, this Stop would answer processes_running for the live process; here it waits
+    // for the lease stop and takes its answer, whatever its own arguments.
+    expect(settled).toBe(false);
+    expect(disk.verifyCalls).toBe(0);
+    wrapper.send({ type: 'sandbox.process.exit', processId, signal: 'SIGKILL' });
+    wrapper.heartbeat(false, false, []);
+    await expect(explicit).resolves.toBe('ok');
+    expect(disk.verifyCalls).toBe(1);
+    wrapper.close();
+  });
+
+  const deleteRows: RefusalRow[] = [
+    {
+      first: 'no workspace record',
+      second: 'another workspace',
+      answer: 'fault: The sandbox has no workspace record',
+      run: () => deleteAnswer(freshStub(), OTHER_WORKSPACE_ID, USER_ID),
+    },
+    {
+      first: 'another workspace',
+      second: 'another owner',
+      answer: 'fault: The stored workspace does not match the deleted workspace',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        return deleteAnswer(stub, OTHER_WORKSPACE_ID, 'user-other');
+      },
+    },
+    // Another owner before the tombstone is pinned by 'rejects a delete from another owner
+    // before disabling the workspace', which also pins the idempotent repeat.
+    {
+      first: 'another owner',
+      second: 'the idempotent repeat of a delete',
+      answer: 'fault: Sandbox owner mismatch',
+      run: async () => {
+        const { stub } = await adoptedStub();
+        await expect(deleteAnswer(stub, WORKSPACE_ID, USER_ID)).resolves.toBe('ok');
+        return deleteAnswer(stub, WORKSPACE_ID, 'user-other');
+      },
+    },
+  ];
+
+  it.each(deleteRows)('delete: $first before $second', async ({ run, answer }) => {
+    expectAnswer(await run(), answer);
+  });
+});
+
+function deleteAnswer(stub: SandboxStub, workspaceId: string, kiloUserId: string) {
+  return runInDurableObject(stub, instance =>
+    answerOf(instance.deleteWorkspaceSandbox({ workspaceId, kiloUserId }).then(() => ({})))
+  );
+}

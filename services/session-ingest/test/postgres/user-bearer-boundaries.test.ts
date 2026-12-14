@@ -479,6 +479,29 @@ async function renameServiceBearer(scope = 'session-ingest:session-rename.notify
   )}`;
 }
 
+/**
+ * The KV surface `UserConnectionDO` uses. Storage `get` accepts one key or a
+ * batch of up to 128 keys and returns a Map for the batch form, so this fake
+ * answers both shapes; a batch of missing keys yields an empty Map.
+ */
+function renameStorage(stored: Map<string, unknown>) {
+  return {
+    put: async (key: string, value: unknown) => void stored.set(key, value),
+    get: async (key: string | string[]) => {
+      if (Array.isArray(key)) {
+        const found = new Map<string, unknown>();
+        for (const item of key) {
+          if (stored.has(item)) found.set(item, stored.get(item));
+        }
+        return found;
+      }
+      return stored.get(key);
+    },
+    delete: async (key: string) => void stored.delete(key),
+    kv: { get: () => undefined },
+  };
+}
+
 describe('Session Ingest personal rename relay', () => {
   it('advertises and admits the rename scope whenever STS can verify it', async () => {
     const scopesSupported = z.object({ scopes_supported: z.array(z.string()) });
@@ -749,12 +772,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -795,12 +813,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -829,12 +842,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -880,12 +888,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -913,12 +916,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -960,12 +958,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -1009,12 +1002,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -1060,12 +1048,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -1103,7 +1086,12 @@ describe('Session Ingest personal rename relay', () => {
     const stale = { title, at: 1 };
     const replacement = { title: 'New pending title', at: 2, personalKiloUserId: userId };
     let reads = 0;
-    const get = vi.fn(async () => (reads++ === 0 ? stale : replacement));
+    const get = vi.fn(async (_key: string | string[]) => {
+      // The first read is the batch of advertised keys; cleanup then re-reads the
+      // single key it would delete.
+      if (reads++ === 0) return new Map([[`rename:${id}`, stale]]);
+      return replacement;
+    });
     const remove = vi.fn(async () => undefined);
     const connection = new UserConnection(
       {
@@ -1123,6 +1111,10 @@ describe('Session Ingest personal rename relay', () => {
     ]);
 
     expect(send).not.toHaveBeenCalled();
+    // Cleanup re-read the key and found the replacement, so it deleted nothing.
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(Array.isArray(get.mock.calls[0][0])).toBe(true);
+    expect(get.mock.calls[1][0]).toBe(`rename:${id}`);
     expect(remove).not.toHaveBeenCalled();
   });
 

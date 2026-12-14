@@ -45,5 +45,18 @@ export function useStackedWorkspaceSource({
       error instanceof TRPCClientError && error.data?.upstreamCode === GITHUB_IP_ALLOW_LIST_ERROR
         ? error.message
         : null,
+    /** The server's own sentence for a refusal the user can act on; null for a server fault. */
+    refusalMessage:
+      error instanceof TRPCClientError && USER_REFUSAL_CODES.has(error.data?.code)
+        ? error.message
+        : null,
   };
 }
+
+/** The tRPC codes whose message the stacking preflight writes for the user. */
+const USER_REFUSAL_CODES = new Set<unknown>([
+  'BAD_REQUEST',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'PRECONDITION_FAILED',
+]);

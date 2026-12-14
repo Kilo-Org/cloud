@@ -1,9 +1,22 @@
 jest.mock('./upstream-attempt', () => ({
   sendUpstreamAttempt: jest.fn(),
 }));
+jest.mock('./upstream-request', () => ({
+  ...jest.requireActual('./upstream-request'),
+  upstreamRequest: jest.fn(),
+}));
+jest.mock('./apply-provider-specific-logic', () => ({ applyProviderSpecificLogic: jest.fn() }));
+jest.mock('./vercel', () => ({
+  ...jest.requireActual('./vercel'),
+  isValidVercelModelId: jest.fn(async () => true),
+}));
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { NextResponse } from 'next/server';
+import { claude_billing_connections } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { getClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { ProviderRoute } from './get-provider';
 import type { UserByokProviderId } from './openrouter/inference-provider-id';
@@ -12,12 +25,13 @@ import { GatewayRoutingConfigUnavailableError } from './routing-config';
 import type { ByokFailoverAttempt } from './routing-decision';
 import type { Provider, ProviderType } from './types';
 import { sendUpstreamAttemptWithByokFailover } from './byok-failover';
+import type * as upstreamAttemptModule from './upstream-attempt';
 import {
   sendUpstreamAttempt,
   type SendUpstreamAttemptInput,
   type SendUpstreamAttemptResult,
 } from './upstream-attempt';
-import { UPSTREAM_DURATION_BUDGET_MS } from './upstream-request';
+import { UPSTREAM_DURATION_BUDGET_MS, upstreamRequest } from './upstream-request';
 
 const mockedSendUpstreamAttempt = jest.mocked(sendUpstreamAttempt);
 
@@ -312,6 +326,8 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     }
 
     describe('stream admission failures', () => {
+      const realAttempt =
+        jest.requireActual<typeof upstreamAttemptModule>('./upstream-attempt').sendUpstreamAttempt;
       const chatGpt = { ...route('chatgpt', 'openai', 'openai-chatgpt'), userByok: null };
       const requestInput = {
         ...input(chatGpt),
@@ -353,7 +369,8 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         const response = new Response(body, {
           headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
         });
-        answerAfter(10, { type: 'success', response, toolsAvailable: [], toolsUsed: [] });
+        jest.mocked(upstreamRequest).mockResolvedValueOnce({ type: 'success', response });
+        mockedSendUpstreamAttempt.mockImplementationOnce(realAttempt);
         return response;
       }
 
@@ -368,9 +385,96 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       const chatRefusal = `data: ${JSON.stringify({ error })}\n\n`;
       const messagesRefusal =
         'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"Rate limited"}}\n\n';
+      const chatError = (fields: object) =>
+        `data: ${JSON.stringify({ error: { message: 'Rejected', ...fields } })}\n\n`;
+      const messagesError = (type: string) => messagesRefusal.replace('rate_limit_error', type);
+      const quota = { code: 'insufficient_quota', message: 'Rejected' };
+      const quotaRefusal = created + progress + frame('error', 2, { error: quota });
+      const dataOnly = quotaRefusal.replace(/^event: .*\n/gm, '');
+      const zeroUsage = {
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        input_tokens_details: { cached_tokens: 0 },
+        output_tokens_details: { reasoning_tokens: 0 },
+      };
+      const withUsage = (usage: object) =>
+        dataOnly.replaceAll('"usage":null', `"usage":${JSON.stringify(usage)}`);
+      const done = 'data: [DONE]\n\n';
+      const quotaFailure = frame('response.failed', 2, {
+        response: { ...snapshot, status: 'failed', error: quota },
+      });
+
+      it('keeps the Claude billing refusal after Kilo serves the request', async () => {
+        const user = await insertTestUser();
+        const connectedAt = '2026-01-01T00:00:00Z';
+        const profile = `uprof_${user.id}`;
+        await db.insert(claude_billing_connections).values({
+          kilo_user_id: user.id,
+          user_profile_id: profile,
+          created_by: user.id,
+          status: 'connected',
+          connected_at: connectedAt,
+        });
+        const primary = route('claude', 'anthropic', 'claude-billing');
+        primary.provider.claudeBillingUserProfileId = profile;
+        primary.provider.claudeBillingConnectedAt = connectedAt;
+        streamAttempt(
+          'event: error\ndata: {"type":"error","error":{"type":"billing_error","details":{"error_code":"linked_organization_spend_limit_reached"},"message":"Rejected"}}\n\n'
+        );
+        answerAfter(10, servedAttempt());
+        const kilo = kiloRoute();
+        const result = await sendUpstreamAttemptWithByokFailover(
+          { ...input(primary), userId: user.id, request: messages },
+          failoverTo(kilo)
+        );
+        expect(result.providerContext).toBe(kilo);
+        expect(
+          await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
+        ).toMatchObject({
+          status: 'connected',
+          last_refusal_code: 'linked_organization_spend_limit_reached',
+        });
+      });
 
       it.each([
         ['Responses', requestInput.request, rejected, 'rate_limit_exceeded'],
+        ['Responses data only', requestInput.request, dataOnly, 'insufficient_quota'],
+        [
+          'Responses zero usage',
+          requestInput.request,
+          withUsage(zeroUsage) + done,
+          'insufficient_quota',
+        ],
+        ['Chat terminal sentinel', chat, chatError(quota) + done, 'insufficient_quota'],
+        [
+          'Responses quota',
+          requestInput.request,
+          quotaRefusal + failed({ error: quota }),
+          'insufficient_quota',
+        ],
+        [
+          'Responses failed snapshot',
+          requestInput.request,
+          created + progress + quotaFailure,
+          'insufficient_quota',
+        ],
+        [
+          'Responses native error',
+          requestInput.request,
+          frame('error', 0, { code: 'invalid_api_key', message: 'Rejected', param: null }),
+          'invalid_api_key',
+        ],
+        [
+          'Responses plan limit',
+          requestInput.request,
+          created +
+            progress +
+            frame('error', 2, {
+              error: { type: 'usage_limit_reached', resets_in_seconds: 60, message: 'Rejected' },
+            }),
+          'usage_limit_reached',
+        ],
         ['Chat Completions', chat, chatRefusal, 'rate_limit_exceeded'],
         [
           'Chat Completions with keep-alives',
@@ -380,6 +484,50 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         ],
         ['Messages', messages, messagesRefusal, 'rate_limit_error'],
         ['Messages with keep-alives', messages, ': ping\n\n' + messagesRefusal, 'rate_limit_error'],
+        [
+          'Messages authentication',
+          messages,
+          messagesError('authentication_error'),
+          'authentication_error',
+        ],
+        ['Messages billing', messages, messagesError('billing_error'), 'billing_error'],
+        [
+          'Messages ramp limit',
+          messages,
+          'event: error\ndata: {"type":"error","request_id":null,"error":{"type":"rate_limit_error","details":{"error_code":"ramp_limit_exceeded"},"message":"Rejected"}}\n\n',
+          'ramp_limit_exceeded',
+        ],
+        ['Messages capacity', messages, messagesError('overloaded_error'), 'overloaded_error'],
+        [
+          'OpenRouter credits',
+          chat,
+          ': OPENROUTER PROCESSING\n\ndata: {"error":{"code":402,"message":"Rejected","metadata":{"provider_name":null}},"user_id":"test"}\n\n',
+          '402',
+        ],
+        [
+          'Chat rejected key',
+          chat,
+          chatError({ type: 'invalid_request_error', code: 'invalid_api_key' }),
+          'invalid_api_key',
+        ],
+        [
+          'Chat unavailable model',
+          chat,
+          chatError({ type: 'invalid_request_error', code: 'model_not_found', param: 'model' }),
+          'model_not_found',
+        ],
+        [
+          'Chat quota',
+          chat,
+          chatError({ type: 'insufficient_quota', code: 'insufficient_quota' }),
+          'insufficient_quota',
+        ],
+        [
+          'Chat spending limit',
+          chat,
+          chatError({ code: 'billing_hard_limit_reached' }),
+          'billing_hard_limit_reached',
+        ],
       ] as const)(
         'uses the next configured key on a %s admission refusal outside ChatGPT',
         async (_, request, body, code) => {
@@ -416,7 +564,29 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
           messages,
           messagesRefusal.replace('"type":"error"', '"type":"error","usage":{"input_tokens":1}'),
         ],
-        [messages, messagesRefusal.replace('rate_limit_error', 'overloaded_error')],
+        [messages, messagesError('api_error')],
+        [messages, messagesError('timeout_error')],
+        [messages, messagesError('permission_error')],
+        [
+          messages,
+          'event: message_start\ndata: {"type":"message_start"}\n\n' +
+            messagesError('overloaded_error'),
+        ],
+        [chat, chatError({ code: 403 })],
+        [chat, chatError({ code: 500 })],
+        [chat, chatError({ type: 'invalid_request_error', code: null })],
+        [chat, chatError({ type: 'tokens', code: null })],
+        [chat, chatError({ code: 'invalid_api_key', param: 'model' })],
+        [chat, chatError({ code: 402, metadata: { usage: { prompt_tokens: 2 } } })],
+        [chat, chatError({ type: 'invalid_request_error', code: 'context_length_exceeded' })],
+        [chat, chatError({ type: 'insufficient_quota', code: 'content_policy_violation' })],
+        [chat, chatError({ type: 'server_error', code: 'invalid_api_key' })],
+        [chat, chatError({ type: 'billing_error', usage: { input_tokens: 1 } })],
+        [chat, chatError({ code: 'server_error', message: 'insufficient_quota' })],
+        [chat, chatError(quota) + chatError(quota)],
+        [chat, done + chatError(quota)],
+        [chat, chatError(quota) + done + done],
+        [chat, chatError(quota) + done + 'data: {"usage":{"prompt_tokens":1}}\n\n'],
         [messages, chatRefusal],
         [chat, messagesRefusal],
       ] as const)(
@@ -506,6 +676,54 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       );
 
       it.each([
+        ['progress without an error', created + progress],
+        [
+          'disagreeing event name',
+          quotaRefusal.replace('event: error', 'event: response.completed'),
+        ],
+        ['missing totals', withUsage({ input_tokens: 0, output_tokens: 0 })],
+        [
+          'cached input despite zero totals',
+          withUsage({ ...zeroUsage, input_tokens_details: { cached_tokens: 1 } }),
+        ],
+        [
+          'hidden reasoning despite zero totals',
+          withUsage({ ...zeroUsage, output_tokens_details: { reasoning_tokens: 1 } }),
+        ],
+        [
+          'data after sentinel',
+          dataOnly + done + failed({ error: quota, usage: { input_tokens: 1 } }),
+        ],
+        [
+          'nonfinite reset delay',
+          quotaRefusal.replace(
+            '"code":"insufficient_quota"',
+            '"code":"insufficient_quota","resets_in_seconds":1e999'
+          ),
+        ],
+        [
+          'quota with trailing usage',
+          quotaRefusal + failed({ error: quota, usage: { input_tokens: 1 } }),
+        ],
+        [
+          'quota with trailing output',
+          quotaRefusal + failed({ error: quota, output: [{ type: 'reasoning' }] }),
+        ],
+        [
+          'mismatched refusal code',
+          quotaRefusal + failed({ error: { code: 'invalid_api_key', message: 'Rejected' } }),
+        ],
+        ['second failed snapshot', created + progress + quotaFailure + failed({ error: quota })],
+        ['error followed by progress', frame('error', 0, quota) + progress + refusal],
+        [
+          'standalone error with usage',
+          frame('error', 0, { ...quota, usage: { input_tokens: 1 } }),
+        ],
+        ['nonzero standalone sequence', frame('error', 1, quota)],
+        [
+          'generic server failure',
+          frame('error', 0, { code: 'server_error', message: 'Rejected' }),
+        ],
         ['input usage', rejected + failed({ usage: { input_tokens: 1, output_tokens: 0 } })],
         [
           'cache usage',
@@ -555,6 +773,16 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         expect(routes[0]).not.toHaveBeenCalled();
         expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
         expect(await response.text()).toBe(body);
+      });
+
+      it('does not inspect or retry a quota refusal when fallback is disabled', async () => {
+        const response = streamAttempt(quotaRefusal);
+        const clone = jest.spyOn(response, 'clone');
+        const result = await sendUpstreamAttemptWithByokFailover(requestInput, []);
+        expect(result.providerContext).toBe(chatGpt);
+        expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
+        expect(clone).not.toHaveBeenCalled();
+        expect(await response.text()).toBe(quotaRefusal);
       });
 
       it('preserves the original rejection if the next route is unavailable', async () => {

@@ -5,6 +5,12 @@ import {
   cloudWakeupSchema,
   type CloudWakeup,
 } from '../../shared/cloud-wakeup.js';
+import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
+import type { ControlPlaneRouteSpec } from '../../shared/control-plane-protocol.js';
+import { isInteractiveSessionOrigin } from '../../shared/control-plane-permission.js';
+import type { AgentSandboxProvider, Env } from '../../types.js';
+import type { RouteRecord } from './routes.js';
+import { workspaceSnapshotIdentity } from './workspace-snapshot.js';
 
 const prefix = 'cloud-wakeup/';
 const settledPrefix = 'cloud-wakeup-settled/';
@@ -47,4 +53,36 @@ export function createSandboxWakeupPolicy(
       return { holdUntil, earlyCapture: earlyCapture && holdUntil === 0 };
     },
   };
+}
+
+/**
+ * The cloud wakeup a route's spec offers its wrapper, or none: `snapshot` when the wrapper can
+ * capture the workspace and the route may snapshot it, `stay-awake` only on a local development
+ * stack that asks for it.
+ */
+export function wakeupEligibility(facts: {
+  env: Env;
+  sandboxId: string;
+  provider: AgentSandboxProvider;
+  /** What the wrapper advertised on its upgrade; null when its attachment is unreadable. */
+  wrapper: { cloudWakeups?: true; runtimeHarness?: string; workspaceSnapshots?: true } | null;
+  route: RouteRecord;
+  /** Logs why a route may or may not snapshot, so it is asked only once the rest allow a wakeup. */
+  snapshotEligible: () => boolean;
+}): ControlPlaneRouteSpec['cloudWakeup'] {
+  const { env, wrapper, route } = facts;
+  const source = route.credentialSource;
+  if (
+    wrapper?.cloudWakeups !== true ||
+    wrapper.runtimeHarness !== 'kilo2' ||
+    facts.provider !== 'cloudflare-containers' ||
+    source?.workspaceId === undefined ||
+    !isCloudWakeupEnabledForOrg(env, source.orgId) ||
+    !isInteractiveSessionOrigin(source.createdOnPlatform) ||
+    workspaceSnapshotIdentity(facts.sandboxId, route.spec.directory, source) === null
+  )
+    return undefined;
+  if (wrapper.workspaceSnapshots === true && facts.snapshotEligible()) return 'snapshot';
+  if (env.ENVIRONMENT === 'development' && env.LOCAL_CLOUD_WAKEUPS === '1') return 'stay-awake';
+  return undefined;
 }

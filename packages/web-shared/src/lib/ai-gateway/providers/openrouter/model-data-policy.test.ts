@@ -2,7 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 import {
   modelRetainsPrompts,
   modelTrains,
-  withWorstProviderDataPolicy,
+  withSnapshotDataPolicy,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { OpenRouterSearchResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
@@ -19,7 +19,7 @@ const baseModel = {
 };
 
 describe('model data policy', () => {
-  test('reports prompt retention when a provider offers both standard and ZDR routes', () => {
+  test('preserves resolved safety-only retention despite a retaining provider default', () => {
     const response = OpenRouterSearchResponse.parse({
       data: {
         models: [
@@ -32,6 +32,7 @@ describe('model data policy', () => {
               data_policy: {
                 training: false,
                 retainsPrompts: false,
+                safetyRetention: true,
               },
             },
           },
@@ -41,18 +42,20 @@ describe('model data policy', () => {
 
     const model = response.data.models[0];
     if (!model) throw new Error('expected model');
-    const normalizedModel = withWorstProviderDataPolicy(model, {
-      training: false,
+    const normalizedModel = withSnapshotDataPolicy(model, {
+      training: true,
       retainsPrompts: true,
     });
 
     expect(normalizedModel.endpoint?.data_policy).toEqual({
-      training: false,
-      retainsPrompts: true,
+      training: true,
+      retainsPrompts: false,
+      safetyRetention: true,
     });
     expect(model.endpoint?.data_policy).toEqual({
       training: false,
       retainsPrompts: false,
+      safetyRetention: true,
     });
   });
 
@@ -78,7 +81,7 @@ describe('model data policy', () => {
 
     const model = response.data.models[0];
     if (!model) throw new Error('expected model');
-    const normalizedModel = withWorstProviderDataPolicy(model, {
+    const normalizedModel = withSnapshotDataPolicy(model, {
       training: false,
       retainsPrompts: false,
     });

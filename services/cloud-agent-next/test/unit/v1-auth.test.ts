@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { TRPCError } from '@trpc/server';
 import { createUtsFixture, FIXTURE_SESSION } from '@kilocode/worker-uts-auth/testing';
 import { SANDBOX_V1_SCOPES, type UtsPatLookupResult } from '@kilocode/uts-contracts';
 import { createPatString } from '@kilocode/verify';
@@ -393,12 +394,6 @@ function installWorkspace() {
     })),
   };
   const control = {
-    getWorkspaceChanges: vi.fn().mockResolvedValue({
-      ok: true,
-      diff: 'fixture file contents',
-      files: 1,
-      truncated: false,
-    }),
     startWorkspaceProcess: vi.fn(async ({ processId }: { processId: string }) => ({
       ok: true,
       processId,
@@ -409,7 +404,7 @@ function installWorkspace() {
       preparing: false,
       error: { code: 'quota_exceeded', message: 'Quota exceeded', retryable: false },
     }),
-    stopWorkspaceSandbox: vi.fn().mockResolvedValue({ generation: 'generation-1' }),
+    stopWorkspaceSandbox: vi.fn().mockResolvedValue({ stopRequested: true }),
     listWorkspaceFiles: vi
       .fn()
       .mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } }),
@@ -747,6 +742,41 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   }
   expect(control.stopWorkspaceSandbox).toHaveBeenCalledOnce();
   expect(mocks.purgeChat).toHaveBeenCalledOnce();
+});
+
+it('answers a live interaction without a balance check', async () => {
+  const { token } = await personalAccessToken();
+  installWorkspace();
+  mocks.reply.mockResolvedValue(undefined);
+  const balanceChecks = mocks.balance.mock.calls.length;
+  const res = await http(token, 'POST', `${CHAT}/interactions/request-1/reply`, {
+    answers: [['yes']],
+  });
+  expect(res.status).toBe(200);
+  expect(mocks.balance.mock.calls.length).toBe(balanceChecks);
+  expect(mocks.reply).toHaveBeenCalledOnce();
+});
+
+it('answers a shared service refusal with its status and hides an internal message', async () => {
+  const { token } = await personalAccessToken();
+  mocks.requireSandbox.mockRejectedValueOnce(
+    new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Too many queued messages' })
+  );
+  const limited = await http(token, 'GET', SANDBOX);
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get('retry-after')).toBe('2');
+  expect(await limited.json()).toMatchObject({
+    error: { kind: 'RateLimited', retryable: true, message: 'Too many queued messages' },
+  });
+
+  mocks.requireSandbox.mockRejectedValueOnce(
+    new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'pg pool worktree_secret exploded' })
+  );
+  const internal = await http(token, 'GET', SANDBOX);
+  expect(internal.status).toBe(500);
+  expect(await internal.json()).toMatchObject({
+    error: { code: 'internal_error', message: 'An internal error occurred' },
+  });
 });
 
 it('refuses explicit start and implicit wake at the allocation quota', async () => {

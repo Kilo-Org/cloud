@@ -2,10 +2,8 @@ import { env, reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflar
 import { count, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  ControlPlaneSessionPeer,
-  SandboxControlV2,
-} from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { ControlPlaneSessionPeer } from '../../src/control-plane/sandbox/session-peers.js';
 import { listRoutes, writeRoute } from '../../src/control-plane/sandbox/routes.js';
 import {
   allocation as allocationTable,
@@ -19,11 +17,9 @@ import {
   WORKSPACE_ARTIFACT_RESERVATION_TTL_MS,
   type WorkspaceArtifactIdentity,
 } from '../../src/shared/workspace-artifacts.js';
-import {
-  createWorkspaceArtifactIndex,
-  workspaceArtifactReservationKey,
-} from '../../src/control-plane/sandbox/workspace-artifacts.js';
+import { createWorkspaceArtifactIndex } from '../../src/control-plane/sandbox/workspace-artifacts.js';
 import { waitFor } from './wait-for.js';
+import { alarmAt, sandboxDb } from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
@@ -77,7 +73,7 @@ async function expireReservation(
   objectKey: string
 ): Promise<void> {
   await runInDurableObject(stub, (_instance, state) => {
-    const key = workspaceArtifactReservationKey(objectKey);
+    const key = `workspace_artifact_reservation:${objectKey}`;
     const reservation = state.storage.kv.get<Record<string, unknown>>(key);
     if (reservation !== undefined) {
       state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
@@ -92,7 +88,7 @@ async function reservationExists(
   return runInDurableObject(
     stub,
     (_instance, state) =>
-      state.storage.kv.get(workspaceArtifactReservationKey(objectKey)) !== undefined
+      state.storage.kv.get(`workspace_artifact_reservation:${objectKey}`) !== undefined
   );
 }
 
@@ -523,7 +519,7 @@ describe('workspace artifact index', () => {
     if (reserved.status !== 'ok') throw new Error('reserve failed');
     await artifactsBucket.put(reserved.objectKey, 'expired');
     await runInDurableObject(stub, async (_instance, state) => {
-      const key = workspaceArtifactReservationKey(reserved.objectKey);
+      const key = `workspace_artifact_reservation:${reserved.objectKey}`;
       const reservation = state.storage.kv.get<{ expiresAt: number }>(key);
       if (reservation === undefined) throw new Error('missing reservation');
       state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
@@ -602,7 +598,7 @@ describe('workspace artifact index', () => {
     });
     if (reserved.status !== 'ok') throw new Error('reserve failed');
     await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.kv.delete(workspaceArtifactReservationKey(reserved.objectKey));
+      state.storage.kv.delete(`workspace_artifact_reservation:${reserved.objectKey}`);
     });
 
     expect(
@@ -711,7 +707,7 @@ describe('workspace artifact index', () => {
         .from(workspaceArtifactOrphans)
         .all();
       return keys.filter(
-        row => state.storage.kv.get(workspaceArtifactReservationKey(row.objectKey)) !== undefined
+        row => state.storage.kv.get(`workspace_artifact_reservation:${row.objectKey}`) !== undefined
       ).length;
     });
     expect(reservationCount).toBe(WORKSPACE_ARTIFACT_MAX_FILES);
@@ -752,7 +748,7 @@ describe('workspace artifact index', () => {
         .select({ objectKey: workspaceArtifactOrphans.object_key })
         .from(workspaceArtifactOrphans)
         .all()) {
-        const key = workspaceArtifactReservationKey(row.objectKey);
+        const key = `workspace_artifact_reservation:${row.objectKey}`;
         const reservation = state.storage.kv.get<{ sandboxId: string; expiresAt: number }>(key);
         if (reservation !== undefined) {
           state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
@@ -767,18 +763,17 @@ describe('workspace artifact index', () => {
     ).toEqual({ status: 'quota_exceeded' });
     expect((await rows(stub)).orphans).toHaveLength(WORKSPACE_ARTIFACT_MAX_FILES);
 
-    await runInDurableObject(stub, async (instance, state) => {
-      const db = drizzle(state.storage, { logger: false });
-      const sweeper = instance as unknown as {
-        sweepWorkspaceArtifactOrphans(): Promise<void>;
-      };
-      for (let index = 0; index < 20; index += 1) {
-        await sweeper.sweepWorkspaceArtifactOrphans();
-        const remaining =
-          db.select({ value: count() }).from(workspaceArtifactOrphans).get()?.value ?? 0;
-        if (remaining === 0) break;
-      }
-    });
+    // Each alarm sweeps one bounded batch of orphans.
+    for (let index = 0; index < 20; index += 1) {
+      await alarmAt(stub);
+      const remaining = await runInDurableObject(
+        stub,
+        (_instance, state) =>
+          sandboxDb(state).select({ value: count() }).from(workspaceArtifactOrphans).get()?.value ??
+          0
+      );
+      if (remaining === 0) break;
+    }
     expect((await rows(stub)).orphans).toEqual([]);
     expect(
       await stub.reserveWorkspaceArtifactUpload(who, {

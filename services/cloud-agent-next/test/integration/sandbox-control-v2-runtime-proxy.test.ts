@@ -9,16 +9,13 @@ import {
 import jwt from 'jsonwebtoken';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordSessionIngestRuntimeParent } from '../../src/session-ingest-runtime-token.js';
-import {
-  SandboxControlV2,
-  type ControlPlaneSessionPeer,
-} from '../../src/control-plane/sandbox/sandbox-do.js';
+import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { ControlPlaneSessionPeer } from '../../src/control-plane/sandbox/session-peers.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import {
   parseSessionMetadata,
   type SessionMetadata,
 } from '../../src/persistence/session-metadata.js';
-import { GIT_SIGN_QUOTA_KEY } from '../../src/control-plane/sandbox/git-sign-quota.js';
 import {
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeProxyHandleGrantId,
@@ -32,7 +29,6 @@ import {
 import worker from '../../src/server.js';
 import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
 import { RUNTIME_PROXY_ORIGIN_HEADER } from '../../src/runtime-credential-proxy-origin.js';
-import { RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY } from '../../src/control-plane/sandbox/runtime-proxy-origin-gate.js';
 import { logger } from '../../src/logger.js';
 import type { AgentSandboxProvider, Env } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
@@ -54,8 +50,13 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
-import { routes as routesTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import {
+  allocation as allocationTable,
+  routes as routesTable,
+} from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { readRoute, writeRoute } from '../../src/control-plane/sandbox/routes.js';
+import { readProviderPinJson } from '../../src/control-plane/sandbox/allocation-store.js';
+import type { StoredProviderPin } from '../../src/control-plane/sandbox/provider-adapters.js';
 import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { resolveSessionCredential } from '../../src/sandbox-control/session-credentials.js';
 import { answerStackProxyRequest } from '../../src/aws-stack-proxy/stack-proxy-requests.js';
@@ -63,6 +64,14 @@ import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy'
 import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import {
+  failSql,
+  installAwsEgressAdmission,
+  restart,
+  seedAllocation,
+  setEnv,
+} from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -239,10 +248,7 @@ async function installSandbox(
       KILO_SESSION_INGEST_URL: WORKER_URL,
       AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
     });
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
+    installFakeProvider(instance, provider.adapter);
   });
   return sandboxStub;
 }
@@ -311,7 +317,11 @@ afterEach(async () => {
 });
 
 describe('SandboxControlV2 runtime credential proxy (R1)', () => {
-  async function prepareProxy(worktreeId?: string, delegationExpiry?: number) {
+  async function prepareProxy(
+    worktreeId?: string,
+    delegationExpiry?: number,
+    supportsGitSigning = false
+  ) {
     const creatorId = newSessionId();
     const sandboxId = await generateSandboxId(creatorId);
     const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
@@ -332,7 +342,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
     const identity = launchIdentity(provider);
     const wrapper = await FakeWrapper.connect({ sandboxId, credential: identity.credential });
-    await wrapper.hello({ wrapperId: 'wr_shared', allocationId: identity.allocationId });
+    await wrapper.hello({
+      wrapperId: 'wr_shared',
+      allocationId: identity.allocationId,
+      supportsGitSigning,
+    });
     const first = await wrapper.next();
     if (first?.type !== 'session.prepare' || !first.credentials.proxy)
       throw new Error('missing creator proxy');
@@ -355,7 +369,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   }
 
   it('applies the strict personal signing admission gates before any signer call', async () => {
-    const { creator, creatorId, sandbox, origin, directory } = await prepareProxy();
+    const { creator, creatorId, sandbox, origin, directory } = await prepareProxy(
+      undefined,
+      undefined,
+      true
+    );
     const metadata = await creator.getMetadata();
     const kiloId = metadata?.auth.kiloSessionId;
     if (!kiloId) throw new Error('missing kilo session id');
@@ -367,13 +385,6 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       originProof: origin,
     });
     if (fence === null) throw new Error('missing live fence');
-    await runInDurableObject(sandbox, instance => {
-      // The fixture wrapper did not negotiate signing; every other gate is real.
-      const original = instance.readAttachment.bind(instance);
-      Object.assign(instance, {
-        readAttachment: socket => ({ ...original(socket), supportsGitSigning: true }),
-      });
-    });
 
     // No platform proof: refused even with the rollout allowlist unset.
     expect(await sandbox.authorizeGitCommitSigning({ sessionId: creatorId, fence })).toMatchObject({
@@ -388,19 +399,6 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         originProof: origin,
       })
     ).toMatchObject({ type: 'denied', reason: 'runtime_binding_changed' });
-    // An AWS sandbox has no runtime proxy origin proof: its stack proxy grant is
-    // the proof, so the facade's header-only request fails closed before the route.
-    const providerSpy = vi
-      .spyOn(SandboxControlV2.prototype, 'currentProvider')
-      .mockReturnValue('aws-ec2');
-    expect(
-      await sandbox.authorizeGitCommitSigning({
-        sessionId: creatorId,
-        fence,
-        originProof: origin,
-      })
-    ).toMatchObject({ type: 'denied', reason: 'origin_unverified' });
-    providerSpy.mockRestore();
     // The verified request reaches the workspace rule: this fixture has no
     // personal signing grant, so the whole workspace signs nothing.
     expect(
@@ -410,6 +408,24 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         originProof: origin,
       })
     ).toMatchObject({ type: 'denied', reason: 'workspace_mixed' });
+    // An AWS sandbox has no runtime proxy origin proof: its stack proxy grant is
+    // the proof, so the facade's header-only request fails closed before the
+    // route read. The sandbox starts again pinned to AWS.
+    const restarted = await runInDurableObject(sandbox, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const pin = JSON.parse(String(await readProviderPinJson(db))) as StoredProviderPin;
+      await db
+        .update(allocationTable)
+        .set({ provider_pin: JSON.stringify({ ...pin, provider: 'aws-ec2' }) })
+        .where(eq(allocationTable.id, 'current'));
+      const fresh = await restart(instance, state, () => {});
+      return fresh.authorizeGitCommitSigning({ sessionId: creatorId, fence, originProof: origin });
+    });
+    expect(restarted).toMatchObject({
+      type: 'denied',
+      reason: 'origin_unverified',
+      provider: 'aws-ec2',
+    });
   });
 
   it('refuses signing for a wrapper that did not negotiate it', async () => {
@@ -567,7 +583,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
 
   function readQuota(sandbox: DurableObjectStub<SandboxControlV2>) {
     return runInDurableObject(sandbox, (_instance, state) =>
-      state.storage.get<{ utcDay: string; count: number }>(GIT_SIGN_QUOTA_KEY)
+      state.storage.get<{ utcDay: string; count: number }>('git_sign_quota')
     );
   }
 
@@ -600,7 +616,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const utcDay = new Date().toISOString().slice(0, 10);
     try {
       await runInDurableObject(sandbox, (_instance, state) =>
-        state.storage.put(GIT_SIGN_QUOTA_KEY, { utcDay, count: 999 })
+        state.storage.put('git_sign_quota', { utcDay, count: 999 })
       );
       const responses = await Promise.all([
         requestGitSign(handle, origin, signingCommit('first'), signer),
@@ -621,7 +637,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const utcDay = new Date().toISOString().slice(0, 10);
     try {
       await runInDurableObject(sandbox, (_instance, state) =>
-        state.storage.put(GIT_SIGN_QUOTA_KEY, { utcDay, count: 5 })
+        state.storage.put('git_sign_quota', { utcDay, count: 5 })
       );
       const response = await requestGitSign(
         handle,
@@ -1067,8 +1083,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   });
 
   it('returns 401 when the binding changes during sibling renewal', async () => {
-    const { creator, siblingId, sharedHandle, wrapper, origin } = await prepareSharedProxy();
+    const { creator, siblingId, sharedHandle, wrapper, origin, sandbox } =
+      await prepareSharedProxy();
     await revokeProxyAuthorization(creator);
+    // The spy below runs inside this DO's own request, where its state is this object.
+    const state = await runInDurableObject(sandbox, (_instance, doState) => doState);
     const resolveScope = SandboxControlV2.prototype.resolveScopeHandle;
     let bindingReplaced = false;
     vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle').mockImplementationOnce(
@@ -1082,8 +1101,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
             issueRuntimeProxyBackingToken: async payload => {
               const backing = await peer.issueRuntimeProxyBackingToken(payload);
               expect(backing).not.toBeNull();
-              const allocation = await this['readAllocation']();
-              await this['writeAllocation']({ ...allocation, wrapperId: 'replacement-wrapper' });
+              const allocation = await this.getAllocationState();
+              seedAllocation(state, { ...allocation, wrapperId: 'replacement-wrapper' });
               bindingReplaced = true;
               return backing;
             },
@@ -1108,13 +1127,15 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   });
 
   it('returns 401 when the allocation enters stopping before scope lookup', async () => {
-    const { creator, sharedHandle, wrapper, origin } = await prepareSharedProxy();
+    const { creator, sharedHandle, wrapper, origin, sandbox } = await prepareSharedProxy();
     await revokeProxyAuthorization(creator);
+    // The spy below runs inside this DO's own request, where its state is this object.
+    const state = await runInDurableObject(sandbox, (_instance, doState) => doState);
     const resolveScope = SandboxControlV2.prototype.resolveScopeHandle;
     vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle').mockImplementationOnce(
       async function (this: SandboxControlV2, input) {
-        const allocation = await this['readAllocation']();
-        await this['writeAllocation']({ ...allocation, kind: 'stopping' });
+        const allocation = await this.getAllocationState();
+        seedAllocation(state, { ...allocation, kind: 'stopping' });
         return resolveScope.call(this, input);
       }
     );
@@ -1184,12 +1205,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const scopeResolution = vi
       .spyOn(SandboxControlV2.prototype, 'resolveScopeHandle')
       .mockImplementation(async function (this: SandboxControlV2, input) {
-        const secret = this.env.NEXTAUTH_SECRET;
-        Object.assign(this.env, { NEXTAUTH_SECRET: { get: readSecret } });
+        const restore = setEnv(this, { NEXTAUTH_SECRET: { get: readSecret } });
         try {
           return await resolveScope.call(this, input);
         } finally {
-          Object.assign(this.env, { NEXTAUTH_SECRET: secret });
+          restore();
         }
       });
     try {
@@ -1942,7 +1962,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       // Only a listed sandbox owner or paying organization needs the proof.
       const enforceFor = (ids: string) =>
         runInDurableObject(sandboxStub, instance => {
-          instance['env'].RUNTIME_PROXY_ORIGIN_ENFORCE_IDS = ids;
+          setEnv(instance, { RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: ids });
         });
       try {
         for (const ids of ['', 'user_other']) {
@@ -1967,8 +1987,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       }
 
       // An allocation that started before origin proofs stays exempt until it stops.
-      await runInDurableObject(sandboxStub, instance => {
-        instance.ctx.storage.kv.delete(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY);
+      await runInDurableObject(sandboxStub, (_instance, state) => {
+        state.storage.kv.delete('runtime_proxy_origin_allocation');
       });
       expect(
         await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
@@ -2001,9 +2021,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     if (frame?.type !== 'session.prepare' || !frame.credentials?.proxy?.handle)
       throw new Error('Expected session.prepare with a runtime proxy handle');
 
-    await runInDurableObject(sandbox, instance => {
+    await runInDurableObject(sandbox, (instance, state) => {
       expect(instance['env'].RUNTIME_PROXY_ORIGIN_ENFORCE_IDS).toBe('*');
-      expect(instance.ctx.storage.kv.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY)).toBe(allocationId);
+      expect(state.storage.kv.get('runtime_proxy_origin_allocation')).toBe(allocationId);
     });
     const handle = frame.credentials.proxy.handle;
     await expect(
@@ -2066,8 +2086,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(frame.credentials.kilo.token).not.toBe(mcpGrant.token);
     expect(JSON.stringify(frame.spec)).not.toContain(mcpGrant.token);
     expect(JSON.stringify(provider.launchEnvs)).not.toContain(mcpGrant.token);
-    await runInDurableObject(sandbox, instance => {
-      const db = drizzle(instance.ctx.storage);
+    await runInDurableObject(sandbox, (_instance, state) => {
+      const db = drizzle(state.storage);
       expect(JSON.stringify(db.select().from(routesTable).all())).not.toContain(mcpGrant.token);
     });
     expect(JSON.stringify(await sessionStub.getMetadata())).not.toContain(mcpGrant.token);
@@ -2121,7 +2141,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
           };
         };
         instance.cloudAgentMcpGrantFor = issueMcpGrant;
-        Object.assign(instance, { grantIssueTimeoutMs: () => 100 });
+        setTimers(instance, { grantIssueMs: 100 });
       });
       const session = await createVercelSession({
         sessionId,
@@ -2404,16 +2424,16 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     if (first?.type !== 'session.prepare') throw new Error('expected session.prepare');
     const firstHandle = first.credentials?.proxy?.handle ?? '';
 
-    // Count binds from here: a reconnect with the same wrapperId keeps the same
-    // allocation fence, so the handle must be reused without re-binding.
-    let bindCalls = 0;
-    await runInDurableObject(sandboxStub, instance => {
-      const original = instance.bindRuntimeCredentialProxyHandle.bind(instance);
-      instance.bindRuntimeCredentialProxyHandle = async input => {
-        bindCalls += 1;
-        return original(input);
-      };
-    });
+    // Count network policy updates from here. The reconnect applies the policy
+    // once before it resends the preparing route, and a bind applies its grant
+    // again before it stores it. A reconnect with the same wrapperId keeps the
+    // same allocation fence, so the handle must be reused without re-binding.
+    let policyUpdates = 0;
+    const applyContainedCredentials = provider.adapter.applyContainedCredentials;
+    provider.adapter.applyContainedCredentials = async (ref, grants) => {
+      policyUpdates += 1;
+      return applyContainedCredentials?.(ref, grants);
+    };
 
     wrapper.close();
     await waitFor(async () => {
@@ -2429,7 +2449,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const secondHandle = second.credentials?.proxy?.handle ?? '';
 
     expect(secondHandle).toBe(firstHandle);
-    expect(bindCalls).toBe(0);
+    expect(policyUpdates).toBe(1);
   });
 
   it('does not send a stale handle when the fence changes between bind and send', async () => {
@@ -2932,8 +2952,8 @@ describe('AWS personal commit signing through the stack proxy', () => {
       instanceId: fixture.proof.instanceId,
     };
     await runInDurableObject(sandbox, instance => {
-      Reflect.set(instance, 'awsEgressAdmission', fixture.api);
-      Object.assign(instance.env as object, {
+      installAwsEgressAdmission(instance, fixture.api);
+      setEnv(instance, {
         AWS_STACK_PROXY: { getByName: () => ({ status: async () => status }) },
       });
     });
@@ -3009,7 +3029,7 @@ describe('AWS personal commit signing through the stack proxy', () => {
 
   function readAwsQuota(sandbox: DurableObjectStub<SandboxControlV2>) {
     return runInDurableObject(sandbox, (_instance, state) =>
-      state.storage.get<{ utcDay: string; count: number }>(GIT_SIGN_QUOTA_KEY)
+      state.storage.get<{ utcDay: string; count: number }>('git_sign_quota')
     );
   }
 
@@ -3220,20 +3240,102 @@ describe('AWS personal commit signing through the stack proxy', () => {
     }
   });
 
-  it('projects signing only for a proxy that answers git_sign', async () => {
+  it('projects no signing for a stack proxy that cannot answer git_sign', async () => {
     const h = await prepareAwsSigningProxy(2);
     try {
-      const omitted = await runInDurableObject(h.sandbox, instance =>
-        (instance as unknown as { workspaceGitSigning(): Promise<unknown> }).workspaceGitSigning()
-      );
-      expect(omitted).toBeNull();
-      h.status.protocolVersion = 3;
-      const projected = await runInDurableObject(h.sandbox, instance =>
-        (instance as unknown as { workspaceGitSigning(): Promise<unknown> }).workspaceGitSigning()
-      );
-      expect(projected).toMatchObject({ signUrl: 'http://10.84.0.10:3129/git-sign' });
+      const git = h.prepare.type === 'session.prepare' ? h.prepare.credentials.git : undefined;
+      expect(git).toBeDefined();
+      expect(git?.signing).toBeUndefined();
     } finally {
       h.wrapper.close();
     }
+  });
+});
+
+type Receipt = Record<string, unknown>;
+
+function receipts(spy: { mock: { calls: unknown[][] } }): Receipt[] {
+  return spy.mock.calls
+    .map(call => String(call[0]))
+    .filter(line => line.includes('"event":"authority_receipt"'))
+    .map(line => JSON.parse(line) as Receipt);
+}
+
+/**
+ * The receipts the fence RPC writes: each test asserts the receipt and that the RPC's result or
+ * rejection is unchanged.
+ */
+describe('runtime proxy fence receipts', () => {
+  const fenceRequest = {
+    ownerId: USER_ID,
+    sessionId: 'session_1',
+    kiloSessionId: 'kilo_1',
+    directory: '/workspace/repo',
+  };
+
+  it('logs an invalid request as denied and publishes no session id', async () => {
+    const sandboxId = await generateSandboxId(newSessionId());
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const result = await sandboxes
+      .getByName(sandboxId)
+      .getRuntimeCredentialProxyFence({ ...fenceRequest, ownerId: 42 as unknown as string });
+
+    expect(result).toBeNull();
+    expect(receipts(log)).toMatchObject([
+      {
+        operation: 'getRuntimeCredentialProxyFence',
+        outcome: 'denied',
+        decision: 'invalid_request',
+        sandboxId,
+      },
+    ]);
+    expect(receipts(log)[0]).not.toHaveProperty('sessionId');
+  });
+
+  it('logs a fence denial after validation as denied and publishes no session id', async () => {
+    const sandboxId = await generateSandboxId(newSessionId());
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    // A sandbox that never started has no allocation to fence a runtime proxy to.
+    const result = await sandboxes
+      .getByName(sandboxId)
+      .getRuntimeCredentialProxyFence(fenceRequest);
+
+    expect(result).toBeNull();
+    expect(receipts(log)).toMatchObject([
+      {
+        operation: 'getRuntimeCredentialProxyFence',
+        outcome: 'denied',
+        decision: 'fence_denied',
+        sandboxId,
+      },
+    ]);
+    expect(receipts(log)[0]).not.toHaveProperty('sessionId');
+  });
+
+  it('logs a thrown dependency as error and rethrows the same failure unchanged', async () => {
+    const sandboxId = await generateSandboxId(newSessionId());
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = new Error('sandbox storage unavailable');
+
+    await runInDurableObject(sandboxes.getByName(sandboxId), async (instance, state) => {
+      await instance.getAllocationState();
+      const restore = failSql(state, failure);
+      try {
+        await expect(instance.getRuntimeCredentialProxyFence(fenceRequest)).rejects.toBe(failure);
+      } finally {
+        restore();
+      }
+    });
+    expect(receipts(error)).toMatchObject([
+      {
+        operation: 'getRuntimeCredentialProxyFence',
+        outcome: 'error',
+        decision: 'fence_error',
+        sandboxId,
+      },
+    ]);
+    expect(receipts(error)[0]).not.toHaveProperty('sessionId');
   });
 });

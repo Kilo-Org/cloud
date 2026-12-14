@@ -147,9 +147,18 @@ function makeStorageFake() {
     put: vi.fn(async (key: string, value: unknown) => {
       store.set(key, value);
     }),
-    get: vi.fn(async <T = unknown>(key: string): Promise<T | undefined> => {
-      return store.get(key) as T | undefined;
-    }),
+    get: vi.fn(
+      async <T = unknown>(key: string | string[]): Promise<T | Map<string, T> | undefined> => {
+        if (Array.isArray(key)) {
+          const values = new Map<string, T>();
+          for (const item of key) {
+            if (store.has(item)) values.set(item, store.get(item) as T);
+          }
+          return values;
+        }
+        return store.get(key) as T | undefined;
+      }
+    ),
     delete: vi.fn(async (key: string) => {
       store.delete(key);
     }),
@@ -1970,6 +1979,107 @@ describe('UserConnectionDO', () => {
       await flushAsync();
       expect(messages).toEqual([]);
       expect(allSent(cliWs)).toContainEqual({ type: 'heartbeat_ack' });
+    });
+
+    it('names only the heartbeating connection rows in the glanceable refresh', async () => {
+      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const service = env.NOTIFICATIONS as unknown as NotificationsService;
+      const refreshParams: unknown[] = [];
+      service.refreshGlanceableSessions = (async (params: unknown) => {
+        refreshParams.push(params);
+      }) as never;
+      const clock = useDeliveryWindowClock();
+      clock.tick();
+      const cliA = addCliSocket(mockCtx, 'cli-a', [], undefined, 'usr_1');
+      const cliB = addCliSocket(mockCtx, 'cli-b', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliA, [makeSession('a1')]);
+      sendHeartbeat(doInstance, cliB, [makeSession('b1')]);
+      await flushAsync();
+      refreshParams.length = 0;
+
+      clock.tick();
+      sendHeartbeat(doInstance, cliA, [makeSession('a1', 'idle')]);
+      await flushAsync();
+
+      // Only the row whose status moved is named. The other connection's rows
+      // are not part of this heartbeat's diff, so they cannot be named.
+      expect(refreshParams).toEqual([
+        { userId: 'usr_1', cliSessionIds: ['a1'], approvalChangedSessionIds: [] },
+      ]);
+    });
+
+    it('requests the approval refresh when a session moves to another connection out of permission', async () => {
+      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const service = env.NOTIFICATIONS as unknown as NotificationsService;
+      const refreshParams: unknown[] = [];
+      service.refreshGlanceableSessions = (async (params: unknown) => {
+        refreshParams.push(params);
+      }) as never;
+      const cliA = addCliSocket(mockCtx, 'cli-a', [], undefined, 'usr_1');
+      const cliB = addCliSocket(mockCtx, 'cli-b', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliA, [makeSession('s1', 'permission')]);
+      await flushAsync();
+      refreshParams.length = 0;
+
+      // The session changes hands while it moves out of `permission`: the
+      // previous effective status belongs to the other connection's row.
+      sendHeartbeat(doInstance, cliB, [makeSession('s1', 'idle')]);
+      await flushAsync();
+
+      expect(refreshParams).toEqual([
+        { userId: 'usr_1', cliSessionIds: ['s1'], approvalChangedSessionIds: ['s1'] },
+      ]);
+    });
+
+    it('requests the approval refresh when a duplicate root row moves into permission', async () => {
+      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const service = env.NOTIFICATIONS as unknown as NotificationsService;
+      const refreshParams: unknown[] = [];
+      service.refreshGlanceableSessions = (async (params: unknown) => {
+        refreshParams.push(params);
+      }) as never;
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'idle')]);
+      await flushAsync();
+      refreshParams.length = 0;
+
+      // A CLI can advertise the same session once per viewer plus its own
+      // status row, so one heartbeat carries the id twice. The row that moves
+      // into `permission` must still be named when a later row for the same id
+      // repeats the previous status.
+      sendHeartbeat(doInstance, cliWs, [
+        makeSession('s1', 'permission'),
+        makeSession('s1', 'idle'),
+      ]);
+      await flushAsync();
+
+      expect(refreshParams).toEqual([
+        { userId: 'usr_1', cliSessionIds: ['s1'], approvalChangedSessionIds: ['s1'] },
+      ]);
+    });
+
+    it('requests the approval refresh when another connection clears a raise on a permission root', async () => {
+      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const service = env.NOTIFICATIONS as unknown as NotificationsService;
+      const refreshParams: unknown[] = [];
+      service.refreshGlanceableSessions = (async (params: unknown) => {
+        refreshParams.push(params);
+      }) as never;
+      const cliA = addCliSocket(mockCtx, 'cli-a', [], undefined, 'usr_1');
+      const cliB = addCliSocket(mockCtx, 'cli-b', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliA, [makeSession('root', 'permission')]);
+      sendHeartbeat(doInstance, cliB, [makeSession('child', 'question', 'Child', 'root')]);
+      await flushAsync();
+      refreshParams.length = 0;
+
+      // Clearing the child raise returns the effective status to the root's own
+      // `permission`, which the Approve control reads.
+      sendHeartbeat(doInstance, cliB, [makeSession('child', 'busy', 'Child', 'root')]);
+      await flushAsync();
+
+      expect(refreshParams).toEqual([
+        { userId: 'usr_1', cliSessionIds: ['root'], approvalChangedSessionIds: ['root'] },
+      ]);
     });
 
     it('resends only when a reorder, rename, or child attention changes the roots', async () => {
@@ -8465,6 +8575,53 @@ describe('UserConnectionDO', () => {
       expect(reEmits).toHaveLength(0);
     });
 
+    it('reads only the advertised rename keys, in batches of the storage limit', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const sessions = Array.from({ length: 200 }, (_, index) =>
+        makeSession(`ses_${index}`, 'idle')
+      );
+      sendHeartbeat(doInstance, cliWs, sessions);
+      await flushAsync();
+      await ctx.storage.put('rename:unrelated', { title: 'Other', at: Date.now() });
+
+      ctx.storage.get.mockClear();
+      ctx.storage.list.mockClear();
+      sendHeartbeat(doInstance, cliWs, sessions);
+      await flushAsync();
+
+      // A heartbeat's rename catch-up reads this connection's keys only: two
+      // bounded batches for 200 sessions, never a prefix list of the history.
+      const readKeys = ctx.storage.get.mock.calls.flatMap(([key]) =>
+        Array.isArray(key) ? (key as string[]) : []
+      );
+      expect(readKeys).toHaveLength(200);
+      expect(readKeys.every(key => /^rename:ses_\d+$/.test(key))).toBe(true);
+      const readBatches = ctx.storage.get.mock.calls.filter(([key]) => Array.isArray(key));
+      expect(readBatches).toHaveLength(2);
+      expect(readBatches.every(([key]) => (key as string[]).length <= 128)).toBe(true);
+      const renameLists = ctx.storage.list.mock.calls.filter(
+        ([options]) => (options as { prefix?: string } | undefined)?.prefix === 'rename:'
+      );
+      expect(renameLists).toHaveLength(0);
+      // The entry for a session this connection does not advertise is untouched.
+      expect(ctx.storage.store.get('rename:unrelated')).toEqual({
+        title: 'Other',
+        at: expect.any(Number),
+      });
+
+      // A heartbeat with no advertised sessions reads no rename key at all.
+      ctx.storage.get.mockClear();
+      sendHeartbeat(doInstance, cliWs, []);
+      await flushAsync();
+      const emptyReads = ctx.storage.get.mock.calls.filter(([key]) =>
+        Array.isArray(key)
+          ? (key as string[]).some(item => item.startsWith('rename:'))
+          : String(key).startsWith('rename:')
+      );
+      expect(emptyReads).toHaveLength(0);
+    });
+
     it('prunes rename entries older than TTL and does not re-emit them', async () => {
       const { doInstance, mockCtx, ctx } = setup();
       const now = 1_700_000_000_000;
@@ -8510,6 +8667,83 @@ describe('UserConnectionDO', () => {
       );
       expect(reEmits).toHaveLength(0);
       expect(ctx.storage.store.has('rename:ses_fresh')).toBe(true);
+    });
+
+    it('delivers the renames read around a failed batch and still prunes', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses_0', 'idle', 'Heartbeat title')]);
+      await flushAsync();
+
+      // The unit harness mocks the DB, and the proxy driver cannot open a
+      // transaction, so the personal replay's committed-title check gets a
+      // minimal transaction client that reports the session as current.
+      vi.mocked(getWorkerDb).mockReturnValue({
+        transaction: async <T>(work: (tx: unknown) => Promise<T>) =>
+          work({
+            select: () => ({
+              from: () => ({
+                where: () => ({ for: async () => [{ sessionId: 'ses_0' }] }),
+              }),
+            }),
+          }),
+      } as never);
+      const RENAME_ENTRY_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
+      const now = Date.now();
+      await ctx.storage.put('rename:ses_0', {
+        title: 'Committed title',
+        at: now,
+        personalKiloUserId: 'usr_1',
+      });
+      await ctx.storage.put('rename:ses_299', {
+        title: 'Never applied',
+        at: now - RENAME_ENTRY_TTL_MS - 1,
+      });
+
+      // Three batches of advertised keys; the middle one fails.
+      const sessions = Array.from({ length: 300 }, (_, index) =>
+        makeSession(`ses_${index}`, 'idle', 'Heartbeat title')
+      );
+      const get = ctx.storage.get as ReturnType<typeof vi.fn>;
+      const originalGet = get.getMockImplementation() as (
+        key: string | string[]
+      ) => Promise<unknown>;
+      get.mockImplementation(async (key: string | string[]) => {
+        if (Array.isArray(key) && key.includes('rename:ses_128')) {
+          throw new Error('batch read failed');
+        }
+        return originalGet(key);
+      });
+      const logged: unknown[] = [];
+      const consoleError = vi
+        .spyOn(console, 'error')
+        .mockImplementation((entry: unknown) => void logged.push(entry));
+      cliWs.send.mockClear();
+      type CatchUpHost = {
+        ensureState(): void;
+        catchUpPendingRenames(ws: WebSocket, sessions: unknown[]): Promise<void>;
+      };
+      const host = doInstance as unknown as CatchUpHost;
+      host.ensureState();
+      try {
+        await host.catchUpPendingRenames(cliWs as unknown as WebSocket, sessions);
+      } finally {
+        get.mockImplementation(originalGet);
+        consoleError.mockRestore();
+        vi.mocked(getWorkerDb).mockReset();
+      }
+
+      // The failed batch names one event; the other batches still replay: the
+      // personal rename from the first, and the TTL prune from the last.
+      expect(logged).toContainEqual(
+        expect.objectContaining({ event: 'rename_catch_up_read_failed' })
+      );
+      expect(allSent(cliWs)).toContainEqual({
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId: 'ses_0', title: 'Committed title' },
+      });
+      expect(ctx.storage.store.has('rename:ses_299')).toBe(false);
     });
   });
 

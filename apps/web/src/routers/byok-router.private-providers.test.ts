@@ -118,7 +118,7 @@ const BEDROCK: DefinitionOf<'bedrock'> = {
       internal_id: 'global.anthropic.claude-sonnet-5',
       context_length: 200000,
       max_completion_tokens: 64000,
-      endpoint: 'runtime-anthropic',
+      endpoint: 'runtime-messages',
     },
     {
       id: 'glm',
@@ -1454,20 +1454,20 @@ describe('BYOK private providers', () => {
 
     test.each([
       [
-        'claude',
+        'raw-predict-messages',
         'global',
         'claude-sonnet-4-5@20250929',
         'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/publishers/anthropic/models/claude-sonnet-4-5@20250929:rawPredict',
       ],
       [
-        'mistral',
+        'raw-predict-chat',
         'us-central1',
         'mistral-medium-3',
         'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/publishers/mistralai/models/mistral-medium-3:rawPredict',
       ],
     ] as const)(
       'sends a Vertex AI %s model to its rawPredict URL',
-      async (family, location, internal_id, url) => {
+      async (endpoint, location, internal_id, url) => {
         const created = await createPrivateProvider(
           {
             type: 'vertex',
@@ -1481,7 +1481,7 @@ describe('BYOK private providers', () => {
                 internal_id,
                 context_length: 200000,
                 max_completion_tokens: 64000,
-                family,
+                endpoint,
               },
             ],
           },
@@ -1499,7 +1499,7 @@ describe('BYOK private providers', () => {
           'Bearer vertex-access-token'
         );
         const body = bodyOf(upstream.calls[0]);
-        if (family === 'claude') {
+        if (endpoint === 'raw-predict-messages') {
           expect(body).not.toHaveProperty('model');
           expect(body).toMatchObject({ anthropic_version: 'vertex-2023-10-16', max_tokens: 256 });
         } else {
@@ -1513,6 +1513,38 @@ describe('BYOK private providers', () => {
         }
       }
     );
+
+    test('does not request thoughts for a Vertex model without reasoning', async () => {
+      const created = await createPrivateProvider(
+        {
+          type: 'vertex',
+          credentials_type: 'service_account',
+          name: 'Vertex',
+          project: 'my-project',
+          location: 'global',
+          models: [
+            {
+              id: 'chat',
+              internal_id: 'gemini-2.5-flash-lite',
+              endpoint: 'openapi-chat-and-generate-content',
+              context_length: 1000,
+              max_completion_tokens: 500,
+            },
+          ],
+          extra_headers: { 'X-Deployment': 'engineering' },
+        },
+        SERVICE_ACCOUNT
+      );
+      const upstream = mockUpstream(() => Response.json({ choices: [] }));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+      await caller.byok.testApiKey({ organizationId: organization.id, id: created.id });
+      const body = bodyOf(upstream.calls[0]);
+      expect(body.model).toBe('google/gemini-2.5-flash-lite');
+      expect(body).not.toHaveProperty('google');
+      expect(body).not.toHaveProperty('reasoning_effort');
+      expect(headersOf(upstream.calls[0]).get('x-deployment')).toBe('engineering');
+    });
 
     test('applies the request URL, headers and body options as the gateway does', async () => {
       const created = await createPrivateProvider({

@@ -1,5 +1,5 @@
 import {
-  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
+  isAllowedByokPrivateProviderHeaderName,
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderCredentialsSchema,
@@ -33,15 +33,12 @@ import type {
 import {
   DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
   countModelOverrides,
-  getModelBedrockEndpoint,
-  getModelVertexFamily,
+  getModelEndpoint,
   sendsPromptCacheKeyOver,
   standardModelOverrides,
 } from '@/lib/byok/private-provider-kind';
 
 export type { ByokPrivateProviderCredentialsType };
-
-export const PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES;
 
 export const PRIVATE_PROVIDER_REASONING_EFFORTS = ReasoningEffortSchema.options;
 
@@ -152,7 +149,6 @@ export function toPrivateModelRow(
     max_completion_tokens: model ? String(model.max_completion_tokens) : '',
     flags: [...(model?.flags ?? [])],
     endpoint: (model && 'endpoint' in model && model.endpoint) || null,
-    family: (model && 'family' in model && model.family) || null,
     serve_catalog_models: model?.serve_catalog_models ?? null,
     api_kinds: standard?.api_kinds ?? null,
     reasoning_format: standard?.reasoning_format ?? null,
@@ -300,12 +296,14 @@ function buildHeaders(rows: readonly HeaderRow[], fail: Fail): Record<string, st
     if (name === '' && value === '') continue;
     const problem =
       name === ''
-        ? 'choose a header name for each value'
-        : value === ''
-          ? `enter a value for ${name}`
-          : seen.has(name.toLowerCase())
-            ? `${name} is set more than once`
-            : null;
+        ? 'enter a header name for each value'
+        : !isAllowedByokPrivateProviderHeaderName(name)
+          ? `Header ${name} is not allowed. Use a non-secret metadata header.`
+          : value === ''
+            ? `enter a value for ${name}`
+            : seen.has(name.toLowerCase())
+              ? `${name} is set more than once`
+              : null;
     if (problem) {
       fail('extra_headers', problem);
       valid = false;
@@ -357,13 +355,14 @@ function buildEffortMap(rows: readonly EffortMapRow[], fail: Fail): ReasoningEff
   return valid ? map : undefined;
 }
 
-/** A model as saved; only Amazon Bedrock and Google Vertex AI models have an endpoint or family. */
+/** A model as saved; only Amazon Bedrock and Google Vertex AI models have an endpoint. */
 function toPrivateModel(
   row: PrivateModelRow,
   form: PrivateProviderForm,
   fail: Fail
 ): Record<string, unknown> {
   const extraHeaders = row.extra_headers && buildHeaders(row.extra_headers, fail);
+  const endpoint = getModelEndpoint(row, form.type);
   const extraBody = row.extra_body === null ? undefined : buildExtraBody(row.extra_body, fail);
   const effortMap = row.reasoning_effort_map && buildEffortMap(row.reasoning_effort_map, fail);
   let reasoningOptions: ReasoningOption[] | undefined;
@@ -383,8 +382,7 @@ function toPrivateModel(
     context_length: toNumber(row.context_length),
     max_completion_tokens: toNumber(row.max_completion_tokens),
     ...(row.flags.length > 0 && { flags: row.flags }),
-    ...(form.type === 'bedrock' && { endpoint: getModelBedrockEndpoint(row) }),
-    ...(form.type === 'vertex' && { family: getModelVertexFamily(row) }),
+    ...(endpoint && { endpoint }),
     ...standardModelOverrides(row, form),
     ...(row.serve_catalog_models !== null && { serve_catalog_models: row.serve_catalog_models }),
     ...(extraHeaders && { extra_headers: extraHeaders }),
@@ -421,8 +419,7 @@ const FIELD_LABELS: Record<string, string> = {
   context_length: 'Context window',
   max_completion_tokens: 'Max output tokens',
   serve_catalog_models: 'Kilo catalog model ID',
-  endpoint: 'Bedrock endpoint',
-  family: 'Model family',
+  endpoint: 'Endpoint',
 };
 
 function describeModel(form: PrivateProviderForm, index: number): string {
@@ -618,7 +615,6 @@ function isUntouchedRow(row: PrivateModelRow): boolean {
     ) &&
     row.flags.length === 0 &&
     row.endpoint === null &&
-    row.family === null &&
     countModelOverrides(row) === 0 &&
     row.reasoning_options === null
   );
@@ -716,7 +712,7 @@ export type ImportMergeOptions = {
    */
   removeUnlistedFrom?: ReadonlySet<string>;
   /**
-   * Selected existing rows also take the import's Bedrock endpoint or Vertex AI family, as
+   * Selected existing rows also take the import's Bedrock or Vertex AI endpoint, as
    * models.dev proposes them. Otherwise their own stay.
    */
   updateRouteSettings?: boolean;
@@ -752,7 +748,6 @@ function updateImportedRow(
     ...(model.reasoning_options && { reasoning_options: model.reasoning_options }),
     ...(updateRouteSettings && {
       endpoint: model.endpoint ?? row.endpoint,
-      family: model.family ?? row.family,
     }),
   };
 }
@@ -825,7 +820,7 @@ type ModelsDevProposalSettings = DistributiveOmit<ProposedByokPrivateProviderDef
  * Fills the form from a models.dev proposal once: its type and the connection settings it states.
  * A name the user entered stays, and so does a location value the proposal leaves empty, such as
  * the Bedrock region. The proposed models are added like imported ones; a selected model the form
- * already has takes the proposal's values, including its endpoint or family. A proposal sets no
+ * already has takes the proposal's values, including its endpoint. A proposal sets no
  * request options, so the extra headers, body fields, and effort map stay.
  */
 export function applyModelsDevProposal(

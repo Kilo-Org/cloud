@@ -6,7 +6,7 @@ import {
   ByokPrivateProviderConnectionSchemas,
   ByokPrivateProviderCredentialsSchema,
   ByokPrivateProviderDefinitionSchema,
-  ByokPrivateVertexModelFamilySchema,
+  ByokPrivateVertexEndpointSchema,
   type ByokPrivateProviderCredentials,
 } from '@kilocode/db/schema-types';
 import { GatewayChatApiKindSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
@@ -143,12 +143,10 @@ export type ImportedModelGuess = z.infer<typeof ImportedModelGuessSchema>;
 /**
  * A model an import proposes. `guessed` lists the values the source did not state, such as a
  * default context window: updating a model the user already has leaves those as they are. It is not
- * part of the saved model. `endpoint` and `family` are set for Amazon Bedrock and Google Vertex AI
- * models, whose private providers need them.
+ * part of the saved model. Amazon Bedrock and Google Vertex AI models also name their endpoint.
  */
 export const ImportedByokPrivateModelSchema = ByokPrivateModelBaseSchema.extend({
-  endpoint: ByokPrivateBedrockEndpointSchema.optional(),
-  family: ByokPrivateVertexModelFamilySchema.optional(),
+  endpoint: z.union([ByokPrivateBedrockEndpointSchema, ByokPrivateVertexEndpointSchema]).optional(),
   guessed: z.array(ImportedModelGuessSchema).optional(),
 });
 

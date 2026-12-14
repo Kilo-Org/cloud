@@ -10,14 +10,55 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'http://localhost:8821/',
 }));
 jest.mock('@/lib/after-response', () => ({ runAfterResponse: jest.fn() }));
+jest.mock('@kilocode/db/device-session-realtime-outbox', () => ({
+  claimDueDeviceSessionRealtimeCloses: jest.fn(),
+  enqueueDeviceSessionRealtimeCloses: jest.fn(),
+  markDeviceSessionRealtimeCloseDelivered: jest.fn(),
+  markDeviceSessionRealtimeCloseFailed: jest.fn(),
+  markDeviceSessionRealtimeCloseRetryOrFailed: jest.fn(),
+}));
 
 import { stsCallerToken, stsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
+import {
+  claimDueDeviceSessionRealtimeCloses,
+  enqueueDeviceSessionRealtimeCloses,
+  markDeviceSessionRealtimeCloseDelivered,
+  markDeviceSessionRealtimeCloseFailed,
+  markDeviceSessionRealtimeCloseRetryOrFailed,
+} from '@kilocode/db/device-session-realtime-outbox';
+import type { DeviceSessionRealtimeCloseRow } from '@kilocode/db/schema';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   closeBlockedAccounts,
   closeDeviceSessionRealtimeConnections,
+  dispatchClaimedDeviceSessionRealtimeClose,
   scheduleDeviceSessionRealtimeClose,
 } from './device-session-realtime';
+
+const mockEnqueue = jest.mocked(enqueueDeviceSessionRealtimeCloses);
+const mockClaimDue = jest.mocked(claimDueDeviceSessionRealtimeCloses);
+const mockMarkDelivered = jest.mocked(markDeviceSessionRealtimeCloseDelivered);
+const mockMarkFailed = jest.mocked(markDeviceSessionRealtimeCloseFailed);
+const mockMarkRetry = jest.mocked(markDeviceSessionRealtimeCloseRetryOrFailed);
+
+function claimedRow(
+  overrides: Partial<DeviceSessionRealtimeCloseRow> = {}
+): DeviceSessionRealtimeCloseRow {
+  return {
+    id: 'close-row-1',
+    kilo_user_id: 'user-1',
+    device_session_id: 'session-1',
+    receiver: 'session-ingest',
+    status: 'sending',
+    attempts: 0,
+    next_attempt_at: null,
+    claimed_at: '2026-11-25T12:00:00.000Z',
+    last_error: null,
+    created_at: '2026-11-25T12:00:00.000Z',
+    delivered_at: null,
+    ...overrides,
+  };
+}
 
 const mint = jest.mocked(stsCallerToken);
 const tokenFailure = jest.mocked(stsTokenFailure);
@@ -29,6 +70,12 @@ beforeEach(() => {
   delete process.env.VERCEL_TARGET_ENV;
   delete process.env.INTERNAL_API_SECRET;
   mint.mockResolvedValue('synthetic-sts-token');
+  mockEnqueue.mockReset().mockResolvedValue([]);
+  mockClaimDue.mockReset().mockResolvedValue([]);
+  mockMarkDelivered.mockReset().mockResolvedValue(null);
+  mockMarkFailed.mockReset().mockResolvedValue(null);
+  mockMarkRetry.mockReset().mockResolvedValue(null);
+  jest.mocked(runAfterResponse).mockReset().mockResolvedValue(undefined);
   jest
     .spyOn(globalThis, 'fetch')
     .mockImplementation(async () => new Response(null, { status: 204 }));
@@ -221,4 +268,74 @@ it('adds mixed results from concurrent chunks independently for each receiver', 
   await started.promise;
   for (const reply of replies) reply.resolve();
   await expect(result).resolves.toEqual({ 'session-ingest': 8, 'event-service': 9 });
+});
+
+it('enqueues outbox rows for unconfirmed direct closes and keeps the counts', async () => {
+  jest.mocked(fetch).mockImplementation(async () => new Response(null, { status: 503 }));
+  const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  await expect(closeDeviceSessionRealtimeConnections({ kiloUserId: 'user-1' })).resolves.toEqual({
+    'session-ingest': 1,
+    'event-service': 1,
+  });
+  expect(mockEnqueue).toHaveBeenCalledWith(expect.anything(), [
+    { kiloUserId: 'user-1', deviceSessionId: null, receiver: 'session-ingest' },
+    { kiloUserId: 'user-1', deviceSessionId: null, receiver: 'event-service' },
+  ]);
+  expect(log).toHaveBeenCalled();
+});
+
+it('leaves the outbox row pending when the immediate scheduled send fails', async () => {
+  const row = claimedRow();
+  mockClaimDue.mockResolvedValue([row]);
+  mockMarkRetry.mockResolvedValue({ outcome: 'retried', row: { ...row, status: 'pending' } });
+  jest.mocked(fetch).mockImplementation(async () => new Response(null, { status: 503 }));
+  const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+  jest.mocked(runAfterResponse).mockImplementationOnce(async (work: () => Promise<void>) => {
+    await work();
+  });
+
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId: 'user-1', deviceSessionId: 'session-1' });
+
+  // Both receivers are enqueued durably before the immediate attempt.
+  expect(mockEnqueue).toHaveBeenCalledWith(expect.anything(), [
+    { kiloUserId: 'user-1', deviceSessionId: 'session-1', receiver: 'session-ingest' },
+    { kiloUserId: 'user-1', deviceSessionId: 'session-1', receiver: 'event-service' },
+  ]);
+  // The failed immediate send marks the claimed row for retry (pending again
+  // with backoff), never delivered.
+  expect(mockMarkRetry).toHaveBeenCalledWith(expect.anything(), {
+    id: 'close-row-1',
+    claimedAt: '2026-11-25T12:00:00.000Z',
+    reason: 'http_status',
+  });
+  expect(mockMarkDelivered).not.toHaveBeenCalled();
+  expect(log).toHaveBeenCalled();
+});
+
+it('marks a claimed close delivered when the drainer send is confirmed', async () => {
+  const row = claimedRow();
+  mockMarkDelivered.mockResolvedValue({ ...row, status: 'delivered' });
+
+  await expect(dispatchClaimedDeviceSessionRealtimeClose(row)).resolves.toBe('delivered');
+  expect(mockMarkDelivered).toHaveBeenCalledWith(expect.anything(), {
+    id: 'close-row-1',
+    claimedAt: '2026-11-25T12:00:00.000Z',
+  });
+  expect(mockMarkRetry).not.toHaveBeenCalled();
+  expect(mockMarkFailed).not.toHaveBeenCalled();
+});
+
+it('marks a claimed close failed on a terminal send outcome', async () => {
+  const row = claimedRow({ receiver: 'event-service' });
+  jest.mocked(fetch).mockImplementation(async () => new Response(null, { status: 403 }));
+  const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  await expect(dispatchClaimedDeviceSessionRealtimeClose(row)).resolves.toBe('failed');
+  expect(mockMarkFailed).toHaveBeenCalledWith(expect.anything(), {
+    id: 'close-row-1',
+    claimedAt: '2026-11-25T12:00:00.000Z',
+    reason: 'http_status',
+  });
+  expect(log).toHaveBeenCalled();
 });

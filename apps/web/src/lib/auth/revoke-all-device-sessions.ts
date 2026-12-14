@@ -1,6 +1,10 @@
 import 'server-only';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { device_sessions } from '@kilocode/db/schema';
+import { device_session_realtime_closes, device_sessions } from '@kilocode/db/schema';
+import {
+  DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS,
+  enqueueDeviceSessionRealtimeCloses,
+} from '@kilocode/db/device-session-realtime-outbox';
 import { and, count, eq, gt, inArray, isNull, isNotNull, lt, sql } from 'drizzle-orm';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
@@ -79,17 +83,23 @@ export async function revokeAllLiveDeviceSessions(params: {
   batchSize?: number;
   onBatch?: (progress: { batch: number; revokedInBatch: number; revokedTotal: number }) => void;
   /**
-   * Revokes the database rows and drops the local cache answers without
-   * sending any realtime close, returning empty unconfirmed counts. The
-   * caller runs one authoritative close pass over every session this reason
-   * has revoked — newly revoked and previously revoked alike — so no
-   * session is closed or counted twice.
+   * How the revocation handles realtime socket closes:
+   * - `'send'` (default): awaited direct closes per revoked session, as
+   *   before; unconfirmed closes are also enqueued for the cron drainer.
+   * - `'enqueue'`: write one durable outbox row per receiver per revoked
+   *   session and send nothing. This is the prod-operator mode: the GitHub
+   *   Actions runner holds no service credentials, so it must never fetch
+   *   the realtime receivers directly.
+   * - `'skip'`: revoke the database rows and drop the local cache answers
+   *   without sending or enqueueing; the caller owns the close pass.
    */
-  skipRealtimeClose?: boolean;
+  realtimeClose?: 'send' | 'enqueue' | 'skip';
 }): Promise<{
   revoked: number;
   batches: number;
   unconfirmedRealtimeClosures: UnconfirmedDeviceClosures;
+  /** Newly inserted outbox rows (`'enqueue'` mode only; 0 otherwise). */
+  realtimeClosesEnqueued: number;
 }> {
   const batchSize = params.batchSize ?? DEFAULT_REVOKE_BATCH_SIZE;
   if (!Number.isInteger(batchSize) || batchSize <= 0) {
@@ -98,7 +108,9 @@ export async function revokeAllLiveDeviceSessions(params: {
 
   let revoked = 0;
   let batches = 0;
+  let realtimeClosesEnqueued = 0;
   const unconfirmedRealtimeClosures = emptyUnconfirmedDeviceClosures();
+  const realtimeClose = params.realtimeClose ?? 'send';
 
   for (;;) {
     const rows = await db
@@ -125,8 +137,10 @@ export async function revokeAllLiveDeviceSessions(params: {
     for (const row of rows) {
       invalidateDeviceSession(row.id);
     }
-    if (!params.skipRealtimeClose) {
+    if (realtimeClose === 'send') {
       await closeRowsRealtimeConnections(rows, unconfirmedRealtimeClosures);
+    } else if (realtimeClose === 'enqueue') {
+      realtimeClosesEnqueued += await enqueueRowsRealtimeCloses(rows);
     }
 
     batches += 1;
@@ -134,7 +148,28 @@ export async function revokeAllLiveDeviceSessions(params: {
     params.onBatch?.({ batch: batches, revokedInBatch: rows.length, revokedTotal: revoked });
   }
 
-  return { revoked, batches, unconfirmedRealtimeClosures };
+  return { revoked, batches, realtimeClosesEnqueued, unconfirmedRealtimeClosures };
+}
+
+/**
+ * Enqueues one durable realtime close per receiver per row, sending
+ * nothing. Returns the number of newly inserted outbox rows; a close that
+ * is already pending/sending for the same tuple inserts no duplicate.
+ */
+async function enqueueRowsRealtimeCloses(
+  rows: readonly { id: string; kiloUserId: string }[]
+): Promise<number> {
+  const inserted = await enqueueDeviceSessionRealtimeCloses(
+    db,
+    rows.flatMap(row =>
+      DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS.map(receiver => ({
+        kiloUserId: row.kiloUserId,
+        deviceSessionId: row.id,
+        receiver,
+      }))
+    )
+  );
+  return inserted.length;
 }
 
 /**
@@ -173,10 +208,18 @@ async function closeRowsRealtimeConnections(
 export async function closeSecretRotationRevokedDeviceSessions(params: {
   createdBefore: Date;
   batchSize?: number;
+  /**
+   * `'send'` (default): awaited direct closes per scanned session.
+   * `'enqueue'`: write durable outbox rows for every scanned session and
+   * send nothing (the prod-operator mode). `'skip'` scans without closing.
+   */
+  realtimeClose?: 'send' | 'enqueue' | 'skip';
 }): Promise<{
   scanned: number;
   batches: number;
   unconfirmedRealtimeClosures: UnconfirmedDeviceClosures;
+  /** Newly inserted outbox rows (`'enqueue'` mode only; 0 otherwise). */
+  realtimeClosesEnqueued: number;
 }> {
   const batchSize = params.batchSize ?? DEFAULT_REVOKE_BATCH_SIZE;
   if (!Number.isInteger(batchSize) || batchSize <= 0) {
@@ -185,8 +228,10 @@ export async function closeSecretRotationRevokedDeviceSessions(params: {
 
   let scanned = 0;
   let batches = 0;
+  let realtimeClosesEnqueued = 0;
   let lastId: string | undefined;
   const unconfirmedRealtimeClosures = emptyUnconfirmedDeviceClosures();
+  const realtimeClose = params.realtimeClose ?? 'send';
 
   for (;;) {
     const rows = await db
@@ -205,14 +250,98 @@ export async function closeSecretRotationRevokedDeviceSessions(params: {
 
     if (rows.length === 0) break;
 
-    await closeRowsRealtimeConnections(rows, unconfirmedRealtimeClosures);
+    if (realtimeClose === 'send') {
+      await closeRowsRealtimeConnections(rows, unconfirmedRealtimeClosures);
+    } else if (realtimeClose === 'enqueue') {
+      realtimeClosesEnqueued += await enqueueRowsRealtimeCloses(rows);
+    }
 
     batches += 1;
     scanned += rows.length;
     lastId = rows[rows.length - 1]?.id;
   }
 
-  return { scanned, batches, unconfirmedRealtimeClosures };
+  return { scanned, batches, realtimeClosesEnqueued, unconfirmedRealtimeClosures };
+}
+
+export type SecretRotationRealtimeCloseSummary = {
+  /** Sessions this reason revoked before the cutoff. */
+  sessions: number;
+  /** Distinct `(device_session_id, receiver)` tuples with any outbox row. */
+  coveredTuples: number;
+  pending: number;
+  sending: number;
+  delivered: number;
+  failed: number;
+};
+
+/**
+ * Outbox coverage for every secret-rotation-revoked session created before
+ * the cutoff: how many distinct `(session, receiver)` tuples have a close
+ * row, and the row counts per status. The operator script uses it to report
+ * pending/sending/failed counts and to fail `--require-realtime-close` runs
+ * on missing coverage or terminally failed rows.
+ */
+export async function summarizeSecretRotationRealtimeCloses(
+  createdBefore: Date
+): Promise<SecretRotationRealtimeCloseSummary> {
+  const cutoff = createdBefore.toISOString();
+  const secretRotationSession = and(
+    eq(device_sessions.revoked_reason, SECRET_ROTATION_REVOKED_REASON),
+    lt(device_sessions.created_at, cutoff)
+  );
+
+  const [sessionRow] = await db
+    .select({ total: count() })
+    .from(device_sessions)
+    .where(secretRotationSession);
+  const sessions = sessionRow?.total ?? 0;
+
+  const empty: SecretRotationRealtimeCloseSummary = {
+    sessions,
+    coveredTuples: 0,
+    pending: 0,
+    sending: 0,
+    delivered: 0,
+    failed: 0,
+  };
+  if (sessions === 0) return empty;
+
+  const statusRows = await db
+    .select({
+      status: device_session_realtime_closes.status,
+      total: sql<number>`count(*)::int`,
+    })
+    .from(device_session_realtime_closes)
+    .innerJoin(
+      device_sessions,
+      eq(device_session_realtime_closes.device_session_id, device_sessions.id)
+    )
+    .where(secretRotationSession)
+    .groupBy(device_session_realtime_closes.status);
+
+  const distinctTuples = db
+    .selectDistinct({
+      deviceSessionId: device_session_realtime_closes.device_session_id,
+      receiver: device_session_realtime_closes.receiver,
+    })
+    .from(device_session_realtime_closes)
+    .innerJoin(
+      device_sessions,
+      eq(device_session_realtime_closes.device_session_id, device_sessions.id)
+    )
+    .where(secretRotationSession)
+    .as('secret_rotation_close_tuples');
+  const [coveredRow] = await db.select({ total: sql<number>`count(*)::int` }).from(distinctTuples);
+
+  const summary = { ...empty, coveredTuples: coveredRow?.total ?? 0 };
+  for (const row of statusRows) {
+    if (row.status === 'pending') summary.pending = row.total;
+    else if (row.status === 'sending') summary.sending = row.total;
+    else if (row.status === 'delivered') summary.delivered = row.total;
+    else if (row.status === 'failed') summary.failed = row.total;
+  }
+  return summary;
 }
 
 /** Sessions this reason has revoked so far, for the operator's confirmation. */

@@ -228,7 +228,12 @@ export const SCRIPTS = {
         `--created-before=${createdBefore}`,
         ...(batchSize === undefined ? [] : [`--batch-size=${assertInteger(batchSize, 1, 10_000)}`]),
         ...(flags.has('--retry-realtime-closes') ? ['--retry-realtime-closes'] : []),
-        ...(flags.has('--require-realtime-close') ? ['--require-realtime-close'] : []),
+        // Apply always enforces the realtime-close gate, exactly once, even
+        // when the operator did not pass it: a secret-rotation apply must
+        // never pass while a revoked session lacks outbox closes.
+        ...(flags.has('--require-realtime-close') || mode === 'apply'
+          ? ['--require-realtime-close']
+          : []),
         ...(mode === 'apply' ? ['--execute', '--yes'] : []),
       ];
     },
@@ -247,6 +252,10 @@ export const SCRIPTS = {
         /^Unconfirmed realtime device-session closes: session-ingest (\d+), event-service (\d+)$/m.exec(
           stdout
         );
+      const enqueued = /^Realtime closes enqueued: (\d+)$/m.exec(stdout);
+      const pending = /^Realtime closes pending: (\d+), sending: (\d+), failed: (\d+)$/m.exec(
+        stdout
+      );
       return {
         mode: mode === 'execute' ? 'apply' : 'dry-run',
         createdBefore,
@@ -261,6 +270,10 @@ export const SCRIPTS = {
           unconfirmed === null
             ? null
             : { sessionIngest: Number(unconfirmed[1]), eventService: Number(unconfirmed[2]) },
+        realtimeClosesEnqueued: enqueued === null ? null : Number(enqueued[1]),
+        realtimeClosesPending: pending === null ? null : Number(pending[1]),
+        realtimeClosesSending: pending === null ? null : Number(pending[2]),
+        realtimeClosesFailed: pending === null ? null : Number(pending[3]),
       };
     },
   },

@@ -13366,6 +13366,64 @@ export type AnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferSelect
 export type NewAnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferInsert;
 
 /**
+ * Durable outbox for device-session realtime socket closes (T4-4). A row is
+ * enqueued whenever a device session is revoked (single-session, user-wide
+ * block, or recovery revoke) before or alongside the best-effort immediate
+ * close; the cron drainer then retries unconfirmed closes until `delivered`
+ * or `failed` after the attempt cap. `device_session_id` is null for
+ * user-wide closes. The partial unique index dedupes active retries per
+ * `(receiver, kilo_user_id, coalesce(device_session_id, zero uuid))`, so a
+ * repeated revocation never stacks duplicate pending rows, while a fresh
+ * enqueue after a terminal row is allowed. `last_error` stores only a fixed
+ * reason enum from `device-session-realtime-outbox.ts`, never an upstream
+ * response body.
+ */
+export const device_session_realtime_closes = pgTable(
+  'device_session_realtime_closes',
+  {
+    id: uuid()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    kilo_user_id: text().notNull(),
+    device_session_id: uuid(),
+    receiver: text().notNull(),
+    status: text().notNull().default('pending'),
+    attempts: integer().notNull().default(0),
+    next_attempt_at: timestamp({ withTimezone: true, mode: 'string' }),
+    claimed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    last_error: text(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    delivered_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    uniqueIndex('UQ_device_session_realtime_closes_active_close')
+      .on(
+        table.receiver,
+        table.kilo_user_id,
+        sql`coalesce(${table.device_session_id}, '00000000-0000-0000-0000-000000000000'::uuid)`
+      )
+      .where(sql`${table.status} IN ('pending', 'sending')`),
+    index('IDX_device_session_realtime_closes_status_next_attempt_at').on(
+      table.status,
+      table.next_attempt_at
+    ),
+    check(
+      'device_session_realtime_closes_receiver_check',
+      sql`${table.receiver} IN ('session-ingest', 'event-service')`
+    ),
+    check(
+      'device_session_realtime_closes_status_check',
+      sql`${table.status} IN ('pending', 'sending', 'delivered', 'failed')`
+    ),
+  ]
+);
+
+export type DeviceSessionRealtimeCloseRow = typeof device_session_realtime_closes.$inferSelect;
+export type NewDeviceSessionRealtimeCloseRow =
+  typeof device_session_realtime_closes.$inferInsert;
+
+/**
  * Durable outbox for live side effects that must be written atomically with
  * the primary write (P2-B-11). The only operation today is the organization
  * invite email, which the invite mutation enqueues instead of sending inline.

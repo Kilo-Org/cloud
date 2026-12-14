@@ -2126,6 +2126,7 @@ const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> =
   'cloud-agent-next': [
     'uts:runtime-handle.issue',
     'uts:runtime-handle.verify',
+    'uts:pats.lookup',
     'uts:sandbox-pats.lookup',
     'uts:preview-session.issue',
     'uts:preview-session.verify',

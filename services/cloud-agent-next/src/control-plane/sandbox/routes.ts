@@ -24,6 +24,7 @@ import {
 } from '../../shared/control-plane-protocol.js';
 import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
 import { sandboxIdlePolicyForOrigins } from '../../shared/control-plane-timers.js';
+import { isInteractiveSessionOrigin } from '../../shared/control-plane-permission.js';
 import {
   SessionCredentialUpgradeRequiredError,
   type SessionCredentialGrant,
@@ -125,6 +126,8 @@ export type RouteContext = {
   releasePreparation: (sessionId: string) => void;
   /** Short bounded notification to the session's V2 DO; dropped on failure. */
   notify: (sessionId: string, update: ControlPlaneRouteNotification) => Promise<void>;
+  /** Records an interactive origin for the release grace before a route is retired. */
+  markInteractive: () => void;
   /**
    * Mints the route grant and returns the wrapper-safe spec. Only called when a
    * credential source is present; a null source means the route has no grant.
@@ -766,13 +769,29 @@ export async function notifyReadyRoutes(ctx: RouteContext): Promise<void> {
   }
 }
 
+/**
+ * Records an interactive origin before any route that carries one is retired.
+ * The stop path deletes routes, so the workspace must keep the classification
+ * for the release grace. Every retirement owner calls this first.
+ */
+export function rememberInteractiveOrigin(
+  routes: readonly Pick<RouteRecord, 'credentialSource'>[],
+  markInteractive: () => void
+): void {
+  if (routes.some(route => isInteractiveSessionOrigin(route.credentialSource?.createdOnPlatform)))
+    markInteractive();
+}
+
 /** Settle routes when an allocation stops. Permanent launch failures also fail pending preparation. */
 export async function stopAllocationRoutes(
   ctx: RouteContext,
   reason: ControlPlaneFailureReason,
   billingFailure?: CustomerBillingFailure
 ): Promise<void> {
-  for (const route of await listRoutes(ctx.db)) {
+  const routes = await listRoutes(ctx.db);
+  // An automatic stop (idle or disconnect) retires ready routes too.
+  rememberInteractiveOrigin(routes, ctx.markInteractive);
+  for (const route of routes) {
     if (
       route.state === 'preparing' &&
       (reason === 'provider_identity_mismatch' ||

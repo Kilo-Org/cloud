@@ -87,6 +87,7 @@ import {
   onRouteFailed,
   onWrapperConnected,
   readRoute,
+  rememberInteractiveOrigin,
   routeRetryAllowed,
   routeView,
   type RouteContext,
@@ -410,6 +411,7 @@ function routeContext(
       const socket = owners.wrapper.bound(state);
       if (socket !== null) owners.wrapper.send(socket, { type: 'session.release', sessionId });
     },
+    markInteractive: () => owners.teardown.markInteractive(),
     notify: async (sessionId, update) => {
       owners.sessions.notify(sessionId, {
         kind: 'route',
@@ -1470,8 +1472,7 @@ export async function retireRoute(
   // provider failure there would stop the sandbox and kill the survivor. The
   // facade already denies the released root. Last-member release, a real
   // alias retirement and wrapper replacement still rebuild fail-closed.
-  if (isInteractiveSessionOrigin(released.credentialSource?.createdOnPlatform))
-    owners.teardown.markInteractive();
+  rememberInteractiveOrigin([released], () => owners.teardown.markInteractive());
   const sharedHandleSurvives = sharedCanonicalHandleSurvivesRelease(released.grant, sessionId);
   await deleteRoute(db, storage.kv, sessionId);
   if (released.state === 'preparing') {

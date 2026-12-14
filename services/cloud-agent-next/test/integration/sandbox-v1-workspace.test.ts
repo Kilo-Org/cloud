@@ -5406,6 +5406,54 @@ describe('retained workspace release', () => {
     return setup;
   }
 
+  it('classifies a pre-existing interactive route before an automatic stop retires it', async () => {
+    const unattendedMs = 600_000;
+    const interactiveMs = 1_209_600_000;
+    const { stub, provider, destroyed } = await adoptedRetained(unattendedMs, {
+      interactiveGraceMs: interactiveMs,
+    });
+    const { wrapper } = await prepareToReady(stub, provider);
+    // A route that existed before this deploy: written directly, so no mark.
+    await runInDurableObject(stub, async instance => {
+      writeRoute(instance['db'], chatRoute('cloud-agent-web'));
+      expect(instance['owners'].teardown.interactive()).toBe(false);
+    });
+    // The normal idle/disconnect stop retires the route without a release call.
+    wrapper.close();
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
+    await runInDurableObject(stub, instance =>
+      instance['platform'].enqueue(() =>
+        instance['platform'].dispatch({
+          type: 'stop-requested',
+          at: Date.now(),
+          reason: 'sandbox_stopped',
+        })
+      )
+    );
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+
+    expect(
+      await runInDurableObject(stub, instance => instance['owners'].teardown.interactive())
+    ).toBe(true);
+    const scheduled = await release(stub);
+    if (scheduled === undefined) throw new Error('expected a scheduled release');
+    expect(scheduled).toMatchObject({ graceKind: 'interactive' });
+    expect(scheduled.dueAt - scheduled.scheduledAt).toBe(interactiveMs);
+
+    // Past the unattended deadline the interactive disk is still retained.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(scheduled.scheduledAt + unattendedMs + 1);
+      await runInDurableObject(stub, instance =>
+        reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
+      );
+      expect(destroyed).toEqual([]);
+      expect(await release(stub)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('records one reset notice after a confirmed interactive release only', async () => {
     const interactiveMs = 1_209_600_000;
     const { stub, destroyed } = await scheduledInteractiveRelease(600_000, interactiveMs);

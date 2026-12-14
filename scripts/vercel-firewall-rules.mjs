@@ -63,10 +63,20 @@ export function validateManifest(manifest, source = 'manifest') {
         !Array.isArray(rule.keys) ||
         rule.keys.length === 0 ||
         !rule.keys.every(k => typeof k === 'string' && k.length > 0) ||
+        new Set(rule.keys).size !== rule.keys.length ||
         !rule.keys.includes('header:x-vercel-rate-limit-key')
       ) {
         throw new Error(
-          `${source}: ${projectName}/${rule.id} keys must be a non-empty string array including 'header:x-vercel-rate-limit-key'`
+          `${source}: ${projectName}/${rule.id} keys must be a unique non-empty string array including 'header:x-vercel-rate-limit-key'`
+        );
+      }
+      if (
+        rule.exemptKeyPrefixes !== undefined &&
+        (!Array.isArray(rule.exemptKeyPrefixes) ||
+          !rule.exemptKeyPrefixes.every(p => typeof p === 'string' && p.length > 0))
+      ) {
+        throw new Error(
+          `${source}: ${projectName}/${rule.id} exemptKeyPrefixes must be an array of non-empty strings`
         );
       }
       if (!Number.isInteger(rule.limit) || rule.limit <= 0) {
@@ -97,23 +107,31 @@ export function loadManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
  * sibling conditions in that group must be negated exemptions (`neg === true`)
  * rather than positive narrowers (such as a bot-only prefix override).
  */
-function ruleMatchesBaseApiId(liveRule, apiId) {
+function ruleMatchesBaseApiId(liveRule, apiId, exemptKeyPrefixes = []) {
+  const allowedExemptions = new Set(exemptKeyPrefixes);
   const groups = Array.isArray(liveRule?.conditionGroup) ? liveRule.conditionGroup : [];
   return groups.some(group => {
     const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
     const hasPositiveApiId = conditions.some(
       c =>
-        c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true
+        c?.type === 'rate_limit_api_id' &&
+        c?.op === 'eq' &&
+        c?.value === apiId &&
+        c?.neg !== true
     );
     if (!hasPositiveApiId) return false;
-    return conditions.every(
-      c =>
-        (c?.type === 'rate_limit_api_id' &&
-          c?.op === 'eq' &&
-          c?.value === apiId &&
-          c?.neg !== true) ||
-        c?.neg === true
-    );
+    return conditions.every(c => {
+      if (c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true) {
+        return true;
+      }
+      return (
+        c?.neg === true &&
+        c?.type === 'header' &&
+        c?.key === 'x-vercel-rate-limit-key' &&
+        c?.op === 'pre' &&
+        allowedExemptions.has(c?.value)
+      );
+    });
   });
 }
 
@@ -150,13 +168,15 @@ export function evaluateProjectFirewallRules(manifestRules, activeConfig, { stri
   const liveRules = Array.isArray(activeConfig.rules) ? activeConfig.rules : [];
 
   for (const expected of manifestRules) {
-    const matching = liveRules.filter(r => ruleMatchesBaseApiId(r, expected.id));
+    const matching = liveRules.filter(r =>
+      ruleMatchesBaseApiId(r, expected.id, expected.exemptKeyPrefixes)
+    );
     if (matching.length === 0) {
       errors.push(`Missing active base firewall rule for rate_limit_api_id '${expected.id}'`);
       continue;
     }
 
-    const activeMatching = matching.filter(r => r.active === true && r.valid !== false);
+    const activeMatching = matching.filter(r => r.active === true && r.valid === true);
     if (activeMatching.length === 0) {
       errors.push(
         `Firewall rule '${expected.id}' exists but is inactive or invalid (active !== true or valid === false)`
@@ -334,12 +354,21 @@ function runSync(flags) {
     expected =>
       !liveRules.some(
         live =>
-          live.active === true && live.valid !== false && ruleMatchesBaseApiId(live, expected.id)
+          live.active === true &&
+          live.valid === true &&
+          ruleMatchesBaseApiId(live, expected.id, expected.exemptKeyPrefixes)
       )
   );
 
   if (missing.length === 0) {
-    console.log(`[firewall-sync] ${project}: no missing active base rules.`);
+    const check = evaluateProjectFirewallRules(projectEntry.rules, activeConfig);
+    if (!check.ok) {
+      for (const error of check.errors) {
+        console.error(`[firewall-sync] DRIFT (${project}): ${error}`);
+      }
+      return 1;
+    }
+    console.log(`[firewall-sync] ${project}: all ${projectEntry.rules.length} active base rules match contract.`);
     return 0;
   }
 

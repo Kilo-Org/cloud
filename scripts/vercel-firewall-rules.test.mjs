@@ -52,13 +52,20 @@ test('passes when active base rule matches contract (including negated prefix ex
       },
     ],
   });
-  const res = evaluateProjectFirewallRules([SAMPLE_RULE], {
+  const declared = evaluateProjectFirewallRules(
+    [{ ...SAMPLE_RULE, exemptKeyPrefixes: ['bot:'] }],
+    { firewallEnabled: true, rules: [baseWithNegatedExemption] }
+  );
+  assert.equal(declared.ok, true);
+  assert.deepEqual(declared.errors, []);
+  assert.deepEqual(declared.warnings, []);
+
+  // Undeclared negated exemption must fail closed
+  const undeclared = evaluateProjectFirewallRules([SAMPLE_RULE], {
     firewallEnabled: true,
     rules: [baseWithNegatedExemption],
   });
-  assert.equal(res.ok, true);
-  assert.deepEqual(res.errors, []);
-  assert.deepEqual(res.warnings, []);
+  assert.equal(undeclared.ok, false);
 });
 
 test('fails closed when rule is missing, negated, or only a positive scoped override', () => {

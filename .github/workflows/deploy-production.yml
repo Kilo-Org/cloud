@@ -387,7 +387,10 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
-        needs.firewall-gate.result == 'success' &&
+        (
+          (needs.stage-app.result == 'skipped' && needs.stage-ai-gateway.result == 'skipped') ||
+          needs.firewall-gate.result == 'success'
+        ) &&
         (needs.stage-app.result == 'success' || needs.stage-app.result == 'skipped') &&
         (needs.stage-ai-gateway.result == 'success' || needs.stage-ai-gateway.result == 'skipped') &&
         (needs.promote-app.result == 'success' || needs.promote-app.result == 'skipped') &&

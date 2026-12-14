@@ -16,7 +16,7 @@ export const ALLOWED_FIREWALL_WRAPPERS = new Set([
   'packages/web-shared/src/lib/ai-gateway/firewall-rate-limit.ts',
 ]);
 
-const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|mdx)$/;
 const NON_PROD_FILE =
   /(?:^|\/)(?:test|tests|__tests__|__mocks__|fixtures|stories)\/|\.(?:test|spec|stories|d)\.[^/]+$/;
 
@@ -24,8 +24,8 @@ const NON_PROD_FILE =
 // re-exports, dynamic `import()`, CommonJS `require()`, and direct calls.
 const DIRECT_FIREWALL_PATTERNS = [
   /\bfrom\s*['"]@vercel\/firewall['"]/g,
-  /\bimport\s*\(\s*['"]@vercel\/firewall['"]\s*\)/g,
-  /\brequire\s*\(\s*['"]@vercel\/firewall['"]\s*\)/g,
+  /\bimport\s*\(\s*['"`]@vercel\/firewall['"`]\s*\)/g,
+  /\brequire\s*\(\s*['"`]@vercel\/firewall['"`]\s*\)/g,
   /\bcheckRateLimit\s*\(/g,
 ];
 

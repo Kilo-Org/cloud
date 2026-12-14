@@ -164,6 +164,7 @@
           "id": "gateway-inference",
           "name": "Rate limit per account",
           "keys": ["header:x-vercel-rate-limit-key"],
+          "exemptKeyPrefixes": ["gateway-inference:bot-internal-kwf-"],
           "algo": "fixed_window",
           "action": "rate_limit",
           "limit": 600,

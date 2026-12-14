@@ -37,12 +37,14 @@ type Controller = {
 };
 type ScrollToParams = { x: number; y: number; animated?: boolean };
 type ScrollToMock = Mock<(params: ScrollToParams) => void>;
+type ScrollToEndMock = Mock<(params: { animated?: boolean }) => void>;
 type UpdateScrollOffsetMock = Mock<(offset: number) => number | undefined>;
 type SetOffsetProjectionEnabledMock = Mock<(enabled: boolean) => void>;
 
 type FakeManager = {
   manager: RecyclerViewManager<Row>;
   scrollTo: ScrollToMock;
+  scrollToEnd: ScrollToEndMock;
   updateScrollOffset: UpdateScrollOffsetMock;
   setOffsetProjectionEnabled: SetOffsetProjectionEnabledMock;
 };
@@ -58,8 +60,13 @@ type Harness = { controller: Controller | undefined };
  * surface; this suite drives only the reads `scrollToIndex` makes, so the
  * partial fake is cast once, here, with that limit stated.
  */
-function fakeManager(options: { layout: () => Layout | undefined; queued: boolean }): FakeManager {
+function fakeManager(options: {
+  layout: () => Layout | undefined;
+  queued: boolean;
+  dataLength?: () => number;
+}): FakeManager {
   const scrollTo = vi.fn<(params: ScrollToParams) => void>();
+  const scrollToEnd = vi.fn<(params: { animated?: boolean }) => void>();
   const updateScrollOffset = vi.fn<(offset: number) => number | undefined>(() =>
     options.queued ? 1 : undefined
   );
@@ -69,7 +76,10 @@ function fakeManager(options: { layout: () => Layout | undefined; queued: boolea
   const fake = {
     props: { horizontal: false, data },
     firstItemOffset: 0,
-    getDataLength: () => data.length,
+    getDataLength: () => options.dataLength?.() ?? data.length,
+    // The last row always reads as engaged, so `scrollToEnd` settles on its
+    // own 0ms timer instead of starting a nested scrollToIndex.
+    getEngagedIndices: () => ({ includes: () => true }),
     setOffsetProjectionEnabled,
     setScrollDirection: vi.fn(),
     getLayout: (index: number) => {
@@ -93,6 +103,7 @@ function fakeManager(options: { layout: () => Layout | undefined; queued: boolea
   return {
     manager: fake as unknown as RecyclerViewManager<Row>,
     scrollTo,
+    scrollToEnd,
     updateScrollOffset,
     setOffsetProjectionEnabled,
   };
@@ -102,11 +113,13 @@ function HarnessView(props: {
   manager: RecyclerViewManager<Row>;
   harness: Harness;
   scrollTo: ScrollToMock;
+  scrollToEnd: ScrollToEndMock;
 }) {
   const ref = useRef<FlashListRef<Row>>(null);
   // The fake scroll view, typed through the library's own boundary once here.
   const scrollViewRef = useRef({
     scrollTo: props.scrollTo,
+    scrollToEnd: props.scrollToEnd,
   }) as unknown as RefObject<CompatScroller>;
   // The library types this ref as non-null, so seed it with a fake anchor
   // instead of null; offset correction never pauses in these cases.
@@ -134,6 +147,7 @@ function mount(fake: FakeManager): {
         manager: fake.manager,
         harness,
         scrollTo: fake.scrollTo,
+        scrollToEnd: fake.scrollToEnd,
       })
     );
   });
@@ -155,6 +169,15 @@ function handlerMethods(harness: Harness): Controller['handlerMethods'] {
 async function trackSettled(promise: Promise<void>, state: { done: boolean }): Promise<void> {
   await promise;
   state.done = true;
+}
+
+/** Run the queued scroll callbacks `times` times, as layout effects do. */
+function flushQueued(harness: Harness, times: number): void {
+  for (let flush = 0; flush < times; flush += 1) {
+    act(() => {
+      harness.controller?.applyOffsetCorrection();
+    });
+  }
 }
 
 const mounted: TestRenderer.ReactTestRenderer[] = [];
@@ -330,5 +353,142 @@ describe('FlashList scrollToIndex bound (KILO-APP-6VT)', () => {
     expect(fake.updateScrollOffset.mock.calls.length).toBe(0);
     expect(fake.scrollTo.mock.calls.length).toBe(0);
     expect(fake.setOffsetProjectionEnabled).toHaveBeenLastCalledWith(true);
+  });
+
+  it('does not let an out-of-range call supersede an in-flight scroll', async () => {
+    const fake = fakeManager({
+      layout: () => ({ x: 0, y: 1000, width: 320, height: 50 }),
+      queued: true,
+    });
+    const harness = mountFake(fake);
+
+    const firstState = { done: false };
+    const secondState = { done: false };
+    const captured: { first?: Promise<void>; second?: Promise<void> } = {};
+    act(() => {
+      captured.first = handlerMethods(harness).scrollToIndex({ index: 2, animated: false });
+    });
+    if (!captured.first) {
+      throw new Error('first scrollToIndex promise was not captured');
+    }
+    const firstTracked = trackSettled(captured.first, firstState);
+    expect(fake.updateScrollOffset.mock.calls.length).toBe(1);
+
+    // Index 99 is past the data, so this call resolves without starting;
+    // it must not cancel the in-flight call above.
+    await act(async () => {
+      await trackSettled(
+        handlerMethods(harness).scrollToIndex({ index: 99, animated: false }),
+        secondState
+      );
+    });
+    expect(secondState.done).toBe(true);
+    expect(fake.updateScrollOffset.mock.calls.length).toBe(1);
+
+    flushQueued(harness, 8);
+    await act(async () => {
+      await firstTracked;
+    });
+
+    expect(firstState.done).toBe(true);
+    expect(fake.updateScrollOffset.mock.calls.length).toBe(5);
+    expect(fake.scrollTo.mock.calls.length).toBe(1);
+    expect(fake.setOffsetProjectionEnabled).toHaveBeenLastCalledWith(true);
+  });
+
+  it('re-enables offset correction when the data shrinks below the index mid-scroll', async () => {
+    let dataLength = 10;
+    const fake = fakeManager({
+      layout: () => ({ x: 0, y: 1000, width: 320, height: 50 }),
+      queued: true,
+      dataLength: () => dataLength,
+    });
+    const harness = mountFake(fake);
+
+    const state = { done: false };
+    const captured: { promise?: Promise<void> } = {};
+    act(() => {
+      captured.promise = handlerMethods(harness).scrollToIndex({
+        index: 2,
+        animated: false,
+      });
+    });
+    if (!captured.promise) {
+      throw new Error('scrollToIndex promise was not captured');
+    }
+    const tracked = trackSettled(captured.promise, state);
+    expect(fake.setOffsetProjectionEnabled).toHaveBeenLastCalledWith(false);
+    expect(fake.updateScrollOffset.mock.calls.length).toBe(1);
+
+    // The list shrinks past the target before the first queued step runs.
+    dataLength = 2;
+    flushQueued(harness, 1);
+    await act(async () => {
+      await tracked;
+    });
+
+    expect(state.done).toBe(true);
+    expect(fake.setOffsetProjectionEnabled).toHaveBeenLastCalledWith(true);
+    expect(fake.updateScrollOffset.mock.calls.length).toBe(1);
+    expect(fake.scrollTo.mock.calls.length).toBe(0);
+  });
+
+  it('does not re-enable offset correction from a superseded finish timer', async () => {
+    const fake = fakeManager({
+      layout: () => ({ x: 0, y: 1000, width: 320, height: 50 }),
+      queued: true,
+    });
+    const harness = mountFake(fake);
+
+    const firstState = { done: false };
+    const secondState = { done: false };
+    const captured: { first?: Promise<void>; second?: Promise<void> } = {};
+    act(() => {
+      captured.first = handlerMethods(harness).scrollToIndex({
+        index: 2,
+        animated: false,
+      });
+    });
+    if (!captured.first) {
+      throw new Error('first scrollToIndex promise was not captured');
+    }
+    const firstTracked = trackSettled(captured.first, firstState);
+
+    // Drive the first call to its finish: the scroll lands and only the
+    // 200ms re-enable timer is outstanding.
+    flushQueued(harness, 5);
+    expect(fake.scrollTo.mock.calls.length).toBe(1);
+
+    // A second call starts (and pauses correction again) before that
+    // timer fires. The second call stays queued, so no new finish timer
+    // of its own is running yet.
+    act(() => {
+      captured.second = handlerMethods(harness).scrollToIndex({
+        index: 3,
+        animated: false,
+      });
+    });
+    if (!captured.second) {
+      throw new Error('second scrollToIndex promise was not captured');
+    }
+    const secondTracked = trackSettled(captured.second, secondState);
+    expect(fake.setOffsetProjectionEnabled.mock.calls).toEqual([[false], [false]]);
+
+    // The first call's timer fires while the second call owns the paused
+    // state: it must resolve without re-enabling correction early.
+    await act(async () => {
+      await firstTracked;
+    });
+    expect(firstState.done).toBe(true);
+    expect(fake.setOffsetProjectionEnabled.mock.calls).toEqual([[false], [false]]);
+
+    // The second call then completes on its own and re-enables correction.
+    flushQueued(harness, 8);
+    await act(async () => {
+      await secondTracked;
+    });
+    expect(secondState.done).toBe(true);
+    expect(fake.setOffsetProjectionEnabled).toHaveBeenLastCalledWith(true);
+    expect(fake.scrollTo.mock.calls.length).toBe(2);
   });
 });

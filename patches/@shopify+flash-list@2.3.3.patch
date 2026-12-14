@@ -451,16 +451,16 @@ diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recycle
      // Handle initial scroll position when the list first loads
      //   useOnLoad(recyclerViewManager, () => {
      //   });
-@@ -246,6 +250,8 @@
-              */
-             scrollToIndex: ({ index, animated, viewPosition, viewOffset, }) => {
-                 return new Promise((resolve) => {
-+                    scrollToIndexTokenRef.current += 1;
-+                    const scrollToken = scrollToIndexTokenRef.current;
-                     const { horizontal } = recyclerViewManager.props;
+@@ -250,11 +254,19 @@
                      if (scrollViewRef.current &&
                          index >= 0 &&
-@@ -254,7 +260,10 @@
+                         index < recyclerViewManager.getDataLength()) {
++                        // Only a call that actually starts may supersede an
++                        // in-flight one; an invalid call must not orphan the
++                        // in-flight call's paused offset correction.
++                        scrollToIndexTokenRef.current += 1;
++                        const scrollToken = scrollToIndexTokenRef.current;
+                         // Pause the scroll offset adjustments
                          pauseOffsetCorrection.current = true;
                          recyclerViewManager.setOffsetProjectionEnabled(false);
                          const getFinalOffset = () => {
@@ -472,7 +472,7 @@ diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recycle
                              const offset = horizontal ? layout.x : layout.y;
                              let finalOffset = offset;
                              // take viewPosition etc into account
-@@ -282,6 +291,9 @@
+@@ -282,6 +294,9 @@
                          const getStartScrollOffset = () => {
                              let lastScrollOffset = lastAbsoluteScrollOffset;
                              const finalOffset = getFinalOffset();
@@ -482,7 +482,7 @@ diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recycle
                              if (finalOffset > lastScrollOffset) {
                                  lastScrollOffset = Math.max(finalOffset - bufferForCompute, lastScrollOffset);
                                  recyclerViewManager.setScrollDirection("forward");
-@@ -293,10 +305,22 @@
+@@ -293,10 +308,22 @@
                              return lastScrollOffset;
                          };
                          let initialTargetOffset = getFinalOffset();
@@ -505,7 +505,7 @@ diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recycle
                          /**
                           * Recursively performs the scroll animation steps.
                           * This function replaces the async/await loop with callback-based execution.
-@@ -305,11 +329,12 @@
+@@ -305,11 +332,12 @@
                           */
                          const performScrollStep = (currentStep) => {
                              // Check if component is unmounted or we've completed all steps
@@ -520,7 +520,7 @@ diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recycle
                                  // All steps completed, perform final scroll
                                  finishScrollToIndex();
                                  return;
-@@ -324,8 +349,13 @@
+@@ -324,17 +352,30 @@
                                  : startScrollOffset +
                                      (finalOffset - startScrollOffset) *
                                          (currentStep / (steps - 1));
@@ -534,7 +534,11 @@ diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recycle
                                  // Check if the index is still valid after the update
                                  if (index >= recyclerViewManager.getDataLength()) {
                                      // Index out of bounds, scroll to end instead
-@@ -335,6 +365,12 @@
+                                     handlerMethods.scrollToEnd({ animated });
++                                    pauseOffsetCorrection.current = false;
++                                    recyclerViewManager.setOffsetProjectionEnabled(true);
+                                     resolve(); // Resolve the promise as we're done
+                                     return;
                                  }
                                  // Check if the target position has changed significantly
                                  const newFinalOffset = getFinalOffset();
@@ -547,7 +551,7 @@ diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recycle
                                  if ((newFinalOffset < initialTargetOffset &&
                                      newFinalOffset < initialStartScrollOffset) ||
                                      (newFinalOffset > initialTargetOffset &&
-@@ -357,7 +393,18 @@
+@@ -357,7 +398,18 @@
                           * and re-enabling offset correction after a delay.
                           */
                          const finishScrollToIndex = () => {
@@ -567,6 +571,21 @@ diff --git a/dist/recyclerview/hooks/useRecyclerViewController.js b/dist/recycle
                              const maxOffset = recyclerViewManager.getMaxScrollOffset();
                              if (finalOffset > maxOffset) {
                                  finalOffset = maxOffset;
+@@ -380,8 +432,12 @@
+                             // Re-enable offset correction after a delay
+                             // Longer delay for animated scrolls to allow animation to complete
+                             setTimeout(() => {
+-                                pauseOffsetCorrection.current = false;
+-                                recyclerViewManager.setOffsetProjectionEnabled(true);
++                                // A newer scrollToIndex owns the paused state
++                                // now; this timer must not re-enable it early.
++                                if (scrollToIndexTokenRef.current === scrollToken) {
++                                    pauseOffsetCorrection.current = false;
++                                    recyclerViewManager.setOffsetProjectionEnabled(true);
++                                }
+                                 resolve(); // Resolve the promise after re-enabling corrections
+                             }, animated ? 300 : 200);
+                         };
 diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recyclerview/hooks/useRecyclerViewController.tsx
 --- a/src/recyclerview/hooks/useRecyclerViewController.tsx
 +++ b/src/recyclerview/hooks/useRecyclerViewController.tsx
@@ -582,16 +601,16 @@ diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recycler
    // Handle initial scroll position when the list first loads
    //   useOnLoad(recyclerViewManager, () => {
  
-@@ -324,6 +329,8 @@
-         viewOffset,
-       }: ScrollToIndexParams): Promise<void> => {
-         return new Promise((resolve) => {
-+          scrollToIndexTokenRef.current += 1;
-+          const scrollToken = scrollToIndexTokenRef.current;
-           const { horizontal } = recyclerViewManager.props;
-           if (
-             scrollViewRef.current &&
-@@ -334,8 +341,11 @@
+@@ -330,12 +335,20 @@
+             index >= 0 &&
+             index < recyclerViewManager.getDataLength()
+           ) {
++            // Only a call that actually starts may supersede an in-flight
++            // one; an invalid call must not orphan the in-flight call's
++            // paused offset correction.
++            scrollToIndexTokenRef.current += 1;
++            const scrollToken = scrollToIndexTokenRef.current;
+             // Pause the scroll offset adjustments
              pauseOffsetCorrection.current = true;
              recyclerViewManager.setOffsetProjectionEnabled(false);
  
@@ -605,7 +624,7 @@ diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recycler
                const offset = horizontal ? layout.x : layout.y;
                let finalOffset = offset;
                // take viewPosition etc into account
-@@ -370,6 +380,9 @@
+@@ -370,6 +383,9 @@
                let lastScrollOffset = lastAbsoluteScrollOffset;
                const finalOffset = getFinalOffset();
  
@@ -615,7 +634,7 @@ diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recycler
                if (finalOffset > lastScrollOffset) {
                  lastScrollOffset = Math.max(
                    finalOffset - bufferForCompute,
-@@ -386,12 +399,25 @@
+@@ -386,12 +402,25 @@
                return lastScrollOffset;
              };
              let initialTargetOffset = getFinalOffset();
@@ -641,7 +660,7 @@ diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recycler
              /**
               * Recursively performs the scroll animation steps.
               * This function replaces the async/await loop with callback-based execution.
-@@ -400,10 +426,13 @@
+@@ -400,10 +429,13 @@
               */
              const performScrollStep = (currentStep: number) => {
                // Check if component is unmounted or we've completed all steps
@@ -657,7 +676,7 @@ diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recycler
                  // All steps completed, perform final scroll
                  finishScrollToIndex();
                  return;
-@@ -420,8 +449,13 @@
+@@ -420,18 +452,31 @@
                    (finalOffset - startScrollOffset) *
                      (currentStep / (steps - 1));
  
@@ -671,7 +690,12 @@ diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recycler
                  // Check if the index is still valid after the update
                  if (index >= recyclerViewManager.getDataLength()) {
                    // Index out of bounds, scroll to end instead
-@@ -432,6 +466,12 @@
+                   handlerMethods.scrollToEnd({ animated });
++                  pauseOffsetCorrection.current = false;
++                  recyclerViewManager.setOffsetProjectionEnabled(true);
+                   resolve(); // Resolve the promise as we're done
+                   return;
+                 }
  
                  // Check if the target position has changed significantly
                  const newFinalOffset = getFinalOffset();
@@ -684,7 +708,7 @@ diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recycler
                  if (
                    (newFinalOffset < initialTargetOffset &&
                      newFinalOffset < initialStartScrollOffset) ||
-@@ -456,7 +496,18 @@
+@@ -456,7 +501,18 @@
               * and re-enabling offset correction after a delay.
               */
              const finishScrollToIndex = () => {
@@ -704,3 +728,18 @@ diff --git a/src/recyclerview/hooks/useRecyclerViewController.tsx b/src/recycler
                const maxOffset = recyclerViewManager.getMaxScrollOffset();
  
                if (finalOffset > maxOffset) {
+@@ -484,8 +540,12 @@
+               // Longer delay for animated scrolls to allow animation to complete
+               setTimeout(
+                 () => {
+-                  pauseOffsetCorrection.current = false;
+-                  recyclerViewManager.setOffsetProjectionEnabled(true);
++                  // A newer scrollToIndex owns the paused state now; this
++                  // timer must not re-enable it early.
++                  if (scrollToIndexTokenRef.current === scrollToken) {
++                    pauseOffsetCorrection.current = false;
++                    recyclerViewManager.setOffsetProjectionEnabled(true);
++                  }
+                   resolve(); // Resolve the promise after re-enabling corrections
+                 },
+                 animated ? 300 : 200

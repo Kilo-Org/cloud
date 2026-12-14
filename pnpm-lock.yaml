@@ -230,7 +230,7 @@ patchedDependencies:
   '@expo/router-server@58.0.22': c1be15e147a672b8b276b1e2f5d22c7a234bae8de20a18a1b437224ae9b6344b
   '@expo/ui@58.0.28': b35675a75ff6182ace064378cc454a3ffec42e92d2f3b85fae9ccfd59174967f
   '@sentry/cloudflare@10.69.0': 26b4462b7a8aaf730823e6692e1747808a3654ca0837cfecc06dc82bd190b36d
-  '@shopify/flash-list@2.3.3': 1bb56671f67244d2bd6fc9c92ad099fc0dc1fda1b43e8e084230bd5adf2d4774
+  '@shopify/flash-list@2.3.3': 258e855870890491ef27c7224da63c185316f9c9de552a83c439a9bdd48421c8
   eas-cli@27.9.0: c3f24e15c4ec8b5842f449f37fbd99380ea17cbe2209fa0923b9d8f97614831c
   expo-dev-launcher@58.0.20: 7ba3ff7110dbe4563648e254e484f69ad1e550adc93f6ac1436f5ebf222000ac
   expo-modules-autolinking@58.1.0: e71b820244f5318be036266aec0760ab6db134827f76458bb538833c7bfd1195
@@ -647,7 +647,7 @@ importers:
         version: 8.34.0(@babel/core@7.29.7)(@expo/config-types@58.0.3)(@expo/config@58.0.12(typescript@7.0.2))(@expo/env@2.6.0)(bufferutil@4.2.0)(dotenv@18.0.10)(expo-router@58.0.31)(expo@58.0.25)(metro-config@0.87.1(bufferutil@4.2.0)(utf-8-validate@6.0.6))(metro-resolver@0.87.1)(open@11.0.0)(promise@8.3.0)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0)(rollup@4.68.2)(typescript@7.0.2)(utf-8-validate@6.0.6)(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))
       '@shopify/flash-list':
         specifier: 2.3.3
-        version: 2.3.3(patch_hash=1bb56671f67244d2bd6fc9c92ad099fc0dc1fda1b43e8e084230bd5adf2d4774)(@babel/runtime@7.29.7)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0)
+        version: 2.3.3(patch_hash=258e855870890491ef27c7224da63c185316f9c9de552a83c439a9bdd48421c8)(@babel/runtime@7.29.7)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0)
       '@tailwindcss/postcss':
         specifier: 4.3.5
         version: 4.3.5
@@ -30898,7 +30898,7 @@ snapshots:
 
   '@shikijs/vscode-textmate@10.0.2': {}
 
-  '@shopify/flash-list@2.3.3(patch_hash=1bb56671f67244d2bd6fc9c92ad099fc0dc1fda1b43e8e084230bd5adf2d4774)(@babel/runtime@7.29.7)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0)':
+  '@shopify/flash-list@2.3.3(patch_hash=258e855870890491ef27c7224da63c185316f9c9de552a83c439a9bdd48421c8)(@babel/runtime@7.29.7)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0)':
     dependencies:
       '@babel/runtime': 7.29.7
       react: 19.3.0

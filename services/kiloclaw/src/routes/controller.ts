@@ -25,7 +25,11 @@ import {
 } from '../db';
 import { capturePostHogEvent } from '../lib/posthog';
 import { STS_WEB_KILOCLAW_INSTANCE_READY_WRITE } from '@kilocode/sts-contracts';
-import { webInternalHeaders } from '../web-internal-auth';
+import {
+  hasWebInternalCredential,
+  webInternalHeaders,
+  type WaitUntilContext,
+} from '../web-internal-auth';
 import type { KiloClawEnv } from '../types';
 
 const ProductTelemetrySchema = z.object({
@@ -172,19 +176,26 @@ async function notifyInstanceReady(
   userId: string,
   sandboxId: string,
   instanceId?: string,
-  shouldNotify?: boolean
+  shouldNotify?: boolean,
+  ctx?: WaitUntilContext
 ): Promise<void> {
+  if (!hasWebInternalCredential(env)) {
+    console.warn('[controller] instance-ready: no web internal credential configured; skipping');
+    return;
+  }
   const url = `${backendOrigin}/api/internal/kiloclaw/instance-ready`;
-  const authHeaders = await webInternalHeaders(env, STS_WEB_KILOCLAW_INSTANCE_READY_WRITE, url);
-  if (!authHeaders) {
-    console.error('[controller] instance-ready: no web internal credential available');
+  const auth = await webInternalHeaders(env, STS_WEB_KILOCLAW_INSTANCE_READY_WRITE, url, { ctx });
+  if (auth.kind === 'unavailable') {
+    console.error(
+      `[controller] instance-ready: web internal credential unavailable: ${auth.reason}`
+    );
     return;
   }
   const res = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...authHeaders,
+      ...auth.headers,
     },
     body: JSON.stringify({ userId, sandboxId, instanceId, shouldNotify }),
   });
@@ -459,6 +470,12 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
       const apiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
       const { shouldNotify } = await stub.tryMarkInstanceReady();
 
+      let executionCtx: WaitUntilContext | undefined;
+      try {
+        executionCtx = c.executionCtx;
+      } catch {
+        executionCtx = undefined;
+      }
       waitUntil(
         notifyInstanceReady(
           apiOrigin,
@@ -466,7 +483,8 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
           userId,
           data.sandboxId,
           isInstanceKeyedSandboxId(data.sandboxId) ? doKey : undefined,
-          shouldNotify
+          shouldNotify,
+          executionCtx
         ).catch(err => {
           console.error('[controller] instance-ready notification error:', err);
         })

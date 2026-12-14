@@ -5514,7 +5514,7 @@ platform.post('/scheduled-action/wake', async c => {
 // invoking it on demand is safe.
 platform.post('/scheduled-action/run-notice-sweep', async c => {
   try {
-    const result = await runScheduledActionNoticesSweep(c.env);
+    const result = await runScheduledActionNoticesSweep(c.env, { ctx: c.executionCtx });
     return c.json(result);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'scheduled-action-run-notice-sweep');

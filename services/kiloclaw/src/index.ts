@@ -1108,10 +1108,10 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
    */
   async scheduled(_event: ScheduledController): Promise<void> {
     try {
-      const result = await runScheduledActionNoticesSweep(this.env);
+      const result = await runScheduledActionNoticesSweep(this.env, { ctx: this.ctx });
       if (result.processed > 0 || result.recovered > 0 || result.voidedStale > 0) {
         console.log(
-          `[scheduled] action-notices: processed=${result.processed} sent=${result.sent} failed=${result.failed} recovered=${result.recovered} voidedStale=${result.voidedStale}`
+          `[scheduled] action-notices: processed=${result.processed} sent=${result.sent} failed=${result.failed} deferred=${result.deferred} recovered=${result.recovered} voidedStale=${result.voidedStale}`
         );
       }
     } catch (err) {

@@ -740,7 +740,7 @@ Workloads with a policy, all over `worker-binding`:
 | `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; production reads the STS bundle only; the retained `INTERNAL_API_SECRET_PROD` and `BOT_TOKEN_MINT_SECRET` bindings are rollback copies and serve no read. The non-production legacy gateway arm reads `INTERNAL_API_SECRET` and the non-production legacy Web mint reads `BOT_TOKEN_MINT_SECRET` from their local STS bundle, and a shared-key rollback must restore and deploy the grants first |
 | `cloudflare-scim-sync` | production | `services/scim-sync/wrangler.jsonc`; production reads the STS bundle only |
 | `kiloclaw-billing` | production | `services/kiloclaw-billing/wrangler.jsonc`; reads the STS bundle only |
-| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; frozen on the wire: reads its provider credentials from its own deployed Worker secrets, and binds no STS |
+| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; binds STS `SecretsBroker` (`services/sts/policy/kiloclaw.yaml`, `secrets: []`) only to mint its web internal scopes; provider credentials still come from its own deployed Worker secrets |
 | `cloudflare-gmail-push` | production | `services/gmail-push/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
 | `kiloclaw-inbound-email` | production | `services/kiloclaw-inbound-email/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
 | `event-service` | production | `services/event-service/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |

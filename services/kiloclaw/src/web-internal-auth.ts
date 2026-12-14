@@ -1,4 +1,7 @@
-import { webInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
+import {
+  webInternalCredential,
+  type WebInternalCredentialFailure,
+} from '@kilocode/worker-utils/web-internal-credential';
 import { senderAuth } from '@kilocode/worker-utils/sts-sender';
 import type { KiloClawEnv } from './types';
 
@@ -10,19 +13,27 @@ import type { KiloClawEnv } from './types';
  * Any other value sends nothing. Production keeps the `legacy` default in wrangler until the
  * contract phase flips it, so this helper must not pin production to `sts`.
  */
+export type WaitUntilContext = { waitUntil(promise: Promise<unknown>): void };
+
+export type WebInternalHeadersResult =
+  | { kind: 'ok'; headers: Record<string, string> }
+  | { kind: 'unavailable'; reason: WebInternalCredentialFailure };
+
 export async function webInternalHeaders(
   env: KiloClawEnv,
   target: { audience: string; scope: string },
-  url: string
-): Promise<Record<string, string> | null> {
+  url: string,
+  options?: { ctx?: WaitUntilContext; signal?: AbortSignal }
+): Promise<WebInternalHeadersResult> {
   const credential = await webInternalCredential(
     env,
     target,
     { header: 'X-Internal-Secret', secret: async () => env.INTERNAL_API_SECRET },
-    url
+    url,
+    { ctx: options?.ctx, signal: options?.signal }
   );
-  if (credential.kind === 'unavailable') return null;
-  return { [credential.header]: credential.value };
+  if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: credential.reason };
+  return { kind: 'ok', headers: { [credential.header]: credential.value } };
 }
 
 /**

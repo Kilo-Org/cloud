@@ -670,6 +670,10 @@ describe('POST /checkin', () => {
 });
 
 describe('instance-ready web internal auth', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('sends an STS bearer and no internal secret when WEB_INTERNAL_AUTH is sts', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
     const mintTokens = vi.fn(

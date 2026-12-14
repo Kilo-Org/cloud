@@ -169,6 +169,8 @@ const SWITCHES = [
   ...PRODUCTION_STRICT_SELECTORS,
   'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH',
+  'KILOCLAW_INSTANCE_READY_RECEIVER_AUTH',
+  'KILOCLAW_SCHEDULED_ACTIONS_RECEIVER_AUTH',
   'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'KILO_API_BEARER_ACCEPT',
   'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
@@ -1173,6 +1175,43 @@ describe('kiloclaw web routes dual-accept (expand phase)', () => {
     it(`${edge}: refuses a request with neither credential with 401`, async () => {
       const outcome = await authorize(edge, {}, edge);
       await expectRefused(outcome, 401);
+    });
+
+    it(`${edge}: refuses a forged bearer with 401 and no legacy fallback`, async () => {
+      const outcome = await authorize(edge, await bearer({ ...grant, key: otherKey }), edge);
+      await expectRefused(outcome, 401, { error: 'invalid_token' });
+      expect(outcome.legacyCalls).toBe(0);
+    });
+
+    it(`${edge}: refuses mixed STS and legacy credentials with 400`, async () => {
+      const outcome = await authorize(edge, { ...(await bearer(grant)), ...secret }, edge);
+      await expectRefused(outcome, 400, { error: 'invalid_request' });
+      expect(outcome.legacyCalls).toBe(0);
+    });
+
+    it(`${edge}: answers 503 while the STS key set is unavailable and never runs the legacy check`, async () => {
+      keySetUp = false;
+      try {
+        let load: typeof authorizeInternalServiceRequest | undefined;
+        await jest.isolateModulesAsync(async () => {
+          load = (await import('./internal-api-auth')).authorizeInternalServiceRequest;
+        });
+        if (load === undefined) throw new Error('module did not load');
+        const request = new Request(`${ORIGIN}/api/internal/kiloclaw/test`, {
+          method: 'POST',
+          headers: await bearer(grant),
+        });
+        let legacyCalls = 0;
+        const refused = await load(request, edge, edge, async () => {
+          legacyCalls += 1;
+          return null;
+        });
+        expect(refused).toBeInstanceOf(Response);
+        expect((refused as Response).status).toBe(503);
+        expect(legacyCalls).toBe(0);
+      } finally {
+        keySetUp = true;
+      }
     });
   }
 });

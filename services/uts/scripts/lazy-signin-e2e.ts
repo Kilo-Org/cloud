@@ -532,7 +532,8 @@ try {
       await page.getByLabel('Email address').fill(to);
       await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
       await page.getByRole('heading', { name: 'Check your email' }).waitFor();
-      const outbox = await fetch(`${uts}/__dev/mail?${new URLSearchParams({ to })}`, {
+      const query = new URLSearchParams({ to }).toString();
+      const outbox = await fetch(`${uts}/__dev/mail?${query}`, {
         headers: { authorization: `Bearer ${mailFixtureKey}` },
       });
       assert.equal(outbox.status, 200);

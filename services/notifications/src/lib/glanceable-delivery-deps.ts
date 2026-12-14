@@ -218,6 +218,9 @@ export function glanceableDeliveryDeps(
           return null;
         }
         if (!response.ok) {
+          // The read discards this body; cancel it so a stalled answer cannot hold
+          // the invocation open now that the deadline timer no longer aborts it.
+          void response.body?.cancel().catch(() => undefined);
           console.warn('Glanceable snapshot route failed', { status: response.status });
           // The route rechecks organization membership: a 403 means the user
           // lost the scope, so its session cards must end at once. A 403 with a
@@ -228,6 +231,8 @@ export function glanceableDeliveryDeps(
             : null;
         }
         if (response.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
+          // Same for a body this read will not parse.
+          void response.body?.cancel().catch(() => undefined);
           console.warn('Glanceable snapshot route returned a non-JSON response');
           return null;
         }

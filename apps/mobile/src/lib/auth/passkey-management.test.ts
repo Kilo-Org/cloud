@@ -100,6 +100,53 @@ describe('management proof refusals', () => {
     ).resolves.toEqual({ status: 'error', failure: 'retryable' });
   });
 
+  it('sends the fresh device proof with the OTP code request', async () => {
+    postAuthMock.mockResolvedValue(
+      ok({ success: true, challengeId: '5e0d2c9e-1c1a-4b6e-9f0e-1d2c3b4a5e6f' })
+    );
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'sent',
+      challengeId: '5e0d2c9e-1c1a-4b6e-9f0e-1d2c3b4a5e6f',
+    });
+
+    expect(postAuthMock).toHaveBeenCalledWith('/api/auth/native/otp', {
+      email: 'person@example.com',
+      admission: ADMISSION,
+    });
+  });
+
+  it('sends no proofless OTP request when the device cannot attest', async () => {
+    resolveAdmissionMock.mockResolvedValue({ admission: undefined });
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'admission-required',
+    });
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('sends no OTP request when the admission challenge fails', async () => {
+    resolveAdmissionMock.mockRejectedValue(new Error('admission_challenge_failed'));
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'retryable',
+      reported: true,
+    });
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a server ADMISSION_REQUIRED refusal as admission-required, not retryable', async () => {
+    postAuthMock.mockResolvedValue(refusal('ADMISSION_REQUIRED', 403));
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'admission-required',
+    });
+    expect(postAuthMock).toHaveBeenCalledTimes(1);
+  });
+
   it('sends the device proof with the code it redeems', async () => {
     postAuthMock.mockResolvedValue(ok({ authorization: 'grant-1', expiresIn: 300 }));
 

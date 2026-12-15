@@ -175,9 +175,11 @@ for 60 seconds.
    encryption by default is on in the bake account and Region, when the new image has an encrypted
    EBS mapping, when signed-URL data remains in cloud-init metadata or logs, or when SSH host
    keys, the SSH server, or private key material remains on the image volume. Confirm with the
-   output of each bake that the image passed those checks before you share it. Image block public
-   access blocks public AMIs by default for each Region. Check it and disable it for `us-east-1`,
-   then add the public launch permission to each AMI:
+   output of each bake that the image passed those checks before you share it.
+
+   Inspect both images before publishing either one. Image block public access blocks public AMIs
+   by default for each Region. Check it and disable it for `us-east-1`, and check the image
+   mappings:
 
    ```sh
    aws ec2 get-image-block-public-access-state --region us-east-1
@@ -185,17 +187,22 @@ for 60 seconds.
    aws ec2 describe-images --region us-east-1 \
      --image-ids <host-ami> <proxy-ami> \
      --query 'Images[].[ImageId,BlockDeviceMappings[].Ebs.Encrypted]'
+   ```
+
+   The `describe-images` check only verifies the EBS mapping encryption. Also verify the image
+   content by mounting its root snapshot on a helper instance or booting a temporary instance
+   from it: confirm that no `/etc/ssh/ssh_host_*` file exists and that `/usr/sbin/sshd` does not
+   exist.
+
+   Do not run the publication commands until every listed mapping is `false` and the
+   snapshot-content check passed for both images:
+
+   ```sh
    aws ec2 modify-image-attribute --region us-east-1 --image-id <host-ami> \
      --launch-permission 'Add=[{Group=all}]'
    aws ec2 modify-image-attribute --region us-east-1 --image-id <proxy-ami> \
      --launch-permission 'Add=[{Group=all}]'
    ```
-
-   Do not make either image public unless every listed mapping is `false`. The `describe-images`
-   check only verifies the EBS mapping encryption. Before making either image public, also verify
-   the image content by mounting its root snapshot on a helper instance or booting a temporary
-   instance from it: confirm that no `/etc/ssh/ssh_host_*` file exists and that `/usr/sbin/sshd`
-   does not exist. Do not publish either image until both checks pass.
 5. Publish `deploy/aws/template.ec2.json` in the release bucket, and set the EC2 release manifest
    and AMI allowlist. CloudFormation reads the template with the customer's console session, so
    allow public `s3:GetObject` on the template prefix only. Keep all other release objects private.

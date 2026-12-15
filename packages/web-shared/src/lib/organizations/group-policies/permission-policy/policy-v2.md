@@ -69,7 +69,7 @@ Read the organization default links and the caller's current group links in one 
 | `revision` | Required nonnegative safe integer. Not a validator or cache key. |
 | `max_age_seconds` | Required positive integer up to 300; default server value 300. Clients can shorten, not extend it. |
 | `policy` | Required strict object. Managed v2 accepts only optional `agent_permissions` and `client_configuration`. Neutral v1 accepts exactly `{}`. |
-| `policy.agent_permissions` | Strict `{layers}` with 1 to 101 ordered layers. Each is a permission set plus its own required integer `schema_version: 2`, without `by_os`. |
+| `policy.agent_permissions` | Strict `{layers}` with 1 to 202 ordered layers. Each is a permission set plus its own required integer `schema_version: 2`, without `by_os`. |
 | `policy.client_configuration` | Strict object with the same four flag names as authored configuration; at least one present flag and only literal `true` values. |
 
 The disabled response is unchanged:
@@ -88,10 +88,10 @@ Reject invalid shapes and incompatible managed versions before accepting, storin
 | Entries in each rule list | 100 |
 | Pattern or URL constraint | 512 UTF-16 code units |
 | Compact UTF-8 JSON per authored/stored `document` or resolved layer | 32 KiB |
-| Selected layers in one response | 101 |
+| Selected layers in one response | 202 |
 | Complete decompressed UTF-8 member response | 256 KiB |
 
-The stored document limit includes all OS sets, but not row metadata. The layer limit includes its version stamp. The member payload limit includes the complete envelope. Cloud must produce a valid representation within every limit or fail without returning policy; do not truncate layers or rules to fit. Reject an oversized body at the reader boundary, before authorization against it.
+The layer count allows up to 101 distinct Agent Permissions policies (one organization default plus up to 100 group attachments), each contributing an All OS layer and at most one selected OS layer. The stored document byte limit includes all OS sets, but not row metadata. The layer byte limit includes its version stamp. The member response byte limit includes the complete envelope and applies independently of the layer count. Cloud must produce a valid representation within every limit or fail without returning policy; do not truncate layers or rules to fit. Reject an oversized body at the reader boundary, before authorization against it.
 
 The fixture file's `encoded` entries are raw JSON strings for parser boundary tests. Its `decisions` entries name the response to use and supply inputs and expected actions to a consumer test; `null` means no policy decision. `uncertain` supplies the evaluator with an incomplete-parse result for the known command, not shell syntax to run. The fixtures do not execute commands or contact endpoints.
 

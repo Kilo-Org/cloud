@@ -123,7 +123,7 @@ const response = z
       managed: z.literal(true),
       schema_version: z.literal(2),
       policy: z.strictObject({
-        agent_permissions: z.strictObject({ layers: z.array(layer).min(1).max(101) }).optional(),
+        agent_permissions: z.strictObject({ layers: z.array(layer).min(1).max(202) }).optional(),
         client_configuration: configuration(z.literal(true))
           .refine(flags => Object.keys(flags).length > 0)
           .optional(),
@@ -244,7 +244,7 @@ test('wire tolerates distinct future shell IDs without tolerating malformed list
   }
 });
 
-test('per-list, tool, pattern and layer caps reject one over the boundary', () => {
+test('per-list, tool and pattern caps reject one over the boundary', () => {
   for (const exceed of [0, 1]) {
     const accepted = exceed === 0;
     const entries = Array.from({ length: 100 + exceed }, (_, index) => [`tool${index}`, 'ask']);
@@ -256,10 +256,18 @@ test('per-list, tool, pattern and layer caps reject one over the boundary', () =
     assert.equal(rule.safeParse(command).success, accepted);
     const rules = Array.from({ length: 100 + exceed }, () => ({ pattern: 'pwd', action: 'ask' }));
     assert.equal(ruleList(rule).safeParse(rules).success, accepted);
-    const layers = Array.from({ length: 101 + exceed }, () => ({ schema_version: 2 }));
-    const data = { ...example('managed-empty'), policy: { agent_permissions: { layers } } };
-    assert.equal(response.safeParse(data).success, accepted);
   }
+});
+
+test('wire accepts both layers per applicable policy and rejects a 203rd layer', () => {
+  const [allOs, selectedOs] = example('shared-managed').policy.agent_permissions.layers;
+  const layers = Array.from({ length: 101 }, () => [allOs, selectedOs]).flat();
+  const withLayers = layers => ({
+    ...example('managed-empty'),
+    policy: { agent_permissions: { layers } },
+  });
+  assert.equal(response.safeParse(withLayers(layers)).success, true);
+  assert.equal(response.safeParse(withLayers([...layers, allOs])).success, false);
 });
 
 test('UTF-8 size caps apply independently to authored documents, layers and responses', () => {

@@ -372,7 +372,7 @@ export async function applyProviderSpecificLogic({
     applyAnthropicModelSettings(requestToMutate, extraHeaders);
   }
 
-  if (isOpenAiModel(modelFamilyId)) {
+  if (isOpenAiModel((provider.modelFamilyId ?? servedModel).toLowerCase())) {
     applyOpenAiModelSettings(requestToMutate);
   }
 

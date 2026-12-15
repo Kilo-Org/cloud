@@ -54,6 +54,7 @@ import {
   DEPLOY_TOKEN_MINT_BUDGET_MS,
   DEPLOY_TOKEN_PRUNE_INTERVAL_MS,
   DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+  DEPLOY_TOKEN_REVOKE_CHECK_MS,
   DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK,
   DEPLOY_TOKEN_ROW_RETENTION_MS,
   DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
@@ -344,6 +345,8 @@ const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
  * existed hold none and keep the permission-set-name check alone.
  */
 const SLOT_GRANT_FINGERPRINT_PREFIX = 'slot_grant_fingerprint:';
+/** Per slot: the minting policy's identity digest, so narrowing `policy.identity` revokes the token. */
+const SLOT_POLICY_IDENTITY_DIGEST_PREFIX = 'slot_identity_digest:';
 
 /**
  * The canonical text whose SHA-256 fingerprints a grant's compiled coverage: its permission
@@ -670,10 +673,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
       return { status: 'refused', reason: 'grant_not_allowed' };
     }
+    if (bundledPolicy === null) return UNAVAILABLE;
+    const computedPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
-      bundledPolicy === null ||
-      (input.policyIdentityDigest !== undefined &&
-        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+      input.policyIdentityDigest !== undefined &&
+      input.policyIdentityDigest !== computedPolicyIdentityDigest
     ) {
       return UNAVAILABLE;
     }
@@ -814,6 +818,10 @@ export class DeployTokenDO extends DurableObject<Env> {
         await sha256Base64Url(
           deployGrantFingerprintSource(grant, accountId, pins, selectedTags, script)
         )
+      );
+      this.ctx.storage.kv.put(
+        `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`,
+        computedPolicyIdentityDigest
       );
       this.#creating.add(slot);
       let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
@@ -1258,16 +1266,29 @@ export class DeployTokenDO extends DurableObject<Env> {
     const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
     const grants = new Map<
       string,
-      { permissionSet: string | null; grant: CloudflareDeployGrant | undefined }
+      {
+        permissionSet: string | null;
+        grant: CloudflareDeployGrant | undefined;
+        policy: ReturnType<PolicyIndex['get']>;
+      }
     >();
     for (const row of rows) {
       let live = grants.get(row.workload);
       if (live === undefined) {
         const policy = index.get(this.#config.environment, row.workload);
         const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
-        live = { permissionSet: grant?.permissionSet ?? null, grant };
+        live = { permissionSet: grant?.permissionSet ?? null, grant, policy };
         grants.set(row.workload, live);
       }
+      const storedIdentityDigest = this.ctx.storage.kv.get<string>(
+        `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${row.slot}`
+      );
+      // A row minted before identity digests were stored holds none and is grandfathered
+      // until natural expiry, like a pre-fingerprint row.
+      const identityMatches =
+        storedIdentityDigest === undefined ||
+        live.policy === null ||
+        storedIdentityDigest === (await policyIdentityDigest(live.policy));
       const stored = this.ctx.storage.kv.get<string>(`${SLOT_GRANT_FINGERPRINT_PREFIX}${row.slot}`);
       let fingerprintMatches = stored === undefined;
       if (!fingerprintMatches && live.grant !== undefined) {
@@ -1314,6 +1335,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       if (
         live.permissionSet === row.permissionSet &&
         fingerprintMatches &&
+        identityMatches &&
         reservedViolation === undefined
       ) {
         continue;
@@ -1571,6 +1593,7 @@ export class DeployTokenDO extends DurableObject<Env> {
   #forgetRouteTuples(slot: number): void {
     this.ctx.storage.kv.delete(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`);
     this.ctx.storage.kv.delete(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`);
+    this.ctx.storage.kv.delete(`${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`);
   }
 
   /** Earliest time token creation may call Cloudflare again (429 hold or create-only 503 hold). */
@@ -2712,7 +2735,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       target = Math.min(target, Math.max(windowCheck, this.#cloudflareResumeAt()));
     }
     const expiry = this.#nextExpiry();
-    if (expiry !== null) target = Math.min(target, expiry);
+    if (expiry !== null) target = Math.min(target, expiry, now + DEPLOY_TOKEN_REVOKE_CHECK_MS);
     const interrupted = this.#nextInterruptedCreation();
     if (interrupted !== null) target = Math.min(target, interrupted);
     const sweepRetry =

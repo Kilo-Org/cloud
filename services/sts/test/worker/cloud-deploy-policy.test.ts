@@ -295,6 +295,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         tag: '1c85818c62ee49379f27b2592db9330a',
         permissionSet: 'cloud-sts-deploy',
         queues: true,
+        zones: [KILOAPPS_ZONE, '9015982a6cbafaed20fc9ed84b5fdaca'],
         ttlSeconds: 1800,
         maxActive: 2,
       },
@@ -922,4 +923,20 @@ describe('deploy-workers.yml caller pins', () => {
       });
     }
   );
+
+  it('refuses the dedicated kilo-sts.dev zone on every workload other than ci-deploy-sts', () => {
+    const uts = policyIndex.get('production', 'ci-deploy-uts');
+    if (uts?.dynamic[0]?.grant !== 'cloudflare-deploy') throw new Error('ci-deploy-uts grant');
+    const grant = uts.dynamic[0];
+    const problems = policyFileProblems({
+      ...uts,
+      dynamic: [
+        {
+          ...grant,
+          zones: [...grant.zones, '9015982a6cbafaed20fc9ed84b5fdaca'],
+        },
+      ],
+    });
+    expect(problems.join('\n')).toContain('kilo-sts.dev) is reserved for ci-deploy-sts');
+  });
 });

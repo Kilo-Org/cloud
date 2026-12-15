@@ -440,6 +440,7 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
       '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
       '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
       'c37507f74abf24160449831e998a03cc', // kilousercontent.com
+      '9015982a6cbafaed20fc9ed84b5fdaca', // kilo-sts.dev (dedicated STS zone; ci-deploy-sts only)
     ],
   },
   // Proved live on 2026-12-08 (Step 08 IMP-05, `exec-github-cf-live-proof.md` section 5): the

@@ -80,7 +80,7 @@ export function providerRows(params: {
 export type ModelRow = Readonly<{ id: string; name: string; retiresOn?: string; exempt?: boolean }>;
 
 function isVirtualRouter(id: string): boolean {
-  return id.trim().toLowerCase().startsWith('kilo-auto/');
+  return /^kilo-auto\//i.test(id.trim());
 }
 
 /**

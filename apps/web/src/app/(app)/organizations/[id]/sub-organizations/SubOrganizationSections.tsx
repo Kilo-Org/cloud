@@ -734,6 +734,43 @@ function restrictionList(values: string[] | null, unrestrictedLabel: string) {
   return values.join(', ');
 }
 
+function AllowedModels({ child }: { child: ModelPolicy['children'][number] }) {
+  const { configured, effective, enforcement } = child.organizationRestrictions;
+  const inactive = enforcement === 'inactive_plan';
+  const models = configured.modelAllowList ?? effective.modelAllowList;
+  if (!models) return inactive ? 'No allow list' : 'No allow list · Catalog unavailable';
+  if (models.count === 0) {
+    return configured.modelAllowList ? 'Empty allow list' : 'No allow list · 0 allowed';
+  }
+
+  const remaining = models.count - models.preview.length;
+  return (
+    <details>
+      <summary className="cursor-pointer tabular-nums">
+        {models.count} {models.count === 1 ? 'model' : 'models'}{' '}
+        {configured.modelAllowList ? 'configured' : 'from catalog'}
+      </summary>
+      <div className="text-muted-foreground mt-2 space-y-1 text-xs">
+        {!configured.modelAllowList && <p>No allow list. Legacy denials apply.</p>}
+        <ul className="font-mono break-all">
+          {models.preview.map(id => (
+            <li key={id}>{id}</li>
+          ))}
+        </ul>
+        {remaining > 0 && <p>{remaining} more</p>}
+        {remaining > 0 && !inactive && (
+          <Link
+            className="text-foreground underline underline-offset-4"
+            href={`/organizations/${encodeURIComponent(child.id)}/providers-and-models`}
+          >
+            View providers and models
+          </Link>
+        )}
+      </div>
+    </details>
+  );
+}
+
 export function ModelsSection({ data }: { data: ModelPolicy }) {
   return (
     <div className="flex flex-col gap-4">
@@ -759,7 +796,7 @@ export function ModelsSection({ data }: { data: ModelPolicy }) {
                 <TableHead>Sub-organization</TableHead>
                 <TableHead>Default model</TableHead>
                 <TableHead>Providers</TableHead>
-                <TableHead>Denied models</TableHead>
+                <TableHead>Allowed models</TableHead>
                 <TableHead>Default access</TableHead>
                 <TableHead>Org Auto</TableHead>
                 <TableHead>Groups</TableHead>
@@ -788,8 +825,8 @@ export function ModelsSection({ data }: { data: ModelPolicy }) {
                         'All providers'
                       )}
                     </TableCell>
-                    <TableCell className="max-w-64 truncate">
-                      {child.organizationRestrictions.configured.modelDenyList.join(', ') || 'None'}
+                    <TableCell className="min-w-48 max-w-64">
+                      <AllowedModels child={child} />
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
                       Configured: {child.defaultPolicy.configured?.mode ?? 'not configured'} /

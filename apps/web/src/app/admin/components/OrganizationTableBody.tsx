@@ -233,12 +233,18 @@ function UsageRow({
         <PillGroup
           activeCount={
             (organization.has_sso_configured ? 1 : 0) +
-            (organization.has_provider_controls ? 1 : 0) +
+            (organization.has_provider_controls !== false ? 1 : 0) +
             (organization.has_data_privacy ? 1 : 0)
           }
         >
           <FeaturePill active={organization.has_sso_configured} label="SSO" />
-          <FeaturePill active={organization.has_provider_controls} label="P/M Controls" />
+          {organization.has_provider_controls === null ? (
+            <Badge variant="outline" title="The model catalog is unavailable.">
+              P/M unknown
+            </Badge>
+          ) : (
+            <FeaturePill active={organization.has_provider_controls} label="P/M Controls" />
+          )}
           <FeaturePill active={organization.has_data_privacy} label="Data Privacy" />
         </PillGroup>
       </TableCell>

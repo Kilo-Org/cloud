@@ -240,7 +240,7 @@ async function resolveGatewaySettingsRouting(
   };
 }
 
-async function routeDenials(
+async function builtInRouteDenials(
   ctx: ModelResolutionContext,
   routing: GatewaySettingsRouting | null,
   candidateIds: () => Promise<readonly string[]>,
@@ -277,10 +277,7 @@ async function autoRoutingDenials(
     memo?: PolicyEvaluationMemo
   ) => Promise<string[]>,
   fromPrivacy: (options: PrivacyCandidateOptions) => Promise<string[]>,
-  fromGatewaySettings: {
-    routing: () => Promise<GatewaySettingsRouting | null>;
-    candidateIds: () => Promise<ReadonlyArray<string>>;
-  }
+  fromRoutes: () => Promise<string[]>
 ): Promise<string[]> {
   const groupPolicy = await ctx.organizationGroupPolicyPromise;
   const checkPrivacy = isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy);
@@ -297,9 +294,7 @@ async function autoRoutingDenials(
             memo,
           })
         : [],
-      fromGatewaySettings
-        .routing()
-        .then(routing => routeDenials(ctx, routing, fromGatewaySettings.candidateIds)),
+      fromRoutes(),
       getConfiguredUnavailableModelIdSet(),
     ]);
   return [
@@ -424,7 +419,7 @@ async function resolveAutoModelId(
         void getTableCandidateIds();
         return collectDataCollectionRequiredAutoRoutingModelIds(router, options);
       },
-      { routing: getGatewaySettingsRouting, candidateIds: getTableCandidateIds }
+      async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), getTableCandidateIds)
     );
     const result = await fetchEfficientAutoDecision({
       ...decisionRequest(ctx, owner),
@@ -448,7 +443,7 @@ async function resolveAutoModelId(
           ? deniedAutoRoutingCandidates(policy, pick, memo)
           : deniedAutoRoutingCandidates(policy, pick),
       options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
-      { routing: getGatewaySettingsRouting, candidateIds: async () => pick }
+      async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick)
     );
     // The policy denials also list the organization's whole deny list, so only the pick itself counts.
     return pickDenied.includes(decision.model) ? null : decision;
@@ -479,12 +474,14 @@ async function resolveAutoModelId(
                 ? deniedAutoRoutingCandidates(policy, servedIds, memo)
                 : deniedAutoRoutingCandidates(policy, servedIds),
             options => dataCollectionRequiredAutoRoutingCandidates(servedIds, options),
-            {
-              routing: getGatewaySettingsRouting,
-              // The gateway settings apply to the model that runs: an alias runs as its pin or
-              // stored target, which are candidates of their own, so denying the alias would also
-              // block a servable pin.
-              candidateIds: async () => servedIds.filter(id => !isLatestAliasId(id)),
+            async () => {
+              const routing = await getGatewaySettingsRouting();
+              if (!routing) return [];
+              // Check pins and live targets separately; denying an alias would block a usable pin.
+              return gatewaySettingsIneligibleCandidates(
+                routing,
+                servedIds.filter(id => !isLatestAliasId(id))
+              );
             }
           )
         );
@@ -557,7 +554,7 @@ async function resolveAutoModelId(
           return false;
         }
         // Free models are served on Kilo's own accounts, so BYOK keys are not considered.
-        return (await routeDenials(ctx, routing, async () => [modelId], true)).length === 0;
+        return (await builtInRouteDenials(ctx, routing, async () => [modelId], true)).length === 0;
       },
     },
     ctx.request,

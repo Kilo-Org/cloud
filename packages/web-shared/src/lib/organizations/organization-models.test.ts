@@ -123,22 +123,6 @@ const mockKiloRouteIneligibleCandidates = jest.fn(
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   requireCustomLlmsById: async () => new Map(),
   isCustomLlm: async (modelId: string) => modelId === 'vendor/claude-custom',
-  findPartnerCustomLlm: async (modelId: string) => {
-    if (modelId === 'openai/gpt-partner') {
-      return {
-        definition: { partner: { inference_provider: 'partner' }, may_train_on_prompts: true },
-      };
-    }
-    if (modelId === 'openai/gpt-ignored-partner') {
-      return { definition: { partner: { inference_provider: 'amazon-bedrock' } } };
-    }
-    if (modelId === 'openai/gpt-non-training-partner') {
-      return {
-        definition: { partner: { inference_provider: 'partner' }, may_train_on_prompts: false },
-      };
-    }
-    return null;
-  },
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get ENKRYPT_PUBLICATION_ENABLED() {
@@ -995,46 +979,6 @@ describe('organization model producer publication', () => {
       const result = await resultFor();
 
       expect(result.data.map(model => model.id)).not.toContain('openai/gpt-5.5');
-    });
-
-    it('keeps a catalog model and its alias only when an eligible partner can serve them', async () => {
-      const providers = { inference_provider_ids: ['amazon-bedrock'] };
-      mockCatalog.data = [
-        catalogModel('openai/gpt-partner', providers),
-        catalogModel('~openai/gpt-latest', { ...providers, alias_target: 'openai/gpt-partner' }),
-        catalogModel('openai/gpt-ignored-partner', providers),
-      ];
-      mockEvaluatePolicy.mockReturnValueOnce({
-        ...mockPolicy,
-        memberGrant: { mode: 'unrestricted' },
-      });
-
-      const ids = (await resultFor()).data.map(model => model.id);
-      expect(ids).toContain('openai/gpt-partner');
-      expect(ids).toContain('~openai/gpt-latest');
-      expect(ids).not.toContain('openai/gpt-ignored-partner');
-    });
-
-    it('does not count a partner outside the allowed providers', async () => {
-      mockCatalog.data = [
-        catalogModel('openai/gpt-partner', { inference_provider_ids: ['amazon-bedrock'] }),
-      ];
-      mockProviderRoutes = { 'openai/gpt-partner': new Set(['amazon-bedrock']) };
-
-      expect((await resultFor()).data.map(model => model.id)).not.toContain('openai/gpt-partner');
-    });
-
-    it('keeps only the non-training partner when data collection is denied', async () => {
-      const providers = { inference_provider_ids: ['amazon-bedrock'] };
-      mockCatalog.data = [
-        catalogModel('openai/gpt-partner', providers),
-        catalogModel('openai/gpt-non-training-partner', providers),
-      ];
-      mockEvaluatePolicy.mockReturnValueOnce({ ...mockPolicy, dataCollection: 'deny' });
-
-      const ids = (await resultFor()).data.map(model => model.id);
-      expect(ids).not.toContain('openai/gpt-partner');
-      expect(ids).toContain('openai/gpt-non-training-partner');
     });
   });
 

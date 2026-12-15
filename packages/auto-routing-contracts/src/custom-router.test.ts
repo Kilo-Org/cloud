@@ -3,7 +3,6 @@ import {
   AUTO_DECISION_HEADER,
   AUTO_DECISION_TTL_MS,
   CUSTOM_ROUTER_ERROR_HTTP_STATUS,
-  AutoRoutingDeniedModelsRequestSchema,
   ClientCustomRouterEntrySchema,
   ClientEvalPlanResponseSchema,
   ClientEvalResultResponseSchema,
@@ -26,7 +25,6 @@ import {
   MAX_CLIENT_PRICE_PER_MTOK_USD,
   MAX_CLIENT_VARIANTS,
   MAX_CLIENT_VARIANT_LENGTH,
-  MAX_CUSTOM_ROUTER_ENTRIES,
   MAX_CUSTOM_ROUTER_ENTRY_KEY_LENGTH,
   MAX_CUSTOM_ROUTER_MODEL_ID_LENGTH,
   MAX_CUSTOM_ROUTER_PROVIDER_ID_LENGTH,
@@ -76,39 +74,6 @@ const decisionPayload: AutoDecisionPayload = {
   variant: 'high',
   expiresAt: 2_000,
 };
-
-describe('gateway denied-models request', () => {
-  const request = { userId: 'oauth/user-1', modelIds: ['anthropic/claude-sonnet-4'] };
-
-  it('requires an organization UUID or explicit null for personal scope', () => {
-    expect(AutoRoutingDeniedModelsRequestSchema.safeParse(request).success).toBe(false);
-    expect(
-      AutoRoutingDeniedModelsRequestSchema.safeParse({ ...request, organizationId: '' }).success
-    ).toBe(false);
-    for (const organizationId of [null, '11111111-1111-4111-8111-111111111111']) {
-      expect(AutoRoutingDeniedModelsRequestSchema.parse({ ...request, organizationId })).toEqual({
-        ...request,
-        organizationId,
-      });
-    }
-  });
-
-  it('bounds the candidates to one alias, live target, and saved pin per pool entry', () => {
-    const modelIds = Array.from({ length: MAX_CUSTOM_ROUTER_ENTRIES }, (_, index) => [
-      `~anthropic/alias-${index}`,
-      `anthropic/target-${index}`,
-      `anthropic/pin-${index}`,
-    ]).flat();
-    const fullPool = { ...request, organizationId: null, modelIds };
-    expect(AutoRoutingDeniedModelsRequestSchema.parse(fullPool)).toEqual(fullPool);
-    expect(
-      AutoRoutingDeniedModelsRequestSchema.safeParse({
-        ...fullPool,
-        modelIds: [...modelIds, 'anthropic/extra'],
-      }).success
-    ).toBe(false);
-  });
-});
 
 describe('custom router model IDs', () => {
   it('round trips personal and organization slugs', () => {

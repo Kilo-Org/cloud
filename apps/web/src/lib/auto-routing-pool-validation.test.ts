@@ -10,7 +10,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-con
   getByokOnlyProvidersConfig: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
-  findPartnerCustomLlm: async () => null,
   isCustomLlm: async () => false,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({

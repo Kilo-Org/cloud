@@ -1,5 +1,5 @@
 import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
-import { createByokOnlyModelCheck } from './catalog-visibility';
+import { kiloRoutesExhaustedFor } from './kilo-routes-exhausted';
 import { tagClaudeBillingByokModels } from './claude-billing/byok-models';
 import { claudeBillingSupportsApiKind } from './claude-billing/routing';
 import {
@@ -40,7 +40,7 @@ export async function byokOnlyIneligibleCandidates(
 
   const targets = await Promise.all(ids.map(id => resolveOpenRouterModelAlias(id)));
   const { caller, policy, effectivePrivacy } = routing;
-  // CLI decisions have no request provider, but gateway keys still inherit organization privacy.
+  // Previews have no request provider, but gateway keys still inherit organization privacy.
   const requestProvider = { ...routing.requestProvider, ...effectivePrivacy };
   const preferences = autoProviderPreferences(requestProvider);
   const [providers, nonTraining] = await Promise.all([
@@ -51,7 +51,7 @@ export async function byokOnlyIneligibleCandidates(
   ]);
   const organizationId = caller?.organizationId;
   let enterprise: Promise<boolean> | undefined;
-  const requiresKey = createByokOnlyModelCheck(
+  const requiresKey = kiloRoutesExhaustedFor(
     () =>
       (enterprise ??= organizationId
         ? isNonTrialEnterpriseOrganization(organizationId, readDb)
@@ -78,16 +78,9 @@ export async function byokOnlyIneligibleCandidates(
           !preferences.ignores(provider) &&
           (!compliant || compliant.has(provider))
       );
-      const partner = access.allowedProviders
-        ? undefined
-        : {
-            servedModelId,
-            apiKind: routing.apiKind,
-            requestProvider,
-          };
       // An empty intersection cannot prove a BYOK-only denial. Still check the known providers
       // so preferences cannot re-admit a model already excluded from the catalog.
-      if (!(await requiresKey(id, routes.length ? routes : known, partner))) return false;
+      if (!(await requiresKey(id, routes.length ? routes : known))) return false;
       return !(await catalogKeyServes({ ...routing, requestProvider }, id, access));
     })
   );

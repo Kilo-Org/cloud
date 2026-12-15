@@ -49,11 +49,9 @@ import { ai_gateway_metadata_cache, modelStats } from '@kilocode/db/schema';
 import { GET as statsGET } from '@/app/api/models/stats/route';
 import { GET as statGET } from '@/app/api/models/stats/[slug]/route';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as Byok from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as CustomLlmCatalog from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
-  findPartnerCustomLlm,
   getCustomLlmsById,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
@@ -209,7 +207,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
         (await getCustomLlmsById()).get(modelId.trim().toLowerCase()) ?? null
     ),
     isCustomLlm: jest.fn(async () => false),
-    findPartnerCustomLlm: jest.fn(async () => null),
   };
 });
 
@@ -373,8 +370,6 @@ describe('GET /api/v1/models', () => {
     afterEach(() => {
       jest.mocked(tagClaudeBillingByokModels).mockImplementation(async (_owner, models) => models);
       jest.mocked(getCachedRoutingTable).mockReset().mockResolvedValue(null);
-      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
-      jest.mocked(findPartnerCustomLlm).mockReset().mockResolvedValue(null);
       jest
         .mocked(getDirectByokCatalogServing)
         .mockReset()
@@ -436,42 +431,6 @@ describe('GET /api/v1/models', () => {
         });
         await expect(validate(alternative)).resolves.toEqual({ valid: true });
         await expect(validate(unknown)).resolves.toEqual({ valid: true });
-      }
-    );
-
-    test.each(['anonymous', 'personal'])(
-      '%s catalog keeps an alias when a partner serves its target',
-      async caller => {
-        if (caller === 'anonymous') mockAuth = { user: null, organizationId: null };
-        const alias = '~anthropic/claude-sonnet-latest';
-        const target = mockOpenRouterModels.data.find(model => model.id === restricted);
-        if (!target) throw new Error('Expected catalog fixture');
-        global.fetch = jest
-          .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-          .mockResolvedValue(
-            createMockResponse({ jsonData: cataloguePayload([target, { ...target, id: alias }]) })
-          );
-        jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
-          [alias]: {
-            id: alias,
-            name: target.name,
-            endpoints: [],
-            alias_target: { slug: restricted },
-          },
-          [restricted]: { id: restricted, name: target.name, endpoints: [] },
-        });
-        const partner = {
-          definition: { partner: { inference_provider: 'partner' } },
-        } as CustomLlmCatalog.PartnerCustomLlm;
-        jest
-          .mocked(findPartnerCustomLlm)
-          .mockImplementation(async id => (id === restricted ? partner : null));
-
-        expect((await listModels()).find(model => model.id === alias)).toMatchObject({
-          alias_target: restricted,
-          inference_provider_ids: ['anthropic'],
-        });
-        await expect(validate(alias)).resolves.toEqual({ valid: true });
       }
     );
 

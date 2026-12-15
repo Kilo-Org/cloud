@@ -379,13 +379,13 @@ export async function collectDataCollectionRequiredAutoRoutingModelIds(
   );
 }
 
-// The gateway evaluation for named candidates, served to the auto-routing worker's CLI path.
-// A CLI request carries no provider privacy of its own, so only the organization's
-// data-collection setting can deny data-collection-required models.
-export type GatewayDeniedModelsRequest = AutoRoutingDeniedModelsRequest & {
+// Only built-in previews can be personal here. The CLI policy endpoint remains organization-only.
+export type GatewayDeniedModelsRequest = Omit<AutoRoutingDeniedModelsRequest, 'organizationId'> & {
   organizationBot?: boolean;
-  apiKind?: GatewayChatApiKind;
-};
+} & (
+    | { organizationId: string; apiKind?: never }
+    | { organizationId: string | null; apiKind: GatewayChatApiKind }
+  );
 
 async function mayNameCatalogModeKeyModel(model: string): Promise<boolean> {
   if (isByokPrivateModelId(model.toLowerCase())) return true;
@@ -469,28 +469,24 @@ async function routeDeniedCandidatesForMember(
   candidateIds: ReadonlyArray<string>,
   loadStoredByokKeys: () => Promise<StoredByokKeys>
 ): Promise<string[]> {
-  // An alias runs as its pin or stored target, which are candidates of their own.
-  const concrete = candidateIds.filter(id => !isLatestAliasId(id));
-  const caller = {
-    userId: request.userId,
-    organizationId: request.organizationId ?? undefined,
-    ...(request.organizationBot ? { botId: ORGANIZATION_BOT_ID } : {}),
-  };
+  const { organizationId, userId, apiKind } = request;
   const effectivePrivacy = getEffectiveProviderPrivacy(undefined, policy?.dataCollection);
-  const byokOnlyDenials = () =>
-    byokOnlyIneligibleCandidates(
+  const botId = request.organizationBot ? ORGANIZATION_BOT_ID : undefined;
+  // Built-in previews already refused a disabled gateway before requesting candidate checks.
+  // Saved custom pools (CLI) keep their existing policy and region checks only.
+  if (apiKind) {
+    return byokOnlyIneligibleCandidates(
       {
-        apiKind: request.apiKind ?? null,
+        apiKind,
         policy,
         requestProvider: undefined,
         effectivePrivacy,
-        caller,
+        caller: { userId, organizationId: organizationId ?? undefined, botId },
         loadStoredByokKeys,
       },
-      async () => concrete
+      async () => candidateIds
     );
-  const { organizationId } = request;
-  if (!organizationId) return byokOnlyDenials();
+  }
   const [organization] = await readDb
     .select({ id: organizations.id, plan: organizations.plan, settings: organizations.settings })
     .from(organizations)
@@ -498,7 +494,7 @@ async function routeDeniedCandidatesForMember(
     .limit(1);
   if (!organization) return [];
   const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(organization);
-  if (!openRouterDisabled) return byokOnlyDenials();
+  if (!openRouterDisabled) return [];
   let isNonTrialEnterprise: Promise<boolean> | undefined;
   return gatewaySettingsIneligibleCandidates(
     {
@@ -514,9 +510,10 @@ async function routeDeniedCandidatesForMember(
           organization.plan === 'enterprise'
             ? isNonTrialEnterpriseOrganization(organizationId, readDb)
             : Promise.resolve(false)),
-      caller: { ...caller, organizationId },
+      caller: { userId, organizationId, ...(botId && { botId }) },
       loadStoredByokKeys,
     },
-    concrete
+    // An alias runs as its pin or stored target, which are candidates of their own.
+    candidateIds.filter(id => !isLatestAliasId(id))
   );
 }

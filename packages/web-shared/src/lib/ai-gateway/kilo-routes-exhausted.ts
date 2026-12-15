@@ -6,9 +6,8 @@ import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/cust
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 
 /**
- * Whether the BYOK-only rules block every known eligible provider for the model. A partner
- * outside this provider set is checked separately. `isNonTrialEnterprise` is called only when
- * the answer depends on it.
+ * Whether BYOK-only rules block every known eligible provider. Catalog and Auto checks deliberately
+ * ignore partner routes outside that set. `isNonTrialEnterprise` runs only if it changes the answer.
  */
 export function kiloRoutesExhaustedFor(isNonTrialEnterprise: () => Promise<boolean>) {
   let config: Promise<ByokOnlyProvidersConfig> | undefined;

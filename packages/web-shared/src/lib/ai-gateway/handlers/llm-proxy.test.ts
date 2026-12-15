@@ -9107,6 +9107,7 @@ describe('auto routing with organization gateway settings', () => {
         expect.objectContaining({ deniedModelIds: [] })
       );
       expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+      expect(byokOnlyIneligibleCandidates).not.toHaveBeenCalled();
     });
 
     it('accepts every Auto Free candidate', async () => {

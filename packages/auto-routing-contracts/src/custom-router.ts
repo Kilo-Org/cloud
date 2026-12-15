@@ -1247,12 +1247,13 @@ export const CustomRouterPoolPinsResponseSchema = z.object({
 });
 export type CustomRouterPoolPinsResponse = z.infer<typeof CustomRouterPoolPinsResponseSchema>;
 
-// An alias entry can contribute its pool model, saved pin, and current target.
-export const MAX_DENIED_MODEL_CANDIDATES = MAX_CUSTOM_ROUTER_ENTRIES * 3;
+// A custom router is checked with both its pool model and its serving pin for every gateway
+// entry, so the candidate list can be twice a maximal pool.
+export const MAX_DENIED_MODEL_CANDIDATES = MAX_CUSTOM_ROUTER_ENTRIES * 2;
 
 export const AutoRoutingDeniedModelsRequestSchema = z.object({
   userId: z.string().trim().min(1),
-  organizationId: z.uuid().nullable(),
+  organizationId: z.uuid(),
   modelIds: z.array(ModelIdSchema).max(MAX_DENIED_MODEL_CANDIDATES),
 });
 export type AutoRoutingDeniedModelsRequest = z.infer<typeof AutoRoutingDeniedModelsRequestSchema>;

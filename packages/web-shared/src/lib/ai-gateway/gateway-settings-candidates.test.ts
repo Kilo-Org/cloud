@@ -15,8 +15,6 @@ import {
 import { claudeBillingLinkTakesRequests } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import {
   findCustomLlm,
-  findPartnerCustomLlm,
-  type PartnerCustomLlm,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
@@ -64,7 +62,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
     '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog'
   ),
   findCustomLlm: jest.fn(async () => null),
-  findPartnerCustomLlm: jest.fn(async () => null),
 }));
 jest.mock('./providers/openrouter/models-by-provider-index.server', () => ({
   ...jest.requireActual<object>('./providers/openrouter/models-by-provider-index.server'),
@@ -401,7 +398,7 @@ describe('BYOK-only candidates with OpenRouter enabled', () => {
     }
   );
 
-  it('applies organization privacy to a CLI gateway key without a request provider', async () => {
+  it('applies organization privacy to a preview gateway key without a request provider', async () => {
     useKeys({ providerId: 'vercel-ai-gateway' });
     jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['vercel-ai-gateway']);
     jest
@@ -409,38 +406,22 @@ describe('BYOK-only candidates with OpenRouter enabled', () => {
       .mockResolvedValue([
         { providerId: 'bedrock', hasNoTraining: false, hasZdr: false, regions: new Set() },
       ]);
-    const cli = routing({ apiKind: null, policy, loadStoredByokKeys, region: null });
-    await expect(byokOnlyIneligibleCandidates(cli, async () => [GPT])).resolves.toEqual([]);
+    const preview = routing({ policy, loadStoredByokKeys, region: null });
+    await expect(byokOnlyIneligibleCandidates(preview, async () => [GPT])).resolves.toEqual([]);
     await expect(
       byokOnlyIneligibleCandidates(
-        { ...cli, effectivePrivacy: { data_collection: 'deny' } },
+        { ...preview, effectivePrivacy: { data_collection: 'deny' } },
         async () => [GPT]
       )
     ).resolves.toEqual([GPT]);
   });
 
-  it('checks a partner on the served alias target against the request settings', async () => {
+  it('uses the served target’s catalog providers for an alias', async () => {
     const alias = '~openai/gpt-latest';
-    const partner = {
-      definition: { partner: { inference_provider: 'partner' }, api_kinds: ['chat_completions'] },
-    } as PartnerCustomLlm;
-    for (const [requestProvider, expected] of [
-      [undefined, []],
-      [{ ignore: ['partner'] }, [alias]],
-    ] as const) {
-      jest.mocked(resolveOpenRouterModelAlias).mockResolvedValueOnce(GPT);
-      jest.mocked(findPartnerCustomLlm).mockResolvedValueOnce(partner);
-      await expect(
-        byokOnlyIneligibleCandidates(
-          {
-            ...personal,
-            requestProvider: requestProvider && { ignore: [...requestProvider.ignore] },
-          },
-          async () => [alias]
-        )
-      ).resolves.toEqual(expected);
-      expect(findPartnerCustomLlm).toHaveBeenCalledWith(GPT);
-    }
+    jest.mocked(resolveOpenRouterModelAlias).mockResolvedValueOnce(GPT);
+    await expect(byokOnlyIneligibleCandidates(personal, async () => [alias])).resolves.toEqual([
+      alias,
+    ]);
   });
 });
 

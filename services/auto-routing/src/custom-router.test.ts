@@ -48,9 +48,9 @@ import {
   customRouting,
 } from './custom-router-decision';
 import { clearClassificationHotCache } from './decision-cache';
-import { clearGatewayModelPolicyCache } from './gateway-model-policy';
 import { clearAutoRoutingModeCacheForTest } from './routing-mode';
 import type { DecisionTimings } from './decide';
+import { clearOrganizationPolicyCache } from './organization-policy';
 import { readAutoRoutingSecret } from './secrets';
 import { app } from './index';
 import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
@@ -476,7 +476,7 @@ beforeEach(() => {
   clearCustomRouterTableCache();
   clearClassificationHotCache();
   clearAutoRoutingModeCacheForTest();
-  clearGatewayModelPolicyCache();
+  clearOrganizationPolicyCache();
   clearEmailDomainBlacklistCache();
   backgroundTasks.length = 0;
   platformModes.clear();
@@ -773,41 +773,31 @@ describe('public custom router decide', () => {
     });
   });
 
-  it.each([
-    { status: 400, attempts: 1 },
-    { status: 503, attempts: 2 },
-  ])(
-    'filters configured unavailable models if the personal lookup returns $status',
-    async ({ status, attempts }) => {
-      const altModel = 'openai/gpt-5-mini';
-      capabilityRows.set(altModel, {
-        inputModalities: new Set(['text']),
-        contextLength: 128_000,
-        isActive: true,
-      });
-      findCustomRouter.mockResolvedValue(
-        customRouter({
-          entries: [sonnet, { kind: 'gateway', model: altModel }],
-        })
-      );
-      customTable = table({
-        [ROUTE]: [
-          { model: SONNET, accuracy: 0.95, avgCostUsd: 0.01, meetsThreshold: true, variant: null },
-          { model: altModel, accuracy: 0.9, avgCostUsd: 0.01, meetsThreshold: true, variant: null },
-        ],
-      });
-      gatewayFailuresLeft = attempts;
-      gatewayFailureStatus = status;
-      findConfiguredUnavailableModelIds.mockResolvedValue([SONNET]);
-      const { decision } = await decisionOf(
-        await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }))
-      );
-      expect(decision.model).toBe(altModel);
-      expect(decision.entry).toEqual({ kind: 'gateway', model: altModel });
-      expect(gatewayCalls()).toHaveLength(attempts);
-      expect(findConfiguredUnavailableModelIds).toHaveBeenCalledOnce();
-    }
-  );
+  it('filters configured unavailable models from personal CLI custom router decisions', async () => {
+    const altModel = 'openai/gpt-5-mini';
+    capabilityRows.set(altModel, {
+      inputModalities: new Set(['text']),
+      contextLength: 128_000,
+      isActive: true,
+    });
+    findCustomRouter.mockResolvedValue(
+      customRouter({
+        entries: [sonnet, { kind: 'gateway', model: altModel }],
+      })
+    );
+    customTable = table({
+      [ROUTE]: [
+        { model: SONNET, accuracy: 0.95, avgCostUsd: 0.01, meetsThreshold: true, variant: null },
+        { model: altModel, accuracy: 0.9, avgCostUsd: 0.01, meetsThreshold: true, variant: null },
+      ],
+    });
+    findConfiguredUnavailableModelIds.mockResolvedValue([SONNET]);
+    const { decision } = await decisionOf(
+      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }))
+    );
+    expect(decision.model).toBe(altModel);
+    expect(decision.entry).toEqual({ kind: 'gateway', model: altModel });
+  });
 
   it('serves the live alias with the fallback marker when the pinned target retired', async () => {
     findServingCustomRouter.mockResolvedValue(servingSnapshot());
@@ -1095,34 +1085,25 @@ describe('public custom router decide', () => {
     });
   });
 
-  it.each(['personal', 'organization'] as const)(
-    'does not serve a pinned entry whose target is denied in %s context',
-    async context => {
-      findServingCustomRouter.mockResolvedValue({
-        router: aliasOnlyPool(),
-        aliasTargets: new Map([
-          [ALIAS, NEW_TARGET],
-          ['~openai/unrelated', 'openai/unrelated'],
-        ]),
-      });
-      gatewayDeniedModelIds = [SONNET];
-      usablePin();
-      const organizationId = context === 'organization' ? ORG_ID : null;
-      const res = await post(
-        CUSTOM_ROUTER_DECIDE_PATH,
-        decideBody(),
-        organizationId === null ? {} : { 'X-KiloCode-OrganizationId': organizationId }
-      );
-      expect(res.status).toBe(422);
-      expect(await errorCode(res)).toBe('custom_router_unavailable');
-      const [call] = gatewayCalls();
-      expect(JSON.parse(call?.[1]?.body as string)).toEqual({
-        userId: USER_ID,
-        organizationId,
-        modelIds: [SONNET, NEW_TARGET, ALIAS],
-      });
-    }
-  );
+  it('does not serve a pinned entry whose target the organization policy denies', async () => {
+    findCustomRouter.mockResolvedValue(
+      customRouter({ entries: [aliasEntry], defaultEntryKey: `gateway:${ALIAS}` })
+    );
+    gatewayDeniedModelIds = [SONNET];
+    usablePin();
+    const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {
+      'X-KiloCode-OrganizationId': ORG_ID,
+    });
+    expect(res.status).toBe(422);
+    expect(await errorCode(res)).toBe('custom_router_unavailable');
+    const [call] = gatewayCalls();
+    const { modelIds } = JSON.parse(call?.[1]?.body as string) as { modelIds: string[] };
+    // The policy is asked about every id the entry could dispatch: the pool model, the live alias
+    // target from the same snapshot, and the saved pin. All three are evaluated, so a denied pin is
+    // refused rather than silently unpinned to a target the policy never checked. The policy helper
+    // de-duplicates and sorts before it asks, so this is the exact order on the wire.
+    expect(modelIds).toEqual([SONNET, NEW_TARGET, ALIAS]);
+  });
 
   it('serves the next request after a settlement because the router epoch moved', async () => {
     await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody()));
@@ -1539,7 +1520,7 @@ describe('public custom router decide', () => {
     const [call] = gatewayCalls();
     // The alias and the concrete target it stores from this same snapshot, so the worker can route
     // around a denied target instead of reaching the gateway and being refused there. A pin-less
-    // entry contributes exactly those two ids. `deniedGatewayModelIds` de-duplicates and sorts
+    // entry contributes exactly those two ids. `deniedOrganizationModelIds` de-duplicates and sorts
     // before it asks, so compare sorted membership rather than request order.
     expect(JSON.parse(call?.[1]?.body as string)).toEqual({
       userId: USER_ID,
@@ -1549,7 +1530,7 @@ describe('public custom router decide', () => {
     });
   });
 
-  it('routes around an alias entry whose live target is denied in personal context', async () => {
+  it('routes around an alias entry whose live target the organization policy denies', async () => {
     findServingCustomRouter.mockResolvedValue(
       servingSnapshot(
         customRouter({
@@ -1569,33 +1550,18 @@ describe('public custom router decide', () => {
     });
     gatewayDeniedModelIds = [NEW_TARGET];
     const { decision } = await decisionOf(
-      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }))
+      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }), {
+        'X-KiloCode-OrganizationId': ORG_ID,
+      })
     );
     // The alias entry is unservable because its stored target is denied, so the sibling serves.
     expect(decision).toMatchObject({ model: SONNET, entry: { model: SONNET } });
     expect(decision).not.toHaveProperty('servingFallback');
   });
 
-  it('uses gateway denials before choosing a personal CLI gateway model', async () => {
-    gatewayDeniedModelIds = [SONNET];
-    const { decision } = await decisionOf(
-      await post(
-        CUSTOM_ROUTER_DECIDE_PATH,
-        decideBody({ clientEntries: [{ provider: 'lmstudio', model: 'gemma' }] })
-      )
-    );
-    expect(decision).toMatchObject({ model: 'client:lmstudio/gemma', fallback: true });
-    expect(findConfiguredUnavailableModelIds).not.toHaveBeenCalled();
-  });
-
-  it('skips eligibility lookups for a client-only pool', async () => {
-    findCustomRouter.mockResolvedValue(
-      customRouter({ entries: [ollama], defaultEntryKey: 'client:ollama/qwen3:32b' })
-    );
-    const { decision } = await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody()));
-    expect(decision.model).toBe('client:ollama/qwen3:32b');
+  it('skips the organization policy for a personal context', async () => {
+    await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody()));
     expect(gatewayCalls()).toHaveLength(0);
-    expect(findConfiguredUnavailableModelIds).not.toHaveBeenCalled();
   });
 
   it('does not retry a policy failure that cannot clear', async () => {
@@ -1629,7 +1595,6 @@ describe('public custom router decide', () => {
     expect(res.headers.get('retry-after')).toBe('5');
     expect(await errorCode(res)).toBe('internal_error');
     expect(classifyNormalizedInput).not.toHaveBeenCalled();
-    expect(findConfiguredUnavailableModelIds).not.toHaveBeenCalled();
 
     const retried = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }), {
       'X-KiloCode-OrganizationId': ORG_ID,

@@ -54,8 +54,8 @@ import {
   type ServingCustomRouter,
 } from './custom-router-store';
 import { runDecision } from './decide';
-import { deniedGatewayModelIds } from './gateway-model-policy';
 import type { HonoEnv } from './hono-env';
+import { deniedOrganizationModelIds } from './organization-policy';
 
 function publicHandler(handle: (c: Context<HonoEnv>) => Promise<Response>): Handler<HonoEnv> {
   return async c => {
@@ -184,9 +184,12 @@ export const publicDecideHandler = publicHandler(async c => {
   const serving = owner ? await loadServingRouter(c.env, owner, reference.slug) : null;
   if (!serving) throw new CustomRouterError('router_not_found', 'Custom router not found');
   const router = serving.router;
-  // Gateway eligibility covers the pool model, saved pin, and stored alias target from this
-  // snapshot. `poolAliasTargets` limits those targets to the router's own aliases. Eligibility
-  // follows the payer context, so a personal router used in an organization uses its policy.
+  // The organization model policy filters gateway entries for any router used in that
+  // organization's context, including a member's personal router. A gateway entry dispatches the
+  // target the entry would actually run, so the policy names every candidate that can run: the
+  // pool model, the saved pin, and the alias's stored target from this same snapshot. Those three
+  // are the only ids a pool entry can dispatch, and `poolAliasTargets` keeps the map to this
+  // router's own alias entries with concrete targets, so it can never widen the pool.
   const aliasTargets = poolAliasTargets(router, serving.aliasTargets);
   const gatewayModelIds = [
     ...new Set(
@@ -201,23 +204,30 @@ export const publicDecideHandler = publicHandler(async c => {
       })
     ),
   ];
-  let policyDeniedModelIds = await deniedGatewayModelIds(
-    c.env,
-    {
-      userId: caller.userId,
-      organizationId: caller.organizationId,
-      modelIds: gatewayModelIds,
-    },
-    requestContext(c)
-  );
-  if (policyDeniedModelIds === null && caller.organizationId === null) {
-    // Older gateways reject personal lookups. Preserve the configured-unavailable filter there
-    // and during an outage; redemption still checks full eligibility before inference.
-    const unavailable = new Set(await findConfiguredUnavailableModelIds(c.env));
-    policyDeniedModelIds = gatewayModelIds.filter(id => unavailable.has(id));
+  let policyDeniedModelIds: string[] | null;
+  if (caller.organizationId === null) {
+    if (gatewayModelIds.length === 0) {
+      policyDeniedModelIds = [];
+    } else {
+      // Personal CLI decisions do not call the gateway (no org policy and no worker-side
+      // catalog-mode provider catalog); gateway redemption still resolves catalog-mode bespoke
+      // entries and blocks unavailable targets before inference.
+      const unavailable = new Set(await findConfiguredUnavailableModelIds(c.env));
+      policyDeniedModelIds = gatewayModelIds.filter(id => unavailable.has(id));
+    }
+  } else {
+    policyDeniedModelIds = await deniedOrganizationModelIds(
+      c.env,
+      {
+        userId: caller.userId,
+        organizationId: caller.organizationId,
+        modelIds: gatewayModelIds,
+      },
+      requestContext(c)
+    );
   }
-  // An unreadable organization policy admits only listed client entries. Without one the request
-  // is retryable, not a permanently unavailable router.
+  // An unreadable policy admits no gateway entry. The listed client entries can still serve;
+  // without one the request is retryable, not a permanently unavailable router.
   if (
     policyDeniedModelIds === null &&
     !router.entries.some(

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-contracts';
-import { clearGatewayModelPolicyCache, deniedGatewayModelIds } from './gateway-model-policy';
+import { clearOrganizationPolicyCache, deniedOrganizationModelIds } from './organization-policy';
 import { stsBinding } from './test-support/sts-bundle';
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -12,7 +12,7 @@ const env = {
 } as unknown as Env;
 
 const request = {
-  organizationId: '11111111-1111-4111-8111-111111111111',
+  organizationId: 'org-1',
   userId: 'user-1',
   modelIds: ['anthropic/claude-sonnet-4.6'],
 };
@@ -22,7 +22,7 @@ function deniedModelIdsAnswer(deniedModelIds: string[]): Response {
 }
 
 beforeEach(() => {
-  clearGatewayModelPolicyCache();
+  clearOrganizationPolicyCache();
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -34,7 +34,7 @@ afterEach(() => {
 
 it('keeps the configured legacy bearer until the sender selects STS', async () => {
   fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer([]));
-  await expect(deniedGatewayModelIds(env, request)).resolves.toEqual([]);
+  await expect(deniedOrganizationModelIds(env, request)).resolves.toEqual([]);
   expect(fetchMock.mock.calls[0]?.[0]).toEqual(
     new URL('https://gateway.example.test/api/v1/internal/auto-routing/denied-models')
   );
@@ -90,7 +90,7 @@ it('pins production to STS even when the raw switch says legacy', async () => {
     STS: { ...stsBinding({ INTERNAL_API_SECRET: 'internal-secret' }), mintTokens },
   };
   fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer([]));
-  await expect(deniedGatewayModelIds(selected, request)).resolves.toEqual([]);
+  await expect(deniedOrganizationModelIds(selected, request)).resolves.toEqual([]);
   expect(mintTokens).toHaveBeenCalledOnce();
   expect(legacy).not.toHaveBeenCalled();
   const [url, init] = fetchMock.mock.calls[0] ?? [];
@@ -104,10 +104,10 @@ it('pins production to STS even when the raw switch says legacy', async () => {
 it('reuses the scoped token across Gateway requests without reading the legacy secret', async () => {
   const { selected, legacy, mintTokens } = gatewayStsEnv();
   fetchMock.mockImplementation(async () => deniedModelIdsAnswer(['fixture/model']));
-  await expect(deniedGatewayModelIds(selected, request)).resolves.toEqual(['fixture/model']);
-  await expect(deniedGatewayModelIds(selected, { ...request, userId: 'user-2' })).resolves.toEqual([
-    'fixture/model',
-  ]);
+  await expect(deniedOrganizationModelIds(selected, request)).resolves.toEqual(['fixture/model']);
+  await expect(
+    deniedOrganizationModelIds(selected, { ...request, userId: 'user-2' })
+  ).resolves.toEqual(['fixture/model']);
   expect(mintTokens).toHaveBeenCalledTimes(1);
   expect(mintTokens).toHaveBeenCalledWith({
     tokens: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ],
@@ -131,7 +131,7 @@ it('rejects a Gateway redirect without following it or trying the legacy secret'
       { status: 307, headers: { location: 'https://redirect.example.test/elsewhere' } }
     )
   );
-  await expect(deniedGatewayModelIds(selected, request)).resolves.toBeNull();
+  await expect(deniedOrganizationModelIds(selected, request)).resolves.toBeNull();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(fetchMock.mock.calls[0]?.[0]).toEqual(
     new URL('https://ai-gateway.kilo.ai/api/v1/internal/auto-routing/denied-models')
@@ -152,7 +152,7 @@ it.each([
     AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
     STS: { ...stsBinding({ INTERNAL_API_SECRET: 'internal-secret' }), mintTokens },
   };
-  await expect(deniedGatewayModelIds(selected, request)).resolves.toBeNull();
+  await expect(deniedOrganizationModelIds(selected, request)).resolves.toBeNull();
   expect(mintTokens).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();
 });
@@ -164,39 +164,23 @@ it('fails closed without a credential transport when STS is not bound', async ()
     AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
     STS: undefined,
   };
-  await expect(deniedGatewayModelIds(selected, request)).resolves.toBeNull();
+  await expect(deniedOrganizationModelIds(selected, request)).resolves.toBeNull();
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-describe('gateway model policy cache', () => {
-  it('caches personal denials only for the user, payer context, and candidate set', async () => {
-    const personal = { ...request, organizationId: null };
-    const denied = personal.modelIds;
-    fetchMock.mockResolvedValueOnce(deniedModelIdsAnswer(denied));
-    fetchMock.mockImplementation(async () => deniedModelIdsAnswer([]));
-
-    expect(await deniedGatewayModelIds(env, personal)).toEqual(denied);
-    expect(await deniedGatewayModelIds(env, request)).toEqual([]);
-    expect(await deniedGatewayModelIds(env, { ...personal, userId: 'user-2' })).toEqual([]);
-    expect(
-      await deniedGatewayModelIds(env, { ...personal, modelIds: ['openai/another-model'] })
-    ).toEqual([]);
-    expect(await deniedGatewayModelIds(env, personal)).toEqual(denied);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-  });
-
+describe('organization policy cache', () => {
   it('keeps the answer the later lookup produced when an earlier one finishes last', async () => {
     const earlier = Promise.withResolvers<Response>();
     fetchMock.mockImplementationOnce(() => earlier.promise);
     fetchMock.mockImplementationOnce(async () => deniedModelIdsAnswer(['openai/newer']));
 
-    const slow = deniedGatewayModelIds(env, request);
-    expect(await deniedGatewayModelIds(env, request)).toEqual(['openai/newer']);
+    const slow = deniedOrganizationModelIds(env, request);
+    expect(await deniedOrganizationModelIds(env, request)).toEqual(['openai/newer']);
     earlier.resolve(deniedModelIdsAnswer(['openai/older']));
     expect(await slow).toEqual(['openai/older']);
 
     // The cached answer is the one the later lookup produced, and it is served without a lookup.
-    expect(await deniedGatewayModelIds(env, request)).toEqual(['openai/newer']);
+    expect(await deniedOrganizationModelIds(env, request)).toEqual(['openai/newer']);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -207,7 +191,7 @@ describe('gateway model policy cache', () => {
     fetchMock.mockImplementationOnce(() => held.promise);
     fetchMock.mockImplementationOnce(async () => deniedModelIdsAnswer([]));
 
-    const slow = deniedGatewayModelIds(env, request);
+    const slow = deniedOrganizationModelIds(env, request);
     // The gateway answers 59 s after the lookup started, so a finish-based TTL would hold the answer
     // for another 60 s from here.
     clock += 59_000;
@@ -215,7 +199,7 @@ describe('gateway model policy cache', () => {
     expect(await slow).toEqual(['openai/denied']);
 
     clock += 2_000;
-    expect(await deniedGatewayModelIds(env, request)).toEqual([]);
+    expect(await deniedOrganizationModelIds(env, request)).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

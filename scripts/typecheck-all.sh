@@ -138,7 +138,13 @@ if [ -n "$group" ]; then
         pid1=$!
         tsgo --noEmit -p dev/tsconfig.json &
         pid2=$!
-        wait "$pid1" && wait "$pid2"
+        rc1=0
+        wait "$pid1" || rc1=$?
+        rc2=0
+        wait "$pid2" || rc2=$?
+        if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+          exit 1
+        fi
       fi
       if affects @kilocode/storybook; then
         pnpm --filter @kilocode/storybook run typecheck

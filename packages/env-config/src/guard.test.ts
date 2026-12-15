@@ -225,6 +225,26 @@ vars:
       'db.prod.example',
       ':5432/app',
     ].join('');
+    const fakeDescQuotedSpaceDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      "' pa ss@",
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeDescQuotedTabDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      "'\\tpass@",
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
     const fakePrefixBypassDb = [
       'postgres',
       '://',
@@ -297,6 +317,14 @@ vars:
     description: "Split DB credentials across spaces."
     production: "${fakeSpaceSplitDb}"
     targets: [github:repo]
+  LEAKED_DESC_QUOTED_SPACE_DB:
+    description: "Avoid leaking \\"${fakeDescQuotedSpaceDb}\\" in docs."
+    production: benign
+    targets: [github:repo]
+  LEAKED_DESC_QUOTED_TAB_DB:
+    description: "Avoid leaking ${fakeDescQuotedTabDb} in docs."
+    production: benign
+    targets: [github:repo]
   LEAKED_QUOTED_USER_DB:
     description: "Quoted username before @."
     production: "${fakeQuotedUserDb}"
@@ -333,6 +361,8 @@ vars:
     expect(violations.map(v => `${v.key}:${v.kind}`).sort()).toEqual([
       'EXCLUDED_PROD_VALUE:secret_value_pattern',
       'LEAKED_DESCRIPTION:secret_value_pattern',
+      'LEAKED_DESC_QUOTED_SPACE_DB:secret_value_pattern',
+      'LEAKED_DESC_QUOTED_TAB_DB:secret_value_pattern',
       'LEAKED_NEWLINE_SPLIT_DB:secret_value_pattern',
       'LEAKED_PEM:secret_value_pattern',
       'LEAKED_PREFIX_BYPASS_DB:secret_value_pattern',

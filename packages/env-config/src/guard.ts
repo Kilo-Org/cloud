@@ -199,13 +199,23 @@ function hasForbiddenDatabaseCredentialUri(
   let match: RegExpExecArray | null;
   while ((match = DB_URI_SCHEME_PREFIX.exec(value)) !== null) {
     const start = match.index;
-    const tail = value.slice(start);
-    const afterScheme = tail.slice(match[0].length);
+    const openingDelim = isProse && start > 0 ? value[start - 1] : '';
+    let scoped = value.slice(start);
+    let hasEnclosingDelim = false;
+    if (openingDelim === '"' || openingDelim === "'" || openingDelim === '`') {
+      const closingIdx = value.indexOf(openingDelim, start + match[0].length);
+      if (closingIdx !== -1) {
+        scoped = value.slice(start, closingIdx);
+        hasEnclosingDelim = true;
+      }
+    }
+
+    const afterScheme = scoped.slice(match[0].length);
     const firstDelim = afterScheme.search(/[/?#]/);
     const rawAuthority = firstDelim === -1 ? afterScheme : afterScheme.slice(0, firstDelim);
 
-    const tokenEnd = tail.search(/[\s"'<>]/);
-    const candidate = tokenEnd === -1 ? tail : tail.slice(0, tokenEnd);
+    const tokenEnd = scoped.search(/[\s"'<>]/);
+    const candidate = tokenEnd === -1 ? scoped : scoped.slice(0, tokenEnd);
 
     let parsed: URL;
     try {
@@ -220,15 +230,16 @@ function hasForbiddenDatabaseCredentialUri(
     );
     const truncatedRemainder = rawAuthority.slice(candidateAuthorityLen);
 
-    // Env var values are never prose: any `@` left in the truncated authority remainder fails
-    // closed immediately (catches space/quote/tab/newline-split passwords with zero bypasses).
-    // Descriptions can contain quoted URLs followed by prose emails, so only flag continuations
-    // that stay attached to the authority token without crossing ASCII spaces into prose.
-    const hasTruncatedCreds = !isProse
-      ? truncatedRemainder.includes('@')
-      : /^["'<>][^/?#\s]*@/.test(truncatedRemainder) ||
-        /^\s+@/.test(truncatedRemainder) ||
-        /^[\t\r\n]+[^/?# "'<>]*@/.test(truncatedRemainder);
+    // Non-prose values and explicitly quote/backtick-bounded URLs in prose inspect the entire
+    // bounded authority (`@` anywhere fails closed, catching punctuation/space/tab/newline creds
+    // while ignoring trailing emails outside the closing quote). Unquoted prose URLs reject
+    // authority continuations (including tabs/newlines) without crossing spaces into emails.
+    const hasTruncatedCreds =
+      !isProse || hasEnclosingDelim
+        ? truncatedRemainder.includes('@')
+        : /^["'<>][^/?# ]*@/.test(truncatedRemainder) ||
+          /^\s+@/.test(truncatedRemainder) ||
+          /^[\t\r\n]+[^/?# "'<>]*@/.test(truncatedRemainder);
 
     if (hasTruncatedCreds) {
       return true;

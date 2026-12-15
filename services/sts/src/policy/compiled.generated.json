@@ -2403,7 +2403,6 @@
       "uts:runtime-handle.issue",
       "uts:runtime-handle.verify",
       "uts:pats.lookup",
-      "uts:sandbox-pats.lookup",
       "uts:preview-session.issue",
       "uts:preview-session.verify",
       "uts:token-exchange",

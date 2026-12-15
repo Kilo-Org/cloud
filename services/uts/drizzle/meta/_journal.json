@@ -589,6 +589,13 @@
       "when": 1797281401000,
       "tag": "0083_pat_sso_and_scopes_access",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797299200000,
+      "tag": "0084_drop_legacy_lookup_pat",
+      "breakpoints": true
     }
   ]
 }

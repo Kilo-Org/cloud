@@ -2259,7 +2259,7 @@ test('the local checks restore and save a content-addressed check cache', () => 
       );
       assert.equal(
         key.env.CHECK_SHARD,
-        "${{ matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && 'with-heartbeat' || matrix.workspace.suite || '' }}"
+        "${{ matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && 'with-heartbeat' || (matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'python' && format('python-{0}', steps.python_version.outputs.version)) || matrix.workspace.suite || '' }}"
       );
       assert.match(key.run, /--shard "\$CHECK_SHARD"/);
     } else if (name === 'typecheck-groups' || name === 'lint-groups') {

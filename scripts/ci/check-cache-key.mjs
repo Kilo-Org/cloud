@@ -260,6 +260,7 @@ function groupTarget(kind, target, workspaces) {
 }
 
 function resolveTarget(kind, target, workspaces, explicitDirs) {
+  const group = groupTarget(kind, target, workspaces);
   if (explicitDirs !== undefined) {
     const roots = [];
     for (const entry of explicitDirs) {
@@ -268,11 +269,13 @@ function resolveTarget(kind, target, workspaces, explicitDirs) {
       roots.push(dir);
     }
     if (roots.length === 0) return null;
-    const uniqueRoots = [...new Set(roots)];
+    const uniqueRoots = group
+      ? [...new Set(roots)].filter(dir => group.roots.includes(dir))
+      : [...new Set(roots)];
+    if (uniqueRoots.length === 0) return null;
     const extras = kind === 'typecheck' && uniqueRoots.includes('apps/web') ? ['dev'] : [];
     return { roots: uniqueRoots, extras };
   }
-  const group = groupTarget(kind, target, workspaces);
   if (group) return group;
   const dir = resolveWorkspace(workspaces, target);
   return dir ? { roots: [dir], extras: [] } : null;

@@ -2019,6 +2019,12 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
+      - name: Resolve Python version
+        id: python_version
+        if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'python'
+        run: |
+          python3 -c 'import sys; print(f"version={sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")' >> "$GITHUB_OUTPUT"
+
       - name: Compute check cache key
         id: check_key
         if: matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'
@@ -2027,7 +2033,7 @@ jobs:
           CHECK_TARGET: ${{ matrix.workspace.name }}
           CHECK_OS: ${{ runner.os }}
           CHECK_ARCH: ${{ runner.arch }}
-          CHECK_SHARD: ${{ matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && 'with-heartbeat' || matrix.workspace.suite || '' }}
+          CHECK_SHARD: ${{ matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && 'with-heartbeat' || (matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'python' && format('python-{0}', steps.python_version.outputs.version)) || matrix.workspace.suite || '' }}
         run: |
           args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
           if [ -n "$CHECK_SHARD" ]; then
@@ -2134,7 +2140,7 @@ jobs:
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ~/.cache/auto-routing-python-venv
-          key: ${{ runner.os }}-${{ runner.arch }}-auto-routing-py-${{ hashFiles('services/auto-routing-benchmark/repo-study/requirements.txt') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-auto-routing-py-${{ steps.python_version.outputs.version }}-${{ hashFiles('services/auto-routing-benchmark/repo-study/requirements.txt') }}
 
       - name: Populate auto-routing Python venv
         if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'python' && steps.python_venv.outputs.cache-hit != 'true' && steps.check_cache.outputs.cache-hit != 'true'

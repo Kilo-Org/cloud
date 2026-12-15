@@ -1263,9 +1263,7 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   const lint_groups = [];
   if (everyLint) lint_groups.push('trpc');
   if (everyLint || dirs.includes('apps/web')) lint_groups.push('web');
-  const lintableDirs = dirs.filter(
-    dir => !LINT_TRPC_ONLY_DIRS.includes(dir) && dir !== 'apps/web'
-  );
+  const lintableDirs = dirs.filter(dir => !LINT_TRPC_ONLY_DIRS.includes(dir) && dir !== 'apps/web');
   if (everyLint || lintableDirs.some(dir => lintGroupForWorkspace(dir) === 'packages'))
     lint_groups.push('packages');
   if (everyLint || lintableDirs.some(dir => lintGroupForWorkspace(dir) === 'services'))

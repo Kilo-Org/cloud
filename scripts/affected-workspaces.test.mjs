@@ -411,11 +411,7 @@ test('a partial selection keeps only the groups its workspaces need', () => {
 
 test('the lint groups cover every workspace exactly once', () => {
   assert.deepEqual(LINT_GROUPS, ['trpc', 'web', 'packages', 'services']);
-  const dirs = [
-    ...items.map(item => item.dir),
-    'apps/extension',
-    'apps/storybook',
-  ];
+  const dirs = [...items.map(item => item.dir), 'apps/extension', 'apps/storybook'];
   const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
   for (const dir of dirs) {
     const group = lintGroupForWorkspace(dir);

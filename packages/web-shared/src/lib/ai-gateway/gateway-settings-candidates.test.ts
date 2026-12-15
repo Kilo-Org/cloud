@@ -1,4 +1,11 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
+import { byokOnlyIneligibleCandidates } from './byok-only-candidates';
+import {
+  getModelNonTrainingProviderSlugsIndex,
+  getProviderSlugsForModels,
+} from './providers/openrouter/models-by-provider-index.server';
+import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
+import { tagClaudeBillingByokModels } from './claude-billing/byok-models';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import type { ByokKeyState, StoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
@@ -26,6 +33,7 @@ import {
   getCachedVercelInferenceProviderIdsForModel,
   getCachedVercelLanguageModelEndpointsForModel,
   getVercelLanguageModelIdsFromDatabase,
+  resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
@@ -55,6 +63,17 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
   ),
   findCustomLlm: jest.fn(async () => null),
 }));
+jest.mock('./providers/openrouter/models-by-provider-index.server', () => ({
+  ...jest.requireActual<object>('./providers/openrouter/models-by-provider-index.server'),
+  getProviderSlugsForModels: jest.fn(),
+  getModelNonTrainingProviderSlugsIndex: jest.fn(async () => new Map()),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
+  isNonTrialEnterpriseOrganization: jest.fn(async () => false),
+}));
+jest.mock('./claude-billing/byok-models', () => ({
+  tagClaudeBillingByokModels: jest.fn(async (_owner, models) => models),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<object>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
@@ -62,6 +81,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   getCachedVercelLanguageModelEndpointsForModel: jest.fn(),
   getCachedVercelInferenceProviderIdsForModel: jest.fn(),
   getVercelLanguageModelIdsFromDatabase: jest.fn(),
+  resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => {
   const actual = jest.requireActual<typeof MapModelIdToVercelModule>(
@@ -265,11 +285,144 @@ beforeEach(() => {
   jest.mocked(createDirectByokReferenceResolver).mockReset();
   jest.mocked(getOpenAiChatGptByokModelIds).mockReset().mockResolvedValue(null);
   jest.mocked(claudeBillingLinkTakesRequests).mockReset().mockResolvedValue(false);
+  jest
+    .mocked(tagClaudeBillingByokModels)
+    .mockReset()
+    .mockImplementation(async (_owner, models) => models);
   jest.mocked(getEffectiveModelDecision).mockReset().mockResolvedValue({ allowed: true });
   jest.mocked(isModelAllowedForProviderKey).mockReset().mockResolvedValue(true);
   memoizedKeys = undefined;
   readStoredKeys.mockReset().mockResolvedValue(stored([]));
   isNonTrialEnterprise.mockReset().mockResolvedValue(true);
+});
+
+describe('BYOK-only candidates with OpenRouter enabled', () => {
+  const personal = {
+    ...routing({ loadStoredByokKeys }),
+    caller: { userId: 'user-1', organizationId: undefined },
+  };
+  beforeEach(() => {
+    jest.mocked(getProviderSlugsForModels).mockResolvedValue(
+      new Map([
+        [GPT, new Set(['amazon-bedrock', 'virtual'])],
+        [GPT_US_ONLY, new Set(['amazon-bedrock', 'openai'])],
+        [CLAUDE, new Set(['anthropic'])],
+      ])
+    );
+  });
+
+  it('denies an exhausted personal candidate, preserving alternatives and unknown providers', async () => {
+    await expect(
+      byokOnlyIneligibleCandidates(personal, async () => [
+        GPT,
+        GPT,
+        GPT_US_ONLY,
+        'openai/unknown',
+        IN_REGION,
+      ])
+    ).resolves.toEqual([GPT]);
+    expect(readStoredKeys).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not load credentials for mixed or missing provider sets', async () => {
+    await expect(
+      byokOnlyIneligibleCandidates(personal, async () => [GPT_US_ONLY, 'openai/unknown'])
+    ).resolves.toEqual([]);
+    expect(readStoredKeys).not.toHaveBeenCalled();
+  });
+
+  it('checks only the routes left by the request and data collection settings', async () => {
+    const candidates = async () => [GPT_US_ONLY];
+    await expect(
+      byokOnlyIneligibleCandidates(
+        { ...personal, requestProvider: { ignore: ['openai'] } },
+        candidates
+      )
+    ).resolves.toEqual([GPT_US_ONLY]);
+    await expect(
+      byokOnlyIneligibleCandidates(
+        { ...personal, requestProvider: { only: ['bedrock'] } },
+        candidates
+      )
+    ).resolves.toEqual([GPT_US_ONLY]);
+    jest
+      .mocked(getModelNonTrainingProviderSlugsIndex)
+      .mockResolvedValueOnce(new Map([[GPT_US_ONLY, new Set(['amazon-bedrock'])]]));
+    await expect(
+      byokOnlyIneligibleCandidates(
+        { ...personal, effectivePrivacy: { data_collection: 'deny' } },
+        candidates
+      )
+    ).resolves.toEqual([GPT_US_ONLY]);
+  });
+
+  it('keeps a personal key route but never uses it for Auto Free', async () => {
+    useKeys({ providerId: 'openrouter' });
+    jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['openrouter']);
+    await expect(byokOnlyIneligibleCandidates(personal, async () => [GPT])).resolves.toEqual([]);
+    await expect(
+      byokOnlyIneligibleCandidates(
+        { ...personal, loadStoredByokKeys: null, caller: null },
+        async () => [GPT]
+      )
+    ).resolves.toEqual([GPT]);
+  });
+
+  it('respects paid enterprise exemptions for an unrestricted organization', async () => {
+    jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValueOnce(true);
+    await expect(
+      byokOnlyIneligibleCandidates(routing({ policy, loadStoredByokKeys }), async () => [
+        CLAUDE,
+        GPT,
+      ])
+    ).resolves.toEqual([GPT]);
+  });
+
+  it.each([
+    { apiKind: 'responses', denied: [CLAUDE] },
+    { apiKind: 'messages', denied: [GPT] },
+    { apiKind: 'chat_completions', denied: [GPT, CLAUDE] },
+    { apiKind: null, denied: [] },
+  ] as const)(
+    'keeps only billing connections that can serve $apiKind',
+    async ({ apiKind, denied }) => {
+      jest.mocked(getOpenAiChatGptByokModelIds).mockResolvedValue(new Set([GPT]));
+      jest
+        .mocked(tagClaudeBillingByokModels)
+        .mockImplementationOnce(async (_owner, models) =>
+          models.map(model => ({ ...model, hasUserByokAvailable: model.id === CLAUDE }))
+        );
+      await expect(
+        byokOnlyIneligibleCandidates({ ...personal, apiKind }, async () => [GPT, CLAUDE])
+      ).resolves.toEqual(denied);
+    }
+  );
+
+  it('applies organization privacy to a preview gateway key without a request provider', async () => {
+    useKeys({ providerId: 'vercel-ai-gateway' });
+    jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['vercel-ai-gateway']);
+    jest
+      .mocked(getCachedVercelLanguageModelEndpointsForModel)
+      .mockResolvedValue([
+        { providerId: 'bedrock', hasNoTraining: false, hasZdr: false, regions: new Set() },
+      ]);
+    const preview = routing({ policy, loadStoredByokKeys, region: null });
+    await expect(byokOnlyIneligibleCandidates(preview, async () => [GPT])).resolves.toEqual([]);
+    await expect(
+      byokOnlyIneligibleCandidates(
+        { ...preview, effectivePrivacy: { data_collection: 'deny' } },
+        async () => [GPT]
+      )
+    ).resolves.toEqual([GPT]);
+  });
+
+  it('uses the served target’s catalog providers for an alias', async () => {
+    const alias = '~openai/gpt-latest';
+    jest.mocked(resolveOpenRouterModelAlias).mockResolvedValueOnce(GPT);
+    await expect(byokOnlyIneligibleCandidates(personal, async () => [alias])).resolves.toEqual([
+      alias,
+    ]);
+  });
 });
 
 describe('gatewaySettingsIneligibleCandidates', () => {

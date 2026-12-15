@@ -154,8 +154,23 @@ the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
 
 Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
 `routeRejection`, `gateway-settings-candidates.ts`,
-`kiloRoutesExhaustedFor` (auto routing and anonymous, personal and organization model lists), and the
-Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+`kiloRoutesExhaustedFor` and `catalog-visibility.ts` (model lists, validation and Auto), and
+the Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+
+Built-in Auto checks matching candidates against the provider snapshot in `byok-only-candidates.ts`.
+Missing or virtual-only provider metadata is not evidence that a route is blocked. A usable key
+or billing connection can keep a candidate available; Auto Free never uses caller credentials.
+
+Deliberate limitations:
+
+- Custom routers validate new pool entries on save. A later BYOK-only rule change or lost key
+  can leave a saved entry unusable. We do not revalidate the saved pool against the catalog on
+  every decision. The owner can remove or replace the entry. Existing policy, unavailable-model
+  and inference checks still apply.
+- Model lists, validation and built-in Auto count only providers in the catalog or policy. If
+  every listed provider is BYOK-only, an unlisted partner alone does not keep a model visible,
+  even if a direct request could use that partner. Keep a listed provider eligible for Kilo
+  credits when configuring such models.
 
 ## Client-facing error statuses
 

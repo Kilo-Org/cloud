@@ -36,7 +36,7 @@ import {
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { Organization } from '@kilocode/db/schema';
-import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
+import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
 import { kiloRouteIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
@@ -157,7 +157,6 @@ export async function getAvailableModelsForOrganization(
   availableModels = await withoutUnservableByokOnlyModels(availableModels, {
     allowedProvidersByModel,
     isNonTrialEnterprise,
-    denyDataCollection: policy.dataCollection === 'deny',
   });
   availableModels = await withoutModelsGatewaySettingsRefuse(
     organization,

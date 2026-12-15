@@ -55,6 +55,7 @@ import {
   isConfiguredUnavailableModel,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
+import { byokOnlyIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/byok-only-candidates';
 import {
   gatewaySettingsIneligibleCandidates,
   type GatewaySettingsRouting,
@@ -239,6 +240,36 @@ async function resolveGatewaySettingsRouting(
   };
 }
 
+async function builtInRouteDenials(
+  ctx: ModelResolutionContext,
+  routing: GatewaySettingsRouting | null,
+  candidateIds: () => Promise<readonly string[]>,
+  free = false
+) {
+  // With OpenRouter off, the Vercel eligibility check already applies BYOK-only rules.
+  if (routing) {
+    return gatewaySettingsIneligibleCandidates(
+      free ? { ...routing, loadStoredByokKeys: null } : routing,
+      await candidateIds()
+    );
+  }
+  const caller = await ctx.callerPromise;
+  return byokOnlyIneligibleCandidates(
+    {
+      apiKind: ctx.request.kind,
+      policy: await ctx.organizationGroupPolicyPromise,
+      effectivePrivacy: ctx.effectivePrivacy,
+      requestProvider: ctx.request.body.provider,
+      caller:
+        caller.kind === 'signed-in'
+          ? { userId: caller.user.id, organizationId: caller.organizationId, botId: caller.botId }
+          : null,
+      loadStoredByokKeys: free || caller.kind !== 'signed-in' ? null : ctx.loadStoredByokKeys,
+    },
+    candidateIds
+  );
+}
+
 async function autoRoutingDenials(
   ctx: ModelResolutionContext,
   fromPolicy: (
@@ -246,16 +277,8 @@ async function autoRoutingDenials(
     memo?: PolicyEvaluationMemo
   ) => Promise<string[]>,
   fromPrivacy: (options: PrivacyCandidateOptions) => Promise<string[]>,
-  fromGatewaySettings: {
-    routing: () => Promise<GatewaySettingsRouting | null>;
-    candidateIds: () => Promise<ReadonlyArray<string>>;
-  }
+  fromRoutes: () => Promise<string[]>
 ): Promise<string[]> {
-  const gatewaySettingsDenials = async () => {
-    const routing = await fromGatewaySettings.routing();
-    if (!routing) return [];
-    return gatewaySettingsIneligibleCandidates(routing, await fromGatewaySettings.candidateIds());
-  };
   const groupPolicy = await ctx.organizationGroupPolicyPromise;
   const checkPrivacy = isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy);
   const memo = groupPolicy && checkPrivacy ? createPolicyEvaluationMemo(groupPolicy) : undefined;
@@ -271,7 +294,7 @@ async function autoRoutingDenials(
             memo,
           })
         : [],
-      gatewaySettingsDenials(),
+      fromRoutes(),
       getConfiguredUnavailableModelIdSet(),
     ]);
   return [
@@ -396,7 +419,7 @@ async function resolveAutoModelId(
         void getTableCandidateIds();
         return collectDataCollectionRequiredAutoRoutingModelIds(router, options);
       },
-      { routing: getGatewaySettingsRouting, candidateIds: getTableCandidateIds }
+      async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), getTableCandidateIds)
     );
     const result = await fetchEfficientAutoDecision({
       ...decisionRequest(ctx, owner),
@@ -420,7 +443,7 @@ async function resolveAutoModelId(
           ? deniedAutoRoutingCandidates(policy, pick, memo)
           : deniedAutoRoutingCandidates(policy, pick),
       options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
-      { routing: getGatewaySettingsRouting, candidateIds: async () => pick }
+      async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick)
     );
     // The policy denials also list the organization's whole deny list, so only the pick itself counts.
     return pickDenied.includes(decision.model) ? null : decision;
@@ -451,12 +474,14 @@ async function resolveAutoModelId(
                 ? deniedAutoRoutingCandidates(policy, servedIds, memo)
                 : deniedAutoRoutingCandidates(policy, servedIds),
             options => dataCollectionRequiredAutoRoutingCandidates(servedIds, options),
-            {
-              routing: getGatewaySettingsRouting,
-              // The gateway settings apply to the model that runs: an alias runs as its pin or
-              // stored target, which are candidates of their own, so denying the alias would also
-              // block a servable pin.
-              candidateIds: async () => servedIds.filter(id => !isLatestAliasId(id)),
+            async () => {
+              const routing = await getGatewaySettingsRouting();
+              if (!routing) return [];
+              // Check pins and live targets separately; denying an alias would block a usable pin.
+              return gatewaySettingsIneligibleCandidates(
+                routing,
+                servedIds.filter(id => !isLatestAliasId(id))
+              );
             }
           )
         );
@@ -529,14 +554,7 @@ async function resolveAutoModelId(
           return false;
         }
         // Free models are served on Kilo's own accounts, so BYOK keys are not considered.
-        return (
-          !routing ||
-          (
-            await gatewaySettingsIneligibleCandidates({ ...routing, loadStoredByokKeys: null }, [
-              modelId,
-            ])
-          ).length === 0
-        );
+        return (await builtInRouteDenials(ctx, routing, async () => [modelId], true)).length === 0;
       },
     },
     ctx.request,

@@ -105,6 +105,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import { byokOnlyIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/byok-only-candidates';
 import type * as AutoRoutingDeniedModelsModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
@@ -486,6 +487,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () => ({
   gatewaySettingsIneligibleCandidates: jest.fn(async () => []),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/byok-only-candidates', () => ({
+  byokOnlyIneligibleCandidates: jest.fn(async () => []),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => {
   const actual = jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
@@ -8312,6 +8316,51 @@ describe('auto routing with organization gateway settings', () => {
     expect(deniedModelIds).not.toContain(inRegionModel);
   });
 
+  it('filters personal classifier candidates and rechecks a pick outside the cached table', async () => {
+    const newModel = 'vendor/new-model';
+    jest
+      .mocked(byokOnlyIneligibleCandidates)
+      .mockImplementationOnce(async (_routing, candidates) => {
+        expect(await candidates()).toEqual([inRegionModel, outOfRegionModel]);
+        return [outOfRegionModel];
+      })
+      .mockImplementationOnce(async (_routing, candidates) => {
+        expect(await candidates()).toEqual([newModel]);
+        return [newModel];
+      });
+    mockedFetchEfficientAutoDecision.mockResolvedValueOnce({
+      decision: { ...routedDecision, model: newModel, entry: { kind: 'gateway', model: newModel } },
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+    const decide = jest.fn();
+    mockedApplyResolvedAutoModel.mockImplementationOnce(async params => {
+      decide(await params.efficientDecision?.());
+      return { kind: 'auto_routing_unavailable' };
+    });
+    await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+    expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ deniedModelIds: [outOfRegionModel] })
+    );
+    expect(decide).toHaveBeenCalledWith(null);
+  });
+
+  it('excludes an exhausted Auto Free candidate without consulting personal keys', async () => {
+    const model = `${outOfRegionModel}:free`;
+    jest.mocked(byokOnlyIneligibleCandidates).mockResolvedValueOnce([model]);
+    let allowed: boolean | undefined;
+    mockedApplyResolvedAutoModel.mockImplementationOnce(async params => {
+      allowed = await params.isAutoFreeCandidateAllowed?.(model);
+      return { kind: 'no_free_models_available' };
+    });
+    await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+    expect(allowed).toBe(false);
+    expect(byokOnlyIneligibleCandidates).toHaveBeenCalledWith(
+      expect.objectContaining({ loadStoredByokKeys: null }),
+      expect.any(Function)
+    );
+  });
+
   it('denies the frontier routing table candidates the region rules out', async () => {
     regionEnabled();
 
@@ -9058,6 +9107,7 @@ describe('auto routing with organization gateway settings', () => {
         expect.objectContaining({ deniedModelIds: [] })
       );
       expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+      expect(byokOnlyIneligibleCandidates).not.toHaveBeenCalled();
     });
 
     it('accepts every Auto Free candidate', async () => {

@@ -13,7 +13,7 @@ import { customRouterModelId, isCustomRouterModelId } from '@kilocode/auto-routi
 import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { isUnreadableOrganizationError, organizationMemberCatalog } from './organization-catalog';
 import { tagPersonalByokAvailability } from './personal-catalog';
-import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
+import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
 
 type ValidationResult = { valid: true } | { valid: false; reason: 'unavailable' };
 

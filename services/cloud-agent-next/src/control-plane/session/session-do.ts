@@ -327,6 +327,7 @@ const WORKTREE_GIT_PREPARE_POLL_MS = 500;
 import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js';
 import {
   SandboxStatusSnapshotSchema,
+  sandboxStatusHasAllocation,
   type SandboxStatusSnapshot,
 } from '../../shared/sandbox-status.js';
 import type {
@@ -585,6 +586,8 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
 /** The sandbox status stream upgrade is a DO-to-DO call; keep a failed one cheap. */
 const SANDBOX_STATUS_OPEN_DEADLINE_MS = 5_000;
+/** The Sandbox DO answers a status request for a sandbox with no owner yet with this status. */
+const SANDBOX_STATUS_NOT_ALLOCATED = 409;
 /** One reopen attempt after a closed proxy; after that the bootstrap reads converge it. */
 const SANDBOX_STATUS_REOPEN_DELAY_MS = 2_000;
 /**
@@ -5729,14 +5732,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const sandboxId = this.registration?.sandboxId;
     const peer = sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
     if (peer === null) return unavailableStatusSnapshot();
+    const snapshot = await peer
+      .getStatusSnapshot(statusWorkspaceIdentity(this.registration))
+      .catch(() => null);
     // A bootstrap read is also the self-healing point for the pushed snapshot:
     // if the object was evicted, the status proxy is gone and this restores it.
-    this.ctx.waitUntil(this.openSandboxStatusSubscription());
-    try {
-      return await peer.getStatusSnapshot(statusWorkspaceIdentity(this.registration));
-    } catch {
-      return unavailableStatusSnapshot();
-    }
+    // Only a read that proves there is no allocation skips that attempt: a sandbox
+    // with no owner has nothing to stream, while a failed read says nothing about
+    // the sandbox.
+    if (snapshot === null || sandboxStatusHasAllocation(snapshot))
+      this.ctx.waitUntil(this.openSandboxStatusSubscription());
+    return snapshot ?? unavailableStatusSnapshot();
   }
 
   /**
@@ -6728,6 +6734,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       );
       const socket = response.webSocket;
       if (!socket) {
+        if (response.status === SANDBOX_STATUS_NOT_ALLOCATED) {
+          logger
+            .withFields({
+              event: 'cloud_sandbox_status_proxy',
+              outcome: 'not_allocated',
+              sessionId: this.sessionId,
+            })
+            .info('Sandbox status stream waits for an allocation');
+          return;
+        }
         logger
           .withFields({
             event: 'cloud_sandbox_status_proxy',
@@ -6996,6 +7012,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const route = persistedRouteView(view, previous);
     await this.persistRoute(route);
+    // The route leaves `unknown` only after the sandbox claimed this chat's owner,
+    // so an open chat can receive live status from that point without waiting for
+    // a bootstrap read or a new stream socket.
+    if (previous.state === 'unknown' && view.state !== 'unknown')
+      this.ctx.waitUntil(this.openSandboxStatusSubscription());
     if (
       (route.state === 'ready' || route.state === 'failed') &&
       previousAttemptId !== route.attemptId &&

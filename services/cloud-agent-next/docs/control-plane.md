@@ -2927,17 +2927,21 @@ one-second leading/trailing window on its alarm, so a burst of shell or subagent
 events becomes one publication. Sandbox status is republished from the sandbox
 status stream the Session DO proxies while a chat stream socket is open, and a
 client bootstrap read reopens that proxy if the object was evicted; a closed
-proxy gets one reopen attempt. The proxy
-exists only while an attended workspace socket exists: a chat stream socket or a
-bridged browser terminal socket. With neither, the toolbar badge reads the status
-once on mount, on user-socket reconnect and on window focus, and no proxy is
-opened for an unattended session. Ingest proves on every publication that the
-owner still reaches the exact session and its organization, so a removed
-organization member's still-open socket receives nothing the reads would refuse,
-and an organization frame skips a subscription-only viewer socket whose
-organization reads are restricted. A sandbox frame names the worktree whose
-sandbox it describes, so every chat of that worktree applies or reads the same
-snapshot.
+proxy gets one reopen attempt. A sandbox that has no allocation yet has no owner
+to stream from, so it answers the request with its own status (409) rather than
+the owner-mismatch refusal (403). That is not a failure: the bootstrap read
+reports the unallocated snapshot, and the proxy opens from the first route view
+this chat receives after that allocation, or from the next bootstrap read that
+sees it. The proxy exists only while an attended workspace socket exists:
+a chat stream socket or a bridged browser terminal socket. With neither, the
+toolbar badge reads the status once on mount, on user-socket reconnect and on
+window focus, and no proxy is opened for an unattended session. Ingest proves on
+every publication that the owner still reaches the exact session and its
+organization, so a removed organization member's still-open socket receives
+nothing the reads would refuse, and an organization frame skips a
+subscription-only viewer socket whose organization reads are restricted. A
+sandbox frame names the worktree whose sandbox it describes, so every chat of
+that worktree applies or reads the same snapshot.
 Wakeup frames are read triggers and carry only the session and its scope: the
 browser cancels any in-flight read of the exact wakeup key and refetches it, so a
 delayed mount or reconnect response cannot restore a cancelled bar. The personal

@@ -58,7 +58,7 @@ jobs:
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7
         with:
           path: ${{ runner.temp }}/uts-migrate-workspace.tar.zst
-          key: ${{ runner.os }}-${{ runner.arch }}-uts-migrate-ws-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'services/uts/package.json', 'packages/*/package.json', 'patches/**') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-uts-migrate-ws-${{ hashFiles('.nvmrc', '.npmrc', '.pnpmfile.cjs', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'services/uts/package.json', 'packages/*/package.json', 'patches/**') }}
 
       - name: Setup pnpm
         if: steps.detect.outputs.run_migrate != 'false' && steps.ws_cache.outputs.cache-hit != 'true'

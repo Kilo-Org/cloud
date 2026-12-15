@@ -307,7 +307,10 @@ test('partial selections distinguish direct roots, include dev for web, and hash
 
   // Transitive relative imports from a root-read file invalidate keys.
   repo.write('root-helper.mjs', 'export const helper = 1;\n');
-  repo.write('root-entry.mjs', "import { helper } from './root-helper.mjs'; export const x = helper;\n");
+  repo.write(
+    'root-entry.mjs',
+    "import { helper } from './root-helper.mjs'; export const x = helper;\n"
+  );
   repo.write('packages/a/src/root-consumer.ts', "import '../../../root-entry.mjs';\n");
   repo.commit('root transitive v1');
   const rootTransBefore = run(repo.root, argsFor('@t/a', 'test')).key;

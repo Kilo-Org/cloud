@@ -294,18 +294,36 @@ describe('Axiom APL query route', () => {
   });
 
   it.each([
-    "['vercel'] | join (externaldata(id:string)[]) on id",
     "['supabase-production'] | count",
-    "['vercel'] | union ['cloudflare-logpush'], ['supabase-production']",
-    "['vercel'] | join kind=inner (['supabase-production'] | project id) on id",
-    "['vercel'] | lookup ['supabase-production'] on id",
+    "['cloudflare-workers-uts'] | count",
+  ])('admits allowlisted telemetry dataset query: %s', async apl => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: [apl.includes('supabase-production') ? 'supabase-production' : 'cloudflare-workers-uts'],
+        status: { rowsMatched: 1, isPartial: false },
+        tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[1]] }],
+      })
+    );
+    const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({ status: 'ok', rowCount: 1 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "['vercel'] | join (externaldata(id:string)[]) on id",
+    "['platform-audit'] | count",
+    "['vercel'] | union ['cloudflare-logpush'], ['platform-audit']",
+    "['vercel'] | join kind=inner (['platform-audit'] | project id) on id",
+    "['vercel'] | lookup ['platform-audit'] on id",
     "['vercel'] | lookup ['cloudflare-logpush'] on id",
-    "['vercel'] | union (['kilo-audit'] | union ['supabase-production'])",
+    "['vercel'] | union (['kilo-audit'] | union ['platform-audit'])",
     "['*'] | count",
     "['vercel'] | union *",
     "['vercel'] | union withsource=source vercel*",
-    "['vercel'] | where id in (['supabase-production'])",
-    "['vercel'] | count; ['supabase-production'] | count",
+    "['vercel'] | where id in (['platform-audit'])",
+    "['vercel'] | count; ['platform-audit'] | count",
+
     `['vercel'] | count // ${TEST_TOKEN}`,
     "['vercel'] | make-series count() on _time step 1h",
     "['vercel'] | mv-expand message",

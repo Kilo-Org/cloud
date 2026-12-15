@@ -12,6 +12,8 @@ import {
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
+  STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
@@ -2364,6 +2366,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy token management; granted to web in production only',
     [STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope]:
       'internal-read-proxy demotion revocation; granted to web in production only',
+    [STS_INTERNAL_READ_PROXY_AXIOM_READ.scope]:
+      'internal-read-proxy Axiom APL read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope]:
+      'internal-read-proxy Postgres EXPLAIN read; granted to kwf-scanner in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
     'kiloclaw:platform.status.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
@@ -2844,6 +2850,25 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       ).toEqual([]);
     }
     expect(policyIndex.get('production', 'kwf-janitor-sentry')).toBeNull();
+  });
+
+  it('grants internal-read-proxy:axiom.read and db.explain ONLY to kwf-scanner in production', () => {
+    for (const entry of [STS_INTERNAL_READ_PROXY_AXIOM_READ, STS_INTERNAL_READ_PROXY_DB_EXPLAIN]) {
+      expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
+      expect(
+        policyIndex
+          .forEnvironment('production')
+          .filter(policy => policy.scopes.includes(entry.scope))
+          .map(policy => policy.workload)
+          .sort()
+      ).toEqual(['kwf-scanner']);
+      expect(
+        policyIndex
+          .forEnvironment('development')
+          .filter(policy => policy.scopes.includes(entry.scope))
+      ).toEqual([]);
+      expect(policyIndex.get('production', 'kwf-fixer')?.scopes ?? []).not.toContain(entry.scope);
+    }
   });
 
   it('grants internal-read-proxy only its read-only upstream credentials, in production only', () => {

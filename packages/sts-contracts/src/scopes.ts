@@ -1,5 +1,7 @@
 import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
 import {
+  STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -1073,7 +1075,12 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   // Internal Read Proxy Sentry read (`internal-read-proxy:sentry.read`); granted ONLY to the
   // `kwf-janitor-sentry` workload in production (not to `web`).
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
+  // Internal Read Proxy Axiom APL and Postgres EXPLAIN read scopes; granted ONLY to
+  // `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
+  STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
 ];
+
 
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = Object.fromEntries(
   [

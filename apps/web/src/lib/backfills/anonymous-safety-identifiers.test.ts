@@ -2,13 +2,8 @@ import { eq } from 'drizzle-orm';
 import { anonymous_safety_identifiers as identifiers, http_ip } from '@kilocode/db';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { backfillAnonymousSafetyIdentifiers } from './anonymous-safety-identifiers';
-import * as batch from './batch';
 
-jest.mock('./batch', () => ({
-  __esModule: true,
-  BACKFILL_BATCH_SIZE: 2,
-  BACKFILL_BATCHES_PER_REQUEST: 3,
-}));
+jest.mock('./batch', () => ({ BACKFILL_BATCH_SIZE: 2 }));
 
 let cursor: string | null;
 const checkpoint = jest.fn(async (_key: string, value: string) => {
@@ -23,6 +18,7 @@ jest.mock('@kilocode/web-shared/lib/redis', () => ({
 beforeEach(async () => {
   await cleanupDbForTest();
   cursor = null;
+  checkpoint.mockClear();
   jest.replaceProperty(process, 'env', { ...process.env, OPENROUTER_ORG_ID: 'synthetic-org' });
 });
 
@@ -33,73 +29,66 @@ async function insertIps(...ids: number[]) {
 }
 
 const run = () => backfillAnonymousSafetyIdentifiers(Infinity);
+const ids = (start: number, count: number) => Array.from({ length: count }, (_, i) => start + i);
 
-it('prioritizes new IPs, resumes across sparse IDs, and revisits late commits', async () => {
-  await insertIps(1, 3, 4, 6, 7, 8, 9);
-  expect(await run()).toEqual({ processed: 6, sweepComplete: false });
-  expect(cursor).toBe('backfill:3:9');
-  await insertIps(5, 10);
+it('shares ten pages between new IPs and history on both initial and later sweeps', async () => {
+  await insertIps(1, 3, 4, ...ids(6, 18));
+  expect(await run()).toEqual({ processed: 20, sweepComplete: false });
+  expect(cursor).toBe('3:23');
+  await insertIps(5, 24);
   expect(await run()).toEqual({ processed: 2, sweepComplete: true });
-  expect(await db.select().from(identifiers).where(eq(identifiers.http_ip_id, 10))).toHaveLength(1);
-  // The two fully indexed pages ahead of the late commit fit in one maintenance run.
+  expect(await db.select().from(identifiers).where(eq(identifiers.http_ip_id, 24))).toHaveLength(1);
+  // One page checks new IPs, then nine scan the 18 newest rows (24 through 7).
   expect(await run()).toEqual({ processed: 0, sweepComplete: false });
-  expect(await run()).toEqual({ processed: 1, sweepComplete: false });
-  expect(await db.select().from(identifiers)).toHaveLength(9);
+  expect(cursor).toBe('7:24');
+  expect(checkpoint).toHaveBeenLastCalledWith(expect.any(String), '7:24', { ex: 604800 });
+  expect(await run()).toEqual({ processed: 1, sweepComplete: true });
+  expect(await db.select().from(identifiers)).toHaveLength(23);
   await db.delete(http_ip).where(eq(http_ip.http_ip_id, 5));
-  expect(await db.select().from(identifiers)).toHaveLength(8);
-});
-
-it('caps maintenance at ten historical pages in addition to new IPs', async () => {
-  jest.replaceProperty(batch, 'BACKFILL_BATCHES_PER_REQUEST', 50);
-  await insertIps(...Array.from({ length: 21 }, (_, index) => index + 1));
-  expect(await run()).toEqual({ processed: 21, sweepComplete: true });
-  await insertIps(22, 23, 24);
-  expect(await run()).toEqual({ processed: 3, sweepComplete: false });
-  expect(cursor).toBe('recheck:5:24');
-  expect(await run()).toEqual({ processed: 0, sweepComplete: true });
+  expect(await db.select().from(identifiers)).toHaveLength(22);
 });
 
 it('finishes a burst larger than the run budget before completing the older sweep', async () => {
-  await insertIps(1, 2, 3, 4, 5, 6, 7);
-  expect(await run()).toEqual({ processed: 6, sweepComplete: false });
-  await insertIps(8, 9, 10, 11, 12, 13, 14);
-  expect(await run()).toEqual({ processed: 6, sweepComplete: false });
-  await insertIps(15);
+  await insertIps(...ids(1, 21));
+  expect(await run()).toEqual({ processed: 20, sweepComplete: false });
+  await insertIps(...ids(22, 21));
+  expect(await run()).toEqual({ processed: 20, sweepComplete: false });
+  await insertIps(43);
   expect(await run()).toEqual({ processed: 3, sweepComplete: true });
-  expect(await db.select().from(identifiers)).toHaveLength(15);
+  expect(await db.select().from(identifiers)).toHaveLength(43);
 });
 
 it('keeps filling gaps after a failed checkpoint write and a lost cursor', async () => {
-  await insertIps(1, 2, 3, 4, 5, 6, 7);
+  await insertIps(...ids(1, 21));
   checkpoint
     .mockImplementationOnce(async (_key, value) => {
       cursor = value;
     })
     .mockRejectedValueOnce(new Error('checkpoint failed'));
-  expect(await run()).toEqual({ processed: 6, sweepComplete: false });
-  expect(cursor).toBe('backfill:6:7');
+  expect(await run()).toEqual({ processed: 20, sweepComplete: false });
+  expect(cursor).toBe('20:21');
   cursor = null;
   expect(await run()).toEqual({ processed: 1, sweepComplete: true });
-  expect(await db.select().from(identifiers)).toHaveLength(7);
+  expect(await db.select().from(identifiers)).toHaveLength(21);
 });
 
 it.each(['connect', 'read', 'write'] as const)(
   'converges across runs when Redis %s stays unavailable',
   async failure => {
-    await insertIps(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+    await insertIps(...ids(1, 41));
     // A readable but unwritable cache can keep returning the same stale high-water mark.
-    cursor = 'recheck:2:13';
+    cursor = '2:41';
     for (let i = 0; i < 4; i++) {
       const error = new Error('Redis unavailable');
       if (failure === 'connect') connect.mockRejectedValueOnce(error);
       if (failure === 'read') readCursor.mockRejectedValueOnce(error);
       if (failure === 'write') checkpoint.mockRejectedValueOnce(error);
       const result = await run();
-      expect(result.processed).toBeLessThanOrEqual(6);
+      expect(result.processed).toBeLessThanOrEqual(20);
       if (result.sweepComplete) break;
     }
-    expect(await db.select().from(identifiers)).toHaveLength(13);
-    await insertIps(14);
+    expect(await db.select().from(identifiers)).toHaveLength(41);
+    await insertIps(42);
     expect(await run()).toEqual({ processed: 1, sweepComplete: true });
   }
 );

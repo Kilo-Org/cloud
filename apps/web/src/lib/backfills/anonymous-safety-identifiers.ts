@@ -10,9 +10,9 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { ANONYMOUS_SAFETY_CURSOR } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { BACKFILL_BATCH_SIZE, BACKFILL_BATCHES_PER_REQUEST } from './batch';
+import { BACKFILL_BATCH_SIZE } from './batch';
 
-const RECHECK_PAGES_PER_RUN = 10;
+const PAGES_PER_RUN = 10;
 
 function identifiersForIp(id: number, ip: string) {
   const userId = getAnonymousUserId(ip);
@@ -63,7 +63,7 @@ async function readCheckpoint() {
   try {
     const redis = await getDeferredRedisClient();
     const stored = await redis.get<string>(ANONYMOUS_SAFETY_CURSOR);
-    return { redis, cursor: /^(backfill|recheck):(\d{1,10}):(\d{1,10})$/.exec(stored ?? '') };
+    return { redis, cursor: /^(\d{1,10}):(\d{1,10})$/.exec(stored ?? '') };
   } catch {
     warnExceptInTest('Anonymous safety identifier checkpoint unavailable; using PostgreSQL');
     return null;
@@ -73,16 +73,14 @@ async function readCheckpoint() {
 export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
   let cache = await readCheckpoint();
   const cursor = cache?.cursor;
-  const rechecking = cursor?.[1] === 'recheck';
-  let before = Number(cursor?.[2] ?? 0);
-  let newest = Number(cursor?.[3] ?? 0);
+  let before = Number(cursor?.[1] ?? 0);
+  let newest = Number(cursor?.[2] ?? 0);
   // Seed from the newest page. Then catch up in ascending order so a burst spanning
   // multiple runs never overwrites the separate descending historical checkpoint.
   let catchingUp = newest > 0;
-  let historicalPages = 0;
   let processed = 0;
   let sweepComplete = false;
-  for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
+  for (let i = 0; i < PAGES_PER_RUN; i++) {
     if (Date.now() >= deadlineAt) break;
     const page = catchingUp
       ? await fillPage('new', newest)
@@ -91,15 +89,13 @@ export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
     if (catchingUp) {
       newest = page.last ?? newest;
     } else {
-      historicalPages++;
       if (!newest) newest = page.first ?? 0;
       sweepComplete = !page.full;
       before = page.full ? (page.last ?? 0) : 0;
     }
     if (cache) {
-      const phase = rechecking || sweepComplete ? 'recheck' : 'backfill';
       try {
-        await cache.redis.set(ANONYMOUS_SAFETY_CURSOR, `${phase}:${before}:${newest}`, {
+        await cache.redis.set(ANONYMOUS_SAFETY_CURSOR, `${before}:${newest}`, {
           ex: 7 * 24 * 60 * 60,
         });
       } catch {
@@ -112,8 +108,7 @@ export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
         continue;
       }
     }
-    // Limit routine sweeps without slowing new IPs, the initial backfill or outage recovery.
-    if (sweepComplete || (cache && rechecking && historicalPages >= RECHECK_PAGES_PER_RUN)) break;
+    if (sweepComplete) break;
     if (!page.full) catchingUp = false;
   }
   return { processed, sweepComplete };

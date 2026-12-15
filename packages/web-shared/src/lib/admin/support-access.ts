@@ -191,7 +191,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.mcpGuardrails.list', 'manage'],
   ['organizations.modes.list'],
   ['organizations.modes.getById'],
-  ['organizations.sso.getConfig'],
+  ['organizations.sso.getConfig', 'manage'],
   ['organizations.usageDetails.getFeatureAdoption'],
   ['organizations.usageDetails.getRecommendations'],
   ['organizations.usageDetails.getAIAdoptionTimeseries'],

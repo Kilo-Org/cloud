@@ -185,6 +185,14 @@ type WSAttachment =
 type CliAttachment = Extract<WSAttachment, { role: 'cli' }>;
 type WebAttachment = Extract<WSAttachment, { role: 'web' }>;
 
+/**
+ * One live CLI connection in the in-memory index. The socket's attachment holds
+ * the connection's session rows, which is the object that is not cheap to read,
+ * so the entry keeps the only attachment field a liveness read needs: the relay
+ * grant, whose expiry decides the socket the same way the attachment does.
+ */
+type LiveCliSocket = { ws: WebSocket; grant?: CliRelayGrant };
+
 // Type re-export so test files and other internal callers can reference the
 // connection-row shape from a single place.
 // Instance metadata stays optional for old producers and hibernated attachments.
@@ -581,6 +589,14 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   // Which CLI connection owns each session
   private sessionOwners = new Map<string, string>();
+  /**
+   * The live CLI sockets by connectionId. A read must not deserialize every CLI
+   * attachment to learn which connections are live: the aggregate, a status
+   * update and each ownership lookup read this index instead. It is maintained
+   * on attach, replacement, disconnect, heartbeat timeout and device close, and
+   * rebuilt from the attachments after hibernation.
+   */
+  private liveCliSockets = new Map<string, LiveCliSocket>();
   // Last reported attachment shape per CLI connection, so a steady trim logs once
   private trimReport = new Map<string, string>();
   // Last reported heartbeat shape per CLI connection, so a steady cut logs once
@@ -662,6 +678,10 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
         cliCount++;
         const { connectionId, sessions, protocolVersion, capabilities } = attachment;
+        this.liveCliSockets.set(
+          connectionId,
+          attachment.grant ? { ws, grant: attachment.grant } : { ws }
+        );
         this.connectionSessions.set(connectionId, sessions);
         this.connectionProtocolVersion.set(connectionId, protocolVersion);
         this.connectionCapabilities.set(connectionId, capabilities);
@@ -775,6 +795,9 @@ export class UserConnectionDO extends DurableObject<Env> {
       };
       this.ctx.acceptWebSocket(server, grant ? ['cli', 'uts-cli'] : ['cli']);
       server.serializeAttachment(attachment);
+      // The replacement takes the connection id before the closing socket's
+      // close event runs, so that event can see it was replaced.
+      this.registerLiveCliSocket(server, connectionId, grant);
       this.lastHeartbeatAt.set(connectionId, now);
       this.scheduleNextAlarm(now);
 
@@ -998,16 +1021,15 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     for (const connectionId of staleConnectionIds) {
-      for (const ws of this.ctx.getWebSockets('cli')) {
-        const att = ws.deserializeAttachment() as WSAttachment | null;
-        if (att?.role === 'cli' && att.connectionId === connectionId) {
-          console.log('Closing stale CLI connection (heartbeat timeout)', {
-            connectionId,
-          });
-          ws.close(4408, 'heartbeat timeout');
-          break;
-        }
-      }
+      const entry = this.liveCliSockets.get(connectionId);
+      if (!entry) continue;
+      console.log('Closing stale CLI connection (heartbeat timeout)', {
+        connectionId,
+      });
+      // Drop the index entry with the socket: a timed-out connection is no
+      // longer routable while the close event is still in flight.
+      this.liveCliSockets.delete(connectionId);
+      entry.ws.close(4408, 'heartbeat timeout');
     }
   }
 
@@ -1195,6 +1217,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const previousSessions = this.connectionSessions.get(connectionId) ?? [];
     const now = Date.now();
     this.lastHeartbeatAt.set(connectionId, now);
+    this.registerLiveCliSocket(ws, connectionId, attachment.grant);
     this.connectionProtocolVersion.set(connectionId, protocolVersion);
     this.connectionCapabilities.set(connectionId, capabilities);
     this.scheduleNextAlarm(now);
@@ -2828,16 +2851,11 @@ export class UserConnectionDO extends DurableObject<Env> {
   ): Promise<void> {
     const { connectionId } = attachment;
 
-    // If another CLI socket already has this connectionId, this is a stale
-    // close from a reconnect — the replacement socket is already active.
-    // Exclude the closing socket: under wrangler/workerd, getWebSockets() still
-    // includes it during webSocketClose, so matching self would always look "replaced"
-    // and skip ownership cleanup + attention reset (DEF-5 E2E failure).
-    const replaced = this.ctx.getWebSockets('cli').some(ws => {
-      if (ws === disconnectedWs) return false;
-      const att = ws.deserializeAttachment() as WSAttachment | null;
-      return att?.role === 'cli' && att.connectionId === connectionId;
-    });
+    // If the index already names a different socket for this connection id, this
+    // is a stale close from a reconnect — the replacement socket is active and
+    // owns the sessions, so it must keep its entry.
+    const current = this.liveCliSockets.get(connectionId);
+    const replaced = current !== undefined && current.ws !== disconnectedWs;
 
     // Fail pending commands that targeted this specific socket.
     // Await so the durable terminal entries are persisted before we proceed
@@ -2850,6 +2868,8 @@ export class UserConnectionDO extends DurableObject<Env> {
       });
       return;
     }
+
+    this.liveCliSockets.delete(connectionId);
 
     const sessions = this.connectionSessions.get(connectionId) ?? [];
     // A row the heartbeat cap cut is still advertised by the CLI, so it is not
@@ -3199,12 +3219,15 @@ export class UserConnectionDO extends DurableObject<Env> {
   closeDeviceSockets(deviceSessionId: string): number {
     this.deviceAdmission.close(deviceSessionId);
     let closed = 0;
+    const closedSockets = new Set<WebSocket>();
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.deviceSessionId !== deviceSessionId) continue;
       ws.close(1000, 'device session revoked');
+      closedSockets.add(ws);
       closed++;
     }
+    this.dropLiveCliSockets(closedSockets);
     return closed;
   }
 
@@ -3215,7 +3238,15 @@ export class UserConnectionDO extends DurableObject<Env> {
     for (const ws of sockets) {
       ws.close(1000, 'device session revoked');
     }
+    this.liveCliSockets.clear();
     return sockets.length;
+  }
+
+  /** Remove index entries for sockets this object just closed. */
+  private dropLiveCliSockets(sockets: ReadonlySet<WebSocket>): void {
+    for (const [connectionId, entry] of this.liveCliSockets) {
+      if (sockets.has(entry.ws)) this.liveCliSockets.delete(connectionId);
+    }
   }
 
   private isSessionDeleted(sessionId: string): boolean {
@@ -3317,12 +3348,11 @@ export class UserConnectionDO extends DurableObject<Env> {
       const data = parsed.data;
       const sessionId = 'session' in data ? data.session.sessionId : data.sessionId;
       const owner = this.sessionOwners.get(sessionId);
-      const socket = this.ctx.getWebSockets('cli').find(ws => {
-        if (ws.readyState !== WebSocket.OPEN) return false;
-        const attachment = ws.deserializeAttachment() as WSAttachment | null;
-        return attachment?.role === 'cli' && attachment.connectionId === owner;
-      });
-      const attachment = socket?.deserializeAttachment() as WSAttachment | null | undefined;
+      const socket = owner === undefined ? undefined : this.findCliByConnectionId(owner);
+      const attachment =
+        socket?.readyState === WebSocket.OPEN
+          ? (socket.deserializeAttachment() as WSAttachment | null)
+          : undefined;
       if (socket && attachment?.role === 'cli') {
         const previousRootStatuses = new Map(
           this.aggregateSessions().map(session => [session.id, session.status])
@@ -3998,14 +4028,49 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private findCliByConnectionId(connectionId: string): WebSocket | undefined {
-    for (const ws of this.ctx.getWebSockets('cli')) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role === 'cli' && attachment.connectionId === connectionId) {
-        if (attachment.grant && !this.isLiveGrantSocket(ws, attachment.grant)) continue;
-        return ws;
-      }
+    const entry = this.liveCliSockets.get(connectionId);
+    if (!entry) return undefined;
+    if (entry.grant && !this.isLiveGrantSocket(entry.ws, entry.grant)) {
+      this.liveCliSockets.delete(connectionId);
+      return undefined;
     }
-    return undefined;
+    // The runtime socket list stays authoritative: an index entry whose socket
+    // it no longer reports is stale and must not stay routable.
+    if (!this.ctx.getWebSockets('cli').includes(entry.ws)) {
+      this.liveCliSockets.delete(connectionId);
+      return undefined;
+    }
+    return entry.ws;
+  }
+
+  /** Record the socket that currently serves this connection id. */
+  private registerLiveCliSocket(
+    ws: WebSocket,
+    connectionId: string,
+    grant: CliRelayGrant | undefined
+  ): void {
+    this.liveCliSockets.set(connectionId, grant ? { ws, grant } : { ws });
+  }
+
+  /**
+   * The connection ids that still have a live CLI socket, read from the index.
+   * A grant expiry and a socket the runtime already dropped are pruned here so
+   * the aggregate never serves a connection that no read can route to.
+   */
+  private liveCliConnectionIds(): Set<string> {
+    const sockets = new Set(this.ctx.getWebSockets('cli'));
+    const connectionIds = new Set<string>();
+    for (const [connectionId, entry] of this.liveCliSockets) {
+      if (
+        !sockets.has(entry.ws) ||
+        (entry.grant && !this.isLiveGrantSocket(entry.ws, entry.grant))
+      ) {
+        this.liveCliSockets.delete(connectionId);
+        continue;
+      }
+      connectionIds.add(connectionId);
+    }
+    return connectionIds;
   }
 
   private canSendToWeb(attachment: WebAttachment): boolean {
@@ -4834,14 +4899,10 @@ export class UserConnectionDO extends DurableObject<Env> {
       capabilities?: ConnectionCapabilities;
     }
   > {
-    // Build set of connectionIds that still have a live CLI WebSocket.
-    // This guards against stale entries that persist if a close event is delayed.
-    const liveConnectionIds = new Set<string>();
-    for (const ws of this.ctx.getWebSockets('cli')) {
-      const att = ws.deserializeAttachment() as WSAttachment | null;
-      if (att?.role === 'cli' && (!att.grant || this.isLiveGrantSocket(ws, att.grant)))
-        liveConnectionIds.add(att.connectionId);
-    }
+    // Connection ids that still have a live CLI WebSocket. The index is
+    // maintained on attach, replacement, close, heartbeat timeout and device
+    // close, so this read never deserializes a CLI attachment.
+    const liveConnectionIds = this.liveCliConnectionIds();
 
     const result: Array<
       HeartbeatSession & {

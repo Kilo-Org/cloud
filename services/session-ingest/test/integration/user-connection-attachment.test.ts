@@ -128,3 +128,75 @@ it('closes live web and CLI sockets for the account', async () => {
   expect(await stub.closeAllSockets()).toBe(2);
   await expect(Promise.all(closed)).resolves.toEqual([1000, 1000]);
 });
+
+it('serves the live list from the socket index on a web connect', async () => {
+  const stub = env.USER_CONNECTION_DO.get(env.USER_CONNECTION_DO.newUniqueId());
+  const connect = async (path: string) => {
+    const response = await stub.fetch(`http://local/${path}`, {
+      headers: { Upgrade: 'websocket' },
+    });
+    expect(response.status).toBe(101);
+    if (!response.webSocket) throw new Error('Expected a WebSocket');
+    response.webSocket.accept();
+    return response.webSocket;
+  };
+  const nextMessage = (socket: WebSocket) =>
+    new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('Timed out waiting for a socket message')),
+        5_000
+      );
+      socket.addEventListener(
+        'message',
+        event => {
+          clearTimeout(timer);
+          resolve(JSON.parse(String(event.data)));
+        },
+        { once: true }
+      );
+    });
+
+  const first = await connect('cli?connectionId=cli-1&kiloUserId=user-1');
+  const second = await connect('cli?connectionId=cli-2&kiloUserId=user-1');
+  try {
+    for (const [socket, sessionId] of [
+      [first, 's1'],
+      [second, 's2'],
+    ] as const) {
+      const ack = nextMessage(socket);
+      socket.send(
+        JSON.stringify({
+          type: 'heartbeat',
+          sessions: [{ id: sessionId, status: 'busy', title: 'Fix bug' }],
+        })
+      );
+      await expect(ack).resolves.toEqual({ type: 'heartbeat_ack' });
+    }
+
+    // The web connect sends `sessions.list` from the connection index; the
+    // index entries must match the sockets the runtime reports, or this list
+    // would be empty.
+    const viewer = await connect('web?connectionId=web-1&kiloUserId=user-1');
+    try {
+      await expect(nextMessage(viewer)).resolves.toMatchObject({
+        type: 'system',
+        event: 'sessions.list',
+        data: {
+          sessions: [
+            { id: 's1', status: 'busy', title: 'Fix bug', connectionId: 'cli-1' },
+            { id: 's2', status: 'busy', title: 'Fix bug', connectionId: 'cli-2' },
+          ],
+        },
+      });
+      const live = await runInDurableObject(stub, (instance: UserConnectionDO) =>
+        instance.getActiveSessions()
+      );
+      expect(live.map(session => session.id)).toEqual(['s1', 's2']);
+    } finally {
+      viewer.close();
+    }
+  } finally {
+    first.close();
+    second.close();
+  }
+});

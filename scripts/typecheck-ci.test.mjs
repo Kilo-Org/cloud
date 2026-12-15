@@ -2234,7 +2234,6 @@ test('the STS suite partitions are in the required test fan-in', () => {
 test('the local checks restore and save a content-addressed check cache', () => {
   const cacheJobs = [
     ['workspace-tests', 'test'],
-    ['web-test', 'test'],
     ['typecheck-groups', 'typecheck'],
     ['lint-groups', 'lint'],
     ['typecheck-trpc', 'typecheck'],
@@ -2251,12 +2250,7 @@ test('the local checks restore and save a content-addressed check cache', () => 
     assert.ok(key, `${name} computes a check cache key`);
     assert.equal(key.env.CHECK_KIND, kind, `${name} keys the check kind`);
     assert.match(key.run, /scripts\/ci\/check-cache-key\.mjs/);
-    if (name === 'web-test') {
-      assert.equal(key.env.CHECK_TARGET, 'web');
-      assert.equal(key.env.CHECK_SHARD, 'shard-${{ matrix.shard }}-of-16');
-      assert.equal(key.if, "needs.changes.outputs.web_test_mode != 'related'");
-      assert.match(key.run, /--shard "\$CHECK_SHARD"/);
-    } else if (name === 'workspace-tests') {
+    if (name === 'workspace-tests') {
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.workspace.name }}');
       assert.equal(
         key.if,

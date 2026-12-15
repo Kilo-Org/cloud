@@ -267,6 +267,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
               <CardTitle className="text-base" role="heading" aria-level={4}>
                 AWS compute
               </CardTitle>
+              <Badge variant="beta">Beta</Badge>
               <Badge variant={status?.state === 'ready' ? 'new' : 'secondary'}>
                 {status?.state === 'ready'
                   ? 'Connected'

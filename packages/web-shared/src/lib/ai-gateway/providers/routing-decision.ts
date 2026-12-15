@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import {
   EnkryptGuardrailReportSchema,
   EnkryptOutputGuardrailReportSchema,
@@ -412,6 +413,8 @@ export const KiloRoutingDecisionRecordSchema = ProviderRoutingDecisionSchema.ext
   enkrypt_output: EnkryptOutputGuardrailReportSchema.optional(),
   /** Every upstream attempt, in order, when a failing BYOK key failed over to the owner's next key. */
   byok_failover_attempts: z.array(ByokFailoverAttemptSchema).optional(),
+  /** A limit returned to the caller. Recovered limits belong only to the failed attempt. */
+  chatgpt_limit_code: ChatGptSharingLimitCodeSchema.optional(),
   /** Kilo's own facts about the request, such as the upstream response id. Absent on older records. */
   kilo: KiloRequestFactsSchema.optional(),
 });

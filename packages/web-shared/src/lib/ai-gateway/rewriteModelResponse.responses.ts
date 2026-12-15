@@ -1,4 +1,9 @@
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
+import {
+  ChatGptSharingLimitCodeSchema,
+  type ChatGptSharingLimitCode,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import type { OpenRouterUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -24,6 +29,8 @@ import type OpenAI from 'openai';
 type ResponsesApiEvent = {
   type: string;
   sequence_number?: number;
+  code?: unknown;
+  error?: { code?: unknown } | null;
   response?: OpenAI.Responses.Response & ResponseMetadata & { usage?: OpenRouterUsage | null };
   item?: unknown;
 } & ResponseMetadata;
@@ -44,7 +51,8 @@ export async function rewriteModelResponse_Responses({
   reasoningEffort,
   vercelRequestId,
   keepAliveUntilFirstByte,
-}: RewriteResponseParams) {
+  onChatGptLimit,
+}: RewriteResponseParams & { onChatGptLimit?: (code: ChatGptSharingLimitCode) => void }) {
   const headers = getOutputHeaders(response);
 
   if (headers.get('content-type')?.includes('application/json')) {
@@ -108,6 +116,16 @@ export async function rewriteModelResponse_Responses({
             return;
           }
           const json = JSON.parse(event.data) as ResponsesApiEvent;
+          // The rewrite stops at the first terminal event, which can precede response.failed.
+          if (
+            usageContext.provider === OPENAI_CHATGPT_PROVIDER_ID &&
+            (json.type === 'error' || json.type === 'response.failed')
+          ) {
+            const code = ChatGptSharingLimitCodeSchema.safeParse(
+              json.type === 'error' ? (json.error?.code ?? json.code) : json.response?.error?.code
+            );
+            if (code.success) onChatGptLimit?.(code.data);
+          }
           if (json.sequence_number !== undefined) {
             nextSequenceNumber = Math.max(nextSequenceNumber, json.sequence_number + 1);
           }

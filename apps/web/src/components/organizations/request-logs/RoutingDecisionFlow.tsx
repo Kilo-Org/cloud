@@ -216,6 +216,16 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
       </FlowNode>
     );
   }
+  if (routing.chatgpt_limit_code) {
+    return (
+      <FlowNode tone="rejected" icon={Flag} isLast>
+        <span className="text-sm font-medium">ChatGPT usage limit reached</span>
+        <p className="text-muted-foreground font-mono text-xs break-all">
+          {routing.chatgpt_limit_code}
+        </p>
+      </FlowNode>
+    );
+  }
   if (finalAttempt?.outcome === 'failed') {
     if (isKiloCreditsFallbackAttempt(finalAttempt)) {
       return (
@@ -296,7 +306,10 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
       ? 'kilo-credits'
       : failedOver;
 
-  const firstRouteFailure = firstRouteFailureOf(attempts);
+  const firstRouteFailure =
+    routing.chatgpt_limit_code && attempts.length === 0
+      ? { providerType: 'openai-chatgpt', next: 'none' as const }
+      : firstRouteFailureOf(attempts);
 
   return (
     <ol className="flex flex-col" aria-label="Provider selection steps">

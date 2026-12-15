@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import {
   EnkryptGuardrailReportSchema,
   EnkryptOutputGuardrailReportSchema,
@@ -108,6 +109,7 @@ const AiProviderMetadataRecordSchema = z.object({
   enkrypt: EnkryptGuardrailReportSchema.nullable().catch(null),
   enkrypt_output: EnkryptOutputGuardrailReportSchema.nullable().catch(null),
   byok_failover_attempts: lenientArray(ByokFailoverAttemptSchema),
+  chatgpt_limit_code: ChatGptSharingLimitCodeSchema.optional().catch(undefined),
 });
 
 export type RequestLogRoutingDetails = z.infer<typeof AiProviderMetadataRecordSchema>;

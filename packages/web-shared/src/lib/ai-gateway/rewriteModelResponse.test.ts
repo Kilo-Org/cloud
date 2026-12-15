@@ -429,7 +429,6 @@ describe.each(timeoutEffortRequests)('$name timeout effort guidance', ({ request
     ['text/event-stream', 'ResponseAborted', 'upstream_disconnect'],
   ])('suggests lowering effort for %s %s', async (contentType, errorName, errorType) => {
     const result = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: failingResponse(contentType, errorName),
       model: request.body.model ?? 'test-model',
       providerId: 'openrouter',
@@ -2327,7 +2326,6 @@ describe('Vercel provider metadata rewriting', () => {
                 ? { type: 'message_start', message: payload }
                 : { type: 'response.completed', response: payload };
           const result = await rewriteModelResponse({
-            upstreamIdCapture: undefined,
             response: stream
               ? sseResponse(`data: ${JSON.stringify(body)}\n\n`)
               : jsonResponse(body),
@@ -2361,7 +2359,6 @@ describe('Vercel provider metadata rewriting', () => {
         choices: [{ index: 0, ...(stream ? { delta: choice } : { message: choice }) }],
       };
       const result = await rewriteModelResponse({
-        upstreamIdCapture: undefined,
         response: stream ? sseResponse(`data: ${JSON.stringify(body)}\n\n`) : jsonResponse(body),
         model: 'requested-model',
         providerId: 'vercel',
@@ -2381,7 +2378,6 @@ describe('Vercel provider metadata rewriting', () => {
 
   test('does not perform archive IO for observed metadata before an upstream disconnect', async () => {
     const result = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: failingResponse(
         'text/event-stream',
         'ResponseAborted',
@@ -2936,7 +2932,6 @@ describe('rewriteModelResponse', () => {
       { isFree: false, userByok: true, cost: 0 },
     ])('uses main model and flags $isFree/$userByok', async ({ isFree, userByok, cost }) => {
       const result = await rewriteModelResponse({
-        upstreamIdCapture: undefined,
         response: jsonResponse({
           model: 'upstream-model',
           usage: { ...shape.tokens, cost: 1.2, is_byok: false },
@@ -2965,7 +2960,6 @@ describe('rewriteModelResponse', () => {
 
   test('rewrites paid-model Kilo organization traffic without stripping cost', async () => {
     const result = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({
         model: 'openai/gpt-5',
         usage: {
@@ -2996,7 +2990,6 @@ describe('rewriteModelResponse', () => {
 
   test('rewrites paid-model traffic for other organizations without stripping cost', async () => {
     const result = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({
         model: 'openai/gpt-5',
         usage: {
@@ -3026,7 +3019,6 @@ describe('rewriteModelResponse', () => {
 
   test('returns zero cost for free models outside the Kilo organization', async () => {
     const result = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({
         model: 'google/gemma-4-26b-a4b-it:free',
         usage: { cost: 0, is_byok: false },
@@ -3050,7 +3042,6 @@ describe('rewriteModelResponse', () => {
 
   test('zeroes upstream cost and normalizes the model for free custom LLMs', async () => {
     const result = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'upstream', usage: { cost: 0.5, is_byok: false } }),
       model: 'kilo-internal/custom-model',
       providerId: 'custom',
@@ -3070,7 +3061,6 @@ describe('rewriteModelResponse', () => {
 
   test('returns zero custom-priced cost when no tokens were consumed', async () => {
     const result = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({
         model: 'upstream',
         usage: { cost: 0.5, cost_details: { upstream_inference_cost: 0.4 }, is_byok: false },
@@ -3094,7 +3084,6 @@ describe('rewriteModelResponse', () => {
   test('processes paid-model responses when request logging is enabled', async () => {
     mockedOptIn.mockResolvedValueOnce('all');
     const result = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'openai/gpt-5' }),
       model: 'openai/gpt-5',
       providerId: 'openrouter',
@@ -3112,7 +3101,6 @@ describe('rewriteModelResponse', () => {
 
   test('does not schedule a log insert without opt-in', async () => {
     await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'openai/gpt-5' }),
       model: 'openai/gpt-5',
       providerId: 'openrouter',
@@ -3132,7 +3120,6 @@ describe('rewriteModelResponse', () => {
     'requires an explicit opt-in for %s',
     async email => {
       await rewriteModelResponse({
-        upstreamIdCapture: undefined,
         response: jsonResponse({ model: 'openai/gpt-5' }),
         model: 'openai/gpt-5',
         providerId: 'openrouter',
@@ -3153,7 +3140,6 @@ describe('rewriteModelResponse', () => {
 
   test('does not log custom models without opt-in', async () => {
     await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'kilo-internal/my-model' }),
       model: 'kilo-internal/my-model',
       providerId: 'custom',
@@ -3172,7 +3158,6 @@ describe('rewriteModelResponse', () => {
   test('logs custom models with opt-in', async () => {
     mockedOptIn.mockResolvedValueOnce('all');
     await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'kilo-internal/my-model' }),
       model: 'kilo-internal/my-model',
       providerId: 'custom',
@@ -3341,7 +3326,6 @@ describe('api_request_log_2 storage', () => {
         request: { kind, body: { model: 'kilo-internal/my-model' } } as GatewayRequest,
       });
       const result = await rewriteModelResponse({
-        upstreamIdCapture: undefined,
         response,
         model: 'kilo-internal/my-model',
         providerId: 'custom',
@@ -3361,6 +3345,40 @@ describe('api_request_log_2 storage', () => {
         .where(eq(api_request_log_2.id, logging.usage_id));
       expect(row).toEqual({ generation_id: expected });
     }
+  });
+
+  const limit = {
+    code: 'subscription_sharing_usage_limit_exceeded',
+    type: 'invalid_request_error',
+    message: 'Provider text',
+  };
+
+  test.each([
+    { type: 'error', error: limit },
+    { type: 'error', code: limit.code, message: limit.message },
+    { type: 'response.failed', response: { status: 'failed', error: limit } },
+  ])('logs a final ChatGPT $type limit even in errors-only mode (case %#)', async event => {
+    mockedOptIn.mockResolvedValueOnce('errors_only');
+    const captureChatGptLimit = jest.fn();
+    const model = 'openai/gpt-4o';
+    const result = await rewriteModelResponse({
+      providerMetadataCapture: { captureUpstreamId: jest.fn(), captureChatGptLimit },
+      response: sseResponse(`data: ${JSON.stringify(event)}\n\n`),
+      model,
+      providerId: 'openai-chatgpt',
+      kind: 'responses',
+      isFree: false,
+      userByok: true,
+      customLlmPricing: null,
+      logging: storageLogging({
+        request: { kind: 'responses', body: { model, input: 'Hello', stream: true } },
+      }),
+      responseTransforms: null,
+    });
+    expect(await readOutputStream(result)).toContain(limit.message);
+    await runScheduledLogInsert();
+    expect(captureChatGptLimit).toHaveBeenCalledWith(limit.code);
+    expect(storedBlob(await selectLoggedRow()).error).toEqual({ error_code: limit.code });
   });
 
   test('does not log anonymous requests, even when an opt-in matches', async () => {
@@ -3426,7 +3444,6 @@ describe('api_request_log_2 storage', () => {
     mockedOptIn.mockResolvedValueOnce('all');
 
     const response = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse(upstream),
       model: request.body.model,
       providerId: 'custom',
@@ -3474,7 +3491,6 @@ describe('api_request_log_2 storage', () => {
       );
       mockedOptIn.mockResolvedValueOnce(mode);
       const response = await rewriteModelResponse({
-        upstreamIdCapture: undefined,
         response: jsonResponse({ model: 'upstream-model', choices: [] }),
         model: 'kilo-internal/my-model',
         providerId: 'custom',
@@ -3508,7 +3524,6 @@ describe('api_request_log_2 storage', () => {
       } as GatewayRequest,
     });
     const result = await rewriteModelResponse({
-      upstreamIdCapture: undefined,
       response: jsonResponse({ id: 'gen\u0000-1', model: 'upstream-model', choices: [] }),
       model: 'kilo-internal/my-model',
       providerId: 'custom',
@@ -4565,13 +4580,13 @@ describe('response ids', () => {
       test.each([false, true])(
         'returns the logging usage id and reports the upstream id, stream=%s',
         async isStream => {
-          const upstreamIdCapture = {
+          const providerMetadataCapture = {
             captureUpstreamId: jest.fn(),
-            captureUpstreamIdFallback: jest.fn(),
+            captureChatGptLimit: jest.fn(),
           };
           const logging = makeLogging({ usage_id: USAGE_ID });
           const result = await rewriteModelResponse({
-            upstreamIdCapture,
+            providerMetadataCapture,
             response: isStream ? sseResponse(stream) : jsonResponse(json),
             model: 'requested-model',
             providerId: 'openrouter',
@@ -4587,8 +4602,8 @@ describe('response ids', () => {
             : await result.json();
 
           expect(clientId(body)).toBe(USAGE_ID);
-          expect(upstreamIdCapture.captureUpstreamId).toHaveBeenCalledTimes(1);
-          expect(upstreamIdCapture.captureUpstreamId).toHaveBeenCalledWith(UPSTREAM_ID);
+          expect(providerMetadataCapture.captureUpstreamId).toHaveBeenCalledTimes(1);
+          expect(providerMetadataCapture.captureUpstreamId).toHaveBeenCalledWith(UPSTREAM_ID);
         }
       );
     });

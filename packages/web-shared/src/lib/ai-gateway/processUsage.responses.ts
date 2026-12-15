@@ -47,6 +47,7 @@ const responseSchema = z.object({
 const responseEventSchema = z
   .object({
     type: z.string(),
+    code: z.unknown().optional(),
     delta: z.unknown().optional(),
     response: responseSchema.nullish(),
     error: upstreamStreamErrorSchema.nullish(),
@@ -188,7 +189,11 @@ export async function parseResponsesMicrodollarUsageFromStream(
       finish_reason = response.status ?? finish_reason;
     }
 
-    if (json.type === 'response.failed' || json.type === 'response.incomplete') {
+    if (
+      json.type === 'response.failed' ||
+      json.type === 'response.incomplete' ||
+      (json.type === 'error' && typeof json.code === 'string')
+    ) {
       reportedError = true;
     }
 

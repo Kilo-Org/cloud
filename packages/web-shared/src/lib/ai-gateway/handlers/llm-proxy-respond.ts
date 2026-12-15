@@ -187,7 +187,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
         customLlmPricing: usageContext.custom_llm_pricing,
         logging: input.logging,
         responseTransforms: provider.responseTransforms,
-        upstreamIdCapture: usageContext.providerMetadataCapture,
+        providerMetadataCapture: usageContext.providerMetadataCapture,
         keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
       }),
       model,

@@ -23,7 +23,7 @@ import type {
   ResponseIdRewrite,
   ResponseUsageContext,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
-import type { UpstreamIdCapture } from '@kilocode/web-shared/lib/r2/upstream-id';
+import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import { rewriteModelResponse_ChatCompletions } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.chatCompletions';
 import { rewriteModelResponse_Messages } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.messages';
 import { rewriteModelResponse_Responses } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.responses';
@@ -58,8 +58,10 @@ export type RewriteModelResponseParams = {
   customLlmPricing: CustomPricingTiers | null;
   logging: RequestLoggingParams;
   responseTransforms: ProviderResponseTransforms | null;
-  /** Archives the upstream response id that the response replaces with `logging.usage_id`. */
-  upstreamIdCapture: UpstreamIdCapture | undefined;
+  providerMetadataCapture?: Pick<
+    AiProviderMetadataCapture,
+    'captureUpstreamId' | 'captureChatGptLimit'
+  >;
   /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
   keepAliveUntilFirstByte?: boolean;
 };
@@ -73,7 +75,7 @@ async function createRequestLogCapture(
   model: string,
   logging: RequestLoggingParams,
   extraError: Record<string, string> | null
-): Promise<RequestLogCapture | null> {
+): Promise<(RequestLogCapture & { setErrorCode(code: string): void }) | null> {
   const { usage_id, user, organization_id, session_id, request } = logging;
   const loggingMode = await getDynamicRequestLoggingMode({
     accountId: user?.id ?? null,
@@ -163,6 +165,9 @@ async function createRequestLogCapture(
   });
 
   return {
+    setErrorCode: code => {
+      extraError = { ...extraError, error_code: code };
+    },
     setGenerationId: id => {
       generationId ??= id;
     },
@@ -204,7 +209,7 @@ export async function rewriteModelResponse({
   customLlmPricing,
   logging,
   responseTransforms,
-  upstreamIdCapture,
+  providerMetadataCapture,
   keepAliveUntilFirstByte,
 }: RewriteModelResponseParams): Promise<NextResponse> {
   const capture = await createRequestLogCapture(response, model, logging, null);
@@ -218,7 +223,7 @@ export async function rewriteModelResponse({
   };
   const responseIds: ResponseIdRewrite = {
     usageId: logging.usage_id,
-    onUpstreamId: id => upstreamIdCapture?.captureUpstreamId(id),
+    onUpstreamId: id => providerMetadataCapture?.captureUpstreamId(id),
   };
 
   console.debug('[rewriteModelResponse] rewriting response for %s', model);
@@ -238,6 +243,10 @@ export async function rewriteModelResponse({
   }
   if (kind === 'responses') {
     return rewriteModelResponse_Responses({
+      onChatGptLimit: code => {
+        providerMetadataCapture?.captureChatGptLimit(code);
+        capture?.setErrorCode(code);
+      },
       response,
       usageContext,
       responseIds,

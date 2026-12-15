@@ -404,6 +404,35 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       const quotaFailure = frame('response.failed', 2, {
         response: { ...snapshot, status: 'failed', error: quota },
       });
+      const sharingLimit = {
+        type: 'invalid_request_error',
+        param: null,
+        code: 'subscription_sharing_usage_limit_exceeded',
+        message: 'Plan limit reached',
+      };
+      const sharingRefusal = created + progress + frame('error', 2, { error: sharingLimit });
+
+      it.each([
+        sharingLimit.code,
+        'subscription_sharing_workplace_individual_usage_limit_exceeded',
+      ])('falls back from ChatGPT to Kilo credits on a wrapped %s', async code => {
+        const body =
+          sharingRefusal + failed({ error: { code: sharingLimit.code, message: 'Rejected' } });
+        streamAttempt(body.replaceAll(sharingLimit.code, code));
+        const kilo = kiloRoute();
+        answerAfter(10, servedAttempt());
+        const result = await sendUpstreamAttemptWithByokFailover(requestInput, failoverTo(kilo));
+        expect(result.providerContext).toBe(kilo);
+        expect(await failoverAttemptsOf(result)).toMatchObject([
+          {
+            provider_type: 'openai-chatgpt',
+            status: 200,
+            outcome: 'failed-over',
+            error_code: code,
+          },
+          { outcome: 'served', kilo_credits_fallback: true },
+        ]);
+      });
 
       it('keeps the Claude billing refusal after Kilo serves the request', async () => {
         const user = await insertTestUser();
@@ -677,6 +706,22 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
 
       it.each([
         ['progress without an error', created + progress],
+        [
+          'sharing limit with billed usage',
+          sharingRefusal +
+            failed({
+              error: sharingLimit,
+              usage: { ...zeroUsage, input_tokens: 1, total_tokens: 1 },
+            }),
+        ],
+        [
+          'sharing limit with a partial final snapshot',
+          sharingRefusal + failed({ error: sharingLimit }).slice(0, -8),
+        ],
+        [
+          'unrelated invalid request',
+          sharingRefusal.replace(sharingLimit.code, 'rate_limit_exceeded'),
+        ],
         [
           'disagreeing event name',
           quotaRefusal.replace('event: error', 'event: response.completed'),

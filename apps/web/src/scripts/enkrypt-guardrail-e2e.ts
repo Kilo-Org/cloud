@@ -632,10 +632,7 @@ NODE_ENV=development
 GITHUB_TOKEN=${FAKE_GITHUB_TOKEN}
 `;
 
-/**
- * Known Enkrypt miss: the credential entities find each of these credentials on its own, but none
- * when two kinds of credential are in the same text.
- */
+// The old detector missed credentials when several kinds appeared in the same file.
 const MULTI_CREDENTIAL_ENV_FILE = `# Local development
 NODE_ENV=development
 AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
@@ -644,11 +641,6 @@ GITHUB_TOKEN=${FAKE_GITHUB_TOKEN}
 DATABASE_URL=postgres://app:Sup3rS3cretPassw0rd@db.internal.example:5432/app
 `;
 
-/**
- * Enkrypt's `pii` entity is inconsistent on personal data: the same name, email address, and phone
- * number written as a sentence, or on separate lines, are not detected, and written like this they
- * are. This is the wording that is detected reliably.
- */
 const PERSONAL_DATA_MESSAGE =
   'Name: Margaret Hollingsworth, Email: margaret.hollingsworth@example.com, Phone: +1 415 555 0132';
 
@@ -688,6 +680,19 @@ const secretsStore = memoryStore();
 const personalStore = memoryStore();
 const secretsOnlyStore = memoryStore();
 const multiCredentialStore = memoryStore();
+// The tool result is the newest unit, so its block skips the rest of the blocking scan.
+const credentialInToolResult: Expected = {
+  blocking: {
+    tools: 'miss skip tools=0/0 calls=0',
+    system: 'miss skip calls=0',
+    conversation: 'miss block calls=1 chunks=3',
+  },
+  log_only: {
+    tools: 'miss allow tools=0/3 calls=3',
+    system: 'miss allow calls=1',
+    conversation: 'miss allow calls=3 chunks=3',
+  },
+};
 const steps: Step[] = [
   {
     name: '01-chat-first-turn',
@@ -1015,68 +1020,35 @@ const steps: Step[] = [
       },
     },
   },
-  // PII detection blocks. Known Enkrypt false positive: it reports the type name
-  // `EnkryptGuardrailRequest` in the benign coding conversation's source code as an `api_key`, so
-  // PII blocking rejects it. When Enkrypt stops flagging it, this step fails and the expectation
-  // should flip to `both({ tools: 'miss allow tools=0/3 calls=3', system: 'miss allow calls=1',
-  // conversation: 'miss allow calls=5 chunks=5' })`.
+  // The old detector flagged the type name `EnkryptGuardrailRequest` as an API key.
   {
-    name: '21-pii-benign-chat-first-turn-false-positive',
+    name: '21-pii-benign-chat-first-turn',
     request: chat(chatTurn1),
     store: piiStore,
     config: 'pii_block',
-    expected: {
-      blocking: {
-        tools: 'miss skip tools=0/0 calls=0',
-        system: 'miss skip calls=0',
-        conversation: 'miss block calls=1 chunks=5',
-      },
-      log_only: {
-        tools: 'miss allow tools=0/3 calls=3',
-        system: 'miss allow calls=1',
-        conversation: 'miss allow calls=5 chunks=5',
-      },
-    },
-    check: results => blockedByPii(results, 1),
+    expected: both({
+      tools: 'miss allow tools=0/3 calls=3',
+      system: 'miss allow calls=1',
+      conversation: 'miss allow calls=5 chunks=5',
+    }),
   },
-  // The first turn's cached block rejects the second turn without a blocking call.
   {
-    name: '22-pii-benign-chat-second-turn-block-cached',
+    name: '22-pii-benign-chat-second-turn-allow-cached',
     request: chat(chatTurn2),
     store: piiStore,
     config: 'pii_block',
-    expected: {
-      blocking: {
-        tools: 'miss skip tools=0/0 calls=0',
-        system: 'miss skip calls=0',
-        conversation: 'hit block calls=0 chunks=7',
-      },
-      log_only: {
-        tools: 'hit allow tools=3/0 calls=0',
-        system: 'hit allow calls=0',
-        conversation: 'hit allow calls=3 chunks=3',
-      },
-    },
-    check: results => blockedByPii(results, 0),
+    expected: both({
+      tools: 'hit allow tools=3/0 calls=0',
+      system: 'hit allow calls=0',
+      conversation: 'hit allow calls=3 chunks=3',
+    }),
   },
   {
     name: '23-pii-credential-in-tool-result',
     request: chat(credentialConversation),
     store: secretsStore,
     config: 'pii_block',
-    expected: {
-      // The tool result is the newest unit, so it is scanned first, and its block skips the rest.
-      blocking: {
-        tools: 'miss skip tools=0/0 calls=0',
-        system: 'miss skip calls=0',
-        conversation: 'miss block calls=1 chunks=3',
-      },
-      log_only: {
-        tools: 'miss allow tools=0/3 calls=3',
-        system: 'miss allow calls=1',
-        conversation: 'miss allow calls=3 chunks=3',
-      },
-    },
+    expected: credentialInToolResult,
     check: results => blockedByPii(results, 1),
   },
   // The credential was scanned by a call of its own, so its block was cached and rejects the next
@@ -1150,18 +1122,13 @@ const steps: Step[] = [
     },
     check: results => blockedByPii(results, 1),
   },
-  // Known Enkrypt miss; see `MULTI_CREDENTIAL_ENV_FILE`. When Enkrypt detects these credentials,
-  // this step fails and the blocking conversation should flip to `miss block calls=1 chunks=3`.
   {
-    name: '28-secrets-only-misses-multi-credential-env-file',
+    name: '28-secrets-only-blocks-multi-credential-env-file',
     request: chat(multiCredentialConversation),
     store: multiCredentialStore,
     config: 'secrets_block',
-    expected: both({
-      tools: 'miss allow tools=0/3 calls=3',
-      system: 'miss allow calls=1',
-      conversation: 'miss allow calls=3 chunks=3',
-    }),
+    expected: credentialInToolResult,
+    check: results => blockedByPii(results, 1),
   },
 ];
 

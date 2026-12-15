@@ -34,7 +34,7 @@ export const DETECTOR_DETAILS: Record<EnkryptDetectorId, DetectorDetails> = {
   pii: {
     label: 'Personal data and credentials',
     description:
-      'Detects personal data such as names, email addresses and phone numbers, and credentials such as API keys, tokens and passwords, in every input including tool results.',
+      'Checks every input, including tool results, for the types of personal data and credentials you select.',
   },
   keyword_detector: {
     label: 'Banned keywords',
@@ -72,7 +72,7 @@ export const PII_ENTITY_DETAILS: Record<EnkryptPiiEntity, { label: string; descr
     secrets: {
       label: 'Credentials and secrets',
       description:
-        'API keys and tokens, access tokens, AWS secret keys, passwords, recovery codes.',
+        'API keys, access tokens, private keys and recovery codes. Standalone passwords are excluded.',
     },
     ip_address: { label: 'IP addresses', description: 'IPv4 and IPv6 addresses.' },
     url: { label: 'URLs', description: 'Web addresses.' },

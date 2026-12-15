@@ -6,8 +6,6 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import {
   createEmptyEnkryptOutputDetectors,
   createDefaultEnkryptInputDetectors,
-  ENKRYPT_CREDENTIAL_ENTITIES,
-  ENKRYPT_PERSONAL_DATA_ENTITIES,
   type EnkryptDetectRequestDetectors,
 } from './detectors';
 import {
@@ -79,7 +77,9 @@ describe('resolveEnkryptInputGuardrail', () => {
         injection_attack: { enabled: true, need_explanation: false },
         pii: {
           enabled: true,
-          entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES],
+          entities: [],
+          groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+          exclude: ['password'],
         },
       },
       blockingDetectors: ['injection_attack', 'pii'],
@@ -95,7 +95,12 @@ describe('resolveEnkryptInputGuardrail', () => {
       status: 'ready',
       detectors: {
         injection_attack: { enabled: true, need_explanation: false },
-        pii: { enabled: true, entities: [...ENKRYPT_CREDENTIAL_ENTITIES] },
+        pii: {
+          enabled: true,
+          entities: [],
+          groups: ['api_key', 'credentials'],
+          exclude: ['password'],
+        },
       },
       blockingDetectors: ['pii'],
     });
@@ -103,7 +108,14 @@ describe('resolveEnkryptInputGuardrail', () => {
     expect(splitEnkryptInputGuardrail(config)).toEqual({
       blocking: {
         status: 'ready',
-        detectors: { pii: { enabled: true, entities: [...ENKRYPT_CREDENTIAL_ENTITIES] } },
+        detectors: {
+          pii: {
+            enabled: true,
+            entities: [],
+            groups: ['api_key', 'credentials'],
+            exclude: ['password'],
+          },
+        },
         blockingDetectors: ['pii'],
       },
       logOnly: {
@@ -154,7 +166,9 @@ describe('resolveEnkryptInputGuardrail', () => {
       detectors: {
         pii: {
           enabled: true,
-          entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES],
+          entities: [],
+          groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+          exclude: ['password'],
         },
       },
     });
@@ -285,7 +299,7 @@ describe('enkryptInputGuardrailAppliesTo', () => {
 describe('splitEnkryptInputGuardrail', () => {
   const detectors = {
     injection_attack: { enabled: true, need_explanation: false },
-    pii: { enabled: true, entities: ['api_key'] },
+    pii: { enabled: true, entities: [], groups: ['api_key'] },
     bias: { enabled: true },
   } satisfies EnkryptDetectRequestDetectors;
 

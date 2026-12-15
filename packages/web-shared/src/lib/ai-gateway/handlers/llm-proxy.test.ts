@@ -175,15 +175,8 @@ import { handleLlmProxyRequest } from './llm-proxy';
 import {
   createEmptyEnkryptOutputDetectors,
   createDefaultEnkryptInputDetectors,
-  ENKRYPT_CREDENTIAL_ENTITIES,
-  ENKRYPT_PERSONAL_DATA_ENTITIES,
   storableEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
-
-const PII_AND_SECRETS_REQUEST_ENTITIES = [
-  ...ENKRYPT_PERSONAL_DATA_ENTITIES,
-  ...ENKRYPT_CREDENTIAL_ENTITIES,
-];
 import { ENKRYPT_MAX_SCAN_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import { ENKRYPT_SLICE_OVERLAP_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
 import { recordEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
@@ -10268,6 +10261,12 @@ describe('Enkrypt output guardrail (support removed)', () => {
 });
 
 describe('Enkrypt input guardrail', () => {
+  const piiAndSecrets = {
+    enabled: true,
+    entities: [],
+    groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+    exclude: ['password'],
+  };
   const enkryptDetectUrl = 'https://api.enkryptai.com/guardrails/detect';
   const blockingDetectors = storableEnkryptInputDetectors({
     ...createDefaultEnkryptInputDetectors(),
@@ -11456,9 +11455,7 @@ describe('Enkrypt input guardrail', () => {
                 ...(injection === 'log'
                   ? { injection_attack: { enabled: true, need_explanation: false } }
                   : {}),
-                ...(pii === 'log'
-                  ? { pii: { enabled: true, entities: PII_AND_SECRETS_REQUEST_ENTITIES } }
-                  : {}),
+                ...(pii === 'log' ? { pii: piiAndSecrets } : {}),
               },
             }),
           ]);
@@ -11522,7 +11519,7 @@ describe('Enkrypt input guardrail', () => {
         enkryptResponds(async detectors =>
           Response.json(
             'pii' in detectors
-              ? { summary: { pii: 1 }, result_message: 'my key is <secrets_0>' }
+              ? { summary: { pii: 1 }, result_message: 'my key is <GENERIC_API_KEY_0>' }
               : {
                   summary: blockingSummary,
                   result_message: 'Potential prompt injection detected.',
@@ -11536,7 +11533,7 @@ describe('Enkrypt input guardrail', () => {
         expect(response.status).toBe(status);
         const body = JSON.stringify(await response.json());
         expect(body).not.toContain('pii');
-        expect(body).not.toContain('<secrets_0>');
+        expect(body).not.toContain('<GENERIC_API_KEY_0>');
         await runAfterTasks();
         expect(mockedRecordEnkryptUsage.mock.calls).toEqual([
           [expect.objectContaining({ decision, addedLatencyMs: expect.any(Number) })],
@@ -11599,7 +11596,7 @@ describe('Enkrypt input guardrail', () => {
         setOrganization({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
         enkryptResponds(async () =>
           Response.json(
-            { summary, result_message: 'my key is <secrets_0>' },
+            { summary, result_message: 'my key is <GENERIC_API_KEY_0>' },
             { status: scanStatus, headers: credits }
           )
         );
@@ -11616,13 +11613,13 @@ describe('Enkrypt input guardrail', () => {
           expect(body.error.message).toContain(
             'The request contains personal data or credentials, which your organization does not allow to be sent to AI models.'
           );
-          expect(body.error.message).not.toContain('<secrets_0>');
+          expect(body.error.message).not.toContain('<GENERIC_API_KEY_0>');
           expect(mockedUpstreamRequest).not.toHaveBeenCalled();
         } else {
           expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
         }
         expect(enkryptRequestBodies().map(body => body.detectors)).toEqual([
-          { pii: { enabled: true, entities: PII_AND_SECRETS_REQUEST_ENTITIES } },
+          { pii: piiAndSecrets },
         ]);
         await runAfterTasks();
         expect(mockedRecordEnkryptUsage.mock.calls.map(([record]) => record.decision)).toEqual([
@@ -12037,7 +12034,7 @@ describe('Enkrypt input guardrail', () => {
             request: {
               text: HELLO_SCAN_TEXT,
               detectors: {
-                pii: { enabled: true, entities: PII_AND_SECRETS_REQUEST_ENTITIES },
+                pii: piiAndSecrets,
               },
               user_metadata: { organization_id: 'org-1' },
             },

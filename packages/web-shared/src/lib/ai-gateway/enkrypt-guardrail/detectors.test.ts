@@ -16,8 +16,6 @@ import {
   createDefaultEnkryptInputDetectors,
   enabledEnkryptDetectorIds,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
-  ENKRYPT_CREDENTIAL_ENTITIES,
-  ENKRYPT_PERSONAL_DATA_ENTITIES,
   ENKRYPT_DETECTOR_TYPES,
   ENKRYPT_SUMMARY_DETECTORS,
   enforcedEnkryptInputDetectors,
@@ -443,12 +441,9 @@ describe('buildEnkryptDetectRequestDetectors', () => {
       injection_attack: { enabled: true, need_explanation: false },
       pii: {
         enabled: true,
-        entities: [
-          ...ENKRYPT_PERSONAL_DATA_ENTITIES,
-          ...ENKRYPT_CREDENTIAL_ENTITIES,
-          'ip_address',
-          'url',
-        ],
+        entities: [],
+        groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+        exclude: ['password'],
       },
       keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix'] },
       topic_detector: { enabled: true, topic: ['weapons'] },
@@ -498,25 +493,21 @@ describe('buildEnkryptDetectRequestDetectors', () => {
     });
   });
 
-  it('sends personal data and credentials as specific entities', () => {
+  it('only excludes passwords when scanning for credentials', () => {
     const detectors = createDefaultEnkryptInputDetectors();
     detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
     expect(buildEnkryptDetectRequestDetectors(detectors).pii).toEqual({
       enabled: true,
-      entities: [
-        'api_tokens',
-        'aws_secret_key',
-        'password',
-        'api_key',
-        'access_token',
-        'recovery_code',
-      ],
+      entities: [],
+      groups: ['api_key', 'credentials'],
+      exclude: ['password'],
     });
 
     detectors.pii.entities = ['pii'];
     expect(buildEnkryptDetectRequestDetectors(detectors).pii).toEqual({
       enabled: true,
-      entities: ['person_name', 'email_address', 'phone_number'],
+      entities: [],
+      groups: ['personal_info', 'contact_info'],
     });
   });
 
@@ -530,16 +521,9 @@ describe('buildEnkryptDetectRequestDetectors', () => {
 });
 
 describe('selectedPiiEntities', () => {
-  it('maps request entities back to the selection they were built from', () => {
-    expect(
-      selectedPiiEntities([
-        ...ENKRYPT_PERSONAL_DATA_ENTITIES,
-        ...ENKRYPT_CREDENTIAL_ENTITIES,
-        'url',
-      ])
-    ).toEqual(['pii', 'secrets', 'url']);
-    expect(selectedPiiEntities(['password'])).toEqual(['secrets']);
-    expect(selectedPiiEntities(['email_address'])).toEqual(['pii']);
+  it('maps request groups back to the selection they were built from', () => {
+    expect(selectedPiiEntities(['api_key', 'credentials'])).toEqual(['secrets']);
+    expect(selectedPiiEntities(['personal_info', 'contact_info'])).toEqual(['pii']);
     expect(selectedPiiEntities([])).toEqual([]);
   });
 });

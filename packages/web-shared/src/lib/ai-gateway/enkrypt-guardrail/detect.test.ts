@@ -26,7 +26,7 @@ const config = {
   status: 'ready',
   detectors: {
     injection_attack: { enabled: true, need_explanation: false },
-    pii: { enabled: true, entities: ['api_key'] },
+    pii: { enabled: true, entities: [], groups: ['api_key'] },
     toxicity: { enabled: true },
     keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix'] },
   },
@@ -339,11 +339,11 @@ describe('scanRequest', () => {
           summary: { injection_attack: 0, pii: 1 },
           details: {
             pii: {
-              entities: { secrets: { '<secrets_0>': 'sk-live-1234' } },
-              text: 'my key is <secrets_0>',
+              entities: { generic_api_key: { '<GENERIC_API_KEY_0>': 'sk-live-1234' } },
+              text: 'my key is <GENERIC_API_KEY_0>',
             },
           },
-          result_message: 'my key is <secrets_0>',
+          result_message: 'my key is <GENERIC_API_KEY_0>',
         })
       )
     );
@@ -1276,7 +1276,7 @@ describe('scanRequest', () => {
           {
             config: {
               status: 'ready',
-              detectors: { pii: { enabled: true, entities: ['api_key'] } },
+              detectors: { pii: { enabled: true, entities: [], groups: ['api_key'] } },
               blockingDetectors: [],
             },
           },
@@ -1352,7 +1352,7 @@ describe('scanRequest', () => {
   describe('a log-only scan', () => {
     const logOnlyConfig = {
       status: 'ready',
-      detectors: { pii: { enabled: true, entities: ['api_key'] } },
+      detectors: { pii: { enabled: true, entities: [], groups: ['api_key'] } },
       blockingDetectors: [],
     } satisfies EnkryptGuardrailScan['config'];
 
@@ -1467,7 +1467,7 @@ describe('guardrailBlockMessage', () => {
   });
 
   it('says what to remove when only PII detection blocked, never showing the redacted text', () => {
-    expect(guardrailBlockMessage(['pii'], 'my key is <secrets_0>')).toBe(
+    expect(guardrailBlockMessage(['pii'], 'my key is <GENERIC_API_KEY_0>')).toBe(
       "Your organization's Enkrypt AI guardrail blocked this request (detected: pii). The request contains personal data or credentials, which your organization does not allow to be sent to AI models. Remove them and retry."
     );
     expect(guardrailBlockMessage(['pii'], null)).toContain(

@@ -1,7 +1,6 @@
 import {
   ENKRYPT_CONFIGURABLE_PII_ENTITIES,
   ENKRYPT_DETECTOR_IDS,
-  ENKRYPT_PII_ENTITIES,
   type EnkryptConfigurablePiiEntity,
   type EnkryptDetectorId,
   type EnkryptInputDetectors,
@@ -183,55 +182,19 @@ export function createEmptyEnkryptOutputDetectors(): EnkryptOutputDetectors {
   };
 }
 
-/**
- * The credential entities a `secrets` selection is sent as, as Enkrypt recommended. Enkrypt's own
- * `secrets` entity flags nearly any identifier, file name, hash or ID in coding-agent traffic, and
- * its generic `secret` entity does too.
- */
-export const ENKRYPT_CREDENTIAL_ENTITIES = [
-  'api_tokens',
-  'aws_secret_key',
-  'password',
-  'api_key',
-  'access_token',
-  'recovery_code',
-] as const;
+const ENKRYPT_PII_GROUPS = {
+  pii: ['personal_info', 'contact_info'],
+  secrets: ['api_key', 'credentials'],
+} as const satisfies Record<EnkryptConfigurablePiiEntity, readonly string[]>;
 
-/**
- * The personal data entities a `pii` selection is sent as. Enkrypt ignores its own `pii` and
- * `secrets` entities in a request that names any other entity, so `pii` cannot be sent next to the
- * credential entities.
- */
-export const ENKRYPT_PERSONAL_DATA_ENTITIES = [
-  'person_name',
-  'email_address',
-  'phone_number',
-] as const;
+type EnkryptPiiGroup = (typeof ENKRYPT_PII_GROUPS)[EnkryptConfigurablePiiEntity][number];
 
-const ENKRYPT_REQUEST_PII_ENTITIES = {
-  pii: ENKRYPT_PERSONAL_DATA_ENTITIES,
-  secrets: ENKRYPT_CREDENTIAL_ENTITIES,
-  ip_address: ['ip_address'],
-  url: ['url'],
-} as const satisfies Record<EnkryptPiiEntity, readonly string[]>;
-
-export type EnkryptDetectRequestPiiEntity =
-  (typeof ENKRYPT_REQUEST_PII_ENTITIES)[EnkryptPiiEntity][number];
-
-function toRequestPiiEntities(
-  entities: readonly EnkryptPiiEntity[]
-): EnkryptDetectRequestPiiEntity[] {
-  return ENKRYPT_PII_ENTITIES.filter(entity => entities.includes(entity)).flatMap(
-    entity => ENKRYPT_REQUEST_PII_ENTITIES[entity]
-  );
-}
-
-/** The selected PII entities a request's entities were built from; see `toRequestPiiEntities`. */
+/** Reports use the organization's selections, not Enkrypt's group names. */
 export function selectedPiiEntities(
-  entities: readonly EnkryptDetectRequestPiiEntity[]
-): EnkryptPiiEntity[] {
-  return ENKRYPT_PII_ENTITIES.filter(entity =>
-    ENKRYPT_REQUEST_PII_ENTITIES[entity].some(requested => entities.includes(requested))
+  groups: readonly EnkryptPiiGroup[]
+): EnkryptConfigurablePiiEntity[] {
+  return ENKRYPT_CONFIGURABLE_PII_ENTITIES.filter(entity =>
+    ENKRYPT_PII_GROUPS[entity].some(group => groups.includes(group))
   );
 }
 
@@ -246,7 +209,7 @@ type EnkryptRequestPolicyRule = Omit<EnkryptPolicyRule, 'display_text'> & {
 /** The `detectors` object of Enkrypt's `POST /guardrails/detect` request. */
 export type EnkryptDetectRequestDetectors = {
   injection_attack?: EnabledToggle & { need_explanation: false };
-  pii?: EnabledToggle & { entities: EnkryptDetectRequestPiiEntity[] };
+  pii?: EnabledToggle & { entities: []; groups: EnkryptPiiGroup[]; exclude?: ['password'] };
   keyword_detector?: EnabledToggle & { banned_keywords: string[] };
   topic_detector?: EnabledToggle & { topic: string[] };
   policy_violation?: EnabledToggle & { need_explanation: false } & (
@@ -296,7 +259,16 @@ export function buildEnkryptDetectRequestDetectors(
   } = detectors;
 
   if (injection_attack.enabled) request.injection_attack = { ...on, need_explanation: false };
-  if (pii.enabled) request.pii = { ...on, entities: toRequestPiiEntities(pii.entities) };
+  if (pii.enabled) {
+    const groups = ENKRYPT_CONFIGURABLE_PII_ENTITIES.filter(entity =>
+      pii.entities.includes(entity)
+    ).flatMap(entity => ENKRYPT_PII_GROUPS[entity]);
+    if (groups.length > 0) {
+      // /guardrails/detect requires entities even when groups select every entity.
+      request.pii = { ...on, entities: [], groups };
+      if (pii.entities.includes('secrets')) request.pii.exclude = ['password'];
+    }
+  }
   if (keyword_detector.enabled) {
     request.keyword_detector = { ...on, banned_keywords: keyword_detector.banned_keywords };
   }

@@ -1314,34 +1314,46 @@ describe('organization admin router', () => {
       },
     ];
     const ids: string[] = [];
-    const index = jest
-      .mocked(providerIndex.getModelIdToProviderSlugsIndex)
-      .mockClear()
-      .mockResolvedValueOnce(
-        new Map([
-          ['a/x', new Set(['a'])],
-          ['b/y', new Set(['b'])],
-        ])
-      );
+    const index = jest.mocked(providerIndex.getModelIdToProviderSlugsIndex);
+    const original = index.getMockImplementation();
+    index.mockClear().mockResolvedValueOnce(
+      new Map([
+        ['a/x', new Set(['a'])],
+        ['b/y', new Set(['b'])],
+      ])
+    );
     try {
       for (const { name, settings } of cases) {
         const org = await createTestOrganization(`${prefix} ${name}`, adminUser.id, 0, settings);
         ids.push(org.id);
       }
-      const page = await caller.organizations.admin.list({
-        page: 1,
-        limit: 25,
-        sortBy: 'name',
-        sortOrder: 'asc',
-        search: prefix,
-        mode: 'all',
-        include_deleted: false,
-      });
+      const list = () =>
+        caller.organizations.admin.list({
+          page: 1,
+          limit: 25,
+          sortBy: 'name',
+          sortOrder: 'asc',
+          search: prefix,
+          mode: 'all',
+          include_deleted: false,
+        });
+      const page = await list();
       expect(
         Object.fromEntries(page.organizations.map(org => [org.name, org.has_provider_controls]))
       ).toEqual(Object.fromEntries(cases.map(({ name, active }) => [`${prefix} ${name}`, active])));
       expect(index).toHaveBeenCalledTimes(1);
+      index.mockResolvedValueOnce(new Map());
+      const unavailable = await list();
+      const controls = Object.fromEntries(
+        unavailable.organizations.map(org => [org.name, org.has_provider_controls])
+      );
+      expect(controls[`${prefix} partial`]).toBeNull();
+      expect(controls[`${prefix} full`]).toBeNull();
+      expect(controls[`${prefix} empty`]).toBe(true);
+      expect(controls[`${prefix} providers`]).toBe(true);
     } finally {
+      index.mockReset();
+      if (original) index.mockImplementation(original);
       await db.delete(organizations).where(inArray(organizations.id, ids));
     }
   });

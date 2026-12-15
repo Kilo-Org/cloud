@@ -674,6 +674,20 @@ describe('organizations settings trpc router', () => {
         expect(await auditMessages()).toEqual(['Denied models: openai/gpt-4o']);
       });
 
+      it('audits explicit disables of retired models but not automatic removals', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_allow_list: ['retired/disabled', 'retired/untouched', 'openai/gpt-4o'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_changes: { enable: [], disable: ['retired/disabled:free'] },
+        });
+        expect(result.settings.model_deny_list).toEqual(['retired/disabled']);
+        expect(await auditMessages()).toEqual(['Denied models: retired/disabled']);
+      });
+
       it('audits a pending model explicitly disabled before auto-enable', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['openai/gpt-4o'],

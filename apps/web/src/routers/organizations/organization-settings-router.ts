@@ -104,7 +104,8 @@ function manualModelAccessDiff(
     const enabled = new Set(request.enable.map(normalizeModelId));
     const disabled = new Set(request.disable.map(normalizeModelId));
     return {
-      denied: diff.disable.filter(id => catalog.has(id) && disabled.has(id)),
+      // An explicit disable also keeps a retired model off if it returns.
+      denied: diff.disable.filter(id => disabled.has(id)),
       allowed: diff.enable.filter(id => enabled.has(id)),
     };
   }

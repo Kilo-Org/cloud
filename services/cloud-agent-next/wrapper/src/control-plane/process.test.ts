@@ -157,11 +157,16 @@ function statusLine(text: string): string | undefined {
   return text.split('\n').find(line => line.includes('"event":"wrapper.status"'));
 }
 
-function nativeLogsEnv(url: string, uploadPort: number): Record<string, string> {
+function nativeLogsEnv(
+  url: string,
+  uploadPort: number,
+  extra: Record<string, string> = {}
+): Record<string, string> {
   return childEnv(url, {
     CONTROL_PLANE_NATIVE_LOGS: '1',
     CONTROL_LOG_UPLOAD_URL: `http://127.0.0.1:${uploadPort}/sandbox-logs/a/b/c`,
     CONTROL_LOG_UPLOAD_GRANT: 'test-grant-value',
+    ...extra,
   });
 }
 
@@ -261,23 +266,25 @@ describe('control-plane wrapper process', () => {
     }
   }, 20_000);
 
-  it('writes a production-interval status line, then exits non-zero on SIGTERM (recoverable) without later status', async () => {
+  it('writes a status line at the configured interval, then exits non-zero on SIGTERM (recoverable) without later status', async () => {
     const controlPort = await closedPort();
     const uploadPort = await closedPort();
     const handle = spawnWrapper(
-      nativeLogsEnv(`ws://127.0.0.1:${controlPort}/sandbox-control-v2/fake`, uploadPort)
+      nativeLogsEnv(`ws://127.0.0.1:${controlPort}/sandbox-control-v2/fake`, uploadPort, {
+        CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '300',
+      })
     );
     try {
-      // The production interval is 60 s: nothing before 50 s.
-      await Bun.sleep(50_000);
+      // The test interval is 300 ms: nothing before 200 ms.
+      await Bun.sleep(200);
       expect(statusLine(handle.stderr())).toBeUndefined();
 
       let found: string | undefined;
-      const deadline = Date.now() + 25_000;
+      const deadline = Date.now() + 5_000;
       while (Date.now() < deadline) {
         found = statusLine(handle.stderr());
         if (found) break;
-        await Bun.sleep(500);
+        await Bun.sleep(25);
       }
       expect(found).toBeDefined();
       const record = JSON.parse(found ?? '{}') as {
@@ -308,7 +315,7 @@ describe('control-plane wrapper process', () => {
       if (handle.child.exitCode === null) handle.child.kill();
       await handle.child.exited;
     }
-  }, 90_000);
+  }, 15_000);
 
   it('writes no wrapper.status line when the native gate is unset', async () => {
     const controlPort = await closedPort();
@@ -316,19 +323,20 @@ describe('control-plane wrapper process', () => {
     const env = childEnv(`ws://127.0.0.1:${controlPort}/sandbox-control-v2/fake`, {
       CONTROL_LOG_UPLOAD_URL: `http://127.0.0.1:${uploadPort}/sandbox-logs/a/b/c`,
       CONTROL_LOG_UPLOAD_GRANT: 'test-grant-value',
+      CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '300',
     });
     // The gate is literally unset, not set to a falsy string.
     delete env.CONTROL_PLANE_NATIVE_LOGS;
     const handle = spawnWrapper(env);
     try {
-      await Bun.sleep(70_000);
+      await Bun.sleep(700);
       expect(handle.child.exitCode).toBeNull();
       expect(statusLine(handle.stderr())).toBeUndefined();
     } finally {
       if (handle.child.exitCode === null) handle.child.kill();
       await handle.child.exited;
     }
-  }, 90_000);
+  }, 10_000);
 
   it('generates a new wrapper identity for each process with the same launch environment', async () => {
     const server = startControlServer('accept');

@@ -27,7 +27,11 @@ import { createKilo2Lifecycle } from '../control-plane/kilo2-lifecycle.js';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import type { ControlPlaneWrapperFrame } from '../../../src/shared/control-plane-protocol.js';
 import { buildWorktreeKiloEnvironment } from './worktree-runtime.js';
-import { createControlFileLogUploader, type ControlFileLogUploader } from './file-log-uploader.js';
+import {
+  createControlFileLogUploader,
+  FINAL_UPLOAD_DEADLINE_MS,
+  type ControlFileLogUploader,
+} from './file-log-uploader.js';
 import { createSandboxTransferClient } from './sandbox-transfer-client.js';
 
 const directories: string[] = [];
@@ -446,6 +450,7 @@ describe('control-plane file log archive', () => {
   );
 
   it('delivers the final archive when storage answers slower than the old five-second cap', async () => {
+    expect(FINAL_UPLOAD_DEADLINE_MS).toBeGreaterThan(5_600);
     const files = await fixture();
     let delivered = false;
     let abortedBeforeDelivery = false;
@@ -459,7 +464,7 @@ describe('control-plane file log archive', () => {
           const timer = setTimeout(() => {
             delivered = true;
             resolve(new Response(null, { status: 204 }));
-          }, 5_600);
+          }, 250);
           init.signal?.addEventListener(
             'abort',
             () => {
@@ -474,7 +479,7 @@ describe('control-plane file log archive', () => {
     });
     uploaders.push(uploader);
 
-    await uploader.finalize();
+    await uploader.finalize(1_000);
 
     expect(abortedBeforeDelivery).toBe(false);
     expect(delivered).toBe(true);
@@ -521,7 +526,7 @@ describe('control-plane file log archive', () => {
           const timer = setTimeout(() => {
             delivered = true;
             resolve(new Response(null, { status: 204 }));
-          }, 2_500);
+          }, 250);
           init.signal?.addEventListener(
             'abort',
             () => {
@@ -538,13 +543,13 @@ describe('control-plane file log archive', () => {
       client,
       wrapperLogPath: files.wrapperLogPath,
       homeRoots: [files.homeRoot],
-      uploadTimeoutMs: 1_000,
+      uploadTimeoutMs: 100,
     });
     uploaders.push(uploader);
     const inFlight = uploader.uploadNow();
-    await Promise.race([started.promise, Bun.sleep(500)]);
+    await started.promise;
 
-    await uploader.finalize(6_000);
+    await uploader.finalize(1_500);
 
     expect(requests).toBe(1);
     expect(abortedBeforeDelivery).toBe(false);

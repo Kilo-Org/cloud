@@ -12,6 +12,16 @@ import type { ControlPlaneConnectionPhase } from './connection.js';
  */
 export const NATIVE_STATUS_INTERVAL_MS = 60_000;
 
+/** The test-only override for the status interval; absent in production. */
+export const NATIVE_STATUS_INTERVAL_ENV = 'CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS';
+
+export function nativeStatusIntervalMs(env: Record<string, string | undefined>): number {
+  const raw = env[NATIVE_STATUS_INTERVAL_ENV];
+  if (raw === undefined || !/^\d+$/.test(raw)) return NATIVE_STATUS_INTERVAL_MS;
+  const interval = Number(raw);
+  return Number.isSafeInteger(interval) && interval > 0 ? interval : NATIVE_STATUS_INTERVAL_MS;
+}
+
 /** The live fields the status assembler reads from the wrapper owners. */
 export type NativeStatusSnapshot = ControlDiagnosticFields & {
   nativeConnectionPhase: ControlPlaneConnectionPhase;
@@ -36,6 +46,7 @@ export type NativeStatusReporterOptions = {
   enabled: boolean;
   project: ControlDiagnosticReporter;
   snapshot: () => NativeStatusSnapshot | Promise<NativeStatusSnapshot>;
+  intervalMs?: number;
   scheduler?: NativeStatusScheduler;
 };
 
@@ -54,6 +65,7 @@ export function createNativeStatusReporter(
   options: NativeStatusReporterOptions
 ): NativeStatusReporter {
   const scheduler = options.scheduler ?? { setInterval, clearInterval };
+  const intervalMs = options.intervalMs ?? NATIVE_STATUS_INTERVAL_MS;
   let handle: ReturnType<typeof setInterval> | undefined;
   let inFlight = false;
   let stopped = false;
@@ -83,7 +95,7 @@ export function createNativeStatusReporter(
       if (!options.enabled || stopped || handle !== undefined) return;
       handle = scheduler.setInterval(() => {
         void tick();
-      }, NATIVE_STATUS_INTERVAL_MS);
+      }, intervalMs);
       handle.unref?.();
     },
     stop(): void {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readKiloCliVersion } from './runtime-versions.js';
+import { RUNTIME_VERSION_TIMEOUT_MS, readKiloCliVersion } from './runtime-versions.js';
 
 const directories: string[] = [];
 
@@ -32,12 +32,13 @@ describe('runtime version probe', () => {
   });
 
   it('bounds a hung version probe without failing wrapper startup', async () => {
+    expect(RUNTIME_VERSION_TIMEOUT_MS).toBe(5_000);
     const directory = await mkdtemp(join(tmpdir(), 'runtime-version-'));
     directories.push(directory);
     const cli = join(directory, 'kilo');
     await writeFile(cli, '#!/bin/sh\nwhile :; do :; done\n');
     await chmod(cli, 0o755);
-    expect(await readKiloCliVersion(cli)).toBeNull();
+    expect(await readKiloCliVersion(cli, 50)).toBeNull();
   }, 10_000);
 
   it.each([

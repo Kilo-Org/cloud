@@ -44,7 +44,7 @@ const UPLOAD_TIMEOUT_MS = 15_000;
  * collection plus one replacement attempt. It bounds the added teardown wait;
  * an accepted upload returns as soon as storage answers.
  */
-const FINAL_UPLOAD_DEADLINE_MS = 30_000;
+export const FINAL_UPLOAD_DEADLINE_MS = 30_000;
 const INTERVAL_MS = 30_000;
 
 export function createControlFileLogUploader(options: Options): ControlFileLogUploader {

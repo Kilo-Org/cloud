@@ -44,7 +44,7 @@ import {
 import { createPreparationManager, runtimeKey, type PreparationManager } from './prepare.js';
 import { createTurnManager, type TurnManager, type TurnManagerDeps } from './turn.js';
 import { createControlPlaneTerminals, type ControlPlaneTerminalRuntime } from './terminals.js';
-import { createNativeStatusReporter } from './native-status.js';
+import { createNativeStatusReporter, nativeStatusIntervalMs } from './native-status.js';
 import { createControlPlaneWorktreeChanges } from './worktree-changes.js';
 import { createControlPlaneWorktreeDeletion } from './worktree-deletion.js';
 import { createControlPlaneWorktreeGit, type PreparedGitContext } from './worktree-git.js';
@@ -864,6 +864,7 @@ async function main(
   const nativeStatus = createNativeStatusReporter({
     enabled: projector.enabled,
     project: projector,
+    intervalMs: nativeStatusIntervalMs(env),
     snapshot: () => {
       const connectionState = connection.snapshot();
       const runtimeSummary = runtimes.summary();

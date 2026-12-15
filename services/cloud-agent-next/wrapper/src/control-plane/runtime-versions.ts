@@ -4,11 +4,16 @@ import { safeSandboxRuntimeVersion } from '../../../src/shared/sandbox-status.js
 
 const exec = promisify(execFile);
 
-export async function readKiloCliVersion(cli: string): Promise<string | null> {
+export const RUNTIME_VERSION_TIMEOUT_MS = 5_000;
+
+export async function readKiloCliVersion(
+  cli: string,
+  timeoutMs = RUNTIME_VERSION_TIMEOUT_MS
+): Promise<string | null> {
   try {
     const { stdout } = await exec(cli, ['--version'], {
       encoding: 'utf8',
-      timeout: 5_000,
+      timeout: timeoutMs,
       killSignal: 'SIGKILL',
       maxBuffer: 4_096,
     });

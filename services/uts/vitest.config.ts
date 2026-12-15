@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { NODE_RUNTIME_TEST_FILES, WORKERS_UNIT_TEST_FILES } from './test/vitest-suites';
 
 /**
  * Load the CommonJS builds of `pg-protocol`, `pg-pool` and `pg-cloudflare`, which the OAuth
@@ -39,7 +40,8 @@ export default defineConfig({
     cloudflareTest({ wrangler: { configPath: './wrangler.test.jsonc' } }),
   ],
   test: {
-    include: ['test/unit/**/*.test.ts', 'test/runtime/**/*.test.ts'],
+    include: ['test/runtime/**/*.test.ts', ...WORKERS_UNIT_TEST_FILES],
+    exclude: [...NODE_RUNTIME_TEST_FILES],
     testTimeout: 20_000,
     // Console calls write to the runtime's output instead of going to vitest as worker RPC calls.
     // A console call inside a Durable Object is sent on that object's behalf; when a test aborts

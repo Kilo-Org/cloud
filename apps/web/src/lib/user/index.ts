@@ -194,6 +194,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  session_closed_turns,
   cli_session_retirements,
   web_session_revoked_sessions,
   web_session_signout_attempts,
@@ -2669,6 +2670,8 @@ export async function anonymizeCloudUserData(
     .update(cli_sessions_v2)
     .set({ briefing_excerpt: null, briefing_excerpt_scope_changed_at: sql`now()` })
     .where(eq(cli_sessions_v2.kilo_user_id, userId));
+  // After the session rows, matching session deletion's parent-then-cascade lock order.
+  await tx.delete(session_closed_turns).where(eq(session_closed_turns.kilo_user_id, userId));
   await tx
     .delete(agent_briefing_snapshots)
     .where(eq(agent_briefing_snapshots.kilo_user_id, userId));

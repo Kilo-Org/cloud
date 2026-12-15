@@ -11,12 +11,36 @@ import {
 import { and, eq, isNull } from 'drizzle-orm';
 import type { SessionDataItem } from '../types/session-sync';
 
-export async function lockScopedUploadAccess(
+type UploadAccess = {
+  personalDiffEligible: boolean;
+  revision: string | null;
+  organizationId: string | null;
+};
+
+export function lockScopedUploadAccess(
   tx: Pick<WorkerDb, 'select'>,
   kiloUserId: string,
   sessionId: string,
   organizationId: string | null
-): Promise<{ personalDiffEligible: boolean; revision: string | null } | false> {
+): Promise<UploadAccess | false> {
+  return lockUploadAccess(tx, kiloUserId, sessionId, organizationId);
+}
+
+/** The same lock for an upload that names no organization: the session's own is checked. */
+export function lockSessionUploadAccess(
+  tx: Pick<WorkerDb, 'select'>,
+  kiloUserId: string,
+  sessionId: string
+): Promise<UploadAccess | false> {
+  return lockUploadAccess(tx, kiloUserId, sessionId, undefined);
+}
+
+async function lockUploadAccess(
+  tx: Pick<WorkerDb, 'select'>,
+  kiloUserId: string,
+  sessionId: string,
+  expectedOrganizationId: string | null | undefined
+): Promise<UploadAccess | false> {
   const [account] = await tx
     .select({ id: kilocode_users.id })
     .from(kilocode_users)
@@ -33,6 +57,7 @@ export async function lockScopedUploadAccess(
   const [session] = await tx
     .select({
       revision: cli_sessions_v2.ingest_scope_revision,
+      organizationId: cli_sessions_v2.organization_id,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
       cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
       cloudAgentWorktreeId: cli_sessions_v2.cloud_agent_worktree_id,
@@ -42,15 +67,20 @@ export async function lockScopedUploadAccess(
       and(
         eq(cli_sessions_v2.kilo_user_id, kiloUserId),
         eq(cli_sessions_v2.session_id, sessionId),
-        organizationId === null
-          ? isNull(cli_sessions_v2.organization_id)
-          : eq(cli_sessions_v2.organization_id, organizationId)
+        expectedOrganizationId === undefined
+          ? undefined
+          : expectedOrganizationId === null
+            ? isNull(cli_sessions_v2.organization_id)
+            : eq(cli_sessions_v2.organization_id, expectedOrganizationId)
       )
     )
     .for('no key update');
   if (!session) return false;
+  const organizationId =
+    expectedOrganizationId === undefined ? session.organizationId : expectedOrganizationId;
   if (organizationId === null) {
     return {
+      organizationId,
       revision: session.revision,
       personalDiffEligible:
         session.cloudAgentSessionId === null &&
@@ -60,7 +90,7 @@ export async function lockScopedUploadAccess(
   }
 
   const [direct] = await organizationAccessQuery(tx, { kiloUserId, organizationId }).for('share');
-  if (direct) return { personalDiffEligible: false, revision: session.revision };
+  if (direct) return { organizationId, personalDiffEligible: false, revision: session.revision };
 
   const [inherited] = await tx
     .select({ id: parentOrganizationMembershipsTable.id })
@@ -78,7 +108,7 @@ export async function lockScopedUploadAccess(
     .for('share');
   return inherited === undefined
     ? false
-    : { personalDiffEligible: false, revision: session.revision };
+    : { organizationId, personalDiffEligible: false, revision: session.revision };
 }
 
 export function stripScopedUploadMutations(item: SessionDataItem): void {

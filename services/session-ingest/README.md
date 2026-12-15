@@ -104,3 +104,50 @@ Authorization: Bearer <user-jwt>
 ```
 
 Returns the session ingest payload from the SessionIngestDO for that user.
+
+## Closed turns (`session_close`)
+
+Clients send the following item in the existing session ingest envelope. The authenticated user and envelope session remain the identity boundary; children close in their own sessions.
+
+```json
+{
+  "type": "session_close",
+  "data": {
+    "reason": "completed",
+    "turnId": "msg_start",
+    "requestedModel": { "providerID": "kilo", "modelID": "kilo-auto/free", "variant": "high" },
+    "isAuto": true,
+    "continuationIds": ["msg_compaction", "msg_subtask"]
+  }
+}
+```
+
+| Field | Rules |
+|---|---|
+| `reason` | Required: completed, error, interrupted or superseded. |
+| `turnId` | The user message ID that started the turn, reused on retries. Without it, the close is a legacy close and no turn row is written. |
+| `requestedModel` | The model selection the turn started with, not the resolved model. `providerID`, `modelID` and optional `variant` are each 1 to 256 characters without control characters. |
+| `isAuto` | Boolean. |
+| `continuationIds` | At most 64 later user message IDs the turn continued under. Duplicates and the starting ID are removed when stored. |
+
+Message IDs follow the stored-message identity rules: `msg` prefix, no slash or NUL, at most 64 bytes once JSON-escaped. An invalid attribution field is dropped on its own; the close still ingests if its reason is valid.
+
+### Storage
+
+- A close that names its turn writes one `session_closed_turns` row, keyed by (kilo_user_id, session_id, turn_message_id). A replayed close keeps the first row.
+- A missing model or Auto flag is stored as NULL; missing continuations as an empty list.
+- The close time is the server ingest time, kept across queue retries.
+- The organization comes from the locked session row, never from the payload. Personal sessions store NULL.
+- The writer locks and rechecks the account, session scope and organization membership, so a revoked scope or erased account cannot add a row. A refused write logs `closed_turns_not_recorded`.
+- The (organization_id, closed_at) index serves time-window reports.
+- Deleting a session cascades to its rows; account anonymization deletes the user's rows.
+
+### Failure and replay
+
+- Direct ingest writes the turns after the metadata projection and before responding. If the write fails, the batch is staged for a queue retry; notification work still runs. The metadata projection stays best-effort, so if it fails the row carries the organization already on the session.
+- When the DO accepts every chunk, the queue consumer writes their turns before it deletes the staged upload, up to 100 turns per statement in one transaction.
+- When the DO refuses a scoped upload because its scope changed, the closes from chunks it already accepted are written before the upload is acknowledged; the scope recheck records nothing for a moved session or a revoked membership. A refusal for a deleted session or a refused staging records no closes.
+- A staged upload that fails to parse is acknowledged without a replay, so the closes from chunks the DO already accepted are written first. If that write fails, the upload is retried instead.
+- Write errors keep only the SQLSTATE, never producer values.
+
+Deploy and verify the receiver before clients send closed turns. Shared migration `0480_session_closed_turns` creates the table. Apply the shared migrations to the local database before running the PostgreSQL regression (`test:postgres`).

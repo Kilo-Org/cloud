@@ -13,6 +13,7 @@ import {
 import { getSessionIngestDO, type IngestResult } from './dos/SessionIngestDO';
 import { confirmPersonalDiffUpload, hasDiffOrganizationHint } from './services/session-access';
 import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/metadata';
+import { closedTurnsFromItems, recordClosedTurns, type ClosedTurn } from './ingest/closed-turns';
 export { createItemExtractor } from './ingest/item-extractor';
 import { createItemExtractor } from './ingest/item-extractor';
 import { toRpcBody } from './ingest/stage-and-enqueue';
@@ -73,16 +74,23 @@ async function processMessage(
   }
   const mergedChanges = new Map<string, string | null>();
   const mergedAttentionSignals: AttentionSignal[] = [];
+  const mergedClosedTurns = new Map<string, ClosedTurn>();
 
   let replayableDiffs = false;
+  let refusal: ChunkRefusal | undefined;
   try {
-    const { accepted, hasReplayableDiffs } = await ingestStagedSessionItems(
+    const {
+      accepted,
+      refusal: refusedAs,
+      hasReplayableDiffs,
+    } = await ingestStagedSessionItems(
       env,
       msg,
       // R2's binding declares the body generically; staging stores byte streams.
       object.body as ReadableStream<Uint8Array>,
       mergedChanges,
-      mergedAttentionSignals
+      mergedAttentionSignals,
+      mergedClosedTurns
     );
     replayableDiffs = hasReplayableDiffs;
     if (accepted) {
@@ -92,9 +100,10 @@ async function processMessage(
       } else {
         await applyMetadataChanges(...args, undefined, undefined, msg.expectedOrganizationId);
       }
+      // Retry the staged upload if this write fails; the replay maps its closes again.
+      await recordMergedClosedTurns(env, msg, mergedClosedTurns);
     } else if (msg.expectedOrganizationId !== undefined) {
-      await deleteStagedObject(env, msg, true);
-      return;
+      refusal = refusedAs ?? 'staging_refused';
     }
   } catch (err) {
     // An earlier chunk may have committed to the DO before a later chunk (or the
@@ -113,12 +122,45 @@ async function processMessage(
       mergedAttentionSignals,
       ctx
     );
+    // A malformed payload is acked without a replay, so closes from chunks the DO already
+    // committed are written now, after the same metadata flush. A failed write throws
+    // instead, and the retry replays those chunks.
+    if (err instanceof MalformedIngestPayloadError) {
+      await recordMergedClosedTurns(env, msg, mergedClosedTurns);
+    }
     throw err;
+  }
+
+  if (refusal !== undefined) {
+    // A refused scoped upload is acked without a replay, so closes from chunks the DO
+    // committed before the scope changed are written now. The write rechecks the scope under
+    // its lock, so a moved session or a revoked membership records nothing. A deleted session or
+    // a refused staging records nothing. A failed write retries the upload.
+    if (refusal === 'scope_changed') await recordMergedClosedTurns(env, msg, mergedClosedTurns);
+    await deleteStagedObject(env, msg, true);
+    return;
   }
 
   scheduleAttentionSignalDispatch(env, msg, sessionRow, mergedChanges, mergedAttentionSignals, ctx);
   await deleteStagedObject(env, msg, replayableDiffs);
 }
+
+function recordMergedClosedTurns(
+  env: Env,
+  msg: IngestQueueMessage,
+  mergedClosedTurns: Map<string, ClosedTurn>
+): Promise<number> {
+  return recordClosedTurns(
+    env.HYPERDRIVE.connectionString,
+    msg.kiloUserId,
+    msg.sessionId,
+    [...mergedClosedTurns.values()],
+    msg.expectedOrganizationId
+  );
+}
+
+/** Why the DO refused a chunk, or that it refused to stage an offloaded item. */
+type ChunkRefusal = Extract<IngestResult, { accepted: false }>['reason'] | 'staging_refused';
 
 type IngestSessionRow = {
   session_id: string;
@@ -170,9 +212,16 @@ async function ingestStagedSessionItems(
   msg: IngestQueueMessage,
   body: ReadableStream<Uint8Array>,
   mergedChanges: Map<string, string | null>,
-  mergedAttentionSignals: AttentionSignal[]
-): Promise<{ accepted: boolean; hasReplayableDiffs: boolean }> {
-  const chunker = createIngestChunker(env, msg, mergedChanges, mergedAttentionSignals);
+  mergedAttentionSignals: AttentionSignal[],
+  mergedClosedTurns: Map<string, ClosedTurn>
+): Promise<{ accepted: boolean; refusal?: ChunkRefusal; hasReplayableDiffs: boolean }> {
+  const chunker = createIngestChunker(
+    env,
+    msg,
+    mergedChanges,
+    mergedAttentionSignals,
+    mergedClosedTurns
+  );
   const { parseError, complete } = await streamSessionItems(msg.r2Key, body, rawItem =>
     chunker.stage(rawItem)
   );
@@ -186,7 +235,11 @@ async function ingestStagedSessionItems(
   // Handle any remaining items not flushed yet.
   await chunker.flushChunkToSessionDO();
   await chunker.publishPersonalDiff(complete);
-  return { accepted: chunker.wasAccepted(), hasReplayableDiffs: chunker.hasReplayableDiffs() };
+  return {
+    accepted: chunker.wasAccepted(),
+    refusal: chunker.refusal(),
+    hasReplayableDiffs: chunker.hasReplayableDiffs(),
+  };
 }
 
 async function streamSessionItems(
@@ -288,8 +341,7 @@ function projectItemForRpc(item: SessionDataItem): SessionDataItem | null {
     case 'session_open':
       return { type: 'session_open', data: {} };
     case 'session_close': {
-      const { reason } = item.data;
-      return { type: 'session_close', data: { reason } };
+      return { type: 'session_close', data: item.data };
     }
     case 'session_status': {
       const { status, scheduledAt, occurredAt, previousStatus, transitionId } = item.data;
@@ -337,7 +389,8 @@ function createIngestChunker(
   env: Env,
   msg: IngestQueueMessage,
   mergedChanges: Map<string, string | null>,
-  mergedAttentionSignals: AttentionSignal[]
+  mergedAttentionSignals: AttentionSignal[],
+  mergedClosedTurns: Map<string, ClosedTurn>
 ) {
   const { r2Key, kiloUserId, sessionId, ingestVersion, ingestedAt } = msg;
   const encoder = new TextEncoder();
@@ -346,6 +399,7 @@ function createIngestChunker(
   let chunkR2References: Record<string, string> = {};
   let chunkBytes = 0;
   let accepted = true;
+  let refusal: ChunkRefusal | undefined;
   let eligible = true;
   let candidate: { receipt: string; version: string } | undefined;
   let itemIndex = 0;
@@ -389,6 +443,7 @@ function createIngestChunker(
           );
     if (ingestResult.accepted === false) {
       accepted = false;
+      refusal = ingestResult.reason;
       return;
     }
     if (diff) candidate = ingestResult.personalDiff;
@@ -396,6 +451,11 @@ function createIngestChunker(
       mergedChanges.set(change.name, change.value);
     }
     mergedAttentionSignals.push(...(ingestResult.attentionSignals ?? []));
+    for (const turn of closedTurnsFromItems(items, ingestedAt)) {
+      if (!mergedClosedTurns.has(turn.turnMessageId)) {
+        mergedClosedTurns.set(turn.turnMessageId, turn);
+      }
+    }
   };
 
   const stage = async (rawItem: Record<string, unknown>): Promise<boolean> => {
@@ -501,6 +561,7 @@ function createIngestChunker(
       );
       if (!staged) {
         accepted = false;
+        refusal = 'staging_refused';
         return false;
       }
       chunkR2References[item_id] = itemR2Key;
@@ -550,6 +611,7 @@ function createIngestChunker(
     flushChunkToSessionDO,
     publishPersonalDiff,
     wasAccepted: () => accepted,
+    refusal: () => refusal,
     hasReplayableDiffs: () => replayableDiffs,
   };
 }

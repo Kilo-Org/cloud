@@ -1,5 +1,5 @@
 import { describe, expect, it, jest, afterEach, beforeEach } from '@jest/globals';
-import type { NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import type * as nextServerModule from 'next/server';
 import type * as codeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
 import type * as recordPublicationOutcomeModule from '@/lib/code-reviews/summary/record-publication-outcome';
@@ -352,18 +352,11 @@ function makeRequest(
     url.searchParams.set('attemptId', options.attemptId);
   }
 
-  return {
-    nextUrl: url,
-    headers: {
-      get: (name: string) => {
-        if (name === 'X-Callback-Token') {
-          return options.callbackToken === undefined ? defaultCallbackToken : options.callbackToken;
-        }
-        return null;
-      },
-    },
-    json: () => Promise.resolve(body),
-  } as unknown as NextRequest;
+  const headers = new Headers();
+  const callbackToken =
+    options.callbackToken === undefined ? defaultCallbackToken : options.callbackToken;
+  if (callbackToken !== null) headers.set('x-callback-token', callbackToken);
+  return new NextRequest(url, { method: 'POST', headers, body: JSON.stringify(body) });
 }
 
 function makeParams(reviewId: string): { params: Promise<{ reviewId: string }> } {

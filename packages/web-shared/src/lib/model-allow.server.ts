@@ -138,43 +138,28 @@ export function getEligibleProviderRoutes(
   return new Set([...modelProviders].filter(provider => allowedProviders.has(provider)));
 }
 
-export function createAllowPredicateFromProviderAllowList(
-  modelDenyList: string[] | undefined,
-  providerAllowList: string[] | undefined,
-  providerLookup: ProviderLookup = getProviderSlugsForModel,
-  requireModelInCurrentSnapshot = false,
-  customLlmGrantee?: CustomLlmGrantee
-): ProviderAwareAllowPredicate {
-  return createAllowPredicateFromRestrictions(
-    {
-      requireModelInCurrentSnapshot,
-      providerAllowList,
-      modelDenyList: modelDenyList ?? [],
-      customLlmGrantee,
-    },
-    providerLookup
-  );
-}
-
 export function createAllowPredicateFromRestrictions(
   restrictions: ModelRestrictions,
   providerLookup: ProviderLookup = getProviderSlugsForModel
 ): ProviderAwareAllowPredicate {
   const { requireModelInCurrentSnapshot, modelAllowList, customLlmGrantee } = restrictions;
-  const modelDenySet = modelAllowList
-    ? undefined
-    : new Set(restrictions.modelDenyList.map(normalizeModelId));
+  const modelDenySet = new Set(restrictions.modelDenyList.map(normalizeModelId));
   const providerAllowSet = restrictions.providerAllowList
     ? new Set(normalizeInferenceProviderIds(restrictions.providerAllowList))
     : undefined;
   return async (modelId: string): Promise<boolean> => {
     const normalizedModelId = normalizeModelId(modelId);
-    if (!requireModelInCurrentSnapshot && !providerAllowSet && modelDenySet?.size === 0) {
+    if (
+      !requireModelInCurrentSnapshot &&
+      !providerAllowSet &&
+      modelDenySet.size === 0 &&
+      !modelAllowList
+    ) {
       return true;
     }
     if (await isModelRestrictionExempt(modelId, customLlmGrantee)) return true;
     if (
-      modelAllowList ? !modelAllowList.has(normalizedModelId) : modelDenySet?.has(normalizedModelId)
+      modelAllowList ? !modelAllowList.has(normalizedModelId) : modelDenySet.has(normalizedModelId)
     ) {
       return false;
     }

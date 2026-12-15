@@ -20,10 +20,6 @@ export function sortUniqueStrings(values: ReadonlyArray<string>): string[] {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b));
 }
 
-export function uniqueStrings(values: ReadonlyArray<string>): string[] {
-  return [...new Set(values)];
-}
-
 export function stringListsEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -35,16 +31,6 @@ export function stringListsEqual(a: ReadonlyArray<string>, b: ReadonlyArray<stri
 export function canonicalizeProviderAllowList(raw: ReadonlyArray<string> | undefined): string[] {
   if (!raw) return [];
   return sortUniqueStrings(normalizeInferenceProviderIds(raw));
-}
-
-export function deriveProviderAllowListFromLegacyDenyList(
-  providerDenyList: ReadonlyArray<string> | undefined,
-  allProviderSlugsWithEndpoints: ReadonlyArray<string>
-): string[] {
-  const denied = new Set(
-    (providerDenyList ?? []).map(entry => normalizeInferenceProviderId(entry))
-  );
-  return sortUniqueStrings(allProviderSlugsWithEndpoints.filter(slug => !denied.has(slug)));
 }
 
 export function buildModelProvidersIndex(

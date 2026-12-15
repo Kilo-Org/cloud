@@ -122,7 +122,7 @@ function isProductionOriginUrl(url: string, origin: string): boolean {
  */
 export function resolveServiceSenderAuth(config: {
   auth?: string;
-  /** Use development STS only with the registered local issuer and a loopback receiver. */
+  /** Select development STS when the local deployment names the registered issuer. */
   localSts?: boolean;
   url: string;
   productionOrigin?: string;
@@ -133,8 +133,7 @@ export function resolveServiceSenderAuth(config: {
   const localSts =
     config.localSts === true &&
     environment === 'development' &&
-    isLocalStsIssuer(config.runtime.STS_URL) &&
-    urlCarriesToken(config.url, environment);
+    isLocalStsIssuer(config.runtime.STS_URL);
   const auth = SenderAuthSchema.safeParse(
     environment === 'production' || localSts ? 'sts' : config.auth
   );

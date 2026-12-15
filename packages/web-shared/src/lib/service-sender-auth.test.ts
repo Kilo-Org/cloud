@@ -6,6 +6,7 @@ jest.mock('./sts-service-tokens', () => {
 });
 
 import { ServiceTokenError } from '@kilocode/service-token-client';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { stsCallerToken } from './sts-service-tokens';
 import {
   resolveServiceSenderAuth,
@@ -109,6 +110,29 @@ describe('resolveServiceSenderAuth', () => {
     for (const url of [HTTPS_URL, 'http://receiver.example.test', '']) {
       expect(resolve('sts', LOCAL, url)).toEqual({ kind: 'refused', reason: 'insecure_url' });
     }
+  });
+
+  test('a configured local STS sender never falls back to legacy for a remote destination', async () => {
+    const runtime = { STS_URL: LOCAL_STS_ISSUER };
+    expect(resolveServiceSenderAuth({ localSts: true, url: LOCAL_URL, runtime })).toEqual({
+      kind: 'sts',
+      environment: 'development',
+    });
+
+    const sender = resolveServiceSenderAuth({ localSts: true, url: HTTPS_URL, runtime });
+    const legacyHeaders = jest.fn<() => Promise<Record<string, string>>>();
+    const mint = jest.mocked(stsCallerToken);
+    await expect(
+      serviceSenderHeaders({
+        sender,
+        variable: 'NOTIFICATIONS_WORKER_URL',
+        label: 'notifications test sender',
+        request: { audience: 'notifications', scope: 'notifications:internal.call' },
+        legacyHeaders,
+      })
+    ).rejects.toMatchObject({ failure: { kind: 'refused', reason: 'insecure_url' } });
+    expect(legacyHeaders).not.toHaveBeenCalled();
+    expect(mint).not.toHaveBeenCalled();
   });
 
   test('productionOrigin allows trailing slash and explicit :443, and rejects bare query or fragment', () => {

@@ -472,19 +472,21 @@ export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTE
 // (`web-internal-sts.ts`), so the value governs the other deployments only.
 export const WEB_INTERNAL_SENDER_AUTH = getEnvVariable('WEB_INTERNAL_SENDER_AUTH');
 
+let adminStepUpOverrideForTest: boolean | undefined;
+
+/** Test-only override for step-up enforcement; production reads the deployment identity. */
+export function setAdminStepUpEnabledForTest(enabled: boolean | undefined): void {
+  adminStepUpOverrideForTest = enabled;
+}
+
 /**
- * Binary session-bound MFA step-up switch.
+ * Whether the session-bound passkey step-up proof is enforced on admin surfaces.
  *
- * `'true'` enforces step-up on the admin surfaces; anything else, including
- * unset, leaves the application exactly as it was before step-up. This is an
- * environment variable rather than a release toggle so security posture does
- * not depend on PostHog.
+ * A confirmed Vercel production deployment always enforces step-up; previews,
+ * staging and local development keep it off so local admin browsing and tests
+ * do not require a passkey.
  */
 export function isAdminStepUpEnabled(): boolean {
-  // A confirmed Vercel production deployment always enforces step-up, so a
-  // missing, false or misspelled value cannot weaken production. Previews and
-  // local development keep the opt-in switch.
-  if (isConfirmedProductionRuntime()) return true;
-  // Exact match: no trimming or casing variants, so a typo stays off.
-  return getEnvVariable('ADMIN_STEP_UP_ENABLED') === 'true';
+  if (isConfirmedProductionRuntime() || process.env.USE_PRODUCTION_DB === 'true') return true;
+  return adminStepUpOverrideForTest ?? false;
 }

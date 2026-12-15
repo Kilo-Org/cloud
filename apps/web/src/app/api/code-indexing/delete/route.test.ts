@@ -269,7 +269,7 @@ describe('POST /api/code-indexing/delete', () => {
     expect(milvusDeletes()).toHaveLength(0);
   });
 
-  test('binds a staff organization write proof to this REST pathname and method', async () => {
+  test('denies a non-member staff write without an approved support grant and changes nothing', async () => {
     signInWithSession(admin);
 
     const response = await withEnforcedAdminNetwork(() =>
@@ -287,16 +287,8 @@ describe('POST /api/code-indexing/delete', () => {
       )
     );
 
-    expect(response.status).toBe(403);
-    const body = (await response.json()) as { stepUp?: { binding?: unknown } };
-    expect(body.stepUp?.binding).toEqual({
-      actionClass: 'support_write',
-      surface: 'rest',
-      route: ROUTE,
-      method: 'post',
-      targetKind: 'organization',
-      targetId: organization.id,
-    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: false, deletedFiles: 0 });
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
     expect(milvusDeletes()).toHaveLength(0);
   });

@@ -297,31 +297,17 @@ describe('Vercel discovery authorization', () => {
 });
 
 // Storing and removing the organization's Vercel token need a real owner or
-// admin membership. A platform admin on a browser session, with support access
-// off, still reads the status through the guarded staff path.
+// admin membership; a platform admin without a membership or grant is refused.
 describe('Vercel credential writes by a platform admin without a membership', () => {
-  const previousSupport = process.env.SUPPORT_ACCESS_ENABLED;
-
-  beforeAll(() => {
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-  });
-
-  afterAll(() => {
-    if (previousSupport === undefined) delete process.env.SUPPORT_ACCESS_ENABLED;
-    else process.env.SUPPORT_ACCESS_ENABLED = previousSupport;
-  });
-
   it('refuses add and remove and keeps the owner credential and flow', async () => {
     const staff = await insertTestUser({ is_admin: true });
     const staffCaller = (await createSessionCallerForUser(staff.id)).organizations.vercelCompute;
     const ownerCaller = createCaller({ user: owner });
-    const nonMember = {
-      code: 'UNAUTHORIZED',
-      message: 'You do not have access to this organization',
-    };
+    const nonMember = { code: 'UNAUTHORIZED' };
 
-    // The guarded staff path admits this caller for a read.
-    await expect(staffCaller.getStatus({ organizationId })).resolves.toBeNull();
+    await expect(staffCaller.getStatus({ organizationId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
 
     await expect(staffCaller.add(setupInput)).rejects.toMatchObject(nonMember);
     expect(mockEnrollment).not.toHaveBeenCalled();

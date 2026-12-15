@@ -1,5 +1,6 @@
 jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: jest.fn() }));
 jest.mock('./upstream-request', () => ({
+  ...jest.requireActual('./upstream-request'),
   upstreamRequest: jest.fn(),
 }));
 jest.mock('./apply-provider-specific-logic', () => ({
@@ -37,7 +38,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
-import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { GatewayRequest } from './openrouter/types';
 import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
@@ -52,6 +54,8 @@ import {
   type OpenAiChatGptOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { applyProviderSpecificLogic } from './apply-provider-specific-logic';
+import { OPENROUTER } from './definitions/openrouter';
+import { VERCEL_AI_GATEWAY } from './definitions/vercel';
 import {
   getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterModelsMetadataFromDatabase,
@@ -219,6 +223,455 @@ describe('bounded spending provider enforcement', () => {
     });
   });
 });
+describe('encrypted reasoning recovery', () => {
+  const model = 'openai/gpt-6-luna';
+  const encrypted = { type: 'reasoning.encrypted', format: 'openai-responses-v1', data: 'opaque' };
+  const summary = { type: 'reasoning.summary', summary: 'summary' };
+  const rejection = {
+    id: 'gen-test',
+    object: 'chat.completion.chunk',
+    created: 123,
+    model: 'unknown',
+    provider: 'Google',
+    choices: [],
+    error: {
+      code: 400,
+      message: 'Could not decrypt',
+      metadata: { error_type: 'invalid_request', provider_code: 'invalid_encrypted_content' },
+    },
+  };
+  const frame = `data: ${JSON.stringify(rejection)}\n\n`;
+  function stream(body: BodyInit) {
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+  }
+  function chatRequest(): GatewayRequest {
+    const assistant = {
+      role: 'assistant' as const,
+      content: 'answer',
+      reasoning_details: [summary, encrypted],
+    };
+    const earlier = {
+      role: 'assistant' as const,
+      content: 'earlier',
+      reasoning_details: [encrypted],
+    };
+    return {
+      kind: 'chat_completions',
+      body: {
+        model,
+        messages: [earlier, assistant, { role: 'user', content: 'continue' }],
+        stream: true,
+      },
+    };
+  }
+
+  function attempt(
+    response: Response,
+    retry?: Response,
+    {
+      signal,
+      budget = upstreamDurationBudgetMs,
+      request = chatRequest(),
+      provider = OPENROUTER,
+    }: {
+      signal?: AbortSignal;
+      budget?: number;
+      request?: GatewayRequest;
+      provider?: Provider;
+    } = {}
+  ) {
+    jest.mocked(isValidOpenRouterModelId).mockResolvedValue(true);
+    jest.mocked(isValidVercelModelId).mockResolvedValue(true);
+    jest.mocked(applyProviderSpecificLogic).mockReset();
+    jest.mocked(upstreamRequest).mockReset().mockResolvedValueOnce({ type: 'success', response });
+    if (retry)
+      jest.mocked(upstreamRequest).mockResolvedValueOnce({ type: 'success', response: retry });
+    return sendUpstreamAttempt({
+      providerContext: {
+        provider,
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+      },
+      requestedModel: request.body.model ?? model,
+      request,
+      dataRegion: null,
+      upstreamDurationBudgetMs: budget,
+      fraudHeaders: EmptyFraudDetectionHeaders,
+      userId: 'test-user',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      search: '',
+      method: 'POST',
+      signal,
+    });
+  }
+
+  it('retries on the same route after processing comments, preserving summaries and the shared deadline', async () => {
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
+    const success = stream('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n');
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    try {
+      const pending = attempt(stream(readable), success);
+      await writer.write(new TextEncoder().encode(': OPENROUTER PROCESSING\n\n'));
+      await jest.advanceTimersByTimeAsync(19_999);
+      await writer.write(new TextEncoder().encode(frame));
+      await writer.close();
+      const result = await pending;
+      if (result.type !== 'success') throw new Error('Expected retry response');
+      expect(result.response).toBe(success);
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(applyProviderSpecificLogic).toHaveBeenCalledTimes(1);
+    expect(upstreamRequest).toHaveBeenCalledTimes(2);
+    const [[first], [retry]] = jest.mocked(upstreamRequest).mock.calls;
+    expect(retry.provider).toBe(first.provider);
+    expect(retry.durationBudgetMs).toBe(upstreamDurationBudgetMs - 19_999);
+    expect(retry.request.body).toEqual({
+      model,
+      stream: true,
+      messages: [
+        { role: 'assistant', content: 'earlier' },
+        { role: 'assistant', content: 'answer', reasoning_details: [summary] },
+        { role: 'user', content: 'continue' },
+      ],
+    });
+  });
+
+  it('returns a second rejection without retrying again', async () => {
+    const second = stream(frame);
+    const result = await attempt(jsonResponse(400, { error: rejection.error }), second);
+    if (result.type !== 'success') throw new Error('Expected retry response');
+    expect(result.response).toBe(second);
+    expect(upstreamRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not resend when the client disconnects during processing', async () => {
+    const abort = new AbortController();
+    const pending = attempt(
+      stream(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(': OPENROUTER PROCESSING\n\n'));
+            setImmediate(() => {
+              abort.abort();
+              controller.enqueue(new TextEncoder().encode(frame));
+              controller.close();
+            });
+          },
+        })
+      ),
+      undefined,
+      { signal: abort.signal }
+    );
+    await pending;
+    expect(upstreamRequest).toHaveBeenCalledTimes(1);
+  });
+
+  const nativeError = {
+    code: 'invalid_encrypted_content',
+    type: 'invalid_request_error',
+    param: 'input[1]',
+    message: 'untrusted upstream text',
+  };
+  const bedrockError = {
+    ...nativeError,
+    code: 'validation_error',
+    message: 'invalid encrypted reasoning',
+    param: null,
+  };
+  function wrappedError(error: typeof nativeError | typeof bedrockError, status = 400) {
+    const raw = JSON.stringify({ error });
+    const message = 'Provider returned error';
+    const provider_name = error.code === 'validation_error' ? 'Amazon Bedrock' : 'Google';
+    return {
+      user_id: 'test',
+      error: {
+        code: status,
+        message,
+        metadata: {
+          provider_name,
+          is_byok: false,
+          provider_error_code: status === 404 ? '404' : error.code,
+          raw: status === 404 ? JSON.stringify({ error: { code: 404, status: 'NOT_FOUND' } }) : raw,
+          previous_errors: [{ code: 400, message, provider_name, raw }],
+        },
+      },
+    };
+  }
+
+  const earlierFailure = { code: 503, message: 'Unavailable', provider_name: 'Other', raw: '' };
+  const afterFallback = wrappedError(nativeError);
+  afterFallback.error.metadata.previous_errors.unshift(earlierFailure);
+  const mixedLookup = wrappedError(nativeError, 404);
+  mixedLookup.error.metadata.previous_errors.unshift(earlierFailure);
+
+  it.each([
+    ['provider_error_code', wrappedError(nativeError)],
+    [
+      'native error with extra diagnostics',
+      { error: { ...nativeError, request_id: 'req', details: { region: 'test' } } },
+    ],
+    [
+      'router error without incidental provider fields',
+      {
+        error: {
+          code: 400,
+          request_id: 'req',
+          metadata: { provider_code: nativeError.code, routing: { attempt: 1 } },
+        },
+      },
+    ],
+    [
+      'masked rejection with extra diagnostics on each attempt',
+      {
+        error: {
+          code: 404,
+          metadata: {
+            provider_error_code: '404',
+            trace_id: 'trace',
+            previous_errors: [
+              {
+                code: 400,
+                attempt: 1,
+                raw: JSON.stringify({ error: { ...bedrockError, region: 'test' } }),
+              },
+            ],
+          },
+        },
+      },
+    ],
+    ['a rejection following an unrelated provider failure', afterFallback],
+    [
+      'a specific provider_code alongside a generic provider_error_code',
+      {
+        error: {
+          code: 400,
+          message: 'Provider returned error',
+          metadata: { provider_code: nativeError.code, provider_error_code: 'validation_error' },
+        },
+      },
+    ],
+    ['Bedrock validation diagnostic', wrappedError(bedrockError)],
+    ['previous rejection masked by a lookup failure', wrappedError(nativeError, 404)],
+  ] as const)('repairs image history after %s', async (_, body) => {
+    const image = {
+      type: 'image_url' as const,
+      image_url: { url: 'https://example.org/image.png' },
+    };
+    const request = chatRequest();
+    if (request.kind !== 'chat_completions') throw new Error('Expected chat request');
+    request.body.messages.unshift({ role: 'user', content: [image] });
+    const success = stream('data: [DONE]\n\n');
+    const result = await attempt(jsonResponse(body.error.code === 404 ? 404 : 400, body), success, {
+      request,
+    });
+    if (result.type !== 'success') throw new Error('Expected retry response');
+    expect(upstreamRequest).toHaveBeenCalledTimes(2);
+    expect(result.response).toBe(success);
+    expect(request.body.messages[0]).toEqual({ role: 'user', content: [image] });
+    expect(request.body.messages[1]).not.toHaveProperty('reasoning_details');
+  });
+
+  it.each([
+    mixedLookup,
+    {
+      error: {
+        code: 400,
+        message: 'Rejected',
+        metadata: { provider_code: nativeError.code, cost: 0.01 },
+      },
+    },
+    {
+      error: {
+        code: 404,
+        metadata: {
+          provider_error_code: '404',
+          previous_errors: [
+            { code: 400, raw: JSON.stringify({ error: nativeError, usage: { input_tokens: 1 } }) },
+          ],
+        },
+      },
+    },
+    wrappedError({ ...bedrockError, message: 'invalid input' }),
+    wrappedError({ ...bedrockError, message: 'invalid input' }, 404),
+    {
+      error: {
+        code: 404,
+        message: 'No model',
+        metadata: { provider_error_code: '404', previous_errors: [] },
+      },
+    },
+    {
+      error: {
+        code: 400,
+        message: 'invalid encrypted reasoning',
+        metadata: { provider_error_code: 'other' },
+      },
+    },
+  ])('preserves unrelated validation and lookup errors (case %#)', async body => {
+    const response = jsonResponse(body.error.code, body);
+    await attempt(response);
+    expect(upstreamRequest).toHaveBeenCalledTimes(1);
+    expect(await response.json()).toEqual(body);
+  });
+
+  it('keeps the known error when too little time remains to retry', async () => {
+    const response = jsonResponse(400, wrappedError(nativeError));
+    await attempt(response, undefined, { budget: 500 });
+    expect(upstreamRequest).toHaveBeenCalledTimes(1);
+    expect(await response.json()).toEqual(wrappedError(nativeError));
+  });
+  const compact = { type: 'compaction' as const, encrypted_content: 'preserve', id: 'compact' };
+  const prompt = { role: 'user', content: 'private input' } as const;
+  const tool = {
+    type: 'function_call',
+    call_id: 'call',
+    name: 'example',
+    arguments: '{}',
+  } as const;
+  const output = { type: 'function_call_output', call_id: 'call', output: 'result' } as const;
+  function responsesRequest(): GatewayRequest {
+    return {
+      kind: 'responses',
+      body: {
+        model: 'custom/alias',
+        stream: true,
+        input: [
+          compact,
+          prompt,
+          { type: 'reasoning', id: 'rs_test', encrypted_content: 'opaque', summary: [] },
+          tool,
+          output,
+        ],
+      },
+    };
+  }
+
+  it.each([
+    ['Vercel HTTP 400', VERCEL_AI_GATEWAY, () => jsonResponse(400, { error: nativeError })],
+    [
+      'native validation failure',
+      VERCEL_AI_GATEWAY,
+      () => jsonResponse(400, { error: bedrockError }),
+    ],
+    ['wrapped validation failure', OPENROUTER, () => jsonResponse(400, wrappedError(bedrockError))],
+    ['masked rejection', OPENROUTER, () => jsonResponse(404, wrappedError(nativeError, 404))],
+    [
+      'unsequenced gateway SSE',
+      OPENROUTER,
+      () =>
+        stream(
+          `event: error\ndata: ${JSON.stringify({ error: rejection.error })}\n\ndata: [DONE]\n\n`
+        ),
+    ],
+    [
+      'direct SSE',
+      { ...OPENROUTER, type: 'direct-byok' },
+      () =>
+        stream(
+          `event: error\ndata: ${JSON.stringify({ type: 'error', sequence_number: 0, code: nativeError.code, param: nativeError.param, message: nativeError.message })}\n\n`
+        ),
+    ],
+    [
+      'ChatGPT SSE',
+      { ...OPENROUTER, type: 'openai-chatgpt' },
+      () =>
+        stream(
+          `data: ${JSON.stringify({ type: 'error', sequence_number: 0, error: { ...nativeError, request_id: 'req' } })}\n\n`
+        ),
+    ],
+  ] as const)(
+    'recovers Responses on %s and logs only safe metadata',
+    async (_, provider, reject) => {
+      const log = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const success = stream('data: [DONE]\n\n');
+        const result = await attempt(reject(), success, { request: responsesRequest(), provider });
+        if (result.type !== 'success') throw new Error('Expected retry response');
+        expect(result.response).toBe(success);
+        expect(jest.mocked(upstreamRequest).mock.calls[1][0].request.body).toMatchObject({
+          input: [compact, prompt, tool, output],
+        });
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('Stripped'), {
+          providerType: provider.type,
+          apiKind: 'responses',
+          code: nativeError.code,
+          removed: 1,
+          vercelRequestId: undefined,
+        });
+      } finally {
+        log.mockRestore();
+      }
+    }
+  );
+
+  it('handles native chat errors on other providers without a model or format label', async () => {
+    const assistant = {
+      role: 'assistant' as const,
+      content: 'kept',
+      reasoning_details: [{ type: 'reasoning.encrypted', data: 'opaque' }],
+    };
+    const request = {
+      kind: 'chat_completions',
+      body: { model: 'custom/alias', messages: [assistant, prompt] },
+    } satisfies GatewayRequest;
+    await attempt(jsonResponse(400, { error: nativeError }), jsonResponse(200, {}), {
+      request,
+      provider: VERCEL_AI_GATEWAY,
+    });
+    expect(upstreamRequest).toHaveBeenCalledTimes(2);
+    expect(request.body.messages).toEqual([{ role: 'assistant', content: 'kept' }, prompt]);
+  });
+
+  it('does not retry for a compaction item without encrypted reasoning', async () => {
+    const request = {
+      kind: 'responses',
+      body: { model, input: [compact, prompt] },
+    } satisfies GatewayRequest;
+    const response = jsonResponse(400, { error: nativeError });
+    await attempt(response, undefined, { request });
+    expect(upstreamRequest).toHaveBeenCalledTimes(1);
+    expect(request.body.input).toEqual([compact, prompt]);
+    expect(await response.json()).toEqual({ error: nativeError });
+  });
+
+  it('hands off the first output immediately without waiting for the rest of the stream', async () => {
+    const output = 'data: {"type":"response.output_item.added"}\n\n';
+    const body = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = body.writable.getWriter();
+    const response = stream(body.readable);
+    const pending = attempt(response, undefined, { request: responsesRequest() });
+    await writer.write(new TextEncoder().encode(output));
+    const result = await pending;
+    if (result.type !== 'success') throw new Error('Expected original response');
+    expect(result.response).toBe(response);
+    await writer.close();
+    expect(await response.text()).toBe(output);
+  });
+
+  it.each([
+    'data: {"choices":[{"delta":{"content":"started"}}]}\n\n' + frame,
+    frame + 'data: {"usage":{"prompt_tokens":1}}\n\n',
+    `data: ${JSON.stringify({ ...rejection, usage: { prompt_tokens: 1 } })}\n\n`,
+    `data: ${JSON.stringify({ error: { ...nativeError, details: { usage: { input_tokens: 1 } } } })}\n\n`,
+    `data: ${JSON.stringify({ error: { ...nativeError, output: ['generated'] } })}\n\n`,
+    `data: ${JSON.stringify({ ...rejection, unexpected: 'unknown stream field' })}\n\n`,
+    `data: ${JSON.stringify({ type: 'error', code: nativeError.code, message: 'Rejected', usage: {} })}\n\n`,
+    frame.replace('invalid_encrypted_content', 'context_length_exceeded'),
+  ])('preserves unrelated or possibly billable streams (case %#)', async body => {
+    const result = await attempt(stream(body));
+    expect(upstreamRequest).toHaveBeenCalledTimes(1);
+    if (result.type !== 'success') throw new Error('Expected upstream response');
+    expect(await result.response.text()).toBe(body);
+  });
+});
+
 describe('upstream model catalog validation', () => {
   type AttemptInput = Parameters<typeof sendUpstreamAttempt>[0];
   const canonicalModels = new Set([
@@ -482,11 +935,24 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   });
 
-  async function send(response: Response, stream = false, hasFailoverRoute = stream) {
+  async function send(
+    response: Response,
+    {
+      stream = false,
+      hasFailoverRoute = stream,
+      budget = upstreamDurationBudgetMs,
+      input = [],
+    }: {
+      stream?: boolean;
+      hasFailoverRoute?: boolean;
+      budget?: number;
+      input?: Extract<GatewayRequest, { kind: 'responses' }>['body']['input'];
+    } = {}
+  ) {
     jest.mocked(upstreamRequest).mockResolvedValue({ type: 'success', response } as never);
     return sendUpstreamAttempt({
       dataRegion: null,
-      upstreamDurationBudgetMs,
+      upstreamDurationBudgetMs: budget,
       hasFailoverRoute,
       providerContext: {
         provider: {
@@ -497,7 +963,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
         userByok: null,
       } as never,
       requestedModel: 'openai/gpt-6.1-sol',
-      request: { kind: 'responses', body: { model: 'gpt-6.1-sol', stream } } as never,
+      request: { kind: 'responses', body: { model: 'gpt-6.1-sol', stream, input } },
       fraudHeaders: {} as never,
       userId: owner.kiloUserId as string,
       organizationId: null,
@@ -607,11 +1073,44 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   });
 
+  it.each([
+    { budget: 500, calls: 1 },
+    { budget: upstreamDurationBudgetMs, calls: 2 },
+  ])(
+    'keeps the plan notice after an encrypted refusal with a $budget ms budget',
+    async ({ budget, calls }) => {
+      await send(usageLimitResponse());
+      jest.mocked(after).mockClear();
+      const body =
+        'data: {"type":"error","sequence_number":0,"code":"invalid_encrypted_content","message":"Rejected"}\n\n';
+      const refusal = () =>
+        new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+      jest
+        .mocked(upstreamRequest)
+        .mockClear()
+        .mockResolvedValueOnce({ type: 'success', response: refusal() });
+      const result = await send(refusal(), {
+        stream: true,
+        budget,
+        input: [{ type: 'reasoning', id: 'rs_test', encrypted_content: 'opaque', summary: [] }],
+      });
+      expect(upstreamRequest).toHaveBeenCalledTimes(calls);
+      expect(result).not.toHaveProperty('streamErrorCode');
+      if (result.type !== 'success') throw new Error('Expected a stream');
+      expect(await result.response.text()).toBe(body);
+      const task = jest.mocked(after).mock.calls[0]?.[0];
+      if (typeof task === 'function') await task();
+      await expect(readOpenAiChatGptUsageLimit(owner)).resolves.toMatchObject({
+        code: 'subscription_sharing_usage_limit_exceeded',
+      });
+    }
+  );
+
   it('updates the notice without holding back a final stream or authorizing a retry', async () => {
     jest.mocked(after).mockClear();
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     const response = new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
-    const result = await send(response, true, false);
+    const result = await send(response, { stream: true, hasFailoverRoute: false });
     expect(result).not.toHaveProperty('streamErrorCode');
     const original = response.text();
     const body =
@@ -635,7 +1134,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
       `data: ${JSON.stringify({ type: 'error', error: { code, message: 'Rejected' } })}\n\n`;
     const result = await send(
       new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
-      true
+      { stream: true }
     );
     if (result.type !== 'success') throw new Error('Expected a stream');
     expect(await result.response.text()).toBe(body);
@@ -652,7 +1151,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
       'event: error\ndata: {"type":"error","sequence_number":0,"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Rejected","resets_in_seconds":3600}}\n\n';
     const result = await send(
       new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
-      true
+      { stream: true }
     );
     expect(result).toMatchObject({
       type: 'success',

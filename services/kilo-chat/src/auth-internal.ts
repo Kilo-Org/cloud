@@ -9,6 +9,7 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
+  type InternalReceiverEnv,
   type LegacyInternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { logger } from './util/logger';
@@ -110,14 +111,16 @@ async function legacyCheck(c: InternalContext): Promise<Response | null> {
  */
 export function createPostMessageAsUserAuth(): MiddlewareHandler<InternalEnv> {
   return createMiddleware<InternalEnv>(async (c, next) => {
-    const legacyOnly = c.env.WORKER_ENV === 'development' && c.env.STS_ENVIRONMENT === undefined;
+    const receiverEnv: InternalReceiverEnv = c.env;
+    const legacyOnly =
+      receiverEnv.WORKER_ENV === 'development' && receiverEnv.STS_ENVIRONMENT === undefined;
     const refusal =
       legacyOnly ||
-      (c.env.STS_ENVIRONMENT !== 'production' &&
+      (receiverEnv.STS_ENVIRONMENT !== 'production' &&
         c.env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true' &&
         !c.req.raw.headers.has('authorization'))
         ? await legacyCheck(c)
-        : await postAsUserReceiver.admitSts(c.req.raw, c.env, POST_AS_USER_ROUTE, {
+        : await postAsUserReceiver.admitSts(c.req.raw, receiverEnv, POST_AS_USER_ROUTE, {
             waitUntil: promise => c.executionCtx.waitUntil(promise),
           });
     if (refusal !== null) return refusal;

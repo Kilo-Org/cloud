@@ -348,7 +348,7 @@ describe('organization SSO router', () => {
       expect(listConnections).not.toHaveBeenCalled();
     });
 
-    test('returns the status summary to an active support read', async () => {
+    test('returns the provider configuration to an active support read', async () => {
       const staff = await insertTestUser({
         google_user_email: `sso-read-support-${crypto.randomUUID()}@example.com`,
         is_admin: true,
@@ -377,10 +377,15 @@ describe('organization SSO router', () => {
         });
 
         expect(result).toEqual({
-          kind: 'status',
+          kind: 'configuration',
           isDomainVerified: true,
           hasConnection: true,
           domain: 'read-sso.test',
+          workosOrganization: {
+            id: 'workos_org_read',
+            name: 'Read SSO Organization',
+            domains: [{ domain: 'read-sso.test', state: 'verified' }],
+          },
         });
       } finally {
         process.env.SUPPORT_ACCESS_ENABLED = 'false';
@@ -850,6 +855,33 @@ describe('organization SSO router', () => {
   });
 
   describe('addSsoDomain', () => {
+    test('lets a Kilo admin outside the organization add and remove a domain without a support grant', async () => {
+      const staff = await insertTestUser({
+        google_user_email: `sso-domain-staff-${crypto.randomUUID()}@admin.example.com`,
+        is_admin: true,
+      });
+      const target = await createSsoOrganization('Staff Domain Organization', null);
+      const domain = `staff-${crypto.randomUUID()}.example.com`;
+      const originalSupportAccessEnabled = process.env.SUPPORT_ACCESS_ENABLED;
+      process.env.SUPPORT_ACCESS_ENABLED = 'true';
+      try {
+        const caller = await createSessionCallerForUser(staff.id);
+
+        await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain });
+        await expect(readSsoDomains(target.id)).resolves.toEqual([domain]);
+
+        await caller.organizations.sso.removeSsoDomain({ organizationId: target.id, domain });
+        await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      } finally {
+        if (originalSupportAccessEnabled === undefined) {
+          delete process.env.SUPPORT_ACCESS_ENABLED;
+        } else {
+          process.env.SUPPORT_ACCESS_ENABLED = originalSupportAccessEnabled;
+        }
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, staff.id));
+      }
+    });
+
     test('refuses a domain on a child organization', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const parent = await createSsoOrganization('Domain Parent Organization', null);

@@ -1493,12 +1493,78 @@ function bashScenario(args: string[], ctx: ScenarioContext): void {
 }
 
 /**
+ * `eval-review:<tag>` — one `submit_eval_review` MCP tool call carrying a valid
+ * structured review, then the runtime's tool result on the follow-up request.
+ * The tool is exposed by the wrapper-owned capture MCP as
+ * `eval_review_submit_eval_review`; the bare name is accepted for adapters that
+ * list MCP tools without the server prefix.
+ */
+function evalReviewScenario(args: string[], ctx: ScenarioContext): void {
+  const tag = /^([A-Za-z0-9_-]{1,64})$/.exec(stripPromptContext(args[0] ?? ''))?.[1];
+  if (!tag) {
+    ctx.emit.json(400, { error: 'expected eval-review:<tag>' });
+    return;
+  }
+  const tool = ctx.tools.find(
+    candidate =>
+      candidate.name === 'eval_review_submit_eval_review' || candidate.name === 'submit_eval_review'
+  );
+  if (!tool) {
+    ctx.emit.json(422, {
+      error: 'eval review tool not advertised',
+      type: 'unsupported_tool_schema',
+    });
+    return;
+  }
+  const id = `eval_review_${tag}`;
+  if (hasToolResult(ctx.body, id)) {
+    const result: unknown =
+      isRecord(ctx.body) && Array.isArray(ctx.body.messages)
+        ? ctx.body.messages.find(
+            message => isRecord(message) && message.role === 'tool' && message.tool_call_id === id
+          )
+        : undefined;
+    const resultText = isRecord(result) ? toolResultContent(result.content) : '';
+    writeChunk(
+      ctx.emit,
+      makeChunk(ctx.id, ctx.model, {
+        role: 'assistant',
+        content: `eval-review-result-${tag}\n${resultText.slice(0, 4000)}`,
+      })
+    );
+    writeFinish(ctx.emit, ctx.id, ctx.model, 1);
+    ctx.emit.end();
+    return;
+  }
+  writeNamedToolCall(ctx, id, {
+    tool,
+    arguments: {
+      summary: `Eval canary ${tag}`,
+      recommendation: 'Address before merge',
+      findings: [
+        {
+          path: 'src/widget.ts',
+          lineStart: 1,
+          lineEnd: 2,
+          severity: 'warning',
+          category: 'correctness',
+          title: 'Canary finding',
+          body: 'Structured finding submitted through submit_eval_review.',
+          confidence: 0.9,
+        },
+      ],
+    },
+  });
+}
+
+/**
  * Scenario registry. Each handler writes SSE chunks through `ctx.emit` and is
  * responsible for closing the response (or leaving it open for `hang`/`gate`).
  */
 export const scenarioRegistry: Record<string, ScenarioHandler> = {
   supervision: supervisionScenario,
   bash: bashScenario,
+  'eval-review': evalReviewScenario,
   echo(args, ctx) {
     // Harness `echo:<token>` only takes the first identifier so kilo's
     // appended `<environment_details>` cannot leak into the transcript.

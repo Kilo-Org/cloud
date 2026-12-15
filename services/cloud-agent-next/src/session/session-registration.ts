@@ -110,9 +110,13 @@ import { createWithInitialAdmissionReplay } from './initial-admission-rpc.js';
 import type { GroupedRegisterSessionInput } from './session-registration-metadata.js';
 import { getPgDb } from '../db/pg.js';
 import {
+  CODE_REVIEW_PLATFORM,
   generateSessionId,
+  isCodeReviewReplayOrigin,
   isControlSession,
   isTrustedCodeReviewAllocationOrigin,
+  isTrustedCodeReviewReplayOrigin,
+  isUnattendedReadOnlyReviewOrigin,
 } from '../session-identity.js';
 import { getWorktreeWorkspacePath } from '../workspace.js';
 import {
@@ -218,10 +222,19 @@ function trustedCodeReviewAllocation(ctx: SessionRegistrationContext): boolean {
   });
 }
 
+function trustedCodeReviewReplayAllocation(ctx: SessionRegistrationContext): boolean {
+  return isTrustedCodeReviewReplayOrigin({
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+  });
+}
+
 function assertSupportedSandboxAllocation(
   input: SessionRegistrationInput,
   options?: { billingOrigin?: string },
-  trustedCodeReview?: boolean
+  trustedCodeReview?: boolean,
+  trustedCodeReviewReplay?: boolean
 ): void {
   if (!egressPolicySchema.safeParse(input.runtime ?? {}).success) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid egress policy' });
@@ -240,16 +253,27 @@ function assertSupportedSandboxAllocation(
   // A retired key from a public request keeps its specific refusal. A trusted
   // code-review choice is a saved value: it reaches the logged fallback, which
   // drops it to the default before registration.
+  // The replay origin is admitted only from the trusted internal eval worker.
+  if (
+    (isCodeReviewReplayOrigin(options?.billingOrigin) ||
+      isCodeReviewReplayOrigin(input.options?.createdOnPlatform)) &&
+    trustedCodeReviewReplay !== true
+  ) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Code-review replay requires the internal eval workload',
+    });
+  }
   const trustedReviewChoice =
     trustedCodeReview === true &&
-    (options?.billingOrigin === 'code-review' ||
-      input.options?.createdOnPlatform === 'code-review');
+    (options?.billingOrigin === CODE_REVIEW_PLATFORM ||
+      input.options?.createdOnPlatform === CODE_REVIEW_PLATFORM);
   if (isRetiredSandboxAllocation(allocation) && !trustedReviewChoice) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
   if (
-    (options?.billingOrigin === 'code-review' ||
-      input.options?.createdOnPlatform === 'code-review') &&
+    (options?.billingOrigin === CODE_REVIEW_PLATFORM ||
+      input.options?.createdOnPlatform === CODE_REVIEW_PLATFORM) &&
     trustedCodeReview !== true
   ) {
     throw new TRPCError({
@@ -1436,7 +1460,7 @@ async function allocateNewSession(
       sessionId: cloudAgentSessionId,
       userId: ctx.userId,
       orgId,
-      codeReview: options?.billingOrigin === 'code-review',
+      codeReview: isUnattendedReadOnlyReviewOrigin(options?.billingOrigin),
       sandboxAllocation,
       ...(requestedAllocation !== undefined ? { requestedAllocation } : {}),
     });
@@ -2056,7 +2080,12 @@ export async function registerNewSession(
   ctx: SessionRegistrationContext,
   options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
-  assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
+  assertSupportedSandboxAllocation(
+    rawInput,
+    options,
+    trustedCodeReviewAllocation(ctx),
+    trustedCodeReviewReplayAllocation(ctx)
+  );
   const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
     env: ctx.env,
     userId: ctx.userId,
@@ -2400,7 +2429,12 @@ export async function startNewSession(
   options?: { billingOrigin?: string },
   ledger?: SessionCreationLedgerHooks
 ): Promise<StartedSessionResult> {
-  assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
+  assertSupportedSandboxAllocation(
+    rawInput,
+    options,
+    trustedCodeReviewAllocation(ctx),
+    trustedCodeReviewReplayAllocation(ctx)
+  );
   // A ledger create has resolved the saved allocation already; this is a no-op then.
   const resolved = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
   const input = await withTrustedCodeReviewAllocationFallback(resolved, {
@@ -2822,7 +2856,8 @@ export async function createSessionWithLedger(
   assertSupportedSandboxAllocation(
     rawInput,
     { billingOrigin: options.billingOrigin },
-    trustedCodeReviewAllocation(ctx)
+    trustedCodeReviewAllocation(ctx),
+    trustedCodeReviewReplayAllocation(ctx)
   );
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);

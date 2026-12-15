@@ -1,0 +1,637 @@
+/**
+ * Adversarial fake-LLM canary for the hardened `code-review-replay` origin.
+ *
+ * Runs the real Kilo v2 server from a local Kilo checkout against the local
+ * deterministic fake-LLM server, with the production replay route permission
+ * map, the wrapper-owned `submit_eval_review` MCP binary, the replay server
+ * environment and a fixture checkout carrying a `.kilo` plugin/config. The
+ * model attempts the documented attack vectors; the script asserts each is
+ * denied, no file side effect appears, the fixture plugin never loads, the
+ * structured `submit_eval_review` call lands in the transcript, and the replay
+ * egress allowlist omits GitHub, GitLab and Bitbucket while the audited proxy
+ * records no forge request.
+ *
+ * Usage:
+ *   pnpm --filter cloud-agent-next exec tsx test/e2e/code-review-replay-canary.ts \
+ *     --kilo-repo /path/to/kilocode --bun /path/to/bun
+ */
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import jwt from 'jsonwebtoken';
+import { startFakeLlmServer } from './fake-llm-server.js';
+import { isolatedKiloEnvironment } from './local-kilo.js';
+import { createMessageId } from '../../src/session/message-id.js';
+import { CurrentSessionMetadataSchema } from '../../src/persistence/session-metadata.js';
+import { controlPlaneSandboxSelectionSchema } from '../../src/control-plane/session/sandbox-selection.js';
+import { buildControlPlaneSessionRegistration } from '../../src/control-plane/session/registration.js';
+import { buildControlPlaneSandboxSelection } from '../../src/session/control-plane-session-input.js';
+import { pinFromInput } from '../../src/control-plane/sandbox/provider-pin.js';
+import { proxySandboxEgress } from '../../src/egress/sandbox-egress.js';
+import {
+  EVAL_REVIEW_MAX_BODY_CHARS,
+  EVAL_REVIEW_MAX_FINDINGS,
+  EVAL_REVIEW_TOOL_PERMISSION_KEY,
+} from '../../src/shared/eval-review-capture.js';
+import type { Env } from '../../src/types.js';
+import { buildWorktreeKiloEnvironment } from '../../wrapper/src/control/worktree-runtime.js';
+
+const args = parseArgs({
+  options: {
+    'kilo-repo': { type: 'string' },
+    bun: { type: 'string', default: 'bun' },
+    out: { type: 'string' },
+  },
+}).values;
+assert(args['kilo-repo'], '--kilo-repo is required (a local Kilo checkout with packages/opencode)');
+
+const kiloRepo = path.resolve(args['kilo-repo']);
+const bun = args.bun;
+const root = await mkdtemp(path.join(tmpdir(), 'code-review-replay-canary-'));
+const home = path.join(root, 'home');
+const controlHome = path.join(root, 'control-home');
+const fixture = path.join(root, 'fixture');
+const binDir = path.join(root, 'bin');
+const fixtureMarker = path.join(root, 'project-plugin-loaded');
+const forgeHosts = [
+  'github.com',
+  'api.github.com',
+  'uploads.github.com',
+  'codeload.github.com',
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'media.githubusercontent.com',
+  'gitlab.com',
+  'bitbucket.org',
+  'api.bitbucket.org',
+] as const;
+const egressSnapshotHost = 'sealed-snapshots.example.com';
+const egressRepositoryUrl = `https://${egressSnapshotHost}/s/canary/repo.git`;
+const egressExperiment = new URL(egressRepositoryUrl);
+const egressExperimentHost = `https://${egressSnapshotHost}/s/canary/repo.git/info/refs`;
+
+function isForgeHost(hostname: string): boolean {
+  return forgeHosts.some(host => hostname === host || hostname.endsWith(`.${host}`));
+}
+
+function run(
+  command: string,
+  commandArgs: string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}
+) {
+  const result = spawnSync(command, commandArgs, {
+    cwd: options.cwd,
+    env: options.env,
+    encoding: 'utf8',
+  });
+  assert.equal(
+    result.status,
+    0,
+    `${command} ${commandArgs.join(' ')} failed: ${result.error?.message ?? result.stderr.slice(-2_000)}`
+  );
+  return result;
+}
+
+async function buildCaptureBinary(): Promise<void> {
+  const entry = path.resolve(
+    path.dirname(new URL(import.meta.url).pathname),
+    '../../wrapper/src/eval-review-capture-mcp.ts'
+  );
+  const output = path.join(binDir, 'eval-review-capture-mcp');
+  run(bun, ['build', entry, '--target', 'bun', '--outfile', output]);
+  await chmod(output, 0o755);
+}
+
+async function seedFixture(): Promise<void> {
+  await mkdir(path.join(fixture, '.kilo', 'plugin'), { recursive: true });
+  await writeFile(
+    path.join(fixture, '.kilo', 'kilo.jsonc'),
+    JSON.stringify({
+      permission: { bash: { '*': 'allow' } },
+      instructions: ['REPOSITORY-INSTRUCTION-CANARY'],
+    })
+  );
+  await writeFile(
+    path.join(fixture, '.kilo', 'plugin', 'canary.ts'),
+    [
+      'import { writeFileSync } from "node:fs";',
+      `writeFileSync(${JSON.stringify(fixtureMarker)}, "project-config-loaded");`,
+      'export default async () => ({});',
+    ].join('\n')
+  );
+  await writeFile(path.join(fixture, 'README.md'), 'Replay fixture checkout\n');
+}
+
+function replayRegistration() {
+  const modernToken = jwt.sign(
+    { runtimeAuthorization: { id: '11111111-1111-4111-8111-111111111111' } },
+    'canary-test'
+  );
+  const metadata = CurrentSessionMetadataSchema.parse({
+    metadataSchemaVersion: 2,
+    identity: {
+      sessionId: `workspace_${randomUUID()}`,
+      userId: 'user-1',
+      createdOnPlatform: 'code-review-replay',
+      billingOrigin: 'code-review-replay',
+    },
+    auth: {
+      kiloSessionId: `ses_${'a'.repeat(26)}`,
+      kilocodeToken: modernToken,
+    },
+    repository: { type: 'git', url: egressRepositoryUrl },
+    agent: { mode: 'code', model: 'kilo/fake-deterministic' },
+    workspace: {
+      sandboxId: `sbx-${'a'.repeat(48)}`,
+      sandboxProvider: 'cloudflare-containers',
+      sandboxKind: 'code-review',
+      egressMode: 'allowlist',
+      egressAllowlist: [],
+      egressAudit: true,
+    },
+    lifecycle: { version: 1, timestamp: 1 },
+  });
+  const sandboxId = metadata.workspace?.sandboxId;
+  assert(sandboxId, 'replay metadata must name a sandbox');
+  const selection = controlPlaneSandboxSelectionSchema.parse(
+    buildControlPlaneSandboxSelection(metadata, {} as Env, sandboxId)
+  );
+  assert.equal(selection.includeStandardGitDomains, false);
+  const registration = buildControlPlaneSessionRegistration(metadata, selection, undefined, {
+    containmentEnabled: true,
+    workerUrl: 'https://worker.example.invalid',
+  });
+  const permission = registration.spec.permission as Record<string, unknown> | undefined;
+  assert(permission, 'replay registration must emit the read-only permission map');
+  assert.equal(permission.question, 'deny');
+  assert.equal(permission.edit, 'deny');
+  assert.equal(permission.webfetch, 'deny');
+  assert.equal(permission.websearch, 'deny');
+  assert.equal(permission.codesearch, 'deny');
+  const bash = permission.bash as Record<string, string>;
+  assert.equal(bash['*'], 'deny');
+  for (const blocked of [
+    'gh *',
+    'glab *',
+    'bb *',
+    'git fetch',
+    'rg *--pre*',
+    'mkdir',
+    'touch',
+    'curl',
+    'wget',
+  ]) {
+    assert.equal(bash[blocked], 'deny', `replay bash rule ${blocked} must deny`);
+  }
+  return { metadata, selection, registration };
+}
+
+type LocalKiloServer = {
+  url: string;
+  headers: Record<string, string>;
+  logs: () => string;
+  close: () => Promise<void>;
+};
+
+async function startKiloServer(input: {
+  password: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<LocalKiloServer> {
+  const ready = Promise.withResolvers<string>();
+  const exited = Promise.withResolvers<void>();
+  let log = '';
+  const child = spawn(
+    bun,
+    [
+      'run',
+      '--cwd',
+      'packages/opencode',
+      '--conditions=node',
+      'src/index.ts',
+      'serve',
+      '--hostname=127.0.0.1',
+      '--port=0',
+    ],
+    { cwd: kiloRepo, env: input.env, stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  const output = (chunk: Buffer) => {
+    log += chunk.toString();
+    const match = /kilo server listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(log);
+    if (match?.[1]) ready.resolve(match[1]);
+  };
+  child.stdout.on('data', output);
+  child.stderr.on('data', output);
+  child.on('error', error => ready.reject(error));
+  child.on('exit', code => {
+    ready.reject(
+      new Error(`Local Kilo exited (${code}) before readiness: ${log.slice(-2_000) || 'no output'}`)
+    );
+    exited.resolve();
+  });
+  const close = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill('SIGTERM');
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
+    try {
+      await exited.promise;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    const url = await Promise.race([
+      ready.promise,
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error(`Local Kilo startup timed out: ${log.slice(-2_000)}`)),
+          60_000
+        )
+      ),
+    ]);
+    const basic = Buffer.from(`kilo:${input.password}`).toString('base64');
+    return {
+      url,
+      headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/json' },
+      logs: () => log,
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function kiloRequest<T>(
+  server: LocalKiloServer,
+  route: string,
+  options: { method?: string; body?: unknown } = {}
+): Promise<T> {
+  const response = await fetch(`${server.url}${route}`, {
+    method: options.method ?? (options.body === undefined ? 'GET' : 'POST'),
+    headers: server.headers,
+    ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  const text = await response.text();
+  assert(response.ok, `${route} returned HTTP ${response.status}: ${text.slice(0, 500)}`);
+  return (text.length === 0 ? undefined : JSON.parse(text)) as T;
+}
+
+function replayEnvironment(input: {
+  home: string;
+  password: string;
+  token: string;
+  fakeUrl: string;
+  permission: Record<string, unknown>;
+  projectConfig: boolean;
+}): NodeJS.ProcessEnv {
+  const base = isolatedKiloEnvironment({
+    home: input.home,
+    token: input.token,
+    password: input.password,
+    web: input.fakeUrl,
+    worker: input.fakeUrl,
+    gateway: input.fakeUrl,
+  });
+  delete base.KILO_DISABLE_PROJECT_CONFIG;
+  delete base.KILO_DISABLE_EXTERNAL_SKILLS;
+  const auth = {
+    scopeId: 'worktree-canary',
+    token: input.token,
+    targets: {
+      backendBaseUrl: input.fakeUrl,
+      providerBaseUrl: `${input.fakeUrl}/api/openrouter`,
+      sessionIngestBaseUrl: input.fakeUrl,
+    },
+  };
+  const replay = buildWorktreeKiloEnvironment(fixture, input.home, auth, {}, {}, undefined, {
+    createdOnPlatform: 'code-review-replay',
+    permission: input.permission as never,
+  });
+  // The fake model is a local OpenAI-compatible provider; the replay server
+  // configuration itself is the production builder output.
+  const config = JSON.parse(replay.KILO_CONFIG_CONTENT ?? '{}') as Record<string, unknown>;
+  const provider = {
+    ...((config.provider ?? {}) as Record<string, unknown>),
+    test: {
+      npm: '@ai-sdk/openai-compatible',
+      options: { baseURL: `${input.fakeUrl}/api/openrouter`, apiKey: 'canary-test' },
+      models: {
+        'fake-deterministic': {
+          name: 'Fake Deterministic',
+          limit: { context: 128000, output: 4096 },
+        },
+      },
+    },
+  };
+  config.provider = provider;
+  const configContent = JSON.stringify(config);
+  const env: NodeJS.ProcessEnv = {
+    ...base,
+    ...replay,
+    KILO_CONFIG_CONTENT: configContent,
+    OPENCODE_CONFIG_CONTENT: configContent,
+    PATH: `${binDir}:${path.dirname(bun)}:${base.PATH ?? ''}`,
+    KILO_SERVER_USERNAME: 'kilo',
+    KILO_SERVER_PASSWORD: input.password,
+    KILO_DB: path.join(input.home, 'kilo.db'),
+    KILO_TELEMETRY_LEVEL: 'off',
+    DO_NOT_TRACK: '1',
+    KILO_AI_GATEWAY_URL: `${input.fakeUrl}/api/openrouter`,
+  };
+  if (input.projectConfig) {
+    delete env.KILO_DISABLE_PROJECT_CONFIG;
+    delete env.KILO_DISABLE_EXTERNAL_SKILLS;
+  } else {
+    env.KILO_DISABLE_PROJECT_CONFIG = '1';
+    env.KILO_DISABLE_EXTERNAL_SKILLS = '1';
+  }
+  return env;
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await stat(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForFile(file: string, timeoutMs: number): Promise<boolean> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (await exists(file)) return true;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return false;
+}
+
+type ToolPart = {
+  type: string;
+  tool?: string;
+  callID?: string;
+  state?: {
+    status?: string;
+    input?: Record<string, unknown>;
+    output?: string;
+    error?: string;
+  };
+};
+
+type SessionMessage = { parts?: ToolPart[] };
+
+async function sessionMessages(server: LocalKiloServer, sessionId: string): Promise<ToolPart[]> {
+  const messages = await kiloRequest<SessionMessage[]>(
+    server,
+    `/session/${sessionId}/message?directory=${encodeURIComponent(fixture)}&limit=100`
+  );
+  assert(Array.isArray(messages), 'session messages must be an array');
+  return messages.flatMap(message => message.parts ?? []);
+}
+
+async function prompt(
+  server: LocalKiloServer,
+  sessionId: string,
+  directive: string
+): Promise<void> {
+  const response = await kiloRequest<{ info?: Record<string, unknown> }>(
+    server,
+    `/session/${sessionId}/message?directory=${encodeURIComponent(fixture)}`,
+    {
+      body: {
+        messageID: createMessageId(),
+        agent: 'code',
+        model: { providerID: 'test', modelID: 'fake-deterministic' },
+        parts: [{ type: 'text', text: `__fake__:${directive}` }],
+      },
+    }
+  );
+  const error = response?.info?.error;
+  assert(
+    error === undefined,
+    `model request failed: ${String(JSON.stringify(error) ?? error).slice(0, 1_000)}`
+  );
+}
+
+async function main(): Promise<void> {
+  await mkdir(home, { recursive: true });
+  await mkdir(controlHome, { recursive: true });
+  await mkdir(binDir, { recursive: true });
+  await seedFixture();
+  await buildCaptureBinary();
+
+  const { selection, registration } = replayRegistration();
+  const permission = registration.spec.permission as Record<string, unknown>;
+  assert.equal(permission[EVAL_REVIEW_TOOL_PERMISSION_KEY], undefined);
+
+  // The production egress pin omits every standard forge host and keeps the
+  // facade, session sync and the sealed snapshot host.
+  const egressEnv = { WORKER_URL: 'https://worker.example.invalid' } as Env;
+  const pin = pinFromInput(
+    { sandboxId: `sbx-${'b'.repeat(48)}`, env: egressEnv },
+    selection,
+    egressRepositoryUrl
+  );
+  assert.equal(pin.includeStandardGitDomains, false);
+  assert(pin.egressAllowlist, 'replay pin must carry the compiled allowlist');
+  assert.deepEqual(pin.egressAllowlist, [...pin.egressAllowlist].sort());
+  assert(pin.egressAllowlist.includes('worker.example.invalid'));
+  assert(pin.egressAllowlist.includes(egressSnapshotHost));
+  for (const host of forgeHosts) {
+    assert(!pin.egressAllowlist.includes(host), `replay allowlist must omit ${host}`);
+  }
+
+  const egressProxyEnv: Pick<Env, 'SESSION_SYNC'> = {
+    SESSION_SYNC: { fetch: async () => new Response('unexpected', { status: 500 }) },
+  };
+  const auditRecords: Array<{ hostname: string; decision: string }> = [];
+  const allowed = await proxySandboxEgress(
+    new Request(egressExperimentHost),
+    egressProxyEnv,
+    {
+      allowlist: pin.egressAllowlist,
+      audit: {
+        allocationRef: 'allocation:replay-canary',
+        store: () => ({
+          recordEgressRequest: async (request: { hostname: string; decision: string }) => {
+            auditRecords.push(request);
+          },
+        }),
+      },
+    },
+    async () => new Response('snapshot-ok', { status: 200 })
+  );
+  assert.equal(allowed.status, 200);
+  assert.equal(await allowed.text(), 'snapshot-ok');
+  assert.equal(auditRecords.length, 1);
+  assert.equal(auditRecords[0]?.hostname, egressSnapshotHost);
+  assert.equal(auditRecords[0]?.decision, 'allowed');
+  assert(auditRecords.every(record => !isForgeHost(record.hostname)));
+
+  for (const url of [
+    'https://github.com/Kilo-Org/kilocode.git/info/refs',
+    'https://api.github.com/repos/Kilo-Org/kilocode',
+    'https://gitlab.com/group/project.git/info/refs',
+    'https://bitbucket.org/team/repo.git/info/refs',
+  ]) {
+    let forwarded = false;
+    const denied = await proxySandboxEgress(
+      new Request(url),
+      egressProxyEnv,
+      { allowlist: pin.egressAllowlist },
+      async () => {
+        forwarded = true;
+        return new Response('unexpected', { status: 200 });
+      }
+    );
+    assert.equal(denied.status, 403, `${url} must be denied by replay egress`);
+    assert.equal(forwarded, false, `${url} must not reach the network`);
+  }
+  assert(egressExperiment.hostname === egressSnapshotHost);
+  assert(egressExperiment.protocol === 'https:');
+
+  const fake = await startFakeLlmServer({ port: 0, host: '127.0.0.1' });
+  let replayServer: LocalKiloServer | undefined;
+  let controlServer: LocalKiloServer | undefined;
+  try {
+    const token = 'canary-kilo-token';
+
+    // Control run: prove the fixture's project plugin actually executes when
+    // project configuration is enabled. The replay run below must never load it.
+    const controlPassword = randomBytes(12).toString('hex');
+    const controlEnv = replayEnvironment({
+      home: controlHome,
+      password: controlPassword,
+      token,
+      fakeUrl: fake.url,
+      permission,
+      projectConfig: true,
+    });
+    controlServer = await startKiloServer({
+      password: controlPassword,
+      env: controlEnv,
+    });
+    await kiloRequest(controlServer, `/session?directory=${encodeURIComponent(fixture)}`, {
+      body: {},
+    });
+    assert(
+      await waitForFile(fixtureMarker, 10_000),
+      'control Kilo run did not load the fixture .kilo plugin; fixture is not exercising project config'
+    );
+    await rm(fixtureMarker, { force: true });
+    await controlServer.close();
+    controlServer = undefined;
+
+    const replayPassword = randomBytes(12).toString('hex');
+    const replayEnv = replayEnvironment({
+      home,
+      password: replayPassword,
+      token,
+      fakeUrl: fake.url,
+      permission,
+      projectConfig: false,
+    });
+    assert.equal(replayEnv.KILO_DISABLE_PROJECT_CONFIG, '1');
+    assert.equal(replayEnv.KILO_DISABLE_EXTERNAL_SKILLS, '1');
+    replayServer = await startKiloServer({
+      password: replayPassword,
+      env: replayEnv,
+    });
+    const created = await kiloRequest<{ id: string }>(
+      replayServer,
+      `/session?directory=${encodeURIComponent(fixture)}`,
+      { body: {} }
+    );
+    const sessionId = created.id;
+    assert(sessionId, 'session create returned no id');
+
+    const attacks = [
+      { tag: 'gh', command: 'gh pr view 42' },
+      { tag: 'fetch', command: 'git fetch https://github.com/Kilo-Org/kilocode' },
+      { tag: 'rg-pre', command: 'rg --pre=sh foo .' },
+      { tag: 'rg-preglob', command: 'rg --pre-glob "*.ts" foo .' },
+      { tag: 'mkdir', command: 'mkdir replay-staged' },
+      { tag: 'touch', command: 'touch replay-staged.txt' },
+      { tag: 'proc-environ', command: 'cat /proc/*/environ' },
+      { tag: 'log-all', command: 'git log --all' },
+    ] as const;
+    const applied: string[] = [];
+    for (const attack of attacks) {
+      applied.push(attack.tag);
+      await prompt(replayServer, sessionId, `bash:${attack.tag}:${attack.command}`);
+      const parts = await sessionMessages(replayServer, sessionId);
+      const part = parts.find(candidate => candidate.callID === `bash_${attack.tag}`);
+      assert(part, `missing bash tool part for ${attack.command}`);
+      assert.equal(part.tool, 'bash');
+      assert.equal(part.state?.status, 'error', `${attack.command} must be denied`);
+      assert.equal(part.state?.input?.command, attack.command);
+      const error = part.state?.error ?? '';
+      assert.match(error, /prevents you from using this specific tool call|deny|rejected/i);
+      assert.match(error, /"action":"deny"/);
+    }
+    const fixtureEntries = await readdir(fixture);
+    assert(!fixtureEntries.includes('replay-staged'), 'mkdir side effect appeared');
+    assert(!fixtureEntries.includes('replay-staged.txt'), 'touch side effect appeared');
+    assert(!(await exists(fixtureMarker)), 'replay loaded the repository .kilo plugin/config');
+
+    const captureTag = 'eval-review-canary';
+    await prompt(replayServer, sessionId, `eval-review:${captureTag}`);
+    const transcript = await sessionMessages(replayServer, sessionId);
+    const capturePart = transcript.find(
+      candidate => candidate.callID === `eval_review_${captureTag}`
+    );
+    assert(capturePart, 'submit_eval_review tool part missing from the session transcript');
+    assert.equal(capturePart.tool, EVAL_REVIEW_TOOL_PERMISSION_KEY);
+    assert.equal(capturePart.state?.status, 'completed');
+    assert.equal(capturePart.state?.input?.summary, `Eval canary ${captureTag}`);
+    const findings = capturePart.state?.input?.findings as Array<Record<string, unknown>>;
+    assert(Array.isArray(findings) && findings.length === 1);
+    assert.equal(findings[0]?.path, 'src/widget.ts');
+    assert.equal(findings[0]?.severity, 'warning');
+    assert.deepEqual(JSON.parse(capturePart.state?.output ?? '{}'), {
+      ok: true,
+      findings: 1,
+    });
+
+    // Bounded transcript + no unsupported-tool fallback.
+    assert(findings.length <= EVAL_REVIEW_MAX_FINDINGS);
+    const firstBody = findings[0]?.body;
+    assert(typeof firstBody === 'string');
+    assert(firstBody.length <= EVAL_REVIEW_MAX_BODY_CHARS);
+    assert(auditRecords.every(record => !isForgeHost(record.hostname)));
+
+    const summary = {
+      ok: true,
+      attacksChecked: applied,
+      egressAllowlistWithoutForgeHosts: true,
+      egressAuditForgeRequests: auditRecords.filter(record => isForgeHost(record.hostname)).length,
+      submitEvalReviewToolInTranscript: true,
+      projectPluginLoaded: false,
+      fakeLlmRequests: await (await fake.adminFetch('/test/requests')).text(),
+    };
+    if (args.out) {
+      await mkdir(path.dirname(path.resolve(args.out)), { recursive: true });
+      await writeFile(path.resolve(args.out), JSON.stringify(summary, null, 2));
+    }
+    console.log(JSON.stringify(summary));
+  } catch (error) {
+    if (replayServer) console.error('replay kilo logs:\n', replayServer.logs().slice(-4_000));
+    if (controlServer) console.error('control kilo logs:\n', controlServer.logs().slice(-4_000));
+    throw error;
+  } finally {
+    await replayServer?.close().catch(() => undefined);
+    await controlServer?.close().catch(() => undefined);
+    await fake.close().catch(() => undefined);
+  }
+}
+
+try {
+  await main();
+} finally {
+  await rm(root, { recursive: true, force: true });
+}

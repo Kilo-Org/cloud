@@ -67,6 +67,11 @@ import {
   permissionCategoryFromProperties,
 } from '../../../src/shared/kilo-event-properties.js';
 import { isInteractiveSessionOrigin } from '../../../src/shared/control-plane-permission.js';
+import {
+  CODE_REVIEW_ORIGIN,
+  isCodeReviewReplayOrigin,
+  isUnattendedReadOnlyReviewOrigin,
+} from '../../../src/shared/review-origin.js';
 
 const PROMPT_DELIVERY_TIMEOUT_MS = 120_000;
 const SYNTHETIC_KILO_EVENTS = new Set(['server.connected', 'server.heartbeat']);
@@ -308,7 +313,7 @@ type AutomaticPermissionReply =
 
 /**
  * The wrapper's answer to a permission, or undefined when a person must answer.
- * Code review and security remediation reject every permission. Other sessions
+ * Review origins and security remediation reject every permission. Other sessions
  * approve ordinary permissions. A CLI-enforced human approval waits for a person
  * only on an interactive origin; an unattended session rejects it so the turn
  * does not wait for an answer that never comes.
@@ -317,7 +322,10 @@ function automaticPermissionReply(
   createdOnPlatform: string | undefined,
   properties: Record<string, unknown>
 ): AutomaticPermissionReply | undefined {
-  if (createdOnPlatform !== 'code-review' && createdOnPlatform !== 'security-remediation') {
+  if (
+    !isUnattendedReadOnlyReviewOrigin(createdOnPlatform) &&
+    createdOnPlatform !== 'security-remediation'
+  ) {
     const metadata = properties.metadata;
     const requiresHuman =
       isRecord(metadata) && (metadata.skillShell === true || metadata.sandboxEscalation === true);
@@ -327,10 +335,9 @@ function automaticPermissionReply(
   const origin = createdOnPlatform ?? 'unattended';
   return {
     response: 'reject',
-    message:
-      createdOnPlatform === 'code-review'
-        ? 'Permission rejected for code-review non-interactive mode. Continue using another read-only, non-interactive method if available.'
-        : `Permission rejected for ${origin} non-interactive mode. Continue using another permitted method if available.`,
+    message: isUnattendedReadOnlyReviewOrigin(createdOnPlatform)
+      ? `Permission rejected for ${origin} non-interactive mode. Continue using another read-only, non-interactive method if available.`
+      : `Permission rejected for ${origin} non-interactive mode. Continue using another permitted method if available.`,
     failure: `${origin.charAt(0).toUpperCase()}${origin.slice(1)} permission rejection failed`,
   };
 }
@@ -792,7 +799,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
       });
     turns.set(route.sessionId, turn);
     if (memoryHeldRuntimes.has(route.runtimeKey)) emitWarning(route.sessionId, MEMORY_HOLD_WARNING);
-    if (route.createdOnPlatform === 'code-review') {
+    // Live code review publishes through the trusted publisher. Replay sessions
+    // have no publisher target and return findings through submit_eval_review.
+    if (route.createdOnPlatform === CODE_REVIEW_ORIGIN) {
       turn.publication = createReviewPublication({
         target: route.githubReviewTarget,
         ...(route.reviewPublicationTarget === undefined
@@ -1626,7 +1635,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
     eventSessionId: string | undefined,
     event: KiloFeedEvent
   ): boolean {
-    if (route.createdOnPlatform === 'code-review') {
+    if (isUnattendedReadOnlyReviewOrigin(route.createdOnPlatform)) {
       if (event.type === 'question.asked' && typeof event.properties.id === 'string') {
         if (!route.automaticQuestions.has(event.properties.id)) {
           route.automaticQuestions.add(event.properties.id);
@@ -1750,14 +1759,16 @@ export function createTurnManager(deps: TurnManagerDeps) {
     const permissionId = event.properties.id;
     if (typeof permissionId !== 'string') return;
     const turn = turns.get(route.sessionId);
-    if (route.createdOnPlatform === 'code-review')
+    if (isUnattendedReadOnlyReviewOrigin(route.createdOnPlatform))
       log(
         JSON.stringify({
           message: 'code_review_permission_rejected',
           agentSessionId: route.sessionId,
           kiloSessionId: route.kiloSessionId,
           permissionCategory: permissionCategoryFromProperties(event.properties),
-          policy: 'code-review-read-only',
+          policy: isCodeReviewReplayOrigin(route.createdOnPlatform)
+            ? 'code-review-replay-read-only'
+            : 'code-review-read-only',
           reason: 'non-interactive-unapproved',
         })
       );
@@ -1834,7 +1845,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
         route.automaticQuestions.delete(questionId);
         if (turn) {
           void abortKilo(route);
-          sendOutcome(turn, 'failed', 'Code-review question rejection failed');
+          const origin = route.createdOnPlatform ?? 'unattended';
+          sendOutcome(
+            turn,
+            'failed',
+            `${origin.charAt(0).toUpperCase()}${origin.slice(1)} question rejection failed`
+          );
         }
       }
     }

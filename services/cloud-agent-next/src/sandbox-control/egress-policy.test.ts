@@ -83,6 +83,35 @@ describe('buildNativeEgressAllowlist', () => {
       expect(policy).not.toContain(host);
   });
 
+  it('omits every standard forge host when includeStandardGitDomains is false', () => {
+    const policy = buildNativeEgressAllowlist({
+      allowlist: ['snapshot-capability.example.com'],
+      env,
+      repositoryUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+      includeStandardGitDomains: false,
+    });
+    expect(policy).toEqual([
+      'agent.example.com',
+      'sealed-snapshots.example.com',
+      'session-sync.kiloapps.io',
+      'snapshot-capability.example.com',
+    ]);
+    for (const forgeHost of [
+      'github.com',
+      'api.github.com',
+      'uploads.github.com',
+      'codeload.github.com',
+      'raw.githubusercontent.com',
+      'objects.githubusercontent.com',
+      'media.githubusercontent.com',
+      'gitlab.com',
+      'bitbucket.org',
+      'api.bitbucket.org',
+    ]) {
+      expect(policy, forgeHost).not.toContain(forgeHost);
+    }
+  });
+
   it('allows the MCP and R2 hosts only for MCP-enabled workspaces', () => {
     const config = {
       allowlist: [],
@@ -220,5 +249,51 @@ describe('active deployed egress pins', () => {
   it('rejects an old baseline after a Worker upstream URL changes', () => {
     const changedEnv = { ...env, KILOCODE_BACKEND_BASE_URL: 'https://backend.example.com' };
     expect(matchesActiveEgressPolicy({ stored, selected, request, env: changedEnv })).toBe(false);
+  });
+
+  it('reconstructs a code-review-replay baseline without standard forge hosts', () => {
+    const replayRequest = {
+      egressMode: 'allowlist' as const,
+      egressAllowlist: ['snapshot-capability.example.com'],
+      egressAudit: true,
+      includeStandardGitDomains: false,
+    };
+    const replaySelected = {
+      egressAllowlist: buildNativeEgressAllowlist({
+        allowlist: replayRequest.egressAllowlist,
+        env,
+        includeStandardGitDomains: false,
+      }),
+      egressAudit: true,
+    };
+    const replayStored = {
+      egressAllowlist: [
+        ...replaySelected.egressAllowlist,
+        'api.kilo.ai',
+        'ingest.kilosessions.ai',
+      ].sort(),
+      egressAudit: true,
+    };
+    expect(
+      matchesActiveEgressPolicy({
+        stored: replayStored,
+        selected: replaySelected,
+        request: replayRequest,
+        env,
+      })
+    ).toBe(true);
+    // A stored baseline that still carries a forge host does not match replay.
+    const forgeStored = {
+      egressAllowlist: [...replayStored.egressAllowlist, 'github.com'].sort(),
+      egressAudit: true,
+    };
+    expect(
+      matchesActiveEgressPolicy({
+        stored: forgeStored,
+        selected: replaySelected,
+        request: replayRequest,
+        env,
+      })
+    ).toBe(false);
   });
 });

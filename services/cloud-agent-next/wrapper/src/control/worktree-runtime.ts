@@ -32,6 +32,13 @@ import {
   type GitSigningEnvironment,
 } from '../../../src/shared/runtime-environment.js';
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
+import { isCodeReviewReplayOrigin } from '../../../src/shared/review-origin.js';
+import {
+  EVAL_REVIEW_MCP_BINARY,
+  EVAL_REVIEW_MCP_SERVER_NAME,
+  EVAL_REVIEW_MCP_TIMEOUT_MS,
+  EVAL_REVIEW_TOOL_PERMISSION_KEY,
+} from '../../../src/shared/eval-review-capture.js';
 import { type WrapperKiloClient } from '../kilo-api.js';
 
 export type WorktreeKiloAuth = NonNullable<SessionAttachPayload['kilo']>;
@@ -149,6 +156,37 @@ export function buildWorktreeKiloEnvironment(
   }
 
   const modelLimitEntries = buildModelContextLimitEntries(runtimeConfig?.modelContextLimits);
+  const replayReview = isCodeReviewReplayOrigin(runtimeConfig?.createdOnPlatform);
+  // The eval capture server is wrapper-owned and replay-only. It validates a
+  // structured review submission and makes no network call or token read.
+  const mcpServers: Record<string, unknown> = {
+    ...Object.fromEntries(
+      Object.entries(mcp ?? {}).filter(
+        ([name]) => name !== GITHUB_REVIEW_MCP_SERVER_NAME && name !== WORKSPACE_MCP_SERVER_NAME
+      )
+    ),
+    ...(runtimeConfig?.cloudAgentMcp
+      ? {
+          [WORKSPACE_MCP_SERVER_NAME]: {
+            type: 'remote',
+            url: runtimeConfig.cloudAgentMcp.url,
+            oauth: false,
+            headers: { Authorization: `Bearer ${runtimeConfig.cloudAgentMcp.token}` },
+          },
+        }
+      : {}),
+    ...(replayReview
+      ? {
+          [EVAL_REVIEW_MCP_SERVER_NAME]: {
+            type: 'local',
+            command: [EVAL_REVIEW_MCP_BINARY],
+            timeout: EVAL_REVIEW_MCP_TIMEOUT_MS,
+            // Keep the capture tool in the model's direct tool list.
+            codemode: false,
+          },
+        }
+      : {}),
+  };
   let config = JSON.stringify({
     autoupdate: false,
     snapshot: false,
@@ -156,6 +194,7 @@ export function buildWorktreeKiloEnvironment(
       ...CONTROL_PLANE_SANDBOX_PERMISSION,
       ...runtimeConfig?.permission,
       ...NATIVE_WAKEUP_DENIALS,
+      ...(replayReview ? { [EVAL_REVIEW_TOOL_PERMISSION_KEY]: 'allow' } : {}),
     },
     provider: {
       kilo: {
@@ -168,27 +207,8 @@ export function buildWorktreeKiloEnvironment(
         ...(modelLimitEntries ? { models: modelLimitEntries } : {}),
       },
     },
-    ...(mcp || runtimeConfig?.cloudAgentMcp
-      ? {
-          mcp: {
-            ...Object.fromEntries(
-              Object.entries(mcp ?? {}).filter(
-                ([name]) =>
-                  name !== GITHUB_REVIEW_MCP_SERVER_NAME && name !== WORKSPACE_MCP_SERVER_NAME
-              )
-            ),
-            ...(runtimeConfig?.cloudAgentMcp
-              ? {
-                  [WORKSPACE_MCP_SERVER_NAME]: {
-                    type: 'remote',
-                    url: runtimeConfig.cloudAgentMcp.url,
-                    oauth: false,
-                    headers: { Authorization: `Bearer ${runtimeConfig.cloudAgentMcp.token}` },
-                  },
-                }
-              : {}),
-          },
-        }
+    ...(mcp !== undefined || runtimeConfig?.cloudAgentMcp !== undefined || replayReview
+      ? { mcp: mcpServers }
       : {}),
   });
   if (runtimeConfig?.githubReviewTarget) {

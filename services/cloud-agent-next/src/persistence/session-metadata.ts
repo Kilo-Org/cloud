@@ -448,7 +448,10 @@ const MetadataWorkspaceSchema = egressPolicySchema
       (workspace.egressMode !== 'allowlist' && workspace.egressAudit !== true) ||
       (workspace.sandboxProvider !== undefined &&
         egressRequestSupported(workspace.sandboxProvider, workspace) &&
-        isIsolatedProviderWorkspace(workspace) &&
+        // The code-review sandbox kind is isolated; the replay origin omits the
+        // standard forge hosts in the compiled allowlist.
+        (isIsolatedProviderWorkspace(workspace) ||
+          (workspace.sandboxKind === 'code-review' && workspace.egressMode === 'allowlist')) &&
         workspace.sandboxRoute === undefined),
     'Egress policy requires an isolated sandbox whose provider enforces it'
   )

@@ -214,6 +214,9 @@ describe('automationAdmissionOrigin', () => {
     expect(automationAdmissionOrigin({ internalServiceWorkload: 'kilo-code-review-worker' })).toBe(
       'code-review'
     );
+    expect(automationAdmissionOrigin({ internalServiceWorkload: 'kilo-code-review-eval' })).toBe(
+      'code-review-replay'
+    );
     expect(automationAdmissionOrigin({ internalServiceWorkload: 'security-auto-analysis' })).toBe(
       'security-analysis'
     );
@@ -244,6 +247,9 @@ describe('automationAdmissionOrigin', () => {
 
   it('uses the creation label only for a legacy caller with no workload', () => {
     expect(automationAdmissionOrigin({ createdOnPlatform: 'code-review' })).toBe('code-review');
+    expect(automationAdmissionOrigin({ createdOnPlatform: 'code-review-replay' })).toBe(
+      'code-review-replay'
+    );
     expect(automationAdmissionOrigin({ createdOnPlatform: 'security-agent' })).toBe(
       'security-analysis'
     );

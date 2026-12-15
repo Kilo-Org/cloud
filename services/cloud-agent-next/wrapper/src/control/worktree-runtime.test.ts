@@ -68,6 +68,60 @@ describe('buildWorktreeKiloEnvironment platform names', () => {
   });
 });
 
+describe('buildWorktreeKiloEnvironment code-review-replay capture MCP', () => {
+  function configOf(env: Record<string, string>) {
+    return JSON.parse(env.KILO_CONFIG_CONTENT);
+  }
+
+  it('adds the wrapper-owned submit_eval_review server and permission only for replay', () => {
+    const replay = configOf(
+      buildWorktreeKiloEnvironment('/workspace/a', '/home/worktree-a', kilo(), {}, {}, undefined, {
+        createdOnPlatform: 'code-review-replay',
+      })
+    );
+    expect(replay.mcp.eval_review).toEqual({
+      type: 'local',
+      command: ['eval-review-capture-mcp'],
+      timeout: 30_000,
+      codemode: false,
+    });
+    expect(replay.permission.eval_review_submit_eval_review).toBe('allow');
+
+    for (const createdOnPlatform of ['code-review', 'cloud-agent-web', undefined]) {
+      const other = configOf(
+        buildWorktreeKiloEnvironment(
+          '/workspace/a',
+          '/home/worktree-a',
+          kilo(),
+          {},
+          {},
+          undefined,
+          {
+            ...(createdOnPlatform === undefined ? {} : { createdOnPlatform }),
+          }
+        )
+      );
+      expect(other.mcp).toBeUndefined();
+      expect(other.permission.eval_review_submit_eval_review).toBeUndefined();
+    }
+  });
+
+  it('keeps profile MCP servers beside the replay capture server', () => {
+    const replay = configOf(
+      buildWorktreeKiloEnvironment(
+        '/workspace/a',
+        '/home/worktree-a',
+        kilo(),
+        {},
+        {},
+        { custom: { type: 'remote', url: 'https://mcp.example.com' } },
+        { createdOnPlatform: 'code-review-replay' }
+      )
+    );
+    expect(Object.keys(replay.mcp).sort()).toEqual(['custom', 'eval_review']);
+  });
+});
+
 describe('buildWorktreeKiloEnvironment model context limits', () => {
   function configOf(env: Record<string, string>) {
     return JSON.parse(env.KILO_CONFIG_CONTENT);

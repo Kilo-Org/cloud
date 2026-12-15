@@ -16,7 +16,7 @@ import {
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { readCloudAgentNextSecret } from './secrets.js';
-import { CODE_REVIEW_WORKLOAD } from './session-identity.js';
+import { CODE_REVIEW_REPLAY_WORKLOAD, CODE_REVIEW_WORKLOAD } from './session-identity.js';
 import type { Env } from './types.js';
 
 /** The STS audience of this Worker (design 6.5); every `STS_CLOUD_AGENT_NEXT_*` scope belongs to it. */
@@ -51,7 +51,13 @@ const WEBHOOK_WORKLOAD = 'cloudflare-webhook-agent-ingest';
 export const INTERNAL_PROCEDURES = {
   prepareSession: {
     scope: STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope,
-    workloads: ['web', CODE_REVIEW_WORKLOAD, 'security-auto-analysis', WEBHOOK_WORKLOAD],
+    workloads: [
+      'web',
+      CODE_REVIEW_WORKLOAD,
+      CODE_REVIEW_REPLAY_WORKLOAD,
+      'security-auto-analysis',
+      WEBHOOK_WORKLOAD,
+    ],
     localWorkloads: ['dev-stack'],
   },
   /** code-review-infra only; web never calls it. */

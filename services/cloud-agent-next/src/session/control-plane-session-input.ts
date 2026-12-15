@@ -34,6 +34,7 @@ import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { createMessageId } from './message-id.js';
 import { isMappedAgentMode } from '../shared/agent-modes.js';
+import { isCodeReviewReplayOrigin } from '../shared/review-origin.js';
 import { logger } from '../logger.js';
 import {
   buildSessionMetadataFromRegistration,
@@ -230,6 +231,9 @@ export function buildControlPlaneSandboxSelection(
     ...(metadata.workspace?.egressAudit === undefined
       ? {}
       : { egressAudit: metadata.workspace.egressAudit }),
+    ...(isCodeReviewReplayOrigin(metadata.identity?.createdOnPlatform)
+      ? { includeStandardGitDomains: false }
+      : {}),
   };
   if (provider === 'vercel')
     throw new ControlPlaneRegistrationError(VERCEL_RUNTIME_RETIRED_MESSAGE);

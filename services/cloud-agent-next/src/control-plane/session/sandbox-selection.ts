@@ -29,6 +29,12 @@ export const controlPlaneSandboxSelectionSchema = egressPolicySchema
     containment: credentialContainmentSchema.optional(),
     /** The stored kind of a placed (`sbx-`) key; absent for a legacy prefixed key. */
     sandboxKind: sandboxKindSchema.optional(),
+    /**
+     * Code Review Eval replay omits the standard forge hosts from the compiled
+     * allowlist. Only that mode may combine a `code-review` sandbox kind with
+     * an egress policy.
+     */
+    includeStandardGitDomains: z.boolean().optional(),
     byoc: z.object({ credentialId: z.uuid() }).and(byocOwnerSchema).optional(),
   })
   .strict()
@@ -36,7 +42,10 @@ export const controlPlaneSandboxSelectionSchema = egressPolicySchema
     selection =>
       (selection.egressMode !== 'allowlist' && selection.egressAudit !== true) ||
       (egressRequestSupported(selection.provider, selection) &&
-        (selection.sandboxKind === undefined || selection.sandboxKind === 'isolated')),
+        (selection.sandboxKind === undefined ||
+          selection.sandboxKind === 'isolated' ||
+          (selection.sandboxKind === 'code-review' &&
+            selection.includeStandardGitDomains === false))),
     'Egress policy requires an isolated sandbox whose provider enforces it'
   )
   .refine(

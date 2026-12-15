@@ -192,6 +192,45 @@ describe('session creation preflight', () => {
     balanceMock.mockResolvedValue({ success: true });
   });
 
+  it.each([
+    ['a public caller', {}],
+    ['the web workload', { internalServiceWorkload: 'web' }],
+    ['the code-review workload', { internalServiceWorkload: 'kilo-code-review-worker' }],
+    ['the local dev-stack workload', { internalServiceWorkload: 'dev-stack' }],
+  ])(
+    'refuses a code-review-replay create from %s before ownership work',
+    async (_label, caller) => {
+      const creation = request({
+        repository: { type: 'git', url: 'https://snapshots.example.com/repo.git' },
+        options: { createdOnPlatform: 'code-review-replay' },
+      });
+      await expect(
+        preflightSessionCreation(creation, { ...context, ...caller }, 'prepareSession')
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Code-review replay requires the internal eval workload',
+      });
+      expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+      expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('admits a code-review-replay create from the internal eval workload with explicit-profile-only resolution', async () => {
+    const creation = request({
+      repository: { type: 'git', url: 'https://snapshots.example.com/repo.git' },
+      options: { createdOnPlatform: 'code-review-replay' },
+    });
+    const resolved = await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+      'prepareSession'
+    );
+    expect(resolved.options?.createdOnPlatform).toBe('code-review-replay');
+    expect(profileResolutionPolicyForSessionCreateOrigin('code-review-replay')).toEqual({
+      defaultProfileResolution: 'explicit-profile-only',
+    });
+  });
+
   it('checks organization access for an automation caller and not for an interactive create', async () => {
     const creation = request({
       options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'cloud-agent-web' },

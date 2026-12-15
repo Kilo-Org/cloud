@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CODE_REVIEW_REPLAY_WORKLOAD,
   CODE_REVIEW_WORKLOAD,
   generateSessionId,
   isControlSession,
   isTrustedCodeReviewAllocationOrigin,
+  isTrustedCodeReviewReplayOrigin,
   requiredProviderCapability,
   sessionDoName,
   sessionIdFromDoName,
@@ -50,6 +52,8 @@ describe('session identity', () => {
   it('keeps review and remediation capabilities independent of session routing', () => {
     expect(requiredProviderCapability({ billingOrigin: 'code-review' })).toBe('review');
     expect(requiredProviderCapability({ createdOnPlatform: 'code-review' })).toBe('review');
+    expect(requiredProviderCapability({ billingOrigin: 'code-review-replay' })).toBe('review');
+    expect(requiredProviderCapability({ createdOnPlatform: 'code-review-replay' })).toBe('review');
     expect(
       requiredProviderCapability({
         createdOnPlatform: 'security-remediation',
@@ -68,5 +72,15 @@ describe('session identity', () => {
     ['no trusted caller', {}, false],
   ] as const)('trusts an allocation with code-review origin from %s', (_name, input, trusted) => {
     expect(isTrustedCodeReviewAllocationOrigin(input)).toBe(trusted);
+  });
+
+  it.each([
+    ['the internal eval workload', { internalServiceWorkload: CODE_REVIEW_REPLAY_WORKLOAD }, true],
+    ['the code-review workload', { internalServiceWorkload: CODE_REVIEW_WORKLOAD }, false],
+    ['the web workload', { internalServiceWorkload: 'web' }, false],
+    ['the local dev-stack workload', { internalServiceWorkload: 'dev-stack' }, false],
+    ['no workload', {}, false],
+  ] as const)('admits a code-review-replay session only from %s', (_name, input, trusted) => {
+    expect(isTrustedCodeReviewReplayOrigin(input)).toBe(trusted);
   });
 });

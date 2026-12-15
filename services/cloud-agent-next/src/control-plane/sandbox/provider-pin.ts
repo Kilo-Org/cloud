@@ -47,6 +47,7 @@ export type EnsureAllocationInput = {
   egressMode?: EgressMode;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  includeStandardGitDomains?: boolean;
 };
 
 export type LegacyCutover = {
@@ -76,7 +77,15 @@ export function pinFromInput(
   );
   if (!parsedProvider.success) throw new ProviderCreationError('invalid_configuration');
   const provider = parsedProvider.data;
-  if (!egressRequestAllowed(sandboxId, provider, input.sandboxKind, policy.data)) {
+  if (
+    !egressRequestAllowed(
+      sandboxId,
+      provider,
+      input.sandboxKind,
+      policy.data,
+      input.includeStandardGitDomains
+    )
+  ) {
     throw new ProviderCreationError('invalid_configuration');
   }
   const { requiresCustomerCredential } = PROVIDER_DESCRIPTORS[provider];
@@ -100,10 +109,14 @@ export function pinFromInput(
             env: env,
             repositoryUrl,
             cloudAgentMcp,
+            ...(input.includeStandardGitDomains === undefined
+              ? {}
+              : { includeStandardGitDomains: input.includeStandardGitDomains }),
           }),
         }),
     ...(input.byoc ? { byoc: input.byoc } : {}),
     ...(policy.data.egressAudit === true ? { egressAudit: true } : {}),
+    ...(input.includeStandardGitDomains === false ? { includeStandardGitDomains: false } : {}),
     // Only an EC2 stack proxy needs the list: it terminates TLS for these hosts in open mode too.
     ...(provider === 'aws-ec2' && networkSecrets.length > 0
       ? {
@@ -126,7 +139,10 @@ export async function readProviderPin(
   } catch {
     return null;
   }
-  if (!z.boolean().optional().safeParse(pin.egressAudit).success) {
+  if (
+    !z.boolean().optional().safeParse(pin.egressAudit).success ||
+    !z.boolean().optional().safeParse(pin.includeStandardGitDomains).success
+  ) {
     throw new ProviderCreationError('invalid_configuration');
   }
   if (pin.egressAllowlist !== undefined) {
@@ -139,7 +155,15 @@ export async function readProviderPin(
     egressMode: pin.egressAllowlist === undefined ? undefined : 'allowlist',
     egressAudit: pin.egressAudit,
   };
-  if (!egressRequestAllowed(sandboxId, pin.provider, pin.sandboxKind, request)) {
+  if (
+    !egressRequestAllowed(
+      sandboxId,
+      pin.provider,
+      pin.sandboxKind,
+      request,
+      pin.includeStandardGitDomains
+    )
+  ) {
     throw new ProviderCreationError('invalid_configuration');
   }
   return pin;
@@ -167,11 +191,14 @@ function egressRequestAllowed(
   sandboxId: string,
   provider: AgentSandboxProvider,
   sandboxKind: SandboxKind | undefined,
-  request: EgressRequest
+  request: EgressRequest,
+  includeStandardGitDomains?: boolean
 ): boolean {
   if (request.egressMode !== 'allowlist' && request.egressAudit !== true) return true;
-  return (
-    egressRequestSupported(provider, request) &&
-    (sandboxKind === undefined ? sandboxId.startsWith('ses-') : sandboxKind === 'isolated')
-  );
+  const isolatedKind =
+    sandboxKind === undefined
+      ? sandboxId.startsWith('ses-')
+      : sandboxKind === 'isolated' ||
+        (sandboxKind === 'code-review' && includeStandardGitDomains === false);
+  return egressRequestSupported(provider, request) && isolatedKind;
 }

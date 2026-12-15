@@ -46,6 +46,12 @@ export const WRAPPER_BUNDLES: readonly WrapperBundle[] = [
     executable: true,
   },
   {
+    entry: 'src/eval-review-capture-mcp.ts',
+    distName: 'eval-review-capture-mcp',
+    installName: 'eval-review-capture-mcp',
+    executable: true,
+  },
+  {
     entry: 'src/control-plane/main.ts',
     distName: 'control-plane-wrapper.js',
     installName: 'kilocode-control-plane-wrapper.js',

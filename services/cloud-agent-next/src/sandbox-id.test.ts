@@ -32,11 +32,14 @@ describe('generateSandboxId', () => {
     ).resolves.toBe('istd-51256c9fcd04ef0144d0afcdfb9ffb2abc280ff2e0bae370');
   });
 
-  it('routes Code Reviewer sessions to dedicated crv sandboxes', async () => {
-    await expect(
-      generateSandboxId('agent_abc123', { createdOnPlatform: 'code-review' })
-    ).resolves.toBe('crv-51256c9fcd04ef0144d0afcdfb9ffb2abc280ff2e0bae370');
-  });
+  it.each(['code-review', 'code-review-replay'])(
+    'routes %s sessions to dedicated crv sandboxes',
+    async createdOnPlatform => {
+      await expect(generateSandboxId('agent_abc123', { createdOnPlatform })).resolves.toBe(
+        'crv-51256c9fcd04ef0144d0afcdfb9ffb2abc280ff2e0bae370'
+      );
+    }
+  );
 
   it('never generates a shared sandbox identity', async () => {
     await expect(

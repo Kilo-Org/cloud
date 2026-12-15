@@ -72,6 +72,10 @@ import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/interna
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
+import {
+  isCodeReviewReplayOrigin,
+  isTrustedCodeReviewReplayOrigin,
+} from '../../session-identity.js';
 
 const WEB_ORIGIN = 'cloud-agent-web';
 
@@ -843,6 +847,22 @@ export async function preflightSessionCreation(
           message: balance.message,
         });
     }
+  }
+  // The replay origin is internal-only: only the trusted eval worker workload
+  // may create it. A public or other-workload caller is refused before any
+  // ownership, profile or billing work runs.
+  if (
+    isCodeReviewReplayOrigin(request.options?.createdOnPlatform) &&
+    !isTrustedCodeReviewReplayOrigin({
+      ...(ctx.internalServiceWorkload === undefined
+        ? {}
+        : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    })
+  ) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Code-review replay requires the internal eval workload',
+    });
   }
   const organizationId = request.options?.kilocodeOrganizationId;
   assertHostedTenant(effectiveHostedTenant(ctx), organizationId);

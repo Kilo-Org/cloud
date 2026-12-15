@@ -234,7 +234,7 @@ To go from a log line to the code, search the folder for the `diagnosticEvent` v
 | `workspace-lease.ts` | Sandbox v1 compute admission and its lease | `sandbox_v1_compute_refused`, `sandbox_v1_compute_stop_requested`, `lease_renewal_failed` |
 | `workspace-stop.ts` | Sandbox v1 stop, reconnect and idle stop | `sandbox_v1_stop_requested`, `sandbox_v1_stop_capture_failed`, `sandbox_v1_reconnect_disk_unverified` |
 | `workspace-teardown.ts` | Sandbox v1 delete, worktree deletion, the retained-disk release and its reset notice | `sandbox_v1_workspace_delete_started`, `sandbox_v1_workspace_delete_pending`, `retained_workspace_deletion_failed`, `retained_workspace_release_scheduled`, `retained_workspace_release_cancelled`, `retained_workspace_release_succeeded`, `retained_workspace_release_failed`, `worktree_deletion_refused` |
-| `workspace-processes.ts`, `workspace-io.ts`, `workspace-placement.ts` | Sandbox v1 processes, files and paths | `sandbox_v1_process_*`, `sandbox_v1_exec_*`, `sandbox_v1_signal_*`, `sandbox_v1_file_refused`, `sandbox_v1_placement_conflict` |
+| `workspace-processes.ts`, `workspace-io.ts`, `workspace-placement.ts` | Sandbox v1 processes, files and paths | `sandbox_v1_process_*`, `sandbox_v1_exec_*`, `sandbox_v1_signal_*`, `sandbox_v1_file_refused` |
 
 Helper modules such as `notifications.ts`, `accepted-handles.ts` and `scope-handle-*.ts` are not in the table. Search the folder for their messages. Tests that need the DO's private fields use `test/integration/helpers/sandbox-seams.ts`.
 

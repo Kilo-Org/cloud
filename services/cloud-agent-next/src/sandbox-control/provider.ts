@@ -6,7 +6,7 @@ import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
   vercelSandboxResourcesSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { AWS_EC2_INSTANCE_TYPE, awsEc2InstanceTypeSchema } from '@kilocode/worker-utils/aws-ec2';
+import { awsEc2InstanceTypeSchema } from '@kilocode/worker-utils/aws-ec2';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { z } from 'zod';
 import { AgentSandboxUnavailableError } from '../agent-sandbox/protocol.js';
@@ -100,22 +100,6 @@ export const sandboxProviderConfigurationSchema = z.discriminatedUnion('provider
 ]);
 
 export type SandboxProviderConfiguration = z.infer<typeof sandboxProviderConfigurationSchema>;
-
-/**
- * Whether two configurations launch the same sandbox. An EC2 configuration may omit the launch
- * template's default instance type, so an omitted type equals that default.
- */
-export function sameProviderConfiguration(
-  left: SandboxProviderConfiguration,
-  right: SandboxProviderConfiguration
-): boolean {
-  if (left.provider === 'aws-ec2' && right.provider === 'aws-ec2') {
-    return (
-      (left.instanceType ?? AWS_EC2_INSTANCE_TYPE) === (right.instanceType ?? AWS_EC2_INSTANCE_TYPE)
-    );
-  }
-  return JSON.stringify(left) === JSON.stringify(right);
-}
 
 export type ObserveResult = 'active' | 'terminal' | 'unknown';
 

@@ -6,18 +6,13 @@ import {
   normalizeSandboxAllocation,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { sameByocSource } from '../../byoc/owner.js';
 import type { ByocVercelSource } from '../../byoc/vercel-provider.js';
 import {
   buildWorkspaceSandboxBillingInput,
   type SandboxBillingInput,
 } from '../../container-usage-context.js';
 import type { SessionEnvironmentReference } from '../../environment-build/reference.js';
-import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
-import {
-  sameProviderConfiguration,
-  sandboxProviderConfigurationSchema,
-} from '../../sandbox-control/provider.js';
+import { sandboxProviderConfigurationSchema } from '../../sandbox-control/provider.js';
 import type { VercelProviderLocator } from '../../sandbox-control/vercel-provider.js';
 import { SandboxProviderBindingSchema } from '../../sandbox-provider-binding.js';
 import {
@@ -83,65 +78,11 @@ export function workspaceCwd(input: string | undefined, directory: string): stri
   return segments.length === 0 ? undefined : segments.join('/');
 }
 /**
- * Checks a caller's ensure input against the workspace placement. The stored
- * record owns every launch decision: a caller field that differs, or that the
- * record does not carry, is refused instead of merged.
- */
-export function mergeWorkspaceEnsure(
-  workspace: WorkspaceSpecRecord | null,
-  sandboxId: string,
-  input?: EnsureAllocationInput
-): EnsureAllocationInput {
-  const base = workspacePlacementInput(workspace, sandboxId);
-  if (input === undefined) return base;
-  const conflict = (field: string): never => {
-    logControlDiagnostic(
-      'sandbox_v1_placement_conflict',
-      { sandboxId, workspaceId: workspace?.workspaceId, field },
-      'warn'
-    );
-    throw new Error('The sandbox placement conflicts with the workspace record');
-  };
-  const differs = (left: unknown, right: unknown): boolean =>
-    left !== undefined && right !== undefined && JSON.stringify(left) !== JSON.stringify(right);
-  if (differs(base.provider, input.provider)) conflict('provider');
-  if (differs(base.sandboxKind, input.sandboxKind)) conflict('sandboxKind');
-  if (differs(base.allocationName, input.allocationName)) conflict('allocationName');
-  if (
-    base.configuration &&
-    input.configuration &&
-    !sameProviderConfiguration(base.configuration, input.configuration)
-  )
-    conflict('configuration');
-  if (base.byoc && input.byoc && !sameByocSource(base.byoc, input.byoc)) conflict('byoc');
-  if (differs(base.locator, input.locator)) conflict('locator');
-  if (differs(base.egressMode, input.egressMode)) conflict('egressMode');
-  if (differs(base.egressAllowlist, input.egressAllowlist)) conflict('egressAllowlist');
-  if (differs(base.egressAudit, input.egressAudit)) conflict('egressAudit');
-  // The stored placement owns every launch decision. A caller field the
-  // record does not carry is still a new decision, so it is refused rather
-  // than merged: a chat may attach, not re-place.
-  for (const field of [
-    'provider',
-    'sandboxKind',
-    'allocationName',
-    'configuration',
-    'byoc',
-    'locator',
-    'egressMode',
-    'egressAllowlist',
-    'egressAudit',
-  ] as const) {
-    if (input[field] !== undefined && base[field] === undefined) conflict(field);
-  }
-  return base;
-}
-/**
  * The placement the workspace owns. Every launch path (adopt, prepare, wake,
- * status) resolves it from this record, so waking a BYOC workspace cannot
- * replace its stored provider with the default pool.
+ * status, chat) resolves it from this record and ignores a caller's selection,
+ * so neither a wake nor a chat can move a BYOC workspace to another provider.
  */
-function workspacePlacementInput(
+export function workspacePlacementInput(
   workspace: WorkspaceSpecRecord | null,
   sandboxId: string
 ): EnsureAllocationInput {

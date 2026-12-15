@@ -1,5 +1,5 @@
 import type { ByocVercelOwner } from './byoc/vercel-owner.js';
-import { byocOwnerSchema, sameByocSource, type ByocSource } from './byoc/owner.js';
+import { byocOwnerSchema, type ByocSource } from './byoc/owner.js';
 import { z } from 'zod';
 
 import type { AgentSandboxProvider } from './types.js';
@@ -67,5 +67,12 @@ export function sameSandboxProviderBinding(
   if (!('source' in left) || !('source' in right)) return true;
   if (left.source.kind !== right.source.kind) return false;
   if (left.source.kind !== 'byoc' || right.source.kind !== 'byoc') return true;
-  return sameByocSource(left.source, right.source);
+  if (left.source.credentialId !== right.source.credentialId) return false;
+  if (left.source.organizationId !== undefined && right.source.organizationId !== undefined) {
+    return left.source.organizationId === right.source.organizationId;
+  }
+  if (left.source.userId !== undefined && right.source.userId !== undefined) {
+    return left.source.userId === right.source.userId;
+  }
+  return false;
 }

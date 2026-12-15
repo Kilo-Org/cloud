@@ -37,9 +37,8 @@ import {
   readWorkspaceSpec,
   type WorkspaceSpecPayload,
 } from '../../src/control-plane/sandbox/workspace-spec.js';
-import { mergeWorkspaceEnsure } from '../../src/control-plane/sandbox/workspace-placement.js';
+import { workspacePlacementInput } from '../../src/control-plane/sandbox/workspace-placement.js';
 import { loadWorktreeDeletionJournal } from '../../src/control-plane/sandbox/worktree-deletion.js';
-import type { EnsureAllocationInput } from '../../src/control-plane/sandbox/provider-pin.js';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -1017,33 +1016,20 @@ describe('sandbox v1 workspace spec', () => {
     wrapper.close();
   });
 
-  it('refuses a chat selection that would re-place the workspace', async () => {
+  it('reads the placement from the workspace record', async () => {
     const { stub } = await adoptedStub();
-    const placement = await runInDurableObject(stub, async (instance, state) => {
-      const workspace = readWorkspaceSpec(drizzle(state.storage, { logger: false }));
-      const sandboxId = state.id.name ?? state.id.toString();
-      const merge = (input: unknown) =>
-        mergeWorkspaceEnsure(workspace, sandboxId, input as EnsureAllocationInput);
-      const stored = merge(undefined);
-      expect(stored.provider).toBe('cloudflare-containers');
-      expect(stored.allocationName).toBeUndefined();
-      expect(stored.configuration).toEqual({
-        provider: 'cloudflare-containers',
-        instance: 'standard-3',
-      });
-      const conflicts = [
-        { provider: 'vercel' },
-        { provider: 'cloudflare-containers', sandboxKind: 'isolated' },
-        { provider: 'cloudflare-containers', egressMode: 'allowlist', egressAllowlist: ['a'] },
-      ];
-      for (const selection of conflicts) {
-        expect(() => merge(selection)).toThrow(
-          'The sandbox placement conflicts with the workspace record'
-        );
-      }
-      return stored;
-    });
+    const placement = await runInDurableObject(stub, async (_instance, state) =>
+      workspacePlacementInput(
+        readWorkspaceSpec(drizzle(state.storage, { logger: false })),
+        state.id.name ?? state.id.toString()
+      )
+    );
     expect(placement.provider).toBe('cloudflare-containers');
+    expect(placement.allocationName).toBeUndefined();
+    expect(placement.configuration).toEqual({
+      provider: 'cloudflare-containers',
+      instance: 'standard-3',
+    });
   });
 
   it('attaches the first chat to the adopted blank workspace directory', async () => {
@@ -1391,7 +1377,7 @@ describe('sandbox v1 workspace spec', () => {
 
   // The default instance type (`aws-ec2-8g`) and another one (`aws-ec2-4g`).
   it.each(['aws-ec2-8g', 'aws-ec2-4g'] as const)(
-    'attaches a chat to a BYOC EC2 %s workspace and refuses another credential',
+    'attaches a chat to a BYOC EC2 %s workspace',
     async allocation => {
       const workspaceSpec = spec({ mode: 'blank', ...ec2Placement, allocation });
       const { stub, wrapper } = await readyEc2Workspace({ allocation });
@@ -1438,16 +1424,6 @@ describe('sandbox v1 workspace spec', () => {
         env as never,
         sandboxId as never
       );
-      await runInDurableObject(stub, async (_instance, state) => {
-        const workspace = readWorkspaceSpec(drizzle(state.storage, { logger: false }));
-        const otherCredential = {
-          ...selection,
-          byoc: { userId: USER_ID, credentialId: '66666666-6666-4666-8666-666666666666' },
-        };
-        expect(() =>
-          mergeWorkspaceEnsure(workspace, SANDBOX_ID, otherCredential as EnsureAllocationInput)
-        ).toThrow('The sandbox placement conflicts with the workspace record');
-      });
       const registration = buildControlPlaneSessionRegistration(metadata, selection);
       await expect(stub.prepare(registration)).resolves.toMatchObject({ state: 'preparing' });
       const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);

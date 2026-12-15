@@ -730,9 +730,11 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
     if (!to || target === to) return null;
     let starts;
     if (isDirectory(target)) {
+      if (isFile(`${target}/package.json`)) return null;
       const listed = listSourceFiles(target);
       if (!listed) return null;
-      starts = listed.filter(file => !TEST_FILE.test(file));
+      const siblings = resolveModuleFiles(target) ?? [];
+      starts = [...new Set([...listed.filter(file => !TEST_FILE.test(file)), ...siblings])];
     } else {
       const resolved = resolveModuleFiles(target);
       if (!resolved) return null;

@@ -1054,3 +1054,34 @@ test('deleted files, manifests, and test-named closure files trigger scoped edge
   });
   assert.deepEqual(fixtureResult.dirs, ['services/consumer', 'services/provider']);
 });
+
+test('unknown-closure fallback propagates cross-workspace test-named edits without breaking same-workspace test-only narrowing', () => {
+  const items = [
+    workspace('provider', 'services/provider', {}, { test: 'node --test' }),
+    workspace('consumer', 'services/consumer', {}, { test: 'node --test' }),
+  ];
+
+  // Cross-workspace unknown closure (e.g. dir/package.json): a test-named file
+  // inside provider must reach a non-test consumer for both checks and deploy.
+  const crossResult = selectAffected({
+    items,
+    changedFiles: ['services/provider/src/feature/__tests__/helper.cjs'],
+    dependencyDirs: [],
+    references: [['services/consumer/src/index.ts', 'services/provider/src/feature', false]],
+    targetClosures: {},
+  });
+  assert.ok(crossResult.dirs.includes('services/consumer'));
+  assert.ok(crossResult.deploy_dirs.includes('services/consumer'));
+
+  // Same-workspace relative import: changing only a test file inside provider
+  // must keep provider out of deploy_dirs and inside own_test_only_dirs.
+  const sameResult = selectAffected({
+    items,
+    changedFiles: ['services/provider/src/other.test.ts'],
+    dependencyDirs: [],
+    references: [['services/provider/src/index.ts', 'services/provider/src/feature', false]],
+    targetClosures: {},
+  });
+  assert.deepEqual(sameResult.deploy_dirs, []);
+  assert.deepEqual(sameResult.own_test_only_dirs, ['services/provider']);
+});

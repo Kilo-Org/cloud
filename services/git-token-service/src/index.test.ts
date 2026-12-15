@@ -2242,7 +2242,6 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
   it.each([
     ['GET', 'https://api.github.com/repos/acme/repo'],
     ['POST', 'https://api.github.com/graphql'],
-    ['POST', 'https://uploads.github.com/user-attachments/assets?repository_id=101'],
     ['GET', 'https://npm.pkg.github.com/@acme%2fdesign'],
   ])(
     'retains legacy installation request authorization: %s %s',
@@ -2278,14 +2277,36 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
         })
       ).resolves.toMatchObject({
         success: true,
-        source: requestUrl.includes('uploads.github.com') ? 'user' : 'installation',
-        authorization: requestUrl.includes('uploads.github.com')
-          ? 'Bearer scoped-user-token'
-          : 'Bearer installation-token',
+        source: 'installation',
+        authorization: 'Bearer installation-token',
       });
+      expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
       expect(serviceMocks.findManagedInstallationForRepo).toHaveBeenCalled();
     }
   );
+
+  it('denies attachment uploads for an installation-only legacy capability without selecting a user authorization', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+    });
+    if (!issued.success) throw new Error('Expected legacy issuance');
+    expect(issued).toMatchObject({ source: 'installation' });
+    expect(issued.capability).toMatch(/^kgh2\./);
+    serviceMocks.selectUserAuthorization.mockClear();
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'POST',
+        requestUrl: 'https://uploads.github.com/user-attachments/assets?repository_id=101',
+      })
+    ).resolves.toEqual({ success: false, reason: 'invalid_upstream_request' });
+    expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+  });
 
   it('issues an opaque GitHub capability while preserving non-secret attribution metadata', async () => {
     const result = await createService().issueGitHubSessionCapability({

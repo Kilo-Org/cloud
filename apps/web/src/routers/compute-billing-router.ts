@@ -13,6 +13,10 @@ import { SANDBOX_USAGE_SKUS } from '@kilocode/worker-utils/cloud-agent-compute';
 import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
 import { isCodeReviewComputeBillingEnabled } from '@/lib/code-reviews/compute-billing';
 import { readPersonalContainersBillingMode } from '@/lib/cloud-agent/compute-billing-mode';
+import { kiloContainersInstance } from '@/lib/cloud-agent/compute-price';
+import { newSessionSandboxDestination } from '@/lib/cloud-agent/new-session-sandbox';
+import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
 import {
   COMPUTE_CHARGE_MAX_PAGE,
   readComputeCharges,
@@ -66,6 +70,33 @@ export const computeBillingRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => ({
       billingMode: await readPersonalContainersBillingMode(ctx.user.id, input.instance),
     })),
+  /**
+   * The billing mode of the sandbox a personal session would start in, or null when Kilo does not
+   * meter that sandbox. For clients that cannot resolve the sandbox themselves.
+   */
+  personalLaunchBillingMode: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(
+      z.object({
+        repositoryType: z.enum(['github', 'gitlab']),
+        repositoryFullName: z.string().min(1).max(500),
+        environmentAllocation: z.string().max(128).nullable(),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      const { environmentAllocation, ...repository } = input;
+      const token = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      const capabilities =
+        await createCloudAgentNextClient(token).getSandboxSelectionOptions(repository);
+      const instance = kiloContainersInstance(
+        newSessionSandboxDestination(environmentAllocation, capabilities)
+      );
+      return {
+        billingMode: instance
+          ? await readPersonalContainersBillingMode(ctx.user.id, instance)
+          : null,
+      };
+    }),
   sessionCharges: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(

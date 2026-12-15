@@ -784,6 +784,12 @@ describe('NewSessionPanel compute price', () => {
     const { context, cleanup } = await renderContext();
     try {
       expect(context?.lastElementChild?.textContent).toBe(text);
+      // Only an account that is not charged yet is told billing is still rolling out.
+      expect(context?.textContent?.includes('rolling out in January 2027')).toBe(mode === 'shadow');
+      expect(context?.textContent).toContain('separately from model inference');
+      expect(
+        context?.querySelector('a[href="https://kilo.ai/pricing#cloud-compute-pricing"]')
+      ).not.toBeNull();
     } finally {
       cleanup();
     }
@@ -795,6 +801,7 @@ describe('NewSessionPanel compute price', () => {
     try {
       expect(context?.children).toHaveLength(1);
       expect(context?.textContent).not.toContain('Compute');
+      expect(context?.textContent).not.toContain('compute pricing');
     } finally {
       cleanup();
     }

@@ -42,6 +42,18 @@ export function formatHourlyRate(hourlyUsd: number): string {
 
 export type ComputeBillingMode = 'shadow' | 'paid';
 
+export const COMPUTE_PRICING_URL = 'https://kilo.ai/pricing#cloud-compute-pricing';
+
+/**
+ * What a personal account is told before it starts a Kilo-hosted session. Billing is switched on
+ * per account, so the wording follows the account's billing mode and never a calendar date.
+ */
+export function computeBillingNotice(billingMode: ComputeBillingMode): string {
+  return billingMode === 'shadow'
+    ? 'Compute billing for personal accounts is rolling out in January 2027. Compute is billed separately from model inference.'
+    : 'Kilo bills this account for Cloud Agent compute, separately from model inference.';
+}
+
 /** Shadow-mode usage is metered but not charged yet, so its price is an upcoming one. */
 export function computePriceLabel(billingMode: ComputeBillingMode): string {
   return billingMode === 'shadow' ? 'Upcoming compute price' : 'Compute price';

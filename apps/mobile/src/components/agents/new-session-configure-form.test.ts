@@ -380,6 +380,20 @@ function defaultProps() {
 }
 
 describe('NewSessionConfigureForm', () => {
+  it.each([
+    { runOnInstance: null, pendingComputer: false, visible: true },
+    { runOnInstance: INSTANCE, pendingComputer: false, visible: false },
+    { runOnInstance: null, pendingComputer: true, visible: false },
+  ])('draws the compute notice only for a cloud start: %j', async ({ visible, ...target }) => {
+    const { NewSessionConfigureForm: renderForm } = await import('./new-session-configure-form');
+    const element = renderForm({
+      ...defaultProps(),
+      ...target,
+      computeNotice: React.createElement('ComputeNotice'),
+    });
+    expect(findElementByType(element, 'ComputeNotice') !== null).toBe(visible);
+  });
+
   it.each([false, true])(
     'passes the target state to the run-target block while fetching=%s',
     async isFetchingInstances => {

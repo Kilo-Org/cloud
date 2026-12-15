@@ -37,7 +37,6 @@ import {
   cancelRemediation,
   startManualRemediation,
 } from './remediation.js';
-import { legacyCallbackRefusal } from './callback-credential.js';
 
 import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
 import { receiveSecurityCallback } from './callback-binding.js';
@@ -88,8 +87,9 @@ async function admitCallback(
   resourceId: string,
   attemptProof: string
 ): Promise<Response | null> {
-  const refusal = legacyCallbackRefusal(env);
-  if (refusal !== null) return refusal;
+  if (env.ENVIRONMENT === 'production') {
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   const secret = await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET', ctx);
   const valid =
     !!secret &&

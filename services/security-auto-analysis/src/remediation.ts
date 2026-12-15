@@ -1398,10 +1398,11 @@ async function launchAttempt(params: {
     }
     repoFullName = resolved.fullName;
   }
-  const [nextAuthSecret, callbackTokenSecret] = await Promise.all([
-    readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-    readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
-  ]);
+  const nextAuthSecret = await readSecurityAutoAnalysisSecret(
+    params.env,
+    'NEXTAUTH_SECRET',
+    params.ctx
+  );
   const authToken = await generateControlToken(
     params.actor,
     nextAuthSecret,
@@ -1416,7 +1417,11 @@ async function launchAttempt(params: {
       params.env,
       params.attempt.id,
       await deriveCallbackToken({
-        secret: callbackTokenSecret,
+        secret: await readSecurityAutoAnalysisSecret(
+          params.env,
+          'CALLBACK_TOKEN_SECRET',
+          params.ctx
+        ),
         scope: 'security-remediation-callback',
         resourceParts: [params.attempt.id, attemptToken],
       }),

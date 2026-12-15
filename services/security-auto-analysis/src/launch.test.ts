@@ -414,7 +414,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       try {
         const result = await startSecurityAnalysis({
           ...params,
-          env: { ...params.env, SECURITY_CALLBACK_TARGET_AUTH: 'binding' } as CloudflareEnv,
+          env: { ...params.env, ENVIRONMENT: 'production' } as CloudflareEnv,
           lifecycleClaim: { ...params.lifecycleClaim, claimToken: proof },
         });
         expect(result.started).toBe(!fail);

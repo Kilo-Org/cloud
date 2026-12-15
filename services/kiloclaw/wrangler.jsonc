@@ -151,9 +151,6 @@
     "NF_IMAGE_PATH_TEMPLATE": "ghcr.io/kilo-org/kiloclaw:{tag}",
     "NF_IMAGE_CREDENTIALS_ID": "kiloclaw",
     "BACKEND_API_URL": "https://app.kilo.ai",
-    // Cutover: web internal calls mint scoped STS bearer tokens via the STS binding above
-    // (web dual-accept receivers for instance-ready and scheduled-action-side-effects are live).
-    "WEB_INTERNAL_AUTH": "sts",
     // Shared, non-per-instance origins. OpenClaw's origin check
     // (src/gateway/origin-check.ts) does exact string matching only —
     // wildcard host patterns like `https://*.kiloclaw.ai` would be stored

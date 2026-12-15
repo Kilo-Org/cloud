@@ -762,7 +762,20 @@ describe('remediation prelaunch claim recovery', () => {
               ? ({
                   ...env,
                   SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
-                  SECURITY_CALLBACK_TARGET_AUTH: mode,
+                  ENVIRONMENT: 'production',
+                  STS: {
+                    ...env.STS,
+                    getBundle: async () => ({
+                      status: 'ok',
+                      workload: 'security-auto-analysis',
+                      environment: 'production',
+                      etag: '"remediation-test"',
+                      stale: false,
+                      fetchedAt: new Date().toISOString(),
+                      secrets: { NEXTAUTH_SECRET: { value: 'next-auth-secret', version: 1 } },
+                      missing: [],
+                    }),
+                  },
                 } as CloudflareEnv)
               : env,
           attemptId: ATTEMPT_ID,

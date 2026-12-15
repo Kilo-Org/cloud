@@ -18,8 +18,6 @@ export interface Env {
    */
   IRP_DO_RPC_HMAC_KEY?: string;
   IRP_DO_RPC_HMAC_KEY_PREVIOUS?: string;
-  /** `dual-accept` (default, zero-downtime rollout) or `enforce` (absent token refused once keyed). */
-  IRP_DO_RPC_AUTH_MODE?: string;
   DB_REPLICA?: Hyperdrive;
   /** One `SecretsBroker` binding: STS token minting and the workload's secret bundle. */
   STS?: StsBinding;

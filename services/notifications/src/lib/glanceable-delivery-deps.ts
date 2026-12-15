@@ -6,10 +6,7 @@ import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-c
 import type { MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
-import {
-  productionWebInternalAuth,
-  webInternalCredential,
-} from '@kilocode/worker-utils/web-internal-credential';
+import { webStsCredential } from '@kilocode/worker-utils/web-internal-credential';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -84,7 +81,6 @@ export function selectWidgetTargets<
  */
 export function glanceableDeliveryDeps(
   env: Env & {
-    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
     STS?: BundleBinding & MintBinding;
   },
   ctx: SecretsExecutionContext
@@ -155,37 +151,16 @@ export function glanceableDeliveryDeps(
         console.warn('KILO_WEB_API_BASE_URL missing; skipping glanceable aggregate delivery');
         return null;
       }
-      const credential = await webInternalCredential(
-        productionWebInternalAuth(
-          {
-            WEB_INTERNAL_AUTH: env.GLANCEABLE_SNAPSHOT_SENDER_AUTH,
-            STS: env.STS,
-            STS_ISSUER: env.STS_ISSUER,
-          },
-          env.WORKER_ENV === 'production'
-        ),
+      const credential = await webStsCredential(
+        { STS: env.STS, STS_ISSUER: env.WORKER_ENV === 'production' ? undefined : env.STS_ISSUER },
         STS_WEB_GLANCEABLE_SNAPSHOT_READ,
-        {
-          header: 'x-internal-secret',
-          secret: async () => {
-            try {
-              return await readNotificationsSecret(env, 'INTERNAL_API_SECRET', ctx);
-            } catch {
-              return undefined;
-            }
-          },
-        },
         baseUrl,
         { ctx }
       );
       if (credential.kind === 'unavailable') {
-        if (credential.reason === 'secret_missing') {
-          console.warn('INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery');
-        } else {
-          console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {
-            reason: credential.reason,
-          });
-        }
+        console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {
+          reason: credential.reason,
+        });
         return null;
       }
 

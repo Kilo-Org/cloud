@@ -31,11 +31,13 @@ returns the classification with a null model. The classifier uses the existing u
 and retry queue under a preview-only key. Preview leaves the conversation cache and sticky pick
 untouched and sends no answer inference.
 
-The private `comparisonContext` carries the routing table version and `minAccuracy`, and the
-eligible model and variant pairs with the `accuracy` and `avgCostUsd` the router decided from on
-the draft route. The list keeps the engine's report cap. If the chosen pair falls outside the
+The private `comparisonContext` carries the routing table version, `minAccuracy` and build time
+(`tableGeneratedAt`), and the eligible model and variant pairs with the `accuracy`, `avgCostUsd`
+and graded run count (`benchmarkRuns`, from the table's per-pair `cases`) the router decided from
+on the draft route. The list keeps the engine's report cap. If the chosen pair falls outside the
 prefix, it replaces the last entry. An empty list means the router found no eligible candidates.
-A pair the route measures more than once carries null numbers. When the gateway sends a
+A pair the route measures more than once carries null numbers, and a table without per-pair
+counts carries a null count. When the gateway sends a
 `currentModel` it has already checked against the caller's policy, `currentModel` in the context
 carries that pair's numbers if the route measures it once, and is null otherwise. A missing context
 means benchmark comparison is unavailable. The gateway uses the context internally and returns
@@ -85,12 +87,14 @@ The successful gateway response fixture is:
   "comparisons": {
     "status": "available",
     "tableVersion": "bench-run-1",
+    "tableGeneratedAt": "2026-06-12T00:00:00.000Z",
     "candidates": [
       {
         "model": "google/gemini-2.5-flash-lite",
         "variant": null,
         "avgCostUsdPerBenchmarkCase": 0.002,
         "taskFit": "meets_threshold",
+        "benchmarkRuns": 36,
         "predicted": true,
         "current": false
       }

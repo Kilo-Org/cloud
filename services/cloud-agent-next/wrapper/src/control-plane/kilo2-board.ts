@@ -10,7 +10,7 @@ import { UnsupportedOperationError } from './harness.js';
 import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
 import { kilo2LocationQuery } from './kilo2-reads.js';
 
-const BOARD_STARTUP_TIMEOUT_MS = 10_000;
+export const BOARD_STARTUP_TIMEOUT_MS = 10_000;
 const pluginListSchema = z.object({ data: z.array(z.object({ id: z.string() })) });
 const boardResultSchema = z.object({ output: agentBoardSchema });
 
@@ -36,7 +36,8 @@ export async function readKilo2AgentBoard(
   sessionID: string,
   directory: string,
   signal: AbortSignal,
-  onDiagnostic?: ControlDiagnosticReporter
+  onDiagnostic?: ControlDiagnosticReporter,
+  startupTimeoutMs = BOARD_STARTUP_TIMEOUT_MS
 ) {
   const query = kilo2LocationQuery(directory);
   async function read(requestSignal: AbortSignal, onDiscriminatorAbort?: () => void) {
@@ -70,7 +71,7 @@ export async function readKilo2AgentBoard(
   }
 
   const started = performance.now();
-  const startupSignal = AbortSignal.any([signal, AbortSignal.timeout(BOARD_STARTUP_TIMEOUT_MS)]);
+  const startupSignal = AbortSignal.any([signal, AbortSignal.timeout(startupTimeoutMs)]);
   function report(
     boardRead: NonNullable<z.infer<typeof controlDiagnosticFieldsSchema>['boardRead']>,
     phase: 'retry_scheduled' | 'completed' | 'failed',

@@ -116,6 +116,12 @@ async function ssh(argv: string[]): Promise<number> {
   process.once('SIGINT', () => hangUp(130));
   process.once('SIGTERM', () => hangUp(143));
 
+  const raceHangUp = <T>(work: Promise<T>) =>
+    Promise.race([
+      work.then(value => ({ kind: 'work' as const, value })),
+      hangUpResult.then(status => ({ kind: 'hangUp' as const, status })),
+    ]);
+
   let failures = 0;
   try {
     for (;;) {
@@ -123,10 +129,19 @@ async function ssh(argv: string[]): Promise<number> {
       let closed: TerminalClosed;
       let connectedAt: number | null = null;
       try {
-        current = await terminal.connect({ onData: data => process.stdout.write(data) });
-        connectedAt = Date.now();
-        onResize();
-        closed = await current.closed;
+        const outcome = await raceHangUp(
+          (async () => {
+            const connection = await terminal.connect({
+              onData: data => process.stdout.write(data),
+            });
+            current = connection;
+            connectedAt = Date.now();
+            onResize();
+            return await connection.closed;
+          })()
+        );
+        if (outcome.kind === 'hangUp') return outcome.status;
+        closed = outcome.value;
       } catch (error) {
         closed = { kind: 'disconnected', code: 1006, reason: errorMessage(error) };
       } finally {
@@ -162,7 +177,10 @@ async function ssh(argv: string[]): Promise<number> {
         return 1;
       }
       process.stderr.write('\r\n[reconnecting...]\r\n');
-      await new Promise(resolve => setTimeout(resolve, reconnectDelayMs(failures)));
+      const waited = await raceHangUp(
+        new Promise<void>(resolve => setTimeout(resolve, reconnectDelayMs(failures)))
+      );
+      if (waited.kind === 'hangUp') return waited.status;
     }
   } finally {
     restore();

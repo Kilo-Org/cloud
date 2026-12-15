@@ -211,8 +211,8 @@ jobs:
               "@kilocode/harness-sdk",
               "kiloclaw-billing"
             ] as $heavy |
-            [.[] |
-              if .name == "cloudflare-sts" then
+            [.[] | .name as $n |
+              if $n == "cloudflare-sts" then
                 (. + {suite:"mint-core", runner:$med}),
                 (. + {suite:"mint-policy", runner:$med}),
                 (. + {suite:"mint-ci", runner:$med}),
@@ -222,17 +222,17 @@ jobs:
                 (. + {suite:"rest-3", runner:$large}),
                 (. + {suite:"rest-4", runner:$large}),
                 (. + {suite:"node", runner:$large})
-              elif .name == "cloudflare-uts" then
+              elif $n == "cloudflare-uts" then
                 (. + {suite:"shard-1", runner:$large}),
                 (. + {suite:"shard-2", runner:$large}),
                 (. + {suite:"shard-3", runner:$large}),
                 (. + {suite:"shard-4", runner:$large}),
                 (. + {suite:"repo-script", runner:$large})
-              elif .name == "auto-routing-benchmark" then
+              elif $n == "auto-routing-benchmark" then
                 (. + {suite:"vitest-1", runner:$large}),
                 (. + {suite:"vitest-2", runner:$large}),
                 (. + {suite:"deploy-python", runner:$large})
-              elif ($heavy | index(.name)) != null then
+              elif ($heavy | index($n)) != null then
                 (. + {runner:$large})
               else
                 .

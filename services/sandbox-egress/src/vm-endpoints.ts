@@ -3,6 +3,7 @@ import {
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   type AwsStackProxyGrant,
 } from '@kilocode/worker-utils/aws-stack-proxy';
+import { sourceAddress } from './grants.js';
 import { logGitSignRefusal } from './stack-link.js';
 
 /** A stalled signing body would hold its in-flight slot until the request deadline. */
@@ -11,6 +12,94 @@ const GIT_SIGN_BODY_READ_DEADLINE_MS = 15_000;
 /** Bounds concurrent signing bodies so one sandbox cannot starve the stack's other endpoints. */
 const GIT_SIGN_MAX_BODY_READS = 8;
 const GIT_SIGN_MAX_BODY_READS_PER_SOURCE = 2;
+
+/**
+ * Bounds concurrent VM endpoint handlers per source and in total, leaving capacity for other
+ * sources. Well above sequential boot polling (1 req/s to /ca.pem and /launch) and a single
+ * /stopped on shutdown.
+ */
+const VM_MAX_IN_FLIGHT = 32;
+const VM_MAX_IN_FLIGHT_PER_SOURCE = 4;
+
+/**
+ * Per-source rate limits (token buckets): capacity is the allowed burst, one token refills per
+ * interval. Sustained rates stay at or above legitimate polling (1 req/s) for /ca.pem and /launch.
+ */
+const CA_RATE_CAPACITY = 30;
+const CA_RATE_REFILL_MS = 1_000;
+const LAUNCH_RATE_CAPACITY = 20;
+const LAUNCH_RATE_REFILL_MS = 1_000;
+const STOPPED_RATE_CAPACITY = 5;
+const STOPPED_RATE_REFILL_MS = 10_000;
+/** Bounds remembered rate-limit sources per endpoint so the maps cannot grow without bound. */
+const MAX_RATE_SOURCES = 1024;
+
+/** Bounds active TCP connections per source to a share of server.maxConnections. */
+const MAX_CONNECTIONS_PER_SOURCE = 16;
+
+/** A bounded in-flight counter, keyed by source, with an idempotent release. */
+function createInFlightLimiter(maxTotal: number, maxPerSource: number) {
+  const perSource = new Map<string, number>();
+  let inFlight = 0;
+  return {
+    take(source: string): (() => void) | null {
+      const active = perSource.get(source) ?? 0;
+      if (active >= maxPerSource || inFlight >= maxTotal) return null;
+      perSource.set(source, active + 1);
+      inFlight += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        inFlight -= 1;
+        const remaining = (perSource.get(source) ?? 1) - 1;
+        if (remaining === 0) perSource.delete(source);
+        else perSource.set(source, remaining);
+      };
+    },
+  };
+}
+
+/** A bounded-memory per-source token bucket; returns seconds until the next token is available. */
+function createRateLimiter(capacity: number, refillMs: number, now: () => number) {
+  const buckets = new Map<string, { tokens: number; updatedAt: number }>();
+  return {
+    /** Returns null when a token was consumed, otherwise seconds until the next token. */
+    take(source: string): number | null {
+      const at = now();
+      let bucket = buckets.get(source);
+      if (!bucket) {
+        if (buckets.size >= MAX_RATE_SOURCES) {
+          const oldest = buckets.keys().next().value;
+          if (oldest !== undefined) buckets.delete(oldest);
+        }
+        bucket = { tokens: capacity, updatedAt: at };
+        buckets.set(source, bucket);
+      } else {
+        // Refresh insertion order so eviction drops the least-recently-used source.
+        buckets.delete(source);
+        buckets.set(source, bucket);
+      }
+      const elapsed = Math.max(0, at - bucket.updatedAt);
+      const refilled = Math.min(capacity, bucket.tokens + elapsed / refillMs);
+      bucket.tokens = refilled;
+      if (at > bucket.updatedAt) bucket.updatedAt = at;
+      if (refilled >= 1) {
+        bucket.tokens = refilled - 1;
+        return null;
+      }
+      const retryAfterMs = (1 - refilled) * refillMs;
+      return Math.max(1, Math.ceil(retryAfterMs / 1000));
+    },
+  };
+}
+
+function tooManyRequests(retryAfterSeconds: number): Response {
+  return new Response(null, {
+    status: 429,
+    headers: { 'Retry-After': String(retryAfterSeconds) },
+  });
+}
 
 type BodyRead =
   | { kind: 'bytes'; bytes: Uint8Array<ArrayBuffer> }
@@ -80,6 +169,8 @@ function bearerHandle(value: string | undefined): string | null {
  * grant. AWS source/destination checks stop a VM from using another VM's address.
  */
 export function createVmEndpointServer(input: {
+  /** Clock for rate-limit refill; injectable for deterministic tests. Defaults to a monotonic clock. */
+  now?: () => number;
   lookup(source: string | undefined): AwsStackProxyGrant | undefined;
   certificateAuthority(): string;
   launch(grant: AwsStackProxyGrant, signal: AbortSignal): Promise<Response>;
@@ -92,42 +183,72 @@ export function createVmEndpointServer(input: {
     signal: AbortSignal
   ): Promise<Response>;
 }) {
+  const now = input.now ?? (() => performance.now());
+  /** Concurrent signing handlers are bounded per source and process-wide. */
+  const bodyReads = createInFlightLimiter(
+    GIT_SIGN_MAX_BODY_READS,
+    GIT_SIGN_MAX_BODY_READS_PER_SOURCE
+  );
+  /** Concurrent VM endpoint handlers are bounded per source and process-wide. */
+  const vmInFlight = createInFlightLimiter(VM_MAX_IN_FLIGHT, VM_MAX_IN_FLIGHT_PER_SOURCE);
+  const caRate = createRateLimiter(CA_RATE_CAPACITY, CA_RATE_REFILL_MS, now);
+  const launchRate = createRateLimiter(LAUNCH_RATE_CAPACITY, LAUNCH_RATE_REFILL_MS, now);
+  const stoppedRate = createRateLimiter(STOPPED_RATE_CAPACITY, STOPPED_RATE_REFILL_MS, now);
+
+  /** One per-source key for both IPv4 and IPv4-mapped IPv6 forms of the same address. */
+  function sourceKey(request: IncomingMessage): string {
+    const remote = request.socket.remoteAddress;
+    return sourceAddress(remote) ?? remote ?? 'unknown';
+  }
+
   async function route(request: IncomingMessage, signal: AbortSignal): Promise<Response> {
     const path = request.url;
-    if (path === '/ca.pem' && request.method === 'GET')
-      return new Response(input.certificateAuthority(), {
-        headers: { 'content-type': 'application/x-pem-file' },
-      });
+    if (path === '/ca.pem' && request.method === 'GET') {
+      const source = sourceKey(request);
+      const release = vmInFlight.take(source);
+      if (release === null) return tooManyRequests(1);
+      try {
+        const retryAfter = caRate.take(source);
+        if (retryAfter !== null) return tooManyRequests(retryAfter);
+        return new Response(input.certificateAuthority(), {
+          headers: { 'content-type': 'application/x-pem-file' },
+        });
+      } finally {
+        release();
+      }
+    }
     if (path === '/git-sign') return gitSign(request, signal);
     if (path !== '/launch' && path !== '/stopped') return new Response(null, { status: 404 });
     const grant = input.lookup(request.socket.remoteAddress);
     if (!grant) return new Response(null, { status: 403 });
-    if (path === '/launch' && request.method === 'GET') return input.launch(grant, signal);
+    if (path === '/launch' && request.method === 'GET') {
+      const source = sourceKey(request);
+      const release = vmInFlight.take(source);
+      if (release === null) return tooManyRequests(1);
+      try {
+        const retryAfter = launchRate.take(source);
+        if (retryAfter !== null) return tooManyRequests(retryAfter);
+        return await input.launch(grant, signal);
+      } finally {
+        release();
+      }
+    }
     const bodyless =
       (request.headers['content-length'] ?? '0') === '0' && !request.headers['transfer-encoding'];
-    if (path === '/stopped' && request.method === 'POST' && bodyless)
-      return input.stopped(grant, signal).then(() => new Response(null, { status: 204 }));
+    if (path === '/stopped' && request.method === 'POST' && bodyless) {
+      const source = sourceKey(request);
+      const release = vmInFlight.take(source);
+      if (release === null) return tooManyRequests(1);
+      try {
+        const retryAfter = stoppedRate.take(source);
+        if (retryAfter !== null) return tooManyRequests(retryAfter);
+        await input.stopped(grant, signal);
+        return new Response(null, { status: 204 });
+      } finally {
+        release();
+      }
+    }
     return new Response(null, { status: 405 });
-  }
-
-  /** Concurrent signing handlers are bounded per source and process-wide. */
-  const bodyReads = new Map<string, number>();
-  let bodyReadsInFlight = 0;
-  function takeBodyRead(source: string): (() => void) | null {
-    const active = bodyReads.get(source) ?? 0;
-    if (
-      active >= GIT_SIGN_MAX_BODY_READS_PER_SOURCE ||
-      bodyReadsInFlight >= GIT_SIGN_MAX_BODY_READS
-    )
-      return null;
-    bodyReads.set(source, active + 1);
-    bodyReadsInFlight += 1;
-    return () => {
-      bodyReadsInFlight -= 1;
-      const remaining = (bodyReads.get(source) ?? 1) - 1;
-      if (remaining === 0) bodyReads.delete(source);
-      else bodyReads.set(source, remaining);
-    };
   }
 
   /**
@@ -160,7 +281,7 @@ export function createVmEndpointServer(input: {
         return new Response(null, { status: 413 });
       }
     }
-    const release = takeBodyRead(grant.address);
+    const release = bodyReads.take(grant.address);
     if (release === null) {
       logGitSignRefusal('in_flight_limit');
       return new Response(null, { status: 429 });
@@ -201,6 +322,23 @@ export function createVmEndpointServer(input: {
     })().catch(() => {
       if (!response.headersSent) response.writeHead(503, { Connection: 'close' }).end();
       else response.destroy();
+    });
+  });
+  const connectionsPerSource = new Map<string, number>();
+  server.on('connection', socket => {
+    if (socket.destroyed) return;
+    const remote = socket.remoteAddress;
+    const source = sourceAddress(remote) ?? remote ?? 'unknown';
+    const active = connectionsPerSource.get(source) ?? 0;
+    if (active >= MAX_CONNECTIONS_PER_SOURCE) {
+      socket.destroy();
+      return;
+    }
+    connectionsPerSource.set(source, active + 1);
+    socket.once('close', () => {
+      const remaining = (connectionsPerSource.get(source) ?? 1) - 1;
+      if (remaining === 0) connectionsPerSource.delete(source);
+      else connectionsPerSource.set(source, remaining);
     });
   });
   server.maxConnections = 256;

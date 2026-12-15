@@ -16,6 +16,7 @@ const NO_PROVIDERS: ReadonlySet<string> = new Set();
 export function ModelsTab({
   isLoading,
   canEdit,
+  isSaving = false,
   search,
   enabledOnly,
   onSearchChange,
@@ -34,6 +35,7 @@ export function ModelsTab({
 }: {
   isLoading: boolean;
   canEdit: boolean;
+  isSaving?: boolean;
   search: string;
   enabledOnly: boolean;
   onSearchChange: (value: string) => void;
@@ -97,7 +99,7 @@ export function ModelsTab({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={!canEdit || modelsToEnable.length === 0}
+                  disabled={!canEdit || isSaving || modelsToEnable.length === 0}
                   onClick={() => onSetModelsAllowed(modelsToEnable, true)}
                 >
                   Enable all shown ({modelsToEnable.length})
@@ -106,7 +108,7 @@ export function ModelsTab({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={!canEdit || modelsToDisable.length === 0}
+                  disabled={!canEdit || isSaving || modelsToDisable.length === 0}
                   onClick={() => onSetModelsAllowed(modelsToDisable, false)}
                 >
                   Disable all shown ({modelsToDisable.length})
@@ -137,7 +139,7 @@ export function ModelsTab({
                   >
                     <Checkbox
                       checked={checked}
-                      disabled={!canEdit || (unavailable && !checked)}
+                      disabled={!canEdit || isSaving || (unavailable && !checked)}
                       onCheckedChange={nextChecked => {
                         onToggleModelAllowed(row.modelId, Boolean(nextChecked));
                       }}

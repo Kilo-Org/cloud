@@ -235,6 +235,54 @@ test.describe('organization model allow list', () => {
     });
   });
 
+  test('a missing allow list uses the recovered catalog after an empty response', async ({
+    page,
+  }) => {
+    await withOrganization(page, { model_deny_list: [modelB] }, async id => {
+      await mockCatalog(page);
+      await page.route(
+        '**/api/openrouter/models-by-provider',
+        route => route.fulfill({ json: buildSnapshot([]) }),
+        { times: 1 }
+      );
+      await page.goto(`/organizations/${id}/providers-and-models`);
+      await page.getByRole('button', { name: 'Retry', exact: true }).click();
+      await expect(modelCheckbox(page, modelA)).toBeChecked();
+      await expect(modelCheckbox(page, modelB)).not.toBeChecked();
+      await expect(modelCheckbox(page, modelC)).toBeChecked();
+      await expect(page.getByRole('button', { name: 'Save Changes' })).toHaveCount(0);
+    });
+  });
+
+  test('saving disables edits without displaying a permission warning', async ({ page }) => {
+    await withOrganization(page, baseSettings, async id => {
+      await openProvidersAndModels(page, id);
+      const release = Promise.withResolvers<void>();
+      await page.route('**/*organizations.settings.updateAllowLists*', async route => {
+        await release.promise;
+        await route.continue();
+      });
+      await modelCheckbox(page, modelB).click();
+      const save = page.getByRole('button', { name: 'Save Changes' });
+      await save.click();
+      try {
+        await expect(save).toBeDisabled();
+        await expect(modelCheckbox(page, modelB)).toBeDisabled();
+        await expect(page.getByText('Only organization owners can edit model access.')).toHaveCount(
+          0
+        );
+        await page.getByRole('tab', { name: 'Providers' }).click();
+        await expect(providerCheckbox(page, providerAlpha)).toBeDisabled();
+        await expect(
+          page.getByText('Only organization owners can edit provider access.')
+        ).toHaveCount(0);
+      } finally {
+        release.resolve();
+      }
+      await expect(save).toHaveCount(0);
+    });
+  });
+
   test('a stale form preserves a concurrent edit and adopts the saved allow list', async ({
     page,
   }) => {

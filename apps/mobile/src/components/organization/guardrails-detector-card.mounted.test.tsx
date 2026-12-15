@@ -8,7 +8,7 @@
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { PiiGroup } from '@/lib/organization/guardrails-draft';
+import { type PiiGroup } from '@/lib/organization/guardrails-draft';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { DetectorCard, PiiGroupsField } from './guardrails-detector-editor';

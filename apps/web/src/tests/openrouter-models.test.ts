@@ -198,6 +198,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
         (await getCustomLlmsById()).get(modelId.trim().toLowerCase()) ?? null
     ),
     isCustomLlm: jest.fn(async () => false),
+    findPartnerCustomLlm: jest.fn(async () => null),
   };
 });
 

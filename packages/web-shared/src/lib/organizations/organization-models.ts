@@ -157,6 +157,7 @@ export async function getAvailableModelsForOrganization(
   availableModels = await withoutUnservableByokOnlyModels(availableModels, {
     allowedProvidersByModel,
     isNonTrialEnterprise,
+    denyDataCollection: policy.dataCollection === 'deny',
   });
   availableModels = await withoutModelsGatewaySettingsRefuse(
     organization,

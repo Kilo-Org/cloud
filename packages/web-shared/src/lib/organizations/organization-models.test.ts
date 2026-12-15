@@ -123,6 +123,17 @@ const mockKiloRouteIneligibleCandidates = jest.fn(
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   requireCustomLlmsById: async () => new Map(),
   isCustomLlm: async (modelId: string) => modelId === 'vendor/claude-custom',
+  findPartnerCustomLlm: async (modelId: string) => {
+    if (modelId === 'openai/gpt-partner') {
+      return {
+        definition: { partner: { inference_provider: 'partner' }, may_train_on_prompts: true },
+      };
+    }
+    if (modelId === 'openai/gpt-ignored-partner') {
+      return { definition: { partner: { inference_provider: 'amazon-bedrock' } } };
+    }
+    return null;
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get ENKRYPT_PUBLICATION_ENABLED() {
@@ -980,6 +991,39 @@ describe('organization model producer publication', () => {
 
       expect(result.data.map(model => model.id)).not.toContain('openai/gpt-5.5');
     });
+
+    it('keeps a catalog model and its alias only when an eligible partner can serve them', async () => {
+      const providers = { inference_provider_ids: ['amazon-bedrock'] };
+      mockCatalog.data = [
+        catalogModel('openai/gpt-partner', providers),
+        catalogModel('~openai/gpt-latest', { ...providers, alias_target: 'openai/gpt-partner' }),
+        catalogModel('openai/gpt-ignored-partner', providers),
+      ];
+      mockEvaluatePolicy.mockReturnValueOnce({
+        ...mockPolicy,
+        memberGrant: { mode: 'unrestricted' },
+      });
+
+      const ids = (await resultFor()).data.map(model => model.id);
+      expect(ids).toContain('openai/gpt-partner');
+      expect(ids).toContain('~openai/gpt-latest');
+      expect(ids).not.toContain('openai/gpt-ignored-partner');
+    });
+
+    it.each(['provider restriction', 'data collection policy'])(
+      'does not count a partner blocked by a %s',
+      async restriction => {
+        mockCatalog.data = [
+          catalogModel('openai/gpt-partner', { inference_provider_ids: ['amazon-bedrock'] }),
+        ];
+        if (restriction === 'provider restriction') {
+          mockProviderRoutes = { 'openai/gpt-partner': new Set(['amazon-bedrock']) };
+        } else {
+          mockEvaluatePolicy.mockReturnValueOnce({ ...mockPolicy, dataCollection: 'deny' });
+        }
+        expect((await resultFor()).data.map(model => model.id)).not.toContain('openai/gpt-partner');
+      }
+    );
   });
 
   it('lists the whole catalog without per-model access lookups for an unrestricted grant', async () => {

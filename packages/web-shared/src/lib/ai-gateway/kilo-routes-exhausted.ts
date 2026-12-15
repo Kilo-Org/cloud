@@ -2,7 +2,10 @@ import type { ByokOnlyProvidersConfig } from '@kilocode/db/schema-types';
 import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { resolveByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
-import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import {
+  findPartnerCustomLlm,
+  isCustomLlm,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 
@@ -44,6 +47,7 @@ export async function withoutUnservableByokOnlyModels(
   organization?: {
     allowedProvidersByModel: ReadonlyMap<string, ReadonlySet<string>>;
     isNonTrialEnterprise: () => Promise<boolean>;
+    denyDataCollection: boolean;
   }
 ): Promise<OpenRouterCatalogModel[]> {
   const exhausted = kiloRoutesExhaustedFor(
@@ -51,9 +55,22 @@ export async function withoutUnservableByokOnlyModels(
   );
   const visible: OpenRouterCatalogModel[] = [];
   for (const model of models) {
-    const providers =
-      organization?.allowedProvidersByModel.get(model.id) ?? model.inference_provider_ids;
+    const allowed = organization?.allowedProvidersByModel.get(model.id);
+    const providers = allowed ?? model.inference_provider_ids;
     if (model.hasUserByokAvailable || !(await exhausted(model.id, providers))) {
+      visible.push(model);
+      continue;
+    }
+    // A partner can serve a catalog id without appearing in its provider snapshot. A policy
+    // allow-list, unlike the snapshot, already limits the partner to the routes checked above.
+    if (allowed) continue;
+    const partner = await findPartnerCustomLlm(model.alias_target ?? model.id);
+    if (
+      !partner ||
+      (organization?.denyDataCollection && partner.definition.may_train_on_prompts !== false)
+    )
+      continue;
+    if (!(await exhausted(model.id, [partner.definition.partner.inference_provider]))) {
       visible.push(model);
     }
   }

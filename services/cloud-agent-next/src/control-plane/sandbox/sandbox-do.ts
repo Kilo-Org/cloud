@@ -294,6 +294,8 @@ import {
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import { listSandboxProcesses, type SandboxProcessRecord } from './sandbox-processes.js';
+import { V1Terminals } from './v1-terminals.js';
+import { networkSecretEnvironment } from '../../network-secrets/grants.js';
 import { WorkspaceIo } from './workspace-io.js';
 import {
   createWorkspacePrepareState,
@@ -410,6 +412,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly alarmBackoff: SandboxAlarmBackoff = new Map();
   private readonly io: WorkspaceIo;
   private readonly processes: WorkspaceProcesses;
+  private readonly terminals: V1Terminals;
   /** The owners plus the process and file APIs, which are built from the owners. */
   private readonly allOwners: FrameOwners & StorageInitOwners & AllocationEventOwners;
   private readonly initialized: Promise<void>;
@@ -614,6 +617,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
     this.processes = new WorkspaceProcesses(this.platform, this.db, {
       ...this.owners,
       io: this.io,
+    });
+    this.terminals = new V1Terminals({
+      supported: async () => {
+        const socket = this.owners.wrapper.bound(await this.owners.allocation.read());
+        if (socket === null) return null;
+        return this.owners.wrapper.runsTerminals(socket);
+      },
+      request: frame => this.io.request(frame),
+      environment: () => {
+        const grants = this.owners.workspace.networkSecretGrants();
+        return grants === undefined ? undefined : networkSecretEnvironment(grants);
+      },
     });
     this.allOwners = { ...this.owners, io: this.io, processes: this.processes };
     this.initialized = ctx.blockConcurrencyWhile(() =>
@@ -2217,6 +2232,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // Only the authorized Session DO forwards this internal path, using stored ownership.
       if (url.pathname === '/status-stream')
         return openStatusSocket(this.platform, this.owners, request, url);
+      // Internal terminal paths: the `/v1` handler and the dial-back route build them.
+      const terminal = this.terminals.upgrade(request, url);
+      if (terminal !== null) return terminal;
       const token = parseSandboxLaunchBearer(request.headers.get('Authorization'));
       if (token === null)
         return new Response('Invalid or missing Authorization header', { status: 401 });
@@ -2476,6 +2494,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): ReturnType<WorkspaceProcesses['signal']> {
     await this.initialized;
     return this.processes.signal(input);
+  }
+
+  /** Starts one interactive terminal on the bound wrapper. */
+  async createWorkspaceTerminal(
+    input: Parameters<V1Terminals['create']>[0]
+  ): ReturnType<V1Terminals['create']> {
+    await this.initialized;
+    return this.terminals.create(input);
+  }
+
+  async closeWorkspaceTerminal(terminalId: string): ReturnType<V1Terminals['close']> {
+    await this.initialized;
+    return this.terminals.close(terminalId);
   }
 
   async getWorkspaceProcesses(): Promise<SandboxProcessRecord[]> {

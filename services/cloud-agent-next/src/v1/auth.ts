@@ -47,7 +47,10 @@ export type V1Auth = {
    * used for the balance receiver and for chat metadata; it never reaches a sandbox or response.
    */
   token: string;
-  /** Re-proves the credential against the live revocation state; used by long-lived streams. */
+  /**
+   * Re-proves the credential against the live revocation state; used by long-lived streams.
+   * Throws a 503 `V1Failure` when the check cannot run, distinct from a revoked credential.
+   */
   revalidate: () => Promise<boolean>;
 };
 
@@ -304,7 +307,9 @@ async function revalidateOrg(
   proof: UtsAuthOrgProof
 ): Promise<boolean> {
   if (orgId === null) return true;
-  return (await authorizeOrganization(gateEnv, { userId, orgId, proof })) === 'admitted';
+  const decision = await authorizeOrganization(gateEnv, { userId, orgId, proof });
+  if (decision === 'unavailable') throw authenticationUnavailable();
+  return decision === 'admitted';
 }
 
 /**
@@ -361,10 +366,22 @@ export async function authenticateV1(
       token: workerToken,
       revalidate: async () => {
         if (Math.floor(Date.now() / 1000) >= decision.pat.expiresAt) return false;
-        const again = await v1AuthGate
-          .checkPatRecord({ sub: userId, patId }, gateEnv, waitUntil, 'refresh')
-          .catch(() => null);
-        return again?.ok === true && (await revalidateOrg(gateEnv, userId, orgId, patProof));
+        let again: Awaited<ReturnType<typeof v1AuthGate.checkPatRecord>>;
+        try {
+          again = await v1AuthGate.checkPatRecord(
+            { sub: userId, patId },
+            gateEnv,
+            waitUntil,
+            'refresh'
+          );
+        } catch {
+          throw authenticationUnavailable();
+        }
+        if (!again.ok) {
+          if (again.status === 503) throw authenticationUnavailable();
+          return false;
+        }
+        return revalidateOrg(gateEnv, userId, orgId, patProof);
       },
     };
   }
@@ -398,10 +415,17 @@ export async function authenticateV1(
     token: workerToken,
     revalidate: async () => {
       if (Math.floor(Date.now() / 1000) >= claims.exp) return false;
-      const again = await v1AuthGate
-        .checkTokenRecord(record, gateEnv, waitUntil, 'refresh')
-        .catch(() => null);
-      return again?.ok === true && (await revalidateOrg(gateEnv, userId, orgId, interactiveProof));
+      let again: Awaited<ReturnType<typeof v1AuthGate.checkTokenRecord>>;
+      try {
+        again = await v1AuthGate.checkTokenRecord(record, gateEnv, waitUntil, 'refresh');
+      } catch {
+        throw authenticationUnavailable();
+      }
+      if (!again.ok) {
+        if (again.status === 503) throw authenticationUnavailable();
+        return false;
+      }
+      return revalidateOrg(gateEnv, userId, orgId, interactiveProof);
     },
   };
 }

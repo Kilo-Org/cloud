@@ -34,6 +34,7 @@ import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
 import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
+import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
 
 const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
 
@@ -1554,6 +1555,12 @@ const controlPlaneHelloFrameSchema = z
      * Git environment. A wrapper without it never receives `git.signing`.
      */
     supportsGitSigning: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper runs sandbox v1 interactive terminals. A
+     * wrapper without it never receives `sandbox.terminal.*`. The wrapper sends
+     * no terminal frame of its own, so the Worker does not echo it.
+     */
+    sandboxTerminals: z.literal(true).optional(),
   })
   .strict();
 
@@ -2419,6 +2426,50 @@ const controlPlaneSandboxProcessStartFrameSchema = z
   })
   .strict();
 
+/** Starts one PTY shell; idempotent for a live terminal with the same ID. */
+const controlPlaneSandboxTerminalCreateFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.create'),
+    requestId: z.string().min(1).max(128),
+    terminalId: sandboxTerminalIdSchema,
+    ...sandboxTerminalSizeSchema.shape,
+    cwd: sandboxCommandFields.cwd,
+    env: sandboxCommandFields.env,
+  })
+  .strict();
+
+/**
+ * Asks the wrapper to dial back to the Worker with a single-use capability. The
+ * wrapper answers after the dial-back socket is open, so the DO can pair it.
+ */
+const controlPlaneSandboxTerminalConnectFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.connect'),
+    requestId: z.string().min(1).max(128),
+    terminalId: sandboxTerminalIdSchema,
+    capability: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+
+const controlPlaneSandboxTerminalCloseFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.close'),
+    requestId: z.string().min(1).max(128),
+    terminalId: sandboxTerminalIdSchema,
+  })
+  .strict();
+
+/**
+ * Hangs up every terminal, as a stop does before it captures the disk: each attached client gets
+ * the exit message. The wrapper answers once every shell has exited.
+ */
+const controlPlaneSandboxTerminalCloseAllFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.close_all'),
+    requestId: z.string().min(1).max(128),
+  })
+  .strict();
+
 const controlPlaneSandboxProcessSignalFrameSchema = z
   .object({
     type: z.literal('sandbox.process.signal'),
@@ -2652,6 +2703,10 @@ export const controlPlaneWrapperFrameSchema = z.discriminatedUnion('type', [
   controlPlaneSandboxFileWriteChunkFrameSchema,
   controlPlaneSandboxFileWriteEndFrameSchema,
   controlPlaneSandboxFileDataFrameSchema,
+  controlPlaneSandboxTerminalCreateFrameSchema,
+  controlPlaneSandboxTerminalConnectFrameSchema,
+  controlPlaneSandboxTerminalCloseFrameSchema,
+  controlPlaneSandboxTerminalCloseAllFrameSchema,
   controlPlaneSandboxResultFrameSchema,
 ]);
 
@@ -2808,8 +2863,24 @@ export type ControlPlaneSandboxFileWriteEndFrame = z.infer<
 export type ControlPlaneSandboxFileDataFrame = z.infer<
   typeof controlPlaneSandboxFileDataFrameSchema
 >;
+export type ControlPlaneSandboxTerminalCreateFrame = z.infer<
+  typeof controlPlaneSandboxTerminalCreateFrameSchema
+>;
+export type ControlPlaneSandboxTerminalConnectFrame = z.infer<
+  typeof controlPlaneSandboxTerminalConnectFrameSchema
+>;
+export type ControlPlaneSandboxTerminalCloseFrame = z.infer<
+  typeof controlPlaneSandboxTerminalCloseFrameSchema
+>;
+export type ControlPlaneSandboxTerminalCloseAllFrame = z.infer<
+  typeof controlPlaneSandboxTerminalCloseAllFrameSchema
+>;
 export type ControlPlaneSandboxResultFrame = z.infer<typeof controlPlaneSandboxResultFrameSchema>;
 export type ControlPlaneSandboxRequestFrame =
+  | ControlPlaneSandboxTerminalCreateFrame
+  | ControlPlaneSandboxTerminalConnectFrame
+  | ControlPlaneSandboxTerminalCloseFrame
+  | ControlPlaneSandboxTerminalCloseAllFrame
   | ControlPlaneSandboxPrepareFrame
   | ControlPlaneSandboxChangesFrame
   | ControlPlaneSandboxProcessStartFrame

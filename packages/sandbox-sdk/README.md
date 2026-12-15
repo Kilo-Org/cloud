@@ -48,6 +48,24 @@ confirm admission, reuse the original idempotency key to retry the same command.
 Canceling the SDK request stops the wait. Use `spawn` and the returned
 process handle to signal a durable process.
 
+Use `sandbox.terminals.create({ cols, rows })` to open an interactive login
+shell, then `terminal.connect({ onData })` to attach. The connection sends input
+with `write` and window sizes with `resize`. Its `closed` promise says how the
+connection ended: `exited` carries the shell's exit status, `reauthenticate`
+needs a new credential, `replaced` means another client attached, `not_found`
+means the terminal is gone, and `disconnected` can reconnect to the same
+terminal. Output written while no client is attached (the newest 64 KiB) arrives
+first on the next connect. A terminal with no client for 10 minutes, or open for
+24 hours, is closed.
+Terminals need a WebSocket that sends request headers: Node.js 22 or later, Bun
+or Deno. Pass the `webSocket` client option in another runtime.
+
+The package installs a `kilo-sandbox` command. `kilo-sandbox ssh <sandbox-id>`
+opens a shell in the sandbox in your terminal. It reads the credential from
+`KILO_SANDBOX_TOKEN`, or from `--token-file` on every request, so a long session
+can reconnect after you refresh the file. Pass `--org` for an organization
+credential and `--terminal <id>` to attach to a terminal that is still open.
+
 Supply a model when creating a chat or sending a message. Use
 `chat.waitTurn(messageId)` to wait for a turn result. Use `chat.events`
 to drain the event feed or follow it until the chat is idle. An expired cursor

@@ -55,6 +55,8 @@ const wrapperSocketAttachmentSchema = z.object({
   supportsGitSigning: z.literal(true).optional(),
   /** The wrapper advertised the automatic-git fields and the outcome branch. */
   autoGit: z.literal(true).optional(),
+  /** The wrapper runs sandbox v1 interactive terminals (`sandbox.terminal.*`). */
+  sandboxTerminals: z.literal(true).optional(),
   workspaceConfiguration: z.literal(true).optional(),
   runtimeInstructions: z.literal(true).optional(),
   runtimeWebSearch: z.literal(true).optional(),
@@ -126,6 +128,7 @@ export function createWrapperLink(ctx: DurableObjectState) {
       }
     },
     capturesWorkspace: (ws: WebSocket) => attachment(ws)?.workspaceSnapshots === true,
+    runsTerminals: (ws: WebSocket) => attachment(ws)?.sandboxTerminals === true,
     /** Whether any socket is open on this sandbox, a status socket included. */
     socketsOpen: () => ctx.getWebSockets().length > 0,
     /** The hash of the credential a wrapper hello must present. */

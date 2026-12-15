@@ -618,6 +618,17 @@ preparation that continued while the wrapper was disconnected.
   release retire queued references; retirement aborts any remaining local retry budget for that lane.
 - Terminals keep the current topology: the Sandbox DO forwards only the terminal connect request;
   the browser and wrapper terminal sockets are bridged by the Session DO (`terminal-bridge.ts`).
+- Sandbox v1 terminals (`/v1/sandboxes/:id/terminals`) have no chat, so the Sandbox DO pairs their
+  sockets instead (`v1-terminals.ts`). The wrapper owns each PTY and keeps it across connections.
+  A connect sends `sandbox.terminal.connect` with a single-use capability that is valid for 45 s.
+  The wrapper dials back to `/sandbox-v1-terminal/:sandboxId/:terminalId` and replies after its
+  socket opens. The Worker admits the dial-back with the wrapper's signed launch credential, as
+  for the control socket, and the DO checks the capability from `x-kilo-terminal-capability`.
+  The DO then pairs the two sockets and answers the client upgrade. The
+  pairing lives only in DO memory, so an eviction closes both sockets and the client reconnects.
+  The Worker relay closes the client with 4001 at credential expiry or when a 60 s recheck finds
+  it revoked. A wrapper without the `sandboxTerminals` hello capability gets no terminal frames;
+  the routes answer `409 terminal_unsupported`.
 
 ### Activity, idle stop and provider lease
 
@@ -636,6 +647,13 @@ lease. Recent terminal input is tracked for diagnostics only. An interactive ter
 an agent turn lets the sandbox stop after the applicable idle window, even if terminal input
 continues. This is the intended trade-off, not a regression: terminal-only workloads must not
 keep a sandbox alive indefinitely.
+
+Sandbox v1 terminals are the exception. Input or output on one in the last 30 s makes the
+heartbeat `active`, so a user working in `kilo-sandbox ssh` keeps the sandbox running. An open
+v1 terminal with no input or output does not. It still sets `workspaceBusy`, which fences
+capture, so a stop that captures the disk first sends `sandbox.terminal.close_all`, waits for
+the wrapper's idle heartbeat, then captures. Each attached client gets the exit message. A v1
+terminal closes after 24 hours, which bounds the exception.
 
 A session blocked only on questions or permissions does not need compute. Pending requests
 are tracked separately; answering one does not clear another, and an independent runnable

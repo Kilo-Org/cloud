@@ -32,6 +32,8 @@ export type V1WorkspaceControl = Pick<
   | 'writeWorkspaceFile'
   | 'listWorkspaceFiles'
   | 'removeWorkspacePath'
+  | 'createWorkspaceTerminal'
+  | 'closeWorkspaceTerminal'
 >;
 
 /**

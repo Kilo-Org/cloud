@@ -97,6 +97,8 @@ export class WorkspaceIo {
               return 'allocation_changed';
             this.owners.snapshots.fence('process_start');
           }
+          if (frame.type === 'sandbox.terminal.create')
+            this.owners.snapshots.fence('terminal_start');
           if (
             frame.type === 'sandbox.file.write.begin' ||
             frame.type === 'sandbox.file.write.end' ||

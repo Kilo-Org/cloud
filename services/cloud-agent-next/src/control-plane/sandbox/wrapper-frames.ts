@@ -867,6 +867,7 @@ export async function finishWrapperHello(
       ...(frame.previewTunnel ? { previewTunnel: true } : {}),
       ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
       ...(frame.autoGit ? { autoGit: true } : {}),
+      ...(frame.sandboxTerminals ? { sandboxTerminals: true } : {}),
       ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),

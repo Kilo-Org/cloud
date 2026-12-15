@@ -1,0 +1,297 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import type { Server, ServerWebSocket } from 'bun';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { SandboxTerminals } from './sandbox-terminals.js';
+import { sandboxTerminalExitMessageSchema } from '../../../src/shared/sandbox-terminal-protocol.js';
+
+const LAUNCH_CREDENTIAL = 'launch-credential';
+const CAPABILITY = 'a'.repeat(64);
+const decoder = new TextDecoder();
+
+type Connection = {
+  socket: ServerWebSocket<unknown>;
+  output: string;
+  texts: string[];
+  closed: Promise<number>;
+};
+
+let root: string;
+let workspace: string;
+let server: Server<unknown>;
+let connections: Connection[];
+let terminals: SandboxTerminals;
+
+function startTerminals(limits: ConstructorParameters<typeof SandboxTerminals>[0]['limits'] = {}) {
+  terminals = new SandboxTerminals({
+    workload: {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      user: 'test-workload',
+      home: path.join(root, 'home'),
+    },
+    allowUnseparatedIdentityForTest: true,
+    resolveCwd: () => ({ cwd: workspace, close: () => undefined }),
+    controlUrl: `ws://127.0.0.1:${server.port}/sandbox-control/sbx_1`,
+    credential: LAUNCH_CREDENTIAL,
+    limits,
+    killGraceMs: 200,
+  });
+  return terminals;
+}
+
+async function until(check: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+function create(id: string, size = { cols: 80, rows: 24 }) {
+  return terminals.create({
+    type: 'sandbox.terminal.create',
+    requestId: `create-${id}`,
+    terminalId: id,
+    ...size,
+  });
+}
+
+async function connect(id: string): Promise<Connection> {
+  const before = connections.length;
+  const result = await terminals.connect({
+    type: 'sandbox.terminal.connect',
+    requestId: `connect-${id}`,
+    terminalId: id,
+    capability: CAPABILITY,
+  });
+  expect(result).toEqual({ ok: true });
+  await until(() => connections.length > before, 'the dial-back socket');
+  const connection = connections[connections.length - 1];
+  if (connection === undefined) throw new Error('no connection');
+  return connection;
+}
+
+function type(connection: Connection, text: string): void {
+  connection.socket.sendBinary(new TextEncoder().encode(text));
+}
+
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'sandbox-terminals-'));
+  workspace = path.join(root, 'ws');
+  await fs.mkdir(workspace, { recursive: true });
+  connections = [];
+  const closers = new Map<ServerWebSocket<unknown>, (code: number) => void>();
+  server = Bun.serve({
+    port: 0,
+    fetch(request, srv) {
+      const url = new URL(request.url);
+      if (!/^\/sandbox-v1-terminal\/sbx_1\/[0-9a-f-]{36}$/.test(url.pathname)) {
+        return new Response('not found', { status: 404 });
+      }
+      if (
+        request.headers.get('authorization') !== `Bearer ${LAUNCH_CREDENTIAL}` ||
+        request.headers.get('x-kilo-terminal-capability') !== CAPABILITY
+      ) {
+        return new Response('unauthorized', { status: 401 });
+      }
+      return srv.upgrade(request, { data: {} })
+        ? undefined
+        : new Response('upgrade', { status: 426 });
+    },
+    websocket: {
+      open(socket) {
+        const connection: Connection = {
+          socket,
+          output: '',
+          texts: [],
+          closed: new Promise(resolve => closers.set(socket, resolve)),
+        };
+        connections.push(connection);
+      },
+      message(socket, message) {
+        const connection = connections.find(item => item.socket === socket);
+        if (connection === undefined) return;
+        if (typeof message === 'string') connection.texts.push(message);
+        else connection.output += decoder.decode(message);
+      },
+      close(socket, code) {
+        closers.get(socket)?.(code);
+      },
+    },
+  });
+});
+
+afterEach(async () => {
+  await terminals?.abortAll();
+  await server.stop(true);
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+describe('SandboxTerminals', () => {
+  it('runs a shell over the dial-back socket and reports its exit code', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    expect(create(id)).toEqual({ ok: true });
+    expect(terminals.live).toBe(1);
+    const connection = await connect(id);
+
+    type(connection, 'echo "TT""Y=$(tty)"; echo "PW""D=$(pwd -P)"\n');
+    await until(() => /PWD=\S+/.test(connection.output), 'the shell output');
+    expect(connection.output).toMatch(/TTY=\/dev\/(pts\/\d+|ttys\d+)/);
+    expect(connection.output).toContain(`PWD=${await fs.realpath(workspace)}`);
+    expect(terminals.recentlyActive()).toBe(true);
+
+    connection.socket.send(JSON.stringify({ type: 'resize', cols: 132, rows: 40 }));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    type(connection, 'echo "SI""ZE=$(stty size)"\n');
+    await until(() => connection.output.includes('SIZE=40 132'), 'the resized terminal');
+
+    type(connection, 'exit 3\n');
+    expect(await connection.closed).toBe(1000);
+    expect(
+      connection.texts.map(text => sandboxTerminalExitMessageSchema.parse(JSON.parse(text)))
+    ).toEqual([{ type: 'exit', exitCode: 3, signal: null }]);
+    expect(terminals.live).toBe(0);
+    expect(
+      await terminals.connect({
+        type: 'sandbox.terminal.connect',
+        requestId: 'again',
+        terminalId: id,
+        capability: CAPABILITY,
+      })
+    ).toMatchObject({ ok: false, code: 'not_found' });
+  });
+
+  // Job control needs the shell to own its PTY, which `setsid -c` gives; macOS has no `setsid`.
+  it.skipIf(Bun.which('setsid') === null)('interrupts a foreground command on Ctrl-C', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    create(id);
+    const connection = await connect(id);
+    type(connection, 'sleep 30\n');
+    await until(() => connection.output.includes('sleep 30'), 'the input echo');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    type(connection, '\x03');
+    type(connection, 'echo "R""C=$?"\n');
+    await until(() => /RC=\d+/.test(connection.output), 'the interrupted status');
+    expect(connection.output).toContain('RC=130');
+    expect(connection.output).not.toContain('no job control');
+  });
+
+  it('keeps the shell across a reconnect and replays output written while detached', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    create(id);
+    const first = await connect(id);
+    type(first, 'sleep 0.4; echo "LA""TE"\n');
+    await until(() => first.output.includes('sleep 0.4'), 'the input echo');
+    first.socket.close(1001, 'client gone');
+    await first.closed;
+    await new Promise(resolve => setTimeout(resolve, 800));
+
+    const second = await connect(id);
+    await until(() => second.output.includes('LATE'), 'the replayed output');
+    expect(first.output).not.toMatch(/^LATE/m);
+    expect(terminals.live).toBe(1);
+  });
+
+  it('replaces an attached client with a newer connect', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    create(id);
+    const first = await connect(id);
+    const second = await connect(id);
+    expect(await first.closed).toBe(4000);
+    type(second, 'echo "SEC""OND"\n');
+    await until(() => second.output.includes('SECOND'), 'output on the newer client');
+  });
+
+  it('hangs up a closed terminal and tells the client how it ended', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    create(id);
+    const connection = await connect(id);
+    expect(terminals.close(id)).toEqual({ ok: true });
+    expect(await connection.closed).toBe(1000);
+    const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+    expect(exit.signal).toBe('SIGHUP');
+    expect(terminals.live).toBe(0);
+  });
+
+  it('drops client input once a close starts', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    create(id);
+    const connection = await connect(id);
+    type(connection, 'echo "BEF""ORE"\n');
+    await until(() => connection.output.includes('BEFORE'), 'the initial output');
+    expect(terminals.close(id)).toEqual({ ok: true });
+    type(connection, 'echo "AFT""ER"\n');
+    expect(await connection.closed).toBe(1000);
+    expect(connection.output).not.toContain('AFTER');
+  });
+
+  it('hangs up every terminal for a stop, attached or not, before it resolves', async () => {
+    startTerminals();
+    const attachedId = crypto.randomUUID();
+    create(attachedId);
+    create(crypto.randomUUID());
+    const connection = await connect(attachedId);
+    expect(terminals.live).toBe(2);
+    await terminals.closeAll();
+    expect(terminals.live).toBe(0);
+    expect(terminals.recentlyActive()).toBe(false);
+    expect(await connection.closed).toBe(1000);
+    const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+    expect(exit.signal).toBe('SIGHUP');
+  });
+
+  it('ends an attached shell with its exit frame before aborting on shutdown', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    create(id);
+    const connection = await connect(id);
+    await terminals.abortAll();
+    expect(await connection.closed).toBe(1000);
+    const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+    expect(exit.signal).toBe('SIGHUP');
+    expect(terminals.live).toBe(0);
+  });
+
+  it('refuses a terminal beyond the live limit', () => {
+    startTerminals({ maxLive: 2 });
+    expect(create(crypto.randomUUID())).toEqual({ ok: true });
+    expect(create(crypto.randomUUID())).toEqual({ ok: true });
+    expect(create(crypto.randomUUID())).toMatchObject({ ok: false, code: 'capacity' });
+  });
+
+  it('treats a repeated create as the same terminal', () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    expect(create(id)).toEqual({ ok: true });
+    expect(create(id)).toEqual({ ok: true });
+    expect(terminals.live).toBe(1);
+  });
+
+  it('ends a terminal that stays detached', async () => {
+    startTerminals({ detachedMs: 200 });
+    create(crypto.randomUUID());
+    await until(() => terminals.live === 0, 'the detached terminal to end');
+  });
+
+  it('refuses an unknown terminal', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    expect(terminals.close(id)).toMatchObject({ ok: false, code: 'not_found' });
+    expect(
+      await terminals.connect({
+        type: 'sandbox.terminal.connect',
+        requestId: 'unknown',
+        terminalId: id,
+        capability: CAPABILITY,
+      })
+    ).toMatchObject({ ok: false, code: 'not_found' });
+  });
+});

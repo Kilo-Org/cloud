@@ -57,6 +57,8 @@ export type FakeWrapperHelloInput = {
   supportsGitSigning?: boolean;
   /** Advertise the workspace-first runtime. */
   sandboxV1?: boolean;
+  /** Advertise sandbox v1 terminals. */
+  sandboxTerminals?: boolean;
   /** Advertise the bounded native subtype in a `session.outcome`. */
   assistantOutcomeSubtype?: boolean;
   /** Advertise the automatic-git fields and the outcome branch. */
@@ -236,6 +238,7 @@ export class FakeWrapper {
       ...(input.previewTunnel ? { previewTunnel: true } : {}),
       ...(input.supportsGitSigning ? { supportsGitSigning: true } : {}),
       ...(input.sandboxV1 ? { sandboxV1: true } : {}),
+      ...(input.sandboxTerminals ? { sandboxTerminals: true } : {}),
       ...(input.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
       ...(input.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
       ...(input.autoGit ? { autoGit: true } : {}),

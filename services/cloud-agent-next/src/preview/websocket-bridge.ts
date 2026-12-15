@@ -13,10 +13,22 @@ export type PreviewSocketAuthorization = {
   check: UtsSocketRevocationChecker;
 };
 
+const frameEncoder = new TextEncoder();
+
 async function messageData(event: MessageEvent): Promise<string | ArrayBuffer> {
   const raw: unknown = event.data;
   return raw instanceof Blob ? raw.arrayBuffer() : (raw as string | ArrayBuffer);
 }
+
+function frameBytes(data: string | ArrayBuffer): number {
+  return typeof data === 'string' ? frameEncoder.encode(data).byteLength : data.byteLength;
+}
+
+type ForwardOptions = {
+  isClosed?: () => boolean;
+  maxFrameBytes?: number;
+  onFrameTooLarge?: () => void;
+};
 
 /**
  * Forwards one direction in arrival order. A binary frame can arrive as a Blob,
@@ -26,32 +38,53 @@ function forwardMessages(
   from: WebSocket,
   to: WebSocket,
   failureReason: string,
-  mayForward?: () => Promise<boolean>
+  mayForward: (() => Promise<boolean>) | undefined,
+  options: ForwardOptions = {}
 ): void {
   let previous: Promise<void> = Promise.resolve();
   from.addEventListener('message', event => {
     previous = previous
       .then(async () => {
+        if (options.isClosed?.() === true) return;
         const data = await messageData(event);
+        if (options.maxFrameBytes !== undefined && frameBytes(data) > options.maxFrameBytes) {
+          options.onFrameTooLarge?.();
+          return;
+        }
         if (mayForward === undefined || (await mayForward())) to.send(data);
       })
       .catch(() => closeQuietly(from, 1011, failureReason));
   });
 }
 
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** Decides whether frames may still cross a relay; a close decision ends both sockets. */
+export type SocketRelayGate = {
+  check(): Promise<{ action: 'allow' } | { action: 'close'; closeCode: number; reason: string }>;
+  /** How often the gate also runs while no frame crosses. */
+  intervalMs: number;
+};
+
+export type SocketRelayOptions = {
+  /** Closes both sockets at this time with this code. */
+  deadline?: { atMs: number; closeCode: number; reason: string };
+  gate?: SocketRelayGate;
+  /** Closes both sockets with 1009 instead of forwarding a larger frame. */
+  maxFrameBytes?: { bytes: number; reason: string };
+};
+
 /**
- * Joins the browser-facing socket and the container socket until either side
- * closes. When set, the preview credential deadline bounds the bridge lifetime.
- * Parent authorization is checked while idle and before relaying due frames.
+ * Joins a client-facing socket and an upstream socket until either side closes. Frames cross in
+ * arrival order; the gate is checked while idle and before each frame.
  */
-export function bridgeSockets(
-  browser: WebSocket,
-  container: WebSocket,
-  expiresAtMs?: number,
-  authorization?: PreviewSocketAuthorization
+export function relaySockets(
+  client: WebSocket,
+  upstream: WebSocket,
+  options: SocketRelayOptions = {}
 ): void {
-  container.accept();
-  browser.accept();
+  upstream.accept();
+  client.accept();
   let closed = false;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let recheckTimer: ReturnType<typeof setInterval> | undefined;
@@ -62,52 +95,104 @@ export function bridgeSockets(
   };
   const closeBoth = (code: number, reason: string) => {
     finish();
-    closeQuietly(browser, code, reason);
-    closeQuietly(container, code, reason);
+    closeQuietly(client, code, reason);
+    closeQuietly(upstream, code, reason);
   };
 
   let mayForward: (() => Promise<boolean>) | undefined;
-  if (authorization !== undefined) {
-    const { record, check } = authorization;
-    const state = utsSocketLiveness(record);
-    let pending: Promise<UtsSocketRevocationOutcome> | undefined;
+  const gate = options.gate;
+  if (gate !== undefined) {
     mayForward = async () => {
       if (closed) return false;
+      const result = await gate.check();
+      if (closed) return false;
+      if (result.action === 'close') {
+        closeBoth(result.closeCode, result.reason);
+        return false;
+      }
+      return true;
+    };
+    const recheck = mayForward;
+    recheckTimer = setInterval(() => {
+      void recheck();
+    }, gate.intervalMs);
+  }
+  const forwardOptions: ForwardOptions = { isClosed: () => closed };
+  const maxFrameBytes = options.maxFrameBytes;
+  if (maxFrameBytes !== undefined) {
+    forwardOptions.maxFrameBytes = maxFrameBytes.bytes;
+    forwardOptions.onFrameTooLarge = () => closeBoth(1009, maxFrameBytes.reason);
+  }
+  forwardMessages(
+    client,
+    upstream,
+    'Failed to forward message to container',
+    mayForward,
+    forwardOptions
+  );
+  forwardMessages(
+    upstream,
+    client,
+    'Failed to forward message to client',
+    mayForward,
+    forwardOptions
+  );
+  const deadline = options.deadline;
+  if (deadline !== undefined) {
+    // A timer longer than 2^31-1 ms fires at once, and a PAT can be valid for a year. A relay
+    // that lives longer than the clamp (about 24.8 days) keeps its gate as the bound.
+    expiryTimer = setTimeout(
+      () => closeBoth(deadline.closeCode, deadline.reason),
+      Math.min(MAX_TIMER_MS, Math.max(0, deadline.atMs - Date.now()))
+    );
+  }
+  client.addEventListener('close', event => {
+    finish();
+    closeQuietly(upstream, event.code, event.reason);
+  });
+  upstream.addEventListener('close', event => {
+    finish();
+    closeQuietly(client, event.code, event.reason);
+  });
+  client.addEventListener('error', () => closeBoth(1011, 'Client WebSocket error'));
+  upstream.addEventListener('error', () => closeBoth(1011, 'Container WebSocket error'));
+}
+
+/** The preview's UTS parent-authorization gate. */
+function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRelayGate {
+  const state = utsSocketLiveness(record);
+  let pending: Promise<UtsSocketRevocationOutcome> | undefined;
+  return {
+    intervalMs: UTS_SOCKET_RECHECK_INTERVAL_MS,
+    async check() {
       const result = await gateUtsSocketFrame(state, () => {
         pending ??= check(record).finally(() => {
           pending = undefined;
         });
         return pending;
       });
-      if (closed) return false;
-      if (result.action === 'close') {
-        closeBoth(result.closeCode, result.reason);
-        return false;
-      }
+      if (result.action === 'close') return result;
       Object.assign(state, result.patch);
-      return true;
-    };
-    const recheck = mayForward;
-    recheckTimer = setInterval(() => {
-      void recheck();
-    }, UTS_SOCKET_RECHECK_INTERVAL_MS);
-  }
-  forwardMessages(browser, container, 'Failed to forward message to container', mayForward);
-  forwardMessages(container, browser, 'Failed to forward message to client', mayForward);
-  if (expiresAtMs !== undefined) {
-    expiryTimer = setTimeout(
-      () => closeBoth(1008, 'Preview session expired'),
-      Math.max(0, expiresAtMs - Date.now())
-    );
-  }
-  browser.addEventListener('close', event => {
-    finish();
-    closeQuietly(container, event.code, event.reason);
+      return { action: 'allow' };
+    },
+  };
+}
+
+/**
+ * Joins the browser-facing socket and the container socket until either side closes. When set,
+ * the preview credential deadline bounds the bridge lifetime. Parent authorization is checked
+ * while idle and before relaying due frames.
+ */
+export function bridgeSockets(
+  browser: WebSocket,
+  container: WebSocket,
+  expiresAtMs?: number,
+  authorization?: PreviewSocketAuthorization
+): void {
+  relaySockets(browser, container, {
+    ...(expiresAtMs === undefined
+      ? {}
+      : { deadline: { atMs: expiresAtMs, closeCode: 1008, reason: 'Preview session expired' } }),
+    ...(authorization === undefined ? {} : { gate: utsSocketGate(authorization) }),
   });
-  container.addEventListener('close', event => {
-    finish();
-    closeQuietly(browser, event.code, event.reason);
-  });
-  browser.addEventListener('error', () => closeBoth(1011, 'Client WebSocket error'));
-  container.addEventListener('error', () => closeBoth(1011, 'Container WebSocket error'));
 }

@@ -41,12 +41,27 @@ const RECONNECT_JITTER_DIVISOR = 4;
  * The first retry keeps every capability and field of the immediately preceding
  * release, including `sandboxV1` and the process inventory, and drops only the
  * newest capability, so a Workspace-first sandbox does not shut the wrapper down
- * on a rollback. The next retry drops the outcome subtype, then `sandboxV1` and
+ * on a rollback. The next retries drop `gitFailureEvidence`, the outcome subtype, then `sandboxV1` and
  * its process inventory, then `supportsGitSigning`, so older Workers keep
  * worktree Git, transfers, previews and startup commands. The process inventory
  * exists only beside `sandboxV1`, so older sets omit it.
  */
 const FALLBACK_HELLO_CAPABILITIES = [
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // The merge-base Worker accepts everything but `sandboxTerminals`.
+    assistantOutcomeSubtype: true,
+    gitFailureEvidence: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
   {
     heartbeatAck: true,
     workspaceSnapshots: true,
@@ -695,6 +710,7 @@ export function createControlPlaneConnection(
           previewTunnel: true,
           supportsGitSigning: true,
           sandboxV1: true,
+          sandboxTerminals: true,
           ...(processes.length === 0 ? {} : { processes }),
         })
       )

@@ -42,10 +42,5 @@ export function isOrganizationCustomRouterTarget(modelId: string): boolean {
   return organizationCustomRouterTargetReference(modelId) !== null;
 }
 
-export function hasActiveOrganizationModelPolicy(
-  settings: OrganizationSettings | undefined
-): boolean {
-  return (
-    settings?.provider_allow_list !== undefined || (settings?.model_deny_list?.length ?? 0) > 0
-  );
-}
+// The default-model and custom-mode pickers use the same eligibility check as the validator.
+export { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';

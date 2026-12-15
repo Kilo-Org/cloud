@@ -4,7 +4,6 @@ import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import {
   createAllowPredicateFromRestrictions,
-  hasActiveModelRestrictions,
   type ModelRestrictions,
 } from '@kilocode/web-shared/lib/model-allow.server';
 import {
@@ -48,6 +47,7 @@ export {
   MAX_ORGANIZATION_AUTO_ROUTES,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
+  hasActiveOrganizationModelPolicy,
   isOrganizationAutoTargetModel,
   organizationCustomRouterTargetReference,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
@@ -278,15 +278,6 @@ export async function validateOrganizationAutoTarget(
     };
   }
 
-  const restrictions = {
-    requireModelInCurrentSnapshot: organization.plan === 'enterprise',
-    providerAllowList:
-      organization.plan === 'enterprise' ? organization.settings.provider_allow_list : undefined,
-    modelDenyList:
-      organization.plan === 'enterprise' ? (organization.settings.model_deny_list ?? []) : [],
-    modelAllowList: getEnforcedModelAllowList(organization),
-  };
-
   if (normalizedModelId.startsWith('kilo-auto/')) {
     if (!isOrganizationAutoTargetModel(normalizedModelId)) {
       return {
@@ -295,7 +286,10 @@ export async function validateOrganizationAutoTarget(
       };
     }
 
-    if (hasActiveModelRestrictions(restrictions)) {
+    if (
+      organization.plan === 'enterprise' &&
+      hasActiveOrganizationModelPolicy(organization.settings)
+    ) {
       return {
         kind: 'error',
         message: `Organization Auto route target '${targetModelId}' cannot use an auto tier while the organization has an active model policy. Choose a concrete allowed model instead.`,
@@ -329,6 +323,15 @@ export async function validateOrganizationAutoTarget(
     };
   }
 
+  const enterprise = organization.plan === 'enterprise';
+  const modelAllowList = getEnforcedModelAllowList(organization);
+  const restrictions: ModelRestrictions = {
+    requireModelInCurrentSnapshot: enterprise,
+    providerAllowList: enterprise ? organization.settings.provider_allow_list : undefined,
+    modelAllowList,
+    modelDenyList:
+      enterprise && !modelAllowList ? (organization.settings.model_deny_list ?? []) : [],
+  };
   if (!(await isAllowedAutoTarget(organization, restrictions, catalogModel.id, read))) {
     return {
       kind: 'error',

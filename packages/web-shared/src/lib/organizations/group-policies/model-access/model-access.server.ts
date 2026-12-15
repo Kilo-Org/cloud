@@ -33,12 +33,9 @@ import {
 
 export type EffectiveOrganizationModelPolicy = {
   requireModelInCurrentSnapshot: boolean;
+  /** Only populated for an Enterprise organization awaiting allow-list initialization. */
   organizationModelDenyList: string[];
-  /**
-   * The enterprise organization's `model_allow_list` (`getEnforcedModelAllowList`). When set, it
-   * alone decides which models the organization baseline admits, and `organizationModelDenyList`,
-   * which is derived from it, is not consulted; absent, the deny list decides.
-   */
+  /** The normalized baseline. An explicit empty set admits no catalog models. */
   organizationModelAllowList?: ReadonlySet<string>;
   organizationProviderCeiling?: string[];
   memberGrant:
@@ -71,9 +68,11 @@ export function evaluateEffectiveModelAccessPolicy(
   context: OrganizationGroupPolicyContext
 ): EffectiveOrganizationModelPolicy {
   const organizationRestrictionsEnabled = context.organization.plan === 'enterprise';
-  const organizationModelDenyList = organizationRestrictionsEnabled
-    ? (context.organization.settings.model_deny_list ?? []).map(normalizeModelId)
-    : [];
+  const organizationModelAllowList = getEnforcedModelAllowList(context.organization);
+  const organizationModelDenyList =
+    organizationRestrictionsEnabled && !organizationModelAllowList
+      ? (context.organization.settings.model_deny_list ?? []).map(normalizeModelId)
+      : [];
   // An absent list means no ceiling; a present one, empty or not, is enforced as
   // written. Both forms are compared in the catalog's canonical slug form.
   const configuredProviderAllowList = context.organization.settings.provider_allow_list;
@@ -87,7 +86,7 @@ export function evaluateEffectiveModelAccessPolicy(
   // Organization admins manage both.
   const organizationFields = {
     organizationModelDenyList,
-    organizationModelAllowList: getEnforcedModelAllowList(context.organization),
+    organizationModelAllowList,
     organizationProviderCeiling,
     dataCollection: context.organization.settings.data_collection,
     policyRevision: context.policyRevision,

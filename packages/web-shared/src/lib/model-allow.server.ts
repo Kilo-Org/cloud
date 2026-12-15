@@ -116,10 +116,6 @@ export async function getModelInferenceProviders(
   return (await getPublicCustomLlmInferenceProviders(modelId)) ?? undefined;
 }
 
-export function hasActiveModelRestrictions(restrictions: ModelRestrictions): boolean {
-  return restrictions.providerAllowList !== undefined || restrictions.modelDenyList.length > 0;
-}
-
 /**
  * Routers listed under the snapshot-only virtual provider pick a real provider
  * per request. Allowing `virtual` lets them route to every real provider that
@@ -165,23 +161,20 @@ export function createAllowPredicateFromRestrictions(
   providerLookup: ProviderLookup = getProviderSlugsForModel
 ): ProviderAwareAllowPredicate {
   const { requireModelInCurrentSnapshot, modelAllowList, customLlmGrantee } = restrictions;
-  const modelDenySet = new Set(restrictions.modelDenyList.map(normalizeModelId));
+  const modelDenySet = modelAllowList
+    ? undefined
+    : new Set(restrictions.modelDenyList.map(normalizeModelId));
   const providerAllowSet = restrictions.providerAllowList
     ? new Set(normalizeInferenceProviderIds(restrictions.providerAllowList))
     : undefined;
   return async (modelId: string): Promise<boolean> => {
     const normalizedModelId = normalizeModelId(modelId);
-    if (
-      !requireModelInCurrentSnapshot &&
-      !providerAllowSet &&
-      modelDenySet.size === 0 &&
-      !modelAllowList
-    ) {
+    if (!requireModelInCurrentSnapshot && !providerAllowSet && modelDenySet?.size === 0) {
       return true;
     }
     if (await isModelRestrictionExempt(modelId, customLlmGrantee)) return true;
     if (
-      modelAllowList ? !modelAllowList.has(normalizedModelId) : modelDenySet.has(normalizedModelId)
+      modelAllowList ? !modelAllowList.has(normalizedModelId) : modelDenySet?.has(normalizedModelId)
     ) {
       return false;
     }

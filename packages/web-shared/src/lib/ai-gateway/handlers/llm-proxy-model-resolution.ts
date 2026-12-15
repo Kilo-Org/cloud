@@ -407,7 +407,7 @@ async function resolveAutoModelId(
       (tableCandidateIds ??= getCachedRoutingTable(router)
         .then(candidateModelIdsFromTable)
         .catch(() => []));
-    const deniedModelIds = await autoRoutingDenials(
+    let deniedModelIds = await autoRoutingDenials(
       ctx,
       (policy, memo) => {
         if (policyNeedsCandidateEvaluation(policy)) void getTableCandidateIds();
@@ -421,32 +421,41 @@ async function resolveAutoModelId(
       },
       async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), getTableCandidateIds)
     );
-    const result = await fetchEfficientAutoDecision({
+    const request = {
       ...decisionRequest(ctx, owner),
       ...(router === 'frontier' ? { router } : {}),
       requestedModel,
-      deniedModelIds,
-    });
-    classifierCostUsd = result?.costUsd ?? 0;
-    builtInDecision = { tier, routingUsage: result?.routingUsage ?? null };
-    const decision = result?.decision ?? null;
-    if (!decision || isVirtualAutoModelId(decision.model)) return decision;
-    if (deniedModelIds.includes(decision.model)) return null;
-    // The worker can pick from a newer routing table than the gateway's cached copy, or from
-    // any table when the gateway's is unavailable, so the denials above may not cover its pick.
-    if (tableCandidateIds && (await tableCandidateIds).includes(decision.model)) return decision;
-    const pick = [decision.model];
-    const pickDenied = await autoRoutingDenials(
-      ctx,
-      (policy, memo) =>
-        memo
-          ? deniedAutoRoutingCandidates(policy, pick, memo)
-          : deniedAutoRoutingCandidates(policy, pick),
-      options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
-      async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick)
-    );
-    // The policy denials also list the organization's whole deny list, so only the pick itself counts.
-    return pickDenied.includes(decision.model) ? null : decision;
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await fetchEfficientAutoDecision({ ...request, deniedModelIds });
+      classifierCostUsd += result?.costUsd ?? 0;
+      builtInDecision = { tier, routingUsage: result?.routingUsage ?? null };
+      const decision = result?.decision ?? null;
+      if (!decision || isVirtualAutoModelId(decision.model)) return decision;
+      if (deniedModelIds.includes(decision.model)) return null;
+      // A newer worker table can contain a pick that our cached table did not evaluate.
+      if (tableCandidateIds && (await tableCandidateIds).includes(decision.model)) return decision;
+      const pick = [decision.model];
+      let blockedByPolicy = false;
+      const pickDenied = await autoRoutingDenials(
+        ctx,
+        async (policy, memo) => {
+          const denied = await (memo
+            ? deniedAutoRoutingCandidates(policy, pick, memo)
+            : deniedAutoRoutingCandidates(policy, pick));
+          blockedByPolicy = denied.includes(decision.model);
+          return denied;
+        },
+        options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
+        async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick)
+      );
+      if (!pickDenied.includes(decision.model)) return decision;
+      // Frontier has no static fallback. Give the worker one chance to rank an eligible
+      // alternative when organization policy rejected an unknown pick. Recheck it as usual.
+      if (router !== 'frontier' || !blockedByPolicy || attempt > 0) return null;
+      deniedModelIds = [...deniedModelIds, decision.model];
+    }
+    return null;
   };
   const customRouterDecision = async (reference: CustomRouterReference) => {
     const auth = await authenticatedRoutingCaller(ctx.callerPromise);

@@ -2598,9 +2598,7 @@ describe('reaper', () => {
     // Simulate a row minted before identity digests were stored.
     await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
       const row = state.storage.sql
-        .exec<{ slot: number }>(
-          `SELECT slot FROM deploy_token WHERE token_id = '${token.tokenId}'`
-        )
+        .exec<{ slot: number }>(`SELECT slot FROM deploy_token WHERE token_id = '${token.tokenId}'`)
         .one();
       state.storage.kv.delete(`slot_identity_digest:${row.slot}`);
     });

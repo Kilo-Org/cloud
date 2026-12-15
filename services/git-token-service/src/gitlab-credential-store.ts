@@ -3,6 +3,7 @@ import {
   agent_configs,
   kilocode_users,
   organization_memberships,
+  organizations,
   platform_access_token_credentials,
   platform_integrations,
   platform_oauth_credentials,
@@ -216,6 +217,12 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
                   eq(organization_memberships.kilo_user_id, binding.subject_user_id)
                 )
               )
+          ),
+          exists(
+            db
+              .select({ id: organizations.id })
+              .from(organizations)
+              .where(and(eq(organizations.id, orgId), isNull(organizations.deleted_at)))
           )
         );
       }
@@ -232,6 +239,21 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
           )`
         : sql`FALSE`;
       conditions.push(
+        ...(unenrolled.ownerOrgId === null
+          ? []
+          : [
+              exists(
+                db
+                  .select({ id: organizations.id })
+                  .from(organizations)
+                  .where(
+                    and(
+                      eq(organizations.id, unenrolled.ownerOrgId),
+                      isNull(organizations.deleted_at)
+                    )
+                  )
+              ),
+            ]),
         exists(
           db
             .select({ id: platform_integrations.id })

@@ -178,6 +178,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(query.sql).toContain('inner join "kilocode_users"');
     expect(query.sql).toContain('exists (select');
     expect(query.sql).toContain('"organization_memberships"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
     expect(query.sql).toContain('"kilocode_users"."blocked_reason" is null');
     expect(query.sql).toContain('"kilocode_users"."blocked_at" is null');
     expect(query.sql).not.toContain('"kilocode_users"."is_admin"');
@@ -210,6 +211,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     ).toSQL();
     expect(generationQuery.sql).toContain('from "platform_access_token_credentials"');
     expect(generationQuery.sql).toContain('inner join "platform_integrations"');
+    expect(generationQuery.sql).toContain('"organizations"."deleted_at" is null');
     expect(generationQuery.sql).toContain('"platform_integrations"."owned_by_organization_id" =');
     expect(generationQuery.sql).not.toContain(
       '"platform_access_token_credentials"."owned_by_organization_id"'

@@ -1,5 +1,5 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { platform_integrations } from '@kilocode/db/schema';
+import { organizations, platform_integrations } from '@kilocode/db/schema';
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
@@ -165,8 +165,13 @@ async function findCachedBitbucketRepository(
         repositoriesSyncedAt: platform_integrations.repositories_synced_at,
       })
       .from(platform_integrations)
+      .innerJoin(
+        organizations,
+        eq(platform_integrations.owned_by_organization_id, organizations.id)
+      )
       .where(
         and(
+          isNull(organizations.deleted_at),
           eq(platform_integrations.id, input.integrationId),
           eq(platform_integrations.owned_by_organization_id, input.organizationId),
           isNull(platform_integrations.owned_by_user_id),

@@ -1,11 +1,12 @@
 import * as z from 'zod';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  organizations,
   platform_integrations,
   organization_memberships,
   kilocode_users,
 } from '@kilocode/db/schema';
-import { eq, and, isNotNull, sql } from 'drizzle-orm';
+import { eq, and, isNotNull, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability';
 import {
   DEFAULT_GITLAB_INSTANCE_URL,
@@ -101,6 +102,7 @@ export function buildAuthorizedGitLabIntegrationQuery(
       kilocode_users,
       and(eq(kilocode_users.id, params.userId), availableAccountCondition())
     )
+    .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
     .where(
       and(
         eq(platform_integrations.platform, 'gitlab'),
@@ -109,7 +111,9 @@ export function buildAuthorizedGitLabIntegrationQuery(
         params.orgId
           ? and(
               eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
-              isNotNull(organization_memberships.id)
+              isNotNull(organization_memberships.id),
+              isNotNull(organizations.id),
+              isNull(organizations.deleted_at)
             )
           : and(
               isNotNull(platform_integrations.owned_by_user_id),

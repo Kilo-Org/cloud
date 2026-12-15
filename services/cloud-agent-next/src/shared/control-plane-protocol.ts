@@ -265,6 +265,12 @@ export const controlPlaneCommandFailureSchema = z
   .strict();
 export type ControlPlaneCommandFailure = z.infer<typeof controlPlaneCommandFailureSchema>;
 
+/**
+ * Persisted in route rows and parsed strictly on read. A rollback that stops
+ * writing a reason must keep its value in this list while stored rows can carry
+ * it: removing a value an older Worker cannot parse makes the failed route
+ * unreadable, so the session cannot retry.
+ */
 export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'preparation_timeout',
   'preparation_cancelled',

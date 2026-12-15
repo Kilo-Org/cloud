@@ -40,7 +40,7 @@ describe('immediateFailureText', () => {
 
   it('shows the repository-access copy before a message settles', () => {
     expect(immediateFailureText('github_repository_access_denied')).toBe(
-      'The Kilo GitHub App cannot access this repository. Install or update the Kilo GitHub App on GitHub, then try again.'
+      'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.'
     );
   });
 
@@ -112,10 +112,10 @@ describe('messageFailureText', () => {
 
   it('names the repository-access denial and the account action', () => {
     expect(messageFailureText('github_repository_access_denied')).toBe(
-      'The Kilo GitHub App cannot access this repository. Install or update the Kilo GitHub App on GitHub, then try again.'
+      'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.'
     );
     expect(storedDiagnosticText('github_repository_access_denied')).toBe(
-      'The Kilo GitHub App cannot access this repository. Install or update the Kilo GitHub App on GitHub, then try again.'
+      'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.'
     );
   });
 

@@ -269,7 +269,7 @@ describe('projectSettledMessageFailure', () => {
       failureReason: 'source_control_authentication',
       diagnostic: {
         errorMessageRedacted:
-          'The Kilo GitHub App cannot access this repository. Install or update the Kilo GitHub App on GitHub, then try again.',
+          'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.',
       },
     });
     // The route records the denial as a reason without a subtype, so the public

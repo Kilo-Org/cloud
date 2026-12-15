@@ -27,7 +27,7 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   repository_access_failed:
     'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
   github_repository_access_denied:
-    'The Kilo GitHub App cannot access this repository. Install or update the Kilo GitHub App on GitHub, then try again.',
+    'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.',
   github_installation_token_rejected:
     'GitHub did not issue a repository credential. Try again shortly.',
   github_ip_allow_list:

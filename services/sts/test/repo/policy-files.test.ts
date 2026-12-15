@@ -207,6 +207,34 @@ describe('policy files', () => {
     }
   });
 
+  it('grants kwf-publisher disjoint write tokens on the three installed repositories and keeps its expand-phase bundle secrets', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const policy = policies.get('production', 'kwf-publisher');
+    if (policy === null) throw new Error('kwf-publisher: missing production policy');
+    expect(policy.secrets).toEqual([
+      'KWF_GITHUB_PAT',
+      'KWF_GPG_SIGNING_KEY',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+    ]);
+    expect(policy.secrets).not.toContain('KWF_PUBLISHER_APP_PRIVATE_KEY');
+    const permissions: Record<string, string> = {
+      contents: 'write',
+      pull_requests: 'write',
+      issues: 'write',
+      checks: 'read',
+      statuses: 'read',
+    };
+    expect(githubAppTokenGrants(policy)).toEqual(
+      ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
+        grant: 'github-app-token',
+        installation: 'kwf-publisher',
+        repositories: [repository],
+        permissions,
+        maxPerHour: 30,
+      }))
+    );
+  });
+
   it.each([
     ['numeric YAML', KWF_SUBJECT],
     ['leading zeroes', `"0${KWF_SUBJECT}"`],

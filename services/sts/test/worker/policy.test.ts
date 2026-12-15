@@ -2560,6 +2560,21 @@ describe('the shipped KWF security workload policies', () => {
     checks: 'read',
     statuses: 'read',
   });
+  const publisherGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(
+    repository => ({
+      grant: 'github-app-token',
+      installation: 'kwf-publisher',
+      repositories: [repository],
+      permissions: {
+        contents: 'write',
+        pull_requests: 'write',
+        issues: 'write',
+        checks: 'read',
+        statuses: 'read',
+      },
+      maxPerHour: 30,
+    })
+  );
 
   it.each([
     [
@@ -2573,7 +2588,7 @@ describe('the shipped KWF security workload policies', () => {
       'kwf-publisher',
       '105242345012212103847',
       ['uts:bot-token.mint'],
-      [],
+      publisherGrants,
       ['KWF_GITHUB_PAT', 'KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [

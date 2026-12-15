@@ -2975,6 +2975,53 @@
     ],
     "scopes": [
       "uts:bot-token.mint"
+    ],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write",
+          "issues": "write",
+          "checks": "read",
+          "statuses": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/bouncer"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write",
+          "issues": "write",
+          "checks": "read",
+          "statuses": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/kilocode"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write",
+          "issues": "write",
+          "checks": "read",
+          "statuses": "read"
+        },
+        "maxPerHour": 30
+      }
     ]
   },
   "kwf-scanner.yaml": {

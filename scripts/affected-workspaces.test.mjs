@@ -808,3 +808,280 @@ test('deploy_dirs excludes test-file imports and test-only changes while keeping
   assert.equal(globalChange.full, true);
   assert.deepEqual(globalChange.deploy_dirs, globalChange.dirs);
 });
+
+const closure = (files, workspaces = []) => ({ files, workspaces });
+const graphItems = [
+  workspace('@kilocode/db', 'packages/db'),
+  workspace('@kilocode/worker-utils', 'packages/worker-utils'),
+  workspace('@kilocode/trpc', 'packages/trpc', { '@kilocode/db': 'workspace:*' }),
+  workspace('web', 'apps/web', { '@kilocode/db': 'workspace:*' }),
+  workspace('cloud-agent-next', 'services/cloud-agent-next', {
+    '@kilocode/worker-utils': 'workspace:*',
+  }),
+  workspace('sandbox-egress', 'services/sandbox-egress', {
+    '@kilocode/worker-utils': 'workspace:*',
+  }),
+  workspace('cloudflare-sts', 'services/sts'),
+  workspace('cloudflare-uts', 'services/uts'),
+  workspace('kilo-chat', 'services/kilo-chat', { 'cloudflare-sts': 'workspace:*' }),
+  workspace('session-sync', 'services/session-sync', { 'cloudflare-sts': 'workspace:*' }),
+];
+const graphReferences = [
+  ['apps/web/tsconfig.json', 'services/cloud-agent-next/src/shared', true],
+  ['packages/trpc/tsconfig.json', 'services/cloud-agent-next/src/shared', true],
+  ['packages/trpc/src/index.ts', 'apps/web/src/routers/root-router', false],
+  [
+    'services/cloud-agent-next/deploy/aws/ec2-image/build-bundle.mjs',
+    'services/sandbox-egress/src/stack-proxy',
+    true,
+  ],
+  [
+    'services/cloud-agent-next/deploy/aws/ec2-image/build-bundle.mjs',
+    'services/sandbox-egress/src/proxy-claim',
+    true,
+  ],
+  [
+    'services/cloud-agent-next/deploy/aws/ec2-image/build-bundle.mjs',
+    'services/sandbox-egress/src/proxy-updater',
+    true,
+  ],
+  ['services/sts/test/worker/policy.test.ts', 'apps/web/src/production-secret-names', false],
+  ['services/sts/test/worker/uts-policy.test.ts', 'services/uts/src/secret-names', false],
+  [
+    'services/uts/test/repo/worker-configs.test.ts',
+    'apps/web/src/lib/auth/webauthn-related-origins',
+    false,
+  ],
+  ['services/cloud-agent-next/vitest.config.ts', 'apps/web/src', true],
+  [
+    'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts',
+    'apps/web/src/lib/active-sessions-list',
+    false,
+  ],
+];
+const graphClosures = {
+  'services/cloud-agent-next/src/shared': closure(
+    ['services/cloud-agent-next/src/shared/protocol.ts'],
+    ['packages/worker-utils']
+  ),
+  'apps/web/src/routers/root-router': closure(
+    ['apps/web/src/routers/root-router.ts'],
+    ['packages/db']
+  ),
+  'services/sandbox-egress/src/stack-proxy': closure([
+    'services/sandbox-egress/src/stack-proxy.ts',
+    'services/sandbox-egress/src/http-message.ts',
+  ]),
+  'services/sandbox-egress/src/proxy-claim': closure([
+    'services/sandbox-egress/src/proxy-claim.ts',
+    'services/sandbox-egress/src/http-message.ts',
+  ]),
+  'services/sandbox-egress/src/proxy-updater': closure([
+    'services/sandbox-egress/src/proxy-updater.ts',
+    'services/sandbox-egress/src/http-message.ts',
+  ]),
+  'apps/web/src/production-secret-names': closure(['apps/web/src/production-secret-names.ts']),
+  'services/uts/src/secret-names': closure(['services/uts/src/secret-names.ts']),
+  'apps/web/src/lib/auth/webauthn-related-origins': closure([
+    'apps/web/src/lib/auth/webauthn-related-origins.ts',
+  ]),
+  'apps/web/src/lib/active-sessions-list': closure(
+    ['apps/web/src/lib/active-sessions-list.ts'],
+    ['packages/db']
+  ),
+};
+const graphSelect = changedFiles =>
+  selectAffected({
+    items: graphItems,
+    changedFiles,
+    dependencyDirs: [],
+    references: graphReferences,
+    targetClosures: graphClosures,
+  });
+
+test('scoped relative references trigger only on their target closure', () => {
+  const unrelated = graphSelect(['apps/web/src/lib/unrelated.ts']);
+  assert.equal(unrelated.full, false);
+  assert.ok(unrelated.dirs.includes('apps/web'));
+  assert.ok(!unrelated.dirs.includes('services/sts'));
+  assert.ok(!unrelated.dirs.includes('services/uts'));
+  assert.ok(!unrelated.dirs.includes('services/kilo-chat'));
+  assert.ok(!unrelated.dirs.includes('services/session-sync'));
+
+  const secret = graphSelect(['apps/web/src/production-secret-names.ts']);
+  assert.ok(secret.dirs.includes('apps/web'));
+  assert.ok(secret.dirs.includes('services/sts'));
+  assert.ok(!secret.dirs.includes('services/uts'));
+  assert.ok(!secret.dirs.includes('services/kilo-chat'));
+  assert.ok(!secret.dirs.includes('services/session-sync'));
+  assert.ok(!secret.deploy_dirs.includes('services/sts'));
+
+  const utsSecret = graphSelect(['services/uts/src/secret-names.ts']);
+  assert.ok(utsSecret.dirs.includes('services/uts'));
+  assert.ok(utsSecret.dirs.includes('services/sts'));
+  assert.ok(!utsSecret.dirs.includes('services/kilo-chat'));
+  assert.ok(!utsSecret.dirs.includes('services/session-sync'));
+  assert.ok(!utsSecret.deploy_dirs.includes('services/sts'));
+
+  const origins = graphSelect(['apps/web/src/lib/auth/webauthn-related-origins.ts']);
+  assert.ok(origins.dirs.includes('apps/web'));
+  assert.ok(origins.dirs.includes('services/uts'));
+  assert.ok(!origins.dirs.includes('services/sts'));
+});
+
+test('a sandbox-egress proxy dependency reaches cloud-agent-next alone', () => {
+  const result = graphSelect(['services/sandbox-egress/src/http-message.ts']);
+  assert.deepEqual(result.dirs, ['services/cloud-agent-next', 'services/sandbox-egress']);
+  assert.deepEqual(result.deploy_dirs, ['services/cloud-agent-next', 'services/sandbox-egress']);
+  for (const dir of [
+    'apps/web',
+    'packages/trpc',
+    'services/sts',
+    'services/uts',
+    'services/kilo-chat',
+    'services/session-sync',
+  ]) {
+    assert.ok(!result.dirs.includes(dir), dir);
+  }
+});
+
+test('a cloud-agent-next shared change reaches web and trpc readers', () => {
+  const result = graphSelect(['services/cloud-agent-next/src/shared/protocol.ts']);
+  for (const dir of ['apps/web', 'packages/trpc', 'services/cloud-agent-next']) {
+    assert.ok(result.dirs.includes(dir), dir);
+  }
+  assert.deepEqual(result.deploy_dirs, ['apps/web', 'packages/trpc', 'services/cloud-agent-next']);
+});
+
+test('an unrelated cloud-agent-next file does not reach its shared readers', () => {
+  const result = graphSelect(['services/cloud-agent-next/src/byoc/aws.ts']);
+  assert.deepEqual(result.dirs, ['services/cloud-agent-next']);
+  assert.deepEqual(result.deploy_dirs, ['services/cloud-agent-next']);
+});
+
+test('an unresolved target closure fails closed to the whole workspace edge', () => {
+  const failItems = [
+    workspace('provider', 'services/provider'),
+    workspace('consumer', 'services/consumer'),
+    workspace('consumer-reader', 'services/consumer-reader', { consumer: 'workspace:*' }),
+  ];
+  const failReferences = [['services/consumer/src/index.ts', 'services/provider/src/entry', false]];
+  const resolved = selectAffected({
+    items: failItems,
+    changedFiles: ['services/provider/src/unrelated.ts'],
+    dependencyDirs: [],
+    references: failReferences,
+    targetClosures: {
+      'services/provider/src/entry': closure(['services/provider/src/entry.ts']),
+    },
+  });
+  assert.deepEqual(resolved.dirs, ['services/provider']);
+  const failed = selectAffected({
+    items: failItems,
+    changedFiles: ['services/provider/src/unrelated.ts'],
+    dependencyDirs: [],
+    references: failReferences,
+    targetClosures: { 'services/provider/src/entry': null },
+  });
+  assert.deepEqual(failed.dirs, [
+    'services/consumer',
+    'services/consumer-reader',
+    'services/provider',
+  ]);
+  assert.deepEqual(failed.deploy_dirs, [
+    'services/consumer',
+    'services/consumer-reader',
+    'services/provider',
+  ]);
+});
+
+test('an unresolved test-only reference keeps its workspace narrow', () => {
+  const failItems = [
+    workspace('provider', 'services/provider'),
+    workspace('specs', 'services/specs'),
+    workspace('specs-reader', 'services/specs-reader', { specs: 'workspace:*' }),
+  ];
+  const failReferences = [['services/specs/src/dep.test.ts', 'services/provider/src/entry', false]];
+  const result = selectAffected({
+    items: failItems,
+    changedFiles: ['services/provider/src/unrelated.ts'],
+    dependencyDirs: [],
+    references: failReferences,
+    targetClosures: { 'services/provider/src/entry': null },
+  });
+  assert.deepEqual(result.dirs, ['services/provider', 'services/specs']);
+  assert.deepEqual(result.deploy_dirs, ['services/provider']);
+  assert.ok(!result.dirs.includes('services/specs-reader'));
+});
+
+test('a test runner config change never reaches deployment or readers', () => {
+  const result = graphSelect(['services/cloud-agent-next/vitest.config.ts']);
+  assert.deepEqual(result.dirs, ['services/cloud-agent-next']);
+  assert.deepEqual(result.deploy_dirs, []);
+  assert.deepEqual(result.own_test_only_dirs, ['services/cloud-agent-next']);
+});
+
+test('deleted files, manifests, and test-named closure files trigger scoped edges', () => {
+  const delResult = selectAffected({
+    items: graphItems,
+    changedFiles: ['services/cloud-agent-next/src/deleted-impl.ts'],
+    deletedFiles: ['services/cloud-agent-next/src/deleted-impl.ts'],
+    dependencyDirs: [],
+    references: graphReferences,
+    targetClosures: graphClosures,
+  });
+  assert.ok(delResult.dirs.includes('apps/web'));
+
+  const pkgResult = graphSelect(['services/cloud-agent-next/package.json']);
+  assert.ok(pkgResult.dirs.includes('apps/web'));
+
+  const testFixtureItems = [
+    workspace('provider', 'services/provider', {}, {}),
+    workspace('consumer', 'services/consumer'),
+  ];
+  const fixtureResult = selectAffected({
+    items: testFixtureItems,
+    changedFiles: ['services/provider/src/__tests__/fixture.ts'],
+    dependencyDirs: [],
+    references: [
+      ['services/consumer/src/a.test.ts', 'services/provider/src/__tests__/fixture', false],
+    ],
+    targetClosures: {
+      'services/provider/src/__tests__/fixture': closure([
+        'services/provider/src/__tests__/fixture.ts',
+      ]),
+    },
+  });
+  assert.deepEqual(fixtureResult.dirs, ['services/consumer', 'services/provider']);
+});
+
+test('unknown-closure fallback propagates cross-workspace test-named edits without breaking same-workspace test-only narrowing', () => {
+  const items = [
+    workspace('provider', 'services/provider', {}, { test: 'node --test' }),
+    workspace('consumer', 'services/consumer', {}, { test: 'node --test' }),
+  ];
+
+  // Cross-workspace unknown closure (e.g. dir/package.json): a test-named file
+  // inside provider must reach a non-test consumer for both checks and deploy.
+  const crossResult = selectAffected({
+    items,
+    changedFiles: ['services/provider/src/feature/__tests__/helper.cjs'],
+    dependencyDirs: [],
+    references: [['services/consumer/src/index.ts', 'services/provider/src/feature', false]],
+    targetClosures: {},
+  });
+  assert.ok(crossResult.dirs.includes('services/consumer'));
+  assert.ok(crossResult.deploy_dirs.includes('services/consumer'));
+
+  // Same-workspace relative import: changing only a test file inside provider
+  // must keep provider out of deploy_dirs and inside own_test_only_dirs.
+  const sameResult = selectAffected({
+    items,
+    changedFiles: ['services/provider/src/other.test.ts'],
+    dependencyDirs: [],
+    references: [['services/provider/src/index.ts', 'services/provider/src/feature', false]],
+    targetClosures: {},
+  });
+  assert.deepEqual(sameResult.deploy_dirs, []);
+  assert.deepEqual(sameResult.own_test_only_dirs, ['services/provider']);
+});

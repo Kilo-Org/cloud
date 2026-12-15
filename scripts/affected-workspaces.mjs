@@ -51,7 +51,7 @@
 // the workspace runs only when its reference reaches the changed file, because a
 // changed test file is not the data it reads.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { posix } from 'node:path';
 
 // Root paths that change how every workspace is checked. A dependency patch is
@@ -167,6 +167,8 @@ export const isDependencyInput = file => DEPENDENCY_MANIFESTS.has(file) || isPat
 const SOURCE_GLOBS = ['ts', 'tsx', 'mts', 'cts', 'js', 'mjs', 'cjs', 'json', 'jsonc'];
 
 const TEST_FILE = /(^|\/)__tests__\/|\.(test|spec)\.[^/]+$/;
+const TEST_CONFIG = /(^|\/)(vitest|jest)(\.[^/]+)?\.config\.[^/]+$/;
+const isTestPath = file => TEST_FILE.test(file) || TEST_CONFIG.test(file);
 
 // Whether a relative reference to `target` reaches `file`. A reference names a
 // path that may be a directory or omit the extension, so a file under the target
@@ -263,6 +265,102 @@ export function isModuleSpecifier(text, index) {
 
 // [file, repository path, read as a path] for every quoted relative path in
 // workspace sources. The last item is false for a module specifier.
+const IGNORE_CONFIG_KEYS = new Set(['testPathIgnorePatterns', 'modulePathIgnorePatterns']);
+
+function ignoredTestConfigRanges(text) {
+  const ranges = [];
+  const skipWsAndComments = idx => {
+    let i = idx;
+    while (i < text.length) {
+      if (/\s/.test(text[i])) i++;
+      else if (text[i] === '/' && text[i + 1] === '/') {
+        i += 2;
+        while (i < text.length && text[i] !== '\n') i++;
+      } else if (text[i] === '/' && text[i + 1] === '*') {
+        i += 2;
+        while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+        i += 2;
+      } else break;
+    }
+    return i;
+  };
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "'" || c === '"' || c === '`') {
+      const q = c;
+      i++;
+      while (i < text.length) {
+        if (text[i] === '\\') i += 2;
+        else if (text[i] === q) {
+          i++;
+          break;
+        } else i++;
+      }
+      continue;
+    }
+    if (c === '/' && text[i + 1] === '/') {
+      i += 2;
+      while (i < text.length && text[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      const start = i;
+      while (i < text.length && /[\w$]/.test(text[i])) i++;
+      const ident = text.slice(start, i);
+      if (!IGNORE_CONFIG_KEYS.has(ident)) continue;
+      let j = skipWsAndComments(i);
+      if (text[j] !== ':') continue;
+      j = skipWsAndComments(j + 1);
+      if (text[j] !== '[') continue;
+      const open = j;
+      let depth = 0;
+      let quote = null;
+      for (; j < text.length; j++) {
+        const ch = text[j];
+        if (quote) {
+          if (ch === '\\') j++;
+          else if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+          quote = ch;
+          continue;
+        }
+        if (ch === '/' && text[j + 1] === '/') {
+          j += 2;
+          while (j < text.length && text[j] !== '\n') j++;
+          continue;
+        }
+        if (ch === '/' && text[j + 1] === '*') {
+          j += 2;
+          while (j < text.length && !(text[j] === '*' && text[j + 1] === '/')) j++;
+          j++;
+          continue;
+        }
+        if (ch === '[') depth++;
+        else if (ch === ']') {
+          depth--;
+          if (depth === 0) {
+            ranges.push([open, j]);
+            i = j + 1;
+            break;
+          }
+        }
+      }
+      continue;
+    }
+    i++;
+  }
+  return ranges;
+}
+
 function relativeReferences(dirs) {
   let out = '';
   try {
@@ -282,20 +380,436 @@ function relativeReferences(dirs) {
   const references = [];
   for (const file of out.split('\0').filter(Boolean)) {
     const text = readFileSync(file, 'utf8');
+    const ignored = TEST_CONFIG.test(file) ? ignoredTestConfigRanges(text) : [];
     for (const match of text.matchAll(/['"]((?:\.\.\/)+[^'"`$ \n]*)['"]/g)) {
+      const isPath = !isModuleSpecifier(text, match.index);
+      // Skip only direct static string elements inside testPathIgnorePatterns /
+      // modulePathIgnorePatterns (`['../a', '../b']`); preserve any expression
+      // (e.g. `require?.('../../provider/ignore').pattern` or `path.join(...)`).
+      if (isPath && ignored.some(([start, end]) => match.index >= start && match.index <= end)) {
+        let p = match.index - 1;
+        while (p >= 0 && /\s/.test(text[p])) p--;
+        const after = skipWsAndCommentsAt(text, match.index + match[0].length);
+        if ((text[p] === '[' || text[p] === ',') && (text[after] === ',' || text[after] === ']')) {
+          continue;
+        }
+      }
       const literal = match[1].split('*')[0];
       const target = posix.normalize(posix.join(posix.dirname(file), literal)).replace(/\/$/, '');
       if (target.startsWith('..')) continue;
-      references.push([file, target, !isModuleSpecifier(text, match.index)]);
+      references.push([file, target, isPath]);
     }
   }
   return references;
 }
 
-export function selectAffected({ items, changedFiles, dependencyDirs, references }) {
+const MODULE_EXTENSIONS = [
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.d.ts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.json',
+  '.jsonc',
+];
+const SOURCE_EXTENSIONS = new Set([...SOURCE_GLOBS, 'jsx'].map(ext => `.${ext}`));
+const PARSE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
+const EXTENSION_REPLACEMENTS = {
+  '.js': ['.ts', '.tsx', '.d.ts', '.jsx'],
+  '.jsx': ['.tsx'],
+  '.mjs': ['.mts'],
+  '.cjs': ['.cts'],
+};
+const MAX_CLOSURE_FILES = 1000;
+const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
+const WS_OR_COMMENT = '(?:\\s|\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\n]*\\n)*';
+const MODULE_CALL = new RegExp(
+  `\\b(?:import|require${WS_OR_COMMENT}(?:\\?\\.|\\.)${WS_OR_COMMENT}resolve|require)${WS_OR_COMMENT}(?:\\?\\.${WS_OR_COMMENT})?\\(`,
+  'g'
+);
+
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function resolveModuleFiles(base) {
+  const hits = new Set();
+  if (isFile(base)) hits.add(base);
+  const extension = posix.extname(base);
+  const replacements = extension ? EXTENSION_REPLACEMENTS[extension] : undefined;
+  if (replacements) {
+    const stem = base.slice(0, -extension.length);
+    for (const replacement of replacements) {
+      const candidate = `${stem}${replacement}`;
+      if (isFile(candidate)) hits.add(candidate);
+    }
+  }
+  for (const extensionCandidate of MODULE_EXTENSIONS) {
+    const candidate = `${base}${extensionCandidate}`;
+    if (isFile(candidate)) hits.add(candidate);
+  }
+  // A directory with its own package.json can redirect require('./dir') via
+  // `main`/`exports`; fail closed rather than guessing index.*.
+  if (isFile(`${base}/package.json`)) return null;
+  for (const extensionCandidate of MODULE_EXTENSIONS) {
+    const candidate = `${base}/index${extensionCandidate}`;
+    if (isFile(candidate)) hits.add(candidate);
+  }
+  return hits.size > 0 ? [...hits] : null;
+}
+
+function skipWsAndCommentsAt(text, idx) {
+  let i = idx;
+  while (i < text.length) {
+    if (/\s/.test(text[i])) i++;
+    else if (text[i] === '/' && text[i + 1] === '/') {
+      i += 2;
+      while (i < text.length && text[i] !== '\n') i++;
+    } else if (text[i] === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i += 2;
+    } else break;
+  }
+  return i;
+}
+
+function moduleSpecifiers(text) {
+  const specifiers = [];
+  for (const match of text.matchAll(STRING_LITERAL)) {
+    if (isModuleSpecifier(text, match.index)) specifiers.push(match[0].slice(1, -1));
+  }
+  for (const match of text.matchAll(MODULE_CALL)) {
+    if (match[0].includes('?.') || match[0].includes('resolve')) return null;
+    const j = skipWsAndCommentsAt(text, match.index + match[0].length);
+    const q = text[j];
+    if (q !== "'" && q !== '"') return null;
+    // Scan to closing quote and verify the argument is a standalone literal
+    // (followed by `)` or `,`, not `+` or another computed expression).
+    let k = j + 1;
+    while (k < text.length && text[k] !== q) {
+      if (text[k] === '\\') k += 2;
+      else if (text[k] === '\n') return null;
+      else k++;
+    }
+    if (text[k] !== q) return null;
+    const after = skipWsAndCommentsAt(text, k + 1);
+    if (text[after] !== ')' && text[after] !== ',') return null;
+  }
+  return specifiers;
+}
+
+function stripJsonc(raw) {
+  let out = '';
+  let i = 0;
+  while (i < raw.length) {
+    const c = raw[i];
+    if (c === '"') {
+      out += c;
+      i++;
+      while (i < raw.length) {
+        if (raw[i] === '\\' && i + 1 < raw.length) {
+          out += raw[i] + raw[i + 1];
+          i += 2;
+        } else if (raw[i] === '"') {
+          out += '"';
+          i++;
+          break;
+        } else {
+          out += raw[i++];
+        }
+      }
+    } else if (c === '/' && raw[i + 1] === '/') {
+      i += 2;
+      while (i < raw.length && raw[i] !== '\n') i++;
+    } else if (c === '/' && raw[i + 1] === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
+      i += 2;
+    } else {
+      out += raw[i++];
+    }
+  }
+  let clean = '';
+  let j = 0;
+  while (j < out.length) {
+    const c = out[j];
+    if (c === '"') {
+      clean += c;
+      j++;
+      while (j < out.length) {
+        if (out[j] === '\\' && j + 1 < out.length) {
+          clean += out[j] + out[j + 1];
+          j += 2;
+        } else if (out[j] === '"') {
+          clean += '"';
+          j++;
+          break;
+        } else {
+          clean += out[j++];
+        }
+      }
+    } else if (c === ',') {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k])) k++;
+      if (out[k] === '}' || out[k] === ']') j++;
+      else {
+        clean += c;
+        j++;
+      }
+    } else {
+      clean += out[j++];
+    }
+  }
+  return clean;
+}
+
+// Collect path-alias patterns from a workspace's tsconfig.json and any
+// extended configs by parsing JSONC. Returns null (fail closed) if any config
+// cannot be read or parsed so inherited/commented aliases are never skipped.
+function workspaceAliasPatterns(dir) {
+  const start = posix.join(dir, 'tsconfig.json');
+  if (!existsSync(start)) return [];
+  const patterns = new Set();
+  const visited = new Set();
+  const queue = [start];
+  while (queue.length) {
+    const file = queue.pop();
+    if (visited.has(file)) continue;
+    visited.add(file);
+    let parsed;
+    try {
+      parsed = JSON.parse(stripJsonc(readFileSync(file, 'utf8')));
+    } catch {
+      return null;
+    }
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.compilerOptions?.baseUrl) patterns.add('*');
+    const paths = parsed.compilerOptions?.paths;
+    if (paths && typeof paths === 'object') {
+      for (const key of Object.keys(paths)) patterns.add(key);
+    }
+    const extList = Array.isArray(parsed.extends)
+      ? parsed.extends
+      : typeof parsed.extends === 'string'
+        ? [parsed.extends]
+        : [];
+    for (const ref of extList) {
+      if (typeof ref !== 'string') return null;
+      if (!ref.startsWith('.')) {
+        let cur = posix.dirname(file);
+        let found = null;
+        while (true) {
+          const base =
+            cur === '.' ? posix.join('node_modules', ref) : posix.join(cur, 'node_modules', ref);
+          const candidates = [
+            ref.endsWith('.json') ? base : `${base}.json`,
+            base,
+            posix.join(base, 'tsconfig.json'),
+          ];
+          found = candidates.find(isFile) ?? null;
+          if (found || cur === '.' || cur === '') break;
+          cur = posix.dirname(cur);
+        }
+        if (!found) return null;
+        queue.push(found);
+        continue;
+      }
+      const raw = posix.normalize(posix.join(posix.dirname(file), ref));
+      const resolved = isFile(raw)
+        ? raw
+        : isFile(`${raw}.json`)
+          ? `${raw}.json`
+          : isFile(posix.join(raw, 'tsconfig.json'))
+            ? posix.join(raw, 'tsconfig.json')
+            : null;
+      if (!resolved) return null;
+      queue.push(resolved);
+    }
+  }
+  return [...patterns];
+}
+
+function matchesAlias(specifier, pattern) {
+  const star = pattern.indexOf('*');
+  if (star < 0) return specifier === pattern;
+  return (
+    specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1))
+  );
+}
+
+function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Set()) {
+  const nameToDir = new Map(items.map(item => [item.name, item.dir]));
+  const packageNames = [...nameToDir.keys()].sort((a, b) => b.length - a.length);
+  const aliasCache = new Map();
+  const aliasesFor = dir => {
+    if (!dir) return [];
+    if (!aliasCache.has(dir)) aliasCache.set(dir, workspaceAliasPatterns(dir));
+    return aliasCache.get(dir);
+  };
+  const specifierCache = new Map();
+  const specifiersFor = file => {
+    if (!specifierCache.has(file)) {
+      specifierCache.set(file, moduleSpecifiers(readFileSync(file, 'utf8')));
+    }
+    return specifierCache.get(file);
+  };
+  const resolveSpecifier = (specifier, file, to) => {
+    if (!specifier) return null;
+    if (/^(?:node|bun|cloudflare|virtual):/.test(specifier)) return { kind: 'none' };
+    const clean = specifier.split(/[?#]/)[0];
+    if (!clean) return null;
+    if (clean.startsWith('.')) {
+      const base = posix.normalize(posix.join(posix.dirname(file), clean));
+      if (base.startsWith('..') || base.startsWith('/')) return null;
+      const resolved = resolveModuleFiles(base);
+      if (!resolved) return null;
+      return { kind: 'resolved', files: resolved };
+    }
+    const aliases = aliasesFor(owner(dirs, file));
+    if (aliases === null || aliases.some(pattern => matchesAlias(clean, pattern))) return null;
+    if (
+      clean.startsWith('/') ||
+      clean.startsWith('#') ||
+      clean.startsWith('~/') ||
+      clean === '~' ||
+      clean.startsWith('@/')
+    ) {
+      return null;
+    }
+    for (const name of packageNames) {
+      if (clean === name || clean.startsWith(`${name}/`)) {
+        const depDir = nameToDir.get(name);
+        if (!depDir || depDir === to) return null;
+        return { kind: 'dep', dir: depDir };
+      }
+    }
+    return { kind: 'none' };
+  };
+  const listSourceFiles = dir => {
+    const files = [];
+    const pending = [dir];
+    while (pending.length) {
+      const current = pending.pop();
+      let entries;
+      try {
+        entries = readdirSync(current, { withFileTypes: true });
+      } catch {
+        return null;
+      }
+      for (const entry of entries) {
+        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+        const path = posix.join(current, entry.name);
+        if (entry.isDirectory()) pending.push(path);
+        else if (entry.isFile() && SOURCE_EXTENSIONS.has(posix.extname(entry.name))) {
+          if (files.length >= MAX_CLOSURE_FILES) return null;
+          files.push(path);
+        }
+      }
+    }
+    return files;
+  };
+  const computeClosure = target => {
+    const to = owner(dirs, target);
+    if (!to || target === to) return null;
+    let starts;
+    if (isDirectory(target)) {
+      if (isFile(`${target}/package.json`)) return null;
+      const listed = listSourceFiles(target);
+      if (!listed) return null;
+      const siblings = resolveModuleFiles(target) ?? [];
+      starts = [...new Set([...listed.filter(file => !TEST_FILE.test(file)), ...siblings])];
+    } else {
+      const resolved = resolveModuleFiles(target);
+      if (!resolved) return null;
+      starts = resolved;
+    }
+    if (starts.length === 0) return null;
+    const files = new Set();
+    const workspaces = new Set();
+    const pending = [];
+    const addFile = file => {
+      if (files.has(file)) return;
+      if (files.size >= MAX_CLOSURE_FILES) return false;
+      files.add(file);
+      pending.push(file);
+    };
+    for (const file of starts) if (addFile(file) === false) return null;
+    while (pending.length) {
+      const file = pending.pop();
+      if (!PARSE_EXTENSIONS.has(posix.extname(file))) continue;
+      let specifiers;
+      try {
+        specifiers = specifiersFor(file);
+      } catch {
+        return null;
+      }
+      if (specifiers === null) return null;
+      for (const specifier of specifiers) {
+        const resolution = resolveSpecifier(specifier, file, to);
+        if (!resolution) return null;
+        if (resolution.kind === 'dep') workspaces.add(resolution.dir);
+        else if (resolution.kind === 'resolved') {
+          for (const candidate of resolution.files) {
+            const resolvedOwner = owner(dirs, candidate);
+            if (resolvedOwner && resolvedOwner !== to) workspaces.add(resolvedOwner);
+            else if (addFile(candidate) === false) return null;
+          }
+        }
+      }
+    }
+    return { files: [...files].sort(), workspaces: [...workspaces].sort() };
+  };
+  const closures = {};
+  const seen = new Set();
+  for (const [file, target, asPath] of references) {
+    const from = owner(dirs, file);
+    const to = owner(dirs, target);
+    if (!to || from === to || (asPath && TEST_FILE.test(file))) continue;
+    if (dirtyWorkspaces.has(to)) continue;
+    if (seen.has(target)) continue;
+    seen.add(target);
+    const closure = computeClosure(target);
+    if (closure) closures[target] = closure;
+  }
+  return closures;
+}
+
+export function selectAffected({
+  items,
+  changedFiles,
+  dependencyDirs,
+  references,
+  targetClosures,
+  deletedFiles = [],
+}) {
   const dirs = items.map(item => item.dir);
   const dirOf = new Map(items.map(item => [item.name, item.dir]));
   const nameOf = new Map(items.map(item => [item.dir, item.name]));
+  const scoped = targetClosures !== undefined;
+  const lookupClosure = target => {
+    if (!scoped) return null;
+    return targetClosures instanceof Map ? targetClosures.get(target) : targetClosures[target];
+  };
+  const spreadFiles = changedFiles.filter(
+    file => !file.endsWith('.md') && !TEST_FILE.test(file) && !TEST_CONFIG.test(file)
+  );
   // Workspaces whose own test script runs their tests. The narrow below needs
   // it: without a test script no matrix row runs the workspace, so a reader's
   // runner may be the only one that does.
@@ -341,6 +855,10 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
   // [reader, workspace, test file, target]: the test file reads `target` in the
   // workspace as data.
   const testReads = [];
+  // References whose effect depends on the concrete target files: a change
+  // reaches the reader only when it touches the target closure or a workspace
+  // dependency the closure imports.
+  const conditionalRefs = [];
   for (const [file, target, asPath] of references) {
     const from = owner(dirs, file);
     const to = owner(dirs, target);
@@ -348,8 +866,69 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
     const testFile = asPath && isTest ? file : null;
     if (to && testFile) testReads.push([from, to, file, target]);
     else if (to) {
-      read(from, to);
-      if (!isTest) readRuntime(from, to);
+      if (!scoped) {
+        read(from, to);
+        if (!isTest) readRuntime(from, to);
+        continue;
+      }
+      const testOnlyRef = isTest || TEST_CONFIG.test(file);
+      const closure = target === to ? null : lookupClosure(target);
+      if (!closure) {
+        if (testOnlyRef) {
+          conditionalRefs.push({
+            from,
+            testOnly: true,
+            checkDeps: new Set([to]),
+            deployDeps: new Set(),
+            checkDirect: false,
+            deployDirect: false,
+            checkTriggered: false,
+            deployTriggered: false,
+          });
+        } else {
+          read(from, to);
+          readRuntime(from, to);
+          const anyInTarget =
+            from !== to &&
+            changedFiles.some(changed => owner(dirs, changed) === to && !changed.endsWith('.md'));
+          if (anyInTarget) {
+            conditionalRefs.push({
+              from,
+              testOnly: false,
+              checkDeps: new Set(),
+              deployDeps: new Set(),
+              checkDirect: true,
+              deployDirect: true,
+              checkTriggered: false,
+              deployTriggered: false,
+            });
+          }
+        }
+        continue;
+      }
+      const files = new Set(closure.files ?? []);
+      const deps = new Set(closure.workspaces ?? []);
+      const resolutionChanged =
+        deletedFiles.some(file => owner(dirs, file) === to) ||
+        changedFiles.some(
+          file =>
+            file === `${to}/package.json` ||
+            (file.startsWith(`${to}/tsconfig`) && file.endsWith('.json'))
+        );
+      const direct =
+        dependencyDirs.includes(to) ||
+        resolutionChanged ||
+        changedFiles.some(changed => reaches(target, changed) || files.has(changed));
+      conditionalRefs.push({
+        from,
+        testOnly: testOnlyRef,
+        checkDeps: deps,
+        deployDeps: testOnlyRef ? new Set() : deps,
+        checkDirect: direct,
+        deployDirect: !testOnlyRef && direct,
+        checkTriggered: false,
+        deployTriggered: false,
+      });
     } else if (from) rootReads.push([target, from, testFile, isTest]);
   }
   // One entry per reading test file and changed file: the test reads `changed`
@@ -385,7 +964,7 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
     const dir = owner(dirs, file);
     if (dir) {
       if (!file.endsWith('.md')) {
-        if (TEST_FILE.test(file)) testOnlyChanged.add(dir);
+        if (isTestPath(file)) testOnlyChanged.add(dir);
         else {
           changed.add(dir);
           runtimeChanged.add(dir);
@@ -459,23 +1038,55 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
   // A workspace that `changed` also names keeps the fan-out: the mixed,
   // EXTRA_INPUTS and dependency cases.
   const narrowed = full ? [] : [...testOnlyChanged].filter(dir => !changed.has(dir));
-  const affected = new Set(full ? dirs : []);
-  const queue = full ? [] : [...changed];
-  while (queue.length) {
-    const dir = queue.pop();
-    if (affected.has(dir)) continue;
-    affected.add(dir);
-    queue.push(...readers.get(dir));
+  const checkRefsByDep = new Map();
+  const deployRefsByDep = new Map();
+  for (const ref of conditionalRefs) {
+    for (const dep of ref.checkDeps) {
+      if (!checkRefsByDep.has(dep)) checkRefsByDep.set(dep, []);
+      checkRefsByDep.get(dep).push(ref);
+    }
+    for (const dep of ref.deployDeps) {
+      if (!deployRefsByDep.has(dep)) deployRefsByDep.set(dep, []);
+      deployRefsByDep.get(dep).push(ref);
+    }
   }
-  // Runtime-only closure for deployments: excludes test-file cross-workspace
-  // imports, test-only EXTRA_CHECK_INPUTS, and own test-only changes.
+  const affected = new Set(full ? dirs : []);
   const deployAffected = new Set(full ? dirs : []);
+  const queue = full ? [] : [...changed];
   const deployQueue = full ? [] : [...runtimeChanged];
-  while (deployQueue.length) {
+  const narrowedRefSelected = new Set();
+  const triggerCheck = ref => {
+    if (full || ref.checkTriggered) return;
+    ref.checkTriggered = true;
+    if (ref.testOnly && testScripted.has(ref.from)) narrowedRefSelected.add(ref.from);
+    else queue.push(ref.from);
+  };
+  const triggerDeploy = ref => {
+    if (full || ref.deployTriggered) return;
+    ref.deployTriggered = true;
+    deployQueue.push(ref.from);
+    queue.push(ref.from);
+  };
+  for (const ref of conditionalRefs) {
+    if (ref.checkDirect) triggerCheck(ref);
+    if (ref.deployDirect) triggerDeploy(ref);
+  }
+  while (queue.length || deployQueue.length) {
+    if (queue.length) {
+      const dir = queue.pop();
+      if (!affected.has(dir)) {
+        affected.add(dir);
+        queue.push(...(readers.get(dir) ?? []));
+        for (const ref of checkRefsByDep.get(dir) ?? []) triggerCheck(ref);
+      }
+      continue;
+    }
     const dir = deployQueue.pop();
-    if (deployAffected.has(dir)) continue;
-    deployAffected.add(dir);
-    deployQueue.push(...runtimeReaders.get(dir));
+    if (!deployAffected.has(dir)) {
+      deployAffected.add(dir);
+      deployQueue.push(...(runtimeReaders.get(dir) ?? []));
+      for (const ref of deployRefsByDep.get(dir) ?? []) triggerDeploy(ref);
+    }
   }
   // A narrowed workspace that the reader closure reached anyway already fans
   // out: it reads another changed workspace, so its readers see that change
@@ -483,6 +1094,7 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
   // files: its built output is unchanged, so a build consumer may skip it.
   const ownTestOnly = narrowed.filter(dir => !affected.has(dir));
   for (const dir of narrowed) affected.add(dir);
+  for (const dir of narrowedRefSelected) affected.add(dir);
   // Workspaces that only need their tests run, with the test files that read
   // changed data.
   const narrowedSet = new Set(narrowed);
@@ -575,8 +1187,8 @@ function detect(base, worktree) {
       }
     })();
   const changedFiles = valid
-    ? git('diff', '--no-renames', '--name-only', ...(worktree ? [base] : [base, 'HEAD']))
-        .split('\n')
+    ? git('diff', '-z', '--no-renames', '--name-only', ...(worktree ? [base] : [base, 'HEAD']))
+        .split('\0')
         .filter(Boolean)
     : ['<no base revision>'];
   const dependencyDirs = changedFiles.some(isDependencyInput)
@@ -584,7 +1196,36 @@ function detect(base, worktree) {
         .split('\n')
         .filter(Boolean)
     : [];
-  const references = valid ? relativeReferences(items.map(item => item.dir)) : [];
+  const dirs = items.map(item => item.dir);
+  const deletedFiles = valid
+    ? git(
+        'diff',
+        '-z',
+        '--no-renames',
+        '--diff-filter=D',
+        '--name-only',
+        ...(worktree ? [base] : [base, 'HEAD'])
+      )
+        .split('\0')
+        .filter(Boolean)
+    : [];
+  // In commit mode, closures are read from disk; fail closed for any target
+  // workspace with uncommitted working-tree edits so disk state cannot hide a
+  // HEAD dependency.
+  const dirtyWorkspaces = new Set();
+  if (valid && !worktree) {
+    const dirty = git('diff', '-z', '--no-renames', '--name-only', 'HEAD')
+      .split('\0')
+      .filter(Boolean);
+    for (const file of dirty) {
+      const dir = owner(dirs, file);
+      if (dir) dirtyWorkspaces.add(dir);
+    }
+  }
+  const references = valid ? relativeReferences(dirs) : [];
+  const targetClosures = valid
+    ? collectTargetClosures(items, dirs, references, dirtyWorkspaces)
+    : {};
   console.log(
     JSON.stringify({
       base,
@@ -592,7 +1233,14 @@ function detect(base, worktree) {
       // attributing the change, so a consumer that compares this document with
       // another workflow's selection must not read that widening as an answer.
       base_valid: valid,
-      ...selectAffected({ items, changedFiles, dependencyDirs, references }),
+      ...selectAffected({
+        items,
+        changedFiles,
+        dependencyDirs,
+        references,
+        targetClosures,
+        deletedFiles,
+      }),
     })
   );
 }

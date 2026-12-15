@@ -13,6 +13,21 @@ export function byocOwnerFields(owner: ByocOwner): ByocOwner {
     : { userId: owner.userId };
 }
 
+/**
+ * Whether two sources name the same credential of the same owner. Stored and requested sources
+ * differ in shape (a stored binding source also carries `kind`), so compare identity, not JSON.
+ */
+export function sameByocSource(left: ByocSource, right: ByocSource): boolean {
+  if (left.credentialId !== right.credentialId) return false;
+  if (left.organizationId !== undefined && right.organizationId !== undefined) {
+    return left.organizationId === right.organizationId;
+  }
+  if (left.userId !== undefined && right.userId !== undefined) {
+    return left.userId === right.userId;
+  }
+  return false;
+}
+
 export function byocOwnerKey(owner: ByocOwner): string {
   return owner.organizationId ?? `user:${owner.userId}`;
 }

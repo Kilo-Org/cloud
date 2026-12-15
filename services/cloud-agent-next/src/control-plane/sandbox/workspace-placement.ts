@@ -6,6 +6,7 @@ import {
   normalizeSandboxAllocation,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { sameByocSource } from '../../byoc/owner.js';
 import type { ByocVercelSource } from '../../byoc/vercel-provider.js';
 import {
   buildWorkspaceSandboxBillingInput,
@@ -13,7 +14,10 @@ import {
 } from '../../container-usage-context.js';
 import type { SessionEnvironmentReference } from '../../environment-build/reference.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
-import { sandboxProviderConfigurationSchema } from '../../sandbox-control/provider.js';
+import {
+  sameProviderConfiguration,
+  sandboxProviderConfigurationSchema,
+} from '../../sandbox-control/provider.js';
 import type { VercelProviderLocator } from '../../sandbox-control/vercel-provider.js';
 import { SandboxProviderBindingSchema } from '../../sandbox-provider-binding.js';
 import {
@@ -103,8 +107,13 @@ export function mergeWorkspaceEnsure(
   if (differs(base.provider, input.provider)) conflict('provider');
   if (differs(base.sandboxKind, input.sandboxKind)) conflict('sandboxKind');
   if (differs(base.allocationName, input.allocationName)) conflict('allocationName');
-  if (differs(base.configuration, input.configuration)) conflict('configuration');
-  if (differs(base.byoc, input.byoc)) conflict('byoc');
+  if (
+    base.configuration &&
+    input.configuration &&
+    !sameProviderConfiguration(base.configuration, input.configuration)
+  )
+    conflict('configuration');
+  if (base.byoc && input.byoc && !sameByocSource(base.byoc, input.byoc)) conflict('byoc');
   if (differs(base.locator, input.locator)) conflict('locator');
   if (differs(base.egressMode, input.egressMode)) conflict('egressMode');
   if (differs(base.egressAllowlist, input.egressAllowlist)) conflict('egressAllowlist');

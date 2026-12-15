@@ -1389,6 +1389,73 @@ describe('sandbox v1 workspace spec', () => {
     wrapper.close();
   });
 
+  // The default instance type (`aws-ec2-8g`) and another one (`aws-ec2-4g`).
+  it.each(['aws-ec2-8g', 'aws-ec2-4g'] as const)(
+    'attaches a chat to a BYOC EC2 %s workspace and refuses another credential',
+    async allocation => {
+      const workspaceSpec = spec({ mode: 'blank', ...ec2Placement, allocation });
+      const { stub, wrapper } = await readyEc2Workspace({ allocation });
+      const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+      await runInDurableObject(stub, async instance => {
+        const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+          userId: USER_ID,
+          kiloSessionId,
+        }));
+        Object.assign(instance, {
+          sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+        });
+      });
+      const sandboxId = 'ses-0123456789abcdef';
+      const metadata = chatMetadata({
+        auth: { principal: { userId: USER_ID, orgId: null } } as never,
+        handle: {
+          row: {
+            worktreeId: WORKSPACE_ID,
+            userId: USER_ID,
+            orgId: null,
+            runtimeLocations: [],
+            gitUrl: null,
+            gitBranch: null,
+            deletionStartedAt: null,
+            deletionCompletedAt: null,
+            createdAt: '2026-12-10T00:00:00.000Z',
+            updatedAt: '2026-12-10T00:00:00.000Z',
+          },
+          control: {} as never,
+          status: 'running',
+          sandboxId: sandboxId as never,
+          runtime: null,
+          summaryUnavailable: false,
+        },
+        spec: workspaceSpec,
+        cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
+        kiloSessionId,
+        runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
+        model: 'kilo/test',
+      });
+      const selection = buildControlPlaneSandboxSelection(
+        metadata,
+        env as never,
+        sandboxId as never
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        const workspace = readWorkspaceSpec(drizzle(state.storage, { logger: false }));
+        const otherCredential = {
+          ...selection,
+          byoc: { userId: USER_ID, credentialId: '66666666-6666-4666-8666-666666666666' },
+        };
+        expect(() =>
+          mergeWorkspaceEnsure(workspace, SANDBOX_ID, otherCredential as EnsureAllocationInput)
+        ).toThrow('The sandbox placement conflicts with the workspace record');
+      });
+      const registration = buildControlPlaneSessionRegistration(metadata, selection);
+      await expect(stub.prepare(registration)).resolves.toMatchObject({ state: 'preparing' });
+      const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+      expect(frame).toMatchObject({ type: 'session.prepare', spec: { directory: DIRECTORY } });
+      wrapper.close();
+    }
+  );
+
   it('refuses a chat that does not carry the pinned environment', async () => {
     const workspaceSpec = spec({
       mode: 'environment',

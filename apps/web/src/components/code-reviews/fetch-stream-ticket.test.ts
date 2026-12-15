@@ -91,6 +91,25 @@ describe('fetchStreamTicket', () => {
     mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ticket: '' }), { status: 200 }));
     await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
       name: 'StreamTicketFetchError',
+      message: 'Missing ticket in stream-ticket response',
+      retryable: false,
+    });
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ticket: 'uts-ticket-1' }), { status: 200 })
+    );
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Missing expiresAt in stream-ticket response',
+      retryable: false,
+    });
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ expiresAt: 123 }), { status: 200 })
+    );
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Missing ticket in stream-ticket response',
       retryable: false,
     });
   });

@@ -1,9 +1,12 @@
 import * as z from 'zod';
 
-const streamTicketResponseSchema = z.object({
-  ticket: z.string().min(1),
-  expiresAt: z.number().finite(),
+const streamTicketEnvelopeSchema = z.object({
+  ticket: z.unknown().optional(),
+  expiresAt: z.unknown().optional(),
 });
+
+const streamTicketValueSchema = z.string().min(1);
+const streamTicketExpiresAtSchema = z.number().finite();
 
 const streamTicketErrorSchema = z.object({
   error: z.string().min(1).optional(),
@@ -50,9 +53,17 @@ export async function fetchStreamTicket(
     throw new StreamTicketFetchError(message, retryable);
   }
   const rawPayload: unknown = await response.json().catch(() => null);
-  const parsed = streamTicketResponseSchema.safeParse(rawPayload);
-  if (!parsed.success) {
-    throw new StreamTicketFetchError('Invalid stream-ticket response', false);
+  const envelope = streamTicketEnvelopeSchema.safeParse(rawPayload);
+  if (!envelope.success) {
+    throw new StreamTicketFetchError('Missing ticket in stream-ticket response', false);
   }
-  return parsed.data;
+  const ticket = streamTicketValueSchema.safeParse(envelope.data.ticket);
+  if (!ticket.success) {
+    throw new StreamTicketFetchError('Missing ticket in stream-ticket response', false);
+  }
+  const expiresAt = streamTicketExpiresAtSchema.safeParse(envelope.data.expiresAt);
+  if (!expiresAt.success) {
+    throw new StreamTicketFetchError('Missing expiresAt in stream-ticket response', false);
+  }
+  return { ticket: ticket.data, expiresAt: expiresAt.data };
 }

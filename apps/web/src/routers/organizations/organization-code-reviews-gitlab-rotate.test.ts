@@ -29,7 +29,6 @@ import {
   organizations,
   platform_integrations,
   support_access_grants,
-
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 
@@ -116,7 +115,6 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
         .delete(support_access_grants)
         .where(eq(support_access_grants.organization_id, organizationId));
       await db.delete(organizations).where(eq(organizations.id, organizationId));
-
     }
     if (SEED_USER_IDS.length > 0) {
       await db.delete(kilocode_users).where(inArray(kilocode_users.id, SEED_USER_IDS));
@@ -304,7 +302,6 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
         gitlab_instance_url: 'https://gitlab.example.com',
       });
       mockIsGitLabCredentialConnected.mockResolvedValue(false);
-
 
       const caller = await createSessionCallerForUser(admin.id);
       const status = await caller.organizations.reviewAgent.getGitLabStatus({

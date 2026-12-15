@@ -29,6 +29,7 @@ import {
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import { byokOnlyIneligibleCandidates } from './byok-only-candidates';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
@@ -92,6 +93,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () => ({
   gatewaySettingsIneligibleCandidates: jest.fn(async () => []),
+}));
+jest.mock('./byok-only-candidates', () => ({
+  byokOnlyIneligibleCandidates: jest.fn(async () => []),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
   isNonTrialEnterpriseOrganization: jest.fn(async () => false),
@@ -781,6 +785,26 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
         modelIds: ['openai/gpt-4o:free', 'anthropic/claude'],
       })
     ).resolves.toEqual(['openai/gpt-4o', 'openai/gpt-4o:free']);
+  });
+
+  it('checks personal CLI targets against BYOK rules and configured unavailability without an org lookup', async () => {
+    jest.mocked(resolveOrganizationMemberModelPolicy).mockClear();
+    jest.mocked(getConfiguredUnavailableModelIdSet).mockResolvedValue(new Set(['vendor/down']));
+    jest
+      .mocked(byokOnlyIneligibleCandidates)
+      .mockImplementationOnce(async (routing, candidates) => {
+        expect(routing.caller).toMatchObject({ userId: member.userId, organizationId: undefined });
+        expect(await candidates()).toEqual(['vendor/live', 'vendor/pin', 'vendor/down']);
+        return ['vendor/live'];
+      });
+    await expect(
+      deniedAutoRoutingModelIdsForMember({
+        userId: member.userId,
+        organizationId: null,
+        modelIds: ['~vendor/latest', 'vendor/live', 'vendor/pin', 'vendor/down'],
+      })
+    ).resolves.toEqual(['vendor/live', 'vendor/down']);
+    expect(resolveOrganizationMemberModelPolicy).not.toHaveBeenCalled();
   });
 
   it('denies candidates outside the member group policy grant', async () => {

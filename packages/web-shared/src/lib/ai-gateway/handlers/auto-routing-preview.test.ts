@@ -649,6 +649,7 @@ test('keeps classification without a pick and returns unavailable for a missing 
 
 test('excludes operator-configured unavailable models from personal previews', async () => {
   getUnavailable.mockResolvedValue(new Set(['fixture/prediction']));
+  deniedForMember.mockResolvedValue(['fixture/prediction']);
 
   const result = await prepareAutoRoutingPreview(request());
 
@@ -667,28 +668,36 @@ test('excludes operator-configured unavailable models from personal previews', a
   });
 });
 
-test('memoizes personal unavailable-model verdicts per request and retries a failed check', async () => {
-  getUnavailable.mockResolvedValue(new Set(['fixture/current']));
+test('filters a personal preview table and retries failed eligibility checks', async () => {
+  getTable.mockResolvedValue(policyTable);
+  deniedForMember.mockImplementation(async ({ modelIds }) =>
+    modelIds.filter(id => ['fixture/blocked', 'fixture/current'].includes(id))
+  );
 
   const result = await prepareAutoRoutingPreview(request());
   if (result.kind !== 'ok') throw new Error('expected a preview');
-  const calls = getUnavailable.mock.calls.length;
+  expect(deniedForMember).toHaveBeenCalledWith(
+    expect.objectContaining({ organizationId: null, modelIds: ['fixture/blocked'] })
+  );
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.objectContaining({ routingPolicy: { deniedModelIds: ['fixture/blocked'] } })
+  );
+  const calls = deniedForMember.mock.calls.length;
 
   await expect(result.deniedModels(['fixture/prediction'])).resolves.toEqual(new Set());
-  expect(getUnavailable).toHaveBeenCalledTimes(calls);
+  expect(deniedForMember).toHaveBeenCalledTimes(calls);
   await expect(result.deniedModels(['fixture/current', 'fixture/prediction'])).resolves.toEqual(
     new Set(['fixture/current'])
   );
   await expect(result.deniedModels(['fixture/current'])).resolves.toEqual(
     new Set(['fixture/current'])
   );
-  expect(getUnavailable).toHaveBeenCalledTimes(calls + 1);
+  expect(deniedForMember).toHaveBeenCalledTimes(calls + 1);
 
-  getUnavailable.mockRejectedValueOnce(new Error('unavailable list down'));
+  deniedForMember.mockRejectedValueOnce(new Error('unavailable list down'));
   await expect(result.deniedModels(['fixture/other'])).rejects.toThrow('unavailable list down');
   await expect(result.deniedModels(['fixture/other'])).resolves.toEqual(new Set());
-  expect(getUnavailable).toHaveBeenCalledTimes(calls + 3);
-  expect(deniedForMember).not.toHaveBeenCalled();
+  expect(deniedForMember).toHaveBeenCalledTimes(calls + 3);
 });
 
 test('passes chat_completions apiKind to org policy checks during preview', async () => {

@@ -154,8 +154,14 @@ the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
 
 Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
 `routeRejection`, `gateway-settings-candidates.ts`,
-`kiloRoutesExhaustedFor` (auto routing and anonymous, personal and organization model lists), and the
-Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+`kiloRoutesExhaustedFor` and `catalog-visibility.ts` (model lists, validation and Auto), and
+the Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+
+Auto checks matching candidates against the provider snapshot in `byok-only-candidates.ts`,
+including for personal accounts and grants with no provider restriction. Missing or virtual-only
+provider metadata is not evidence that a route is blocked. An eligible partner, key or billing
+connection can keep a candidate available; Auto Free never uses caller credentials. The CLI
+denied-models endpoint takes an explicit null organization ID for personal decisions.
 
 ## Client-facing error statuses
 

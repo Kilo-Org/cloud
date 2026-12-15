@@ -97,7 +97,7 @@ async function authorize(request: NextRequest): Promise<Response | null> {
   return null;
 }
 
-// Internal: apply the gateway's organization model policy to a custom router's gateway entries.
+// Internal: check the caller's eligible routes for a custom router's gateway entries.
 export async function handleAutoRoutingDeniedModelsRequest(
   request: NextRequest
 ): Promise<Response> {

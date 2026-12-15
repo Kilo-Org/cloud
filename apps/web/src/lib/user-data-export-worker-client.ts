@@ -12,7 +12,7 @@ import {
   USER_DATA_EXPORT_DISPATCH_SCOPE,
   USER_DATA_EXPORT_DOWNLOAD_SCOPE,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
-import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { readDedicatedOrNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   EXPORT_DISPATCH_TARGET_HEADER,
@@ -131,7 +131,7 @@ async function mintDispatchTarget(
       kiloUserId,
       utsJti,
       ...target,
-      secret: await readNextAuthSecret(),
+      secret: await readDedicatedOrNextAuthSecret('USER_DATA_EXPORT_DISPATCH_SECRET'),
     });
   } catch {
     return null;

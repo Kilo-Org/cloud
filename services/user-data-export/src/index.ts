@@ -25,7 +25,7 @@ import {
   verifyExportDispatchTarget,
 } from '@kilocode/worker-utils/export-dispatch-target';
 import { logExportEvent, safeError } from './observability';
-import { readUserDataExportSecret } from './secrets';
+import { readOptionalUserDataExportSecret, readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
@@ -188,9 +188,15 @@ async function admitDispatchTarget(
   } catch {
     return 'unavailable';
   }
+  const dispatchSecret = await readOptionalUserDataExportSecret(
+    env,
+    'USER_DATA_EXPORT_DISPATCH_SECRET',
+    ctx
+  );
   const matched = await verifyExportDispatchTarget({
     token: request.headers.get(EXPORT_DISPATCH_TARGET_HEADER),
-    secret,
+    secret: dispatchSecret ?? secret,
+    ...(dispatchSecret === undefined ? {} : { fallbackSecret: secret }),
     kiloUserId,
     utsJti,
     exportId: message.exportId,

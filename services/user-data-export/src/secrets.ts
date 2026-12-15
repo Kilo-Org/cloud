@@ -17,6 +17,7 @@ import {
 export const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+  USER_DATA_EXPORT_DISPATCH_SECRET: 'USER_DATA_EXPORT_DISPATCH_SECRET',
   CLIENT_GEO_HASH_KEY: 'CLIENT_GEO_HASH_KEY',
   R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
   R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
@@ -42,6 +43,19 @@ export async function readUserDataExportSecret(
   const binding = env.STS;
   if (binding === undefined) throw new Error('the STS service binding is missing');
   return workerSecretsFor(binding).get(name, ctx);
+}
+
+/**
+ * A dedicated secret that is not provisioned yet reads as `undefined`, so its caller keeps the
+ * legacy NEXTAUTH_SECRET behavior until the value lands in the bundle.
+ */
+export async function readOptionalUserDataExportSecret(
+  env: UserDataExportSecretsEnv,
+  name: UserDataExportSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string | undefined> {
+  const value = await readUserDataExportSecret(env, name, ctx).catch(() => undefined);
+  return value !== undefined && value.length > 0 ? value : undefined;
 }
 
 /**

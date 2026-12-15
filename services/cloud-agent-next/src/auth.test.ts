@@ -94,6 +94,30 @@ describe('preview session token', () => {
     expect(validatePreviewSessionToken(token, secret)).toMatchObject({ success: false });
   });
 
+  it('dual-verifies preview sessions across the dedicated-secret cutover', () => {
+    const dedicated = 'dedicated-preview-secret';
+    const dedicatedToken = mintPreviewSessionToken(claims, dedicated);
+    const legacyToken = mintPreviewSessionToken(claims, secret);
+    const wrongToken = mintPreviewSessionToken(claims, 'wrong-secret');
+
+    expect(validatePreviewSessionToken(dedicatedToken, [dedicated, secret])).toMatchObject({
+      success: true,
+    });
+    expect(validatePreviewSessionToken(legacyToken, [dedicated, secret])).toMatchObject({
+      success: true,
+    });
+    expect(validatePreviewSessionToken(wrongToken, [dedicated, secret])).toMatchObject({
+      success: false,
+    });
+    // Merge state: only the legacy secret configured.
+    expect(validatePreviewSessionToken(legacyToken, [undefined, secret])).toMatchObject({
+      success: true,
+    });
+    expect(validatePreviewSessionToken(dedicatedToken, [undefined, secret])).toMatchObject({
+      success: false,
+    });
+  });
+
   it('rejects a stream ticket presented as a preview session token', () => {
     const ticket = jwt.sign(
       {
@@ -323,6 +347,42 @@ describe('validateStreamTicket', () => {
     expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
       success: false,
       error: 'Ticket malformed',
+    });
+  });
+
+  it('dual-verifies stream tickets across the dedicated-secret cutover', () => {
+    const dedicated = 'dedicated-stream-secret';
+    const sign = (key: string) =>
+      jwt.sign({ type: 'stream_ticket', userId: 'user-1', cloudAgentSessionId: 'session-1' }, key, {
+        algorithm: 'HS256',
+        expiresIn: '1 minute',
+        audience: 'cloud-agent-stream',
+      });
+
+    expect(
+      validateStreamTicket(sign(dedicated), [dedicated, secret], 'cloud-agent-stream')
+    ).toMatchObject({
+      success: true,
+    });
+    expect(
+      validateStreamTicket(sign(secret), [dedicated, secret], 'cloud-agent-stream')
+    ).toMatchObject({
+      success: true,
+    });
+    expect(
+      validateStreamTicket(sign('wrong-secret'), [dedicated, secret], 'cloud-agent-stream')
+    ).toEqual({ success: false, error: 'Invalid ticket signature' });
+    // Merge state: only the legacy secret configured.
+    expect(
+      validateStreamTicket(sign(secret), [undefined, secret], 'cloud-agent-stream')
+    ).toMatchObject({
+      success: true,
+    });
+    expect(
+      validateStreamTicket(sign(dedicated), [undefined, secret], 'cloud-agent-stream')
+    ).toEqual({
+      success: false,
+      error: 'Invalid ticket signature',
     });
   });
 

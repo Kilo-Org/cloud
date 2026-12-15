@@ -110,10 +110,12 @@ async function legacyCheck(c: InternalContext): Promise<Response | null> {
  */
 export function createPostMessageAsUserAuth(): MiddlewareHandler<InternalEnv> {
   return createMiddleware<InternalEnv>(async (c, next) => {
+    const legacyOnly = c.env.WORKER_ENV === 'development' && c.env.STS_ENVIRONMENT === undefined;
     const refusal =
-      c.env.STS_ENVIRONMENT !== 'production' &&
-      c.env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true' &&
-      !c.req.raw.headers.has('authorization')
+      legacyOnly ||
+      (c.env.STS_ENVIRONMENT !== 'production' &&
+        c.env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true' &&
+        !c.req.raw.headers.has('authorization'))
         ? await legacyCheck(c)
         : await postAsUserReceiver.admitSts(c.req.raw, c.env, POST_AS_USER_ROUTE, {
             waitUntil: promise => c.executionCtx.waitUntil(promise),

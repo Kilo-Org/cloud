@@ -9,7 +9,7 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { CloudAgentCallbackFailureSchema } from '@kilocode/worker-utils/cloud-agent-failure';
-import { expectedSecret, secretUnavailableResponse } from '../secrets';
+import { expectedSecret, secretsSource, secretUnavailableResponse } from '../secrets';
 import { executionCallbackStsCheck } from '../util/callback-sts';
 import { CALLBACK_CAPABILITY_HEADER, presentedCapabilityHash } from '../util/callback-capability';
 
@@ -90,7 +90,11 @@ async function authenticate(
   c: Context<HonoContext>,
   resource: CallbackResource
 ): Promise<Response | 'sts' | null> {
-  if (c.env.ENVIRONMENT === 'development' && !c.req.raw.headers.has('authorization')) {
+  const source = secretsSource(c.env);
+  if (source === undefined) {
+    return secretUnavailableResponse('execution-callback', 'unsupported_environment');
+  }
+  if (source === 'secrets-store' && !c.req.raw.headers.has('authorization')) {
     return legacyCheck(c, resource);
   }
   // The receiver refuses a request carrying both credentials, so no request is decided by the

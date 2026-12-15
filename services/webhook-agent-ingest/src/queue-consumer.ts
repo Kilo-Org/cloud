@@ -457,7 +457,7 @@ async function processWebhookMessage(
       // STS only (production) proves every callback with the per-request capability, so reading
       // the secret and shipping an X-Callback-Token there would send a credential nothing checks.
       const callbackToken =
-        env.ENVIRONMENT === 'development'
+        env.ENVIRONMENT !== 'production'
           ? await deriveCallbackToken({
               secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
               scope: 'webhook-execution-callback',

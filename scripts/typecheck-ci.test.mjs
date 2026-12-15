@@ -1414,16 +1414,20 @@ test('the changes job takes both matrix group lists from the affected detector',
   );
 });
 
-// A main push pays for the workspaces its pushed range can affect, like a pull
-// request pays for its branch's diff. The merge queue supplies no base, so it
-// keeps the full selection as the last gate before a merge; the detector turns
-// a base that is not a commit in the checkout into the same full selection.
-test('the affected detector selects from the pushed range on a main push', () => {
+// Pull requests, merge_group entries, and main pushes all resolve their diff
+// base through the single `base` step (scripts/ci/resolve-base-sha.mjs).
+test('the affected detector reads the resolved base SHA from the base step', () => {
+  const baseStep = ciJobs.changes.steps.find(candidate => candidate.id === 'base');
+  assert.ok(baseStep, 'changes: base resolution step is missing');
+  assert.equal(baseStep.env.PR_BASE_SHA, '${{ github.event.pull_request.base.sha }}');
+  assert.equal(baseStep.env.PR_HEAD_SHA, '${{ github.event.pull_request.head.sha }}');
+  assert.equal(baseStep.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
+  assert.equal(baseStep.env.PUSH_BEFORE_SHA, '${{ github.event.before }}');
   const step = ciJobs.changes.steps.find(candidate => candidate.id === 'affected');
   assert.equal(
     step.env.BASE_SHA,
-    "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}",
-    'a pull request and a main push each select from their own base; the merge queue passes none'
+    '${{ steps.base.outputs.base_sha }}',
+    'the affected detector reads the resolved base SHA'
   );
 });
 
@@ -1451,70 +1455,31 @@ test('the matrix step decides from the document the affected step published', ()
 // js-yaml.
 test('the changes job installs the root project only for a dependency input', () => {
   const steps = ciJobs.changes.steps;
-  const filter = steps.find(step => step.id === 'filter_resources');
-  assert.ok(filter, 'changes: the dependency-input filter is missing');
-  assert.deepEqual(
-    Object.keys(load(filter.with.filters)),
-    ['resources'],
-    'the filter publishes one output that the install reads'
+  const manifestFilters = JSON.parse(
+    readFileSync(new URL('./ci/ci-path-filters.json', import.meta.url), 'utf8')
   );
   assert.deepEqual(
-    load(filter.with.filters).resources,
+    manifestFilters.resources,
     DEPENDENCY_INPUTS,
-    'the filter matches the detector inputs exactly, in the glob syntax it reports'
+    'the local resources filter matches the detector inputs exactly'
   );
+  const filtersStep = steps.find(step => step.id === 'filters');
+  const mount = steps.find(step => step.name === 'Mount pnpm store');
   const install = steps.find(step => step.name === 'Install root dependencies');
-  assert.equal(
-    install.if,
-    "steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true'",
-    'the install runs on the filter answer, first attempt or retry, or the detector-base diff'
-  );
-  assert.ok(
-    steps.indexOf(install) >
-      steps.indexOf(steps.find(step => step.id === 'filter_resources_retry')),
-    'the install reads an answer the filter already wrote'
-  );
-  // dorny/paths-filter answers from the pull request's merge-base diff and
-  // scripts/affected-workspaces.mjs diffs the base tip, so on a branch that is
-  // behind main their answers can disagree and only the detector's diff saves
-  // the run. The check step must reuse the detector's base, ask the detector
-  // which inputs those are (never hardcode them), and land before the install.
   const affected = steps.find(step => step.id === 'affected');
-  const local = steps.find(step => step.id === 'resources_base');
-  assert.ok(local, 'changes: the detector-base dependency-input check is missing');
-  assert.equal(
-    local.env.BASE_SHA,
-    affected.env.BASE_SHA,
-    'the check diffs the base the detector diffs, or the answers can drift'
-  );
-  assert.match(local.run, /module\.isDependencyInput/);
-  assert.doesNotMatch(
-    local.run,
-    /pnpm-(lock|workspace)\.yaml|patches\//,
-    'the input set stays in scripts/affected-workspaces.mjs'
-  );
-  assert.match(local.run, /echo "manifests=\$answer"/);
-  assert.match(
-    local.run,
-    /if \[ "\$answer" != true \] && \[ "\$answer" != false \]; then[\s\S]*answer=true/,
-    'an unreadable detector keeps the install instead of risking a detector without js-yaml'
-  );
+  assert.ok(filtersStep, 'changes: the local path filters step is missing');
+  assert.equal(mount.if, "steps.filters.outputs.manifests == 'true'");
+  assert.equal(install.if, "steps.filters.outputs.manifests == 'true'");
   assert.ok(
-    steps.indexOf(install) > steps.indexOf(local),
-    'the install reads an answer the check wrote'
+    steps.indexOf(filtersStep) < steps.indexOf(mount) &&
+      steps.indexOf(mount) < steps.indexOf(install) &&
+      steps.indexOf(install) < steps.indexOf(affected),
+    'filters -> mount -> install -> affected must run in order'
   );
 });
 
-// The extension changes job is the serialized prelude of every extension CI
-// run: `verify`, `build-firefox` and `e2e-chrome` all need it, so an install it
-// does not need costs every run. It reads the repository for the same reason as
-// the ci.yml job above, over the same detector set, so it carries one gate:
-// these assertions compare the two step definitions, and a new detector input
-// added to one gate without the other fails here.
-test('the extension changes job carries the shared dependency-input install gate', () => {
+test('the extension changes job carries the dependency-input install gate', () => {
   const steps = workflows['extension-ci.yml'].jobs.changes.steps;
-  const shared = ciJobs.changes.steps;
-  const sharedStep = id => shared.find(step => step.id === id);
   const step = id => steps.find(candidate => candidate.id === id);
 
   const filter = step('filter_resources');
@@ -1524,58 +1489,21 @@ test('the extension changes job carries the shared dependency-input install gate
   assert.ok(retry, 'extension-ci changes: the dependency-input filter retry is missing');
   assert.ok(base, 'extension-ci changes: the detector-base dependency-input check is missing');
 
-  assert.equal(
-    filter.with.filters,
-    sharedStep('filter_resources').with.filters,
-    'both changes jobs filter the same dependency inputs'
+  assert.deepEqual(
+    load(filter.with.filters).resources,
+    DEPENDENCY_INPUTS,
+    'extension-ci filters the shared dependency inputs'
   );
-  assert.equal(
-    filter['continue-on-error'],
-    sharedStep('filter_resources')['continue-on-error'],
-    'the first attempt tolerates a transient failure'
-  );
-  assert.equal(
-    retry.if,
-    sharedStep('filter_resources_retry').if,
-    'the retry runs only after a failed first attempt'
-  );
-  assert.equal(
-    retry.with.filters,
-    filter.with.filters,
-    'the retry evaluates the same paths as the attempt it replaces'
-  );
-  assert.equal(
-    retry['continue-on-error'],
-    sharedStep('filter_resources_retry')['continue-on-error'],
-    'the retry shares the shared changes job retry contract'
-  );
-  assert.equal(
-    retry['continue-on-error'],
-    undefined,
-    'a persistent filter failure fails the job instead of installing nothing'
-  );
-  assert.equal(
-    base.env.BASE_SHA,
-    sharedStep('resources_base').env.BASE_SHA,
-    'both changes jobs diff the base their detector diffs'
-  );
-  assert.equal(
-    base.run,
-    sharedStep('resources_base').run,
-    'one detector-base check serves both jobs, so the input set stays in one place'
-  );
+  assert.equal(filter['continue-on-error'], true);
+  assert.equal(retry.if, "steps.filter_resources.outcome == 'failure'");
+  assert.equal(retry.with.filters, filter.with.filters);
+  assert.equal(retry['continue-on-error'], undefined);
+  assert.match(base.run, /module\.isDependencyInput/);
 
   const install = steps.find(candidate => candidate.name === 'Install root dependencies');
-  const sharedInstall = shared.find(candidate => candidate.name === 'Install root dependencies');
   assert.equal(
     install.run,
-    sharedInstall.run,
-    'the gate removes the install from the run, never changes what it installs'
-  );
-  assert.equal(
-    install.if,
-    sharedInstall.if,
-    'the extension and the shared changes job gate the install on the same answers'
+    'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts'
   );
   assert.ok(
     steps.indexOf(install) > steps.indexOf(retry) && steps.indexOf(install) > steps.indexOf(base),
@@ -1605,9 +1533,14 @@ test('the web-test shards install the closure their Jest suite reads', () => {
   const job = ciJobs['web-test'];
   const install = job.steps.find(step => step.name === 'Install dependencies');
   assert.equal(install.run, webTestInstall, 'the shards install the suite closure');
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4], 'four shards still run');
+  assert.equal(
+    job.strategy.matrix.shard,
+    '${{ fromJSON(needs.changes.outputs.web_test_shards) }}',
+    'web-test shards come from changes outputs'
+  );
   const run = job.steps.find(step => step.name === 'Run web tests');
-  assert.equal(run.run, 'pnpm --filter web test --shard="$SHARD/4"');
+  assert.match(run.run, /--findRelatedTests/);
+  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/8"/);
 });
 
 // The four cloud-agent-next parts run one service suite, and the suite reaches
@@ -1713,35 +1646,18 @@ const dataRegressionInputs = [
   'pnpm-lock.yaml',
 ];
 
-test('test-scripts starts only for the inputs its two step groups read', () => {
-  const filtersOf = id => {
-    const step = ciJobs.changes.steps.find(candidate => candidate.id === id);
-    assert.ok(step, `changes: the ${id} step is missing`);
-    return load(step.with.filters);
-  };
+test('test-scripts and test-scripts-db start only for the inputs their suites read', () => {
+  const manifestFilters = JSON.parse(
+    readFileSync(new URL('./ci/ci-path-filters.json', import.meta.url), 'utf8')
+  );
   const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
 
-  const scripts = filtersOf('filter_test_scripts').test_scripts;
-  assert.deepEqual(
-    filtersOf('filter_test_scripts_retry').test_scripts,
-    scripts,
-    'the script-suite retry keeps the filters of the attempt it replaces'
-  );
-  const data = filtersOf('filter_test_scripts_db').test_scripts_db;
-  assert.deepEqual(
-    filtersOf('filter_test_scripts_db_retry').test_scripts_db,
-    data,
-    'the data-regression retry keeps the filters of the attempt it replaces'
-  );
-  assert.deepEqual(
-    ciJobs.changes.outputs.test_scripts,
-    '${{ steps.filter_test_scripts.outputs.test_scripts || steps.filter_test_scripts_retry.outputs.test_scripts }}',
-    'the script-suite output falls back to its retry attempt'
-  );
-  assert.deepEqual(
+  const scripts = manifestFilters.test_scripts;
+  const data = manifestFilters.test_scripts_db;
+  assert.equal(ciJobs.changes.outputs.test_scripts, '${{ steps.filters.outputs.test_scripts }}');
+  assert.equal(
     ciJobs.changes.outputs.test_scripts_db,
-    '${{ steps.filter_test_scripts_db.outputs.test_scripts_db || steps.filter_test_scripts_db_retry.outputs.test_scripts_db }}',
-    'the data-regression output falls back to its retry attempt'
+    '${{ steps.filters.outputs.test_scripts_db }}'
   );
 
   for (const path of scriptSuiteInputs) {
@@ -1765,15 +1681,19 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     'the data regressions read no dev tooling'
   );
 
-  const job = ciJobs['test-scripts'];
-  assert.match(job.if, /needs\.changes\.outputs\.test_scripts == 'true'/);
-  assert.match(job.if, /needs\.changes\.outputs\.test_scripts_db == 'true'/);
-  assert.match(job.if, /needs\.changes\.outputs\.data_meter == 'true'/);
-  assert.match(job.if, /needs\.changes\.outputs\.data_session_ingest == 'true'/);
-  assert.doesNotMatch(job.if, /kilocode_backend/, 'the web filter starts no part of this job');
-  // The two detector answers exclude a full selection: such a diff names every
-  // workspace because the detector could not attribute it, not because these
-  // suites read it.
+  const scriptJob = ciJobs['test-scripts'];
+  const dbJob = ciJobs['test-scripts-db'];
+  assert.equal(scriptJob.if, "needs.changes.outputs.test_scripts == 'true'");
+  assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
+  assert.match(dbJob.if, /needs\.changes\.outputs\.test_scripts_db == 'true'/);
+  assert.match(dbJob.if, /needs\.changes\.outputs\.data_meter == 'true'/);
+  assert.match(dbJob.if, /needs\.changes\.outputs\.data_session_ingest == 'true'/);
+  assert.doesNotMatch(
+    scriptJob.if,
+    /kilocode_backend/,
+    'the web filter starts no part of this job'
+  );
+  assert.doesNotMatch(dbJob.if, /kilocode_backend/, 'the web filter starts no part of this job');
   for (const service of ['container-usage-meter', 'cloudflare-session-ingest']) {
     const output = service === 'container-usage-meter' ? 'data_meter' : 'data_session_ingest';
     assert.match(
@@ -1785,18 +1705,17 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     );
   }
 
-  const step = name => {
-    const found = job.steps.find(candidate => candidate.name === name);
-    assert.ok(found, `test-scripts: the ${name} step is missing`);
+  const dbStep = name => {
+    const found = dbJob.steps.find(candidate => candidate.name === name);
+    assert.ok(found, `test-scripts-db: the ${name} step is missing`);
     return found;
   };
-  assert.equal(
-    step('Run script tests').if,
-    "needs.changes.outputs.test_scripts == 'true'",
-    'the script chain reads its own subject'
+  assert.ok(
+    scriptJob.steps.find(candidate => candidate.name === 'Run script tests'),
+    'test-scripts runs script tests'
   );
   assert.equal(
-    step('Run container usage Postgres tests').if,
+    dbStep('Run container usage Postgres tests').if,
     "needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true'",
     'the meter suite reads its filter and the detector answer'
   );
@@ -1805,41 +1724,33 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     'Run Session Ingest Postgres tests',
   ]) {
     assert.equal(
-      step(name).if,
+      dbStep(name).if,
       "needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true'",
       `${name}: gated on the data filter and the detector answer`
     );
   }
-  // The suite copies shared tables and reads the worktree rows, so it needs the
-  // migrated schema. This step also runs when the detector alone selects the
-  // service, a run in which the meter step above never applies the migrations.
   assert.equal(
-    step('Run Session Ingest Postgres tests').run,
+    dbStep('Run Session Ingest Postgres tests').run,
     'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres',
     'the session ingest suite migrates its own schema'
   );
-  // The workspace matrix runs one of these suites under its own condition, and
-  // it must not repeat a run this job already covers, whichever of the two
-  // conditions started it.
   const heartbeat = ciJobs['workspace-tests'].steps.find(
     candidate => candidate.name === 'Test native heartbeat attachment compatibility'
   );
   assert.equal(
     heartbeat.if,
     "matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true'",
-    'the workspace row keeps that suite only when test-scripts skips it'
+    'the workspace row keeps that suite only when test-scripts-db skips it'
   );
 
-  assert.ok(
-    ciJobs.test.needs.includes('test-scripts'),
-    'the required fan-in still publishes this job'
-  );
+  assert.ok(ciJobs.test.needs.includes('test-scripts'));
+  assert.ok(ciJobs.test.needs.includes('test-scripts-db'));
 
-  // The root script chain decides what that step runs: a suite dropped from it
-  // would report its inputs unexercised on a run that starts the job.
   const rootScripts = JSON.parse(
     readFileSync(new URL('../package.json', import.meta.url), 'utf8')
   ).scripts;
+  const runnerSource = readFileSync(new URL('./ci/run-test-scripts.mjs', import.meta.url), 'utf8');
+  assert.equal(rootScripts['test:scripts'], 'node scripts/ci/run-test-scripts.mjs');
   for (const suite of [
     'test:web-rewrites',
     'test:dev-local',
@@ -1849,7 +1760,7 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     'test:kilo-app-release',
     'test:kilo-mcp-release',
   ]) {
-    assert.match(rootScripts['test:scripts'], new RegExp(suite), `test-scripts reaches ${suite}`);
+    assert.match(runnerSource, new RegExp(suite), `test-scripts runner reaches ${suite}`);
   }
   assert.match(
     rootScripts['test:oxlint-plugins'],
@@ -2156,8 +2067,8 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   const steps = ciJobs['workspace-tests'].steps;
   assert.equal(steps.find(step => step.name === 'Install dependencies').if, gate);
   assert.equal(
-    steps.find(step => step.name === 'Run tests').if,
-    `matrix.workspace.name != 'cloudflare-sts' && (${gate})`
+    steps.find(step => step.name === 'Run tests').if.trim(),
+    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && (${gate})`
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
@@ -2192,7 +2103,17 @@ test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   // One row per mint file and two shards of the rest: every partition is a matrix row, so the
   // parallel rows replace the single mint row that took about as long as all the others together.
-  const suites = ['mint-core', 'mint-policy', 'mint-ci', 'mint-refusals', 'rest-1', 'rest-2'];
+  const suites = [
+    'mint-core',
+    'mint-policy',
+    'mint-ci',
+    'mint-refusals',
+    'rest-1',
+    'rest-2',
+    'rest-3',
+    'rest-4',
+    'node',
+  ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
   }
@@ -2221,16 +2142,19 @@ test('the STS suite partitions are in the required test fan-in', () => {
     rest?.if,
     "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-')"
   );
-  assert.equal(rest?.env.SHARD, "${{ matrix.workspace.suite == 'rest-2' && '2' || '1' }}");
+  assert.equal(
+    rest?.env.SHARD,
+    "${{ matrix.workspace.suite == 'rest-1' && '1' || matrix.workspace.suite == 'rest-2' && '2' || matrix.workspace.suite == 'rest-3' && '3' || '4' }}"
+  );
   assert.equal(
     rest?.run.trim(),
-    `${workerTest} --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/2"`
+    `${workerTest} --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/4"`
   );
 
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
   assert.equal(
     node?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'rest-1'"
+    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node'"
   );
   assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node');
 });
@@ -2558,7 +2482,7 @@ test('a group checks every workspace when the selection is a full check', t => {
   });
   assert.equal(result.status, 0);
   assert.deepEqual(workspaceRuns(result), [
-    `pnpm -r ${workspaceFilters} --filter !@kilocode/storybook --filter !kilo-app --filter !kilo-extension run typecheck`,
+    `pnpm -r --no-sort --workspace-concurrency=8 ${workspaceFilters} --filter !@kilocode/storybook --filter !kilo-app --filter !kilo-extension run typecheck`,
   ]);
 });
 
@@ -2569,7 +2493,9 @@ test('a group typechecks the packages the selection names', t => {
     affected: selection({ packages: ['ai-gateway', 'web', '@kilocode/storybook'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(workspaceRuns(result), ['pnpm -r --filter ai-gateway run typecheck']);
+  assert.deepEqual(workspaceRuns(result), [
+    'pnpm -r --no-sort --workspace-concurrency=8 --filter ai-gateway run typecheck',
+  ]);
 });
 
 // A document that names no package leaves the group with nothing to check; an

@@ -12,7 +12,7 @@
     "build": "pnpm --filter web build",
     "test": "pnpm --filter web test && pnpm run test:scripts",
     "test:firewall-rules": "node --test scripts/firewall-rule-inventory.test.mjs scripts/vercel-firewall-rules.test.mjs",
-    "test:scripts": "pnpm run test:web-rewrites && node --test scripts/check-permission-policy-etag.test.mjs && pnpm run test:firewall-rules && pnpm run test:dev-local && pnpm run test:oxlint-plugins && pnpm run test:mobile-artifacts && pnpm run test:mobile-sbom && pnpm run test:kilo-app-release && pnpm run test:kilo-mcp-release && pnpm run test:kilo-extension-release && pnpm run test:dependency-security && pnpm run test:validate",
+    "test:scripts": "node scripts/ci/run-test-scripts.mjs",
     "vercel:firewall:check": "node scripts/vercel-firewall-rules.mjs check",
     "vercel:firewall:sync": "node scripts/vercel-firewall-rules.mjs sync",
     "test:web-rewrites": "node --test apps/web/ai-gateway-rewrites.test.mjs",

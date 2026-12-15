@@ -36,6 +36,9 @@ export const wiringSuites = [
   'scripts/firewall-rule-inventory.test.mjs',
   'scripts/vercel-firewall-rules.test.mjs',
   'scripts/ci/mcp-catalog-token.test.mjs',
+  'scripts/ci/resolve-base-sha.test.mjs',
+  'scripts/ci/verify-main-tree-reuse.test.mjs',
+  'scripts/ci/match-path-filters.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

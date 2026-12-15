@@ -168,7 +168,7 @@ if [ -n "$group" ]; then
         --filter '!kilo-extension'
       )
       if [ "$full" = true ]; then
-        pnpm -r "${workspace_typecheck_filters[@]}" "${excluded[@]}" run typecheck
+        pnpm -r --no-sort --workspace-concurrency=8 "${workspace_typecheck_filters[@]}" "${excluded[@]}" run typecheck
         exit 0
       fi
       filters=()
@@ -180,7 +180,7 @@ if [ -n "$group" ]; then
         esac
       done <<< "$selected_packages"
       if [ ${#filters[@]} -gt 0 ]; then
-        pnpm -r "${filters[@]}" run typecheck
+        pnpm -r --no-sort --workspace-concurrency=8 "${filters[@]}" run typecheck
       fi
       ;;
     *) echo "Unknown group: $group" >&2; exit 1 ;;

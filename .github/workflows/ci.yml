@@ -21,676 +21,158 @@ permissions:
 jobs:
   changes:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    # Allow for a cold partial clone and GitHub API paging.
     timeout-minutes: 10
-    # dorny/paths-filter lists the pull request's changed files through the API.
     permissions:
       contents: read
-      pull-requests: read
+      actions: read
     outputs:
-      # Fall back to the retry attempt when the first Detect changes step died
-      # on a transient GitHub API failure (it sets no outputs when it fails).
-      kilocode_backend: ${{ steps.filter.outputs.kilocode_backend || steps.filter_retry.outputs.kilocode_backend }}
-      cloud_agent_next: ${{ steps.filter.outputs.cloud_agent_next || steps.filter_retry.outputs.cloud_agent_next }}
-      # harness-sdk is detected by its own step pair below: one pair states one
-      # subject, so a job that reads that subject reads its output alone.
-      # scripts/changes-filter-retry.test.mjs requires an attempt to carry
-      # byte-identical filters to its retry and to publish this fallback.
-      harness_sdk: ${{ steps.filter_harness.outputs.harness_sdk || steps.filter_harness_retry.outputs.harness_sdk }}
-      ai_gateway: ${{ steps.filter.outputs.ai_gateway || steps.filter_retry.outputs.ai_gateway }}
-      # Detected by its own step pair for the same reason as harness_sdk.
-      ai_gateway_secure_proxy: ${{ steps.filter_secure_proxy.outputs.ai_gateway_secure_proxy || steps.filter_secure_proxy_retry.outputs.ai_gateway_secure_proxy }}
-      # The diagram host document and its browser checks, also their own pair.
-      mobile_diagram_host: ${{ steps.filter_diagram.outputs.mobile_diagram_host || steps.filter_diagram_retry.outputs.mobile_diagram_host }}
-      # The session-sync account database suite, also its own pair.
-      session_sync: ${{ steps.filter_session_sync.outputs.session_sync || steps.filter_session_sync_retry.outputs.session_sync }}
-      # The UTS identity-store Postgres suite, also its own pair.
-      uts: ${{ steps.filter_uts.outputs.uts || steps.filter_uts_retry.outputs.uts }}
-      # The STS database-lease Postgres suites, also its own pair.
-      sts_db_lease: ${{ steps.filter_sts_db_lease.outputs.sts_db_lease || steps.filter_sts_db_lease_retry.outputs.sts_db_lease }}
-      # Every input the ci-wiring job reads, also its own pair.
-      wiring: ${{ steps.filter_wiring.outputs.wiring || steps.filter_wiring_retry.outputs.wiring }}
-      # The two input sets of the test-scripts job, each its own pair. The
-      # script chain reads no web source, the web Jest suite, the web build and
-      # the cycle check read no script input, and the Postgres and Durable
-      # Object regressions read neither tree, so each subject gates its own
-      # step instead of sharing one filter.
-      test_scripts: ${{ steps.filter_test_scripts.outputs.test_scripts || steps.filter_test_scripts_retry.outputs.test_scripts }}
-      test_scripts_db: ${{ steps.filter_test_scripts_db.outputs.test_scripts_db || steps.filter_test_scripts_db_retry.outputs.test_scripts_db }}
-      # The detector's answer for the two services whose suites this job runs.
-      # It covers what the two filters above cannot name: a workspace in the
-      # dependency closure of `@kilocode/db` or `@kilocode/worker-utils`, and
-      # data a suite reads as a file. A full selection is excluded, because it
-      # means the detector could not attribute the change rather than that these
-      # suites read it.
+      main_reused: ${{ steps.main_reuse.outputs.reused }}
+      kilocode_backend: ${{ steps.filters.outputs.kilocode_backend }}
+      cloud_agent_next: ${{ steps.filters.outputs.cloud_agent_next }}
+      harness_sdk: ${{ steps.filters.outputs.harness_sdk }}
+      ai_gateway: ${{ steps.filters.outputs.ai_gateway }}
+      ai_gateway_secure_proxy: ${{ steps.filters.outputs.ai_gateway_secure_proxy }}
+      mobile_diagram_host: ${{ steps.filters.outputs.mobile_diagram_host }}
+      session_sync: ${{ steps.filters.outputs.session_sync }}
+      uts: ${{ steps.filters.outputs.uts }}
+      sts_db_lease: ${{ steps.filters.outputs.sts_db_lease }}
+      wiring: ${{ steps.filters.outputs.wiring }}
+      test_scripts: ${{ steps.filters.outputs.test_scripts }}
+      test_scripts_db: ${{ steps.filters.outputs.test_scripts_db }}
       data_meter: ${{ steps.affected.outputs.full != 'true' && contains(fromJSON(steps.affected.outputs.affected).packages, 'container-usage-meter') }}
       data_session_ingest: ${{ steps.affected.outputs.full != 'true' && contains(fromJSON(steps.affected.outputs.affected).packages, 'cloudflare-session-ingest') }}
-      # The dependency inputs the detector parses with a dependency
-      # (DEPENDENCY_INPUTS in scripts/affected-workspaces.mjs). Gates the
-      # root install below; its own pair.
-      resources: ${{ steps.filter_resources.outputs.resources || steps.filter_resources_retry.outputs.resources }}
+      resources: ${{ steps.filters.outputs.resources }}
+      web_test_mode: ${{ steps.filters.outputs.web_test_mode }}
+      web_test_shards: ${{ steps.filters.outputs.web_test_shards }}
+      web_test_files: ${{ steps.filters.outputs.web_test_files }}
       workspace_matrix: ${{ steps.workspaces.outputs.matrix }}
-      # JSON from scripts/affected-workspaces.mjs, and the typecheck and lint
-      # groups and cloud-agent-next parts it needs.
       affected: ${{ steps.affected.outputs.affected }}
       typecheck_groups: ${{ steps.affected.outputs.typecheck_groups }}
-      # The same lists with the trpc row removed. Only the trpc rows read the
-      # trpc-declarations artifact, so they get their own jobs and the other
-      # rows must not wait for the producer.
       typecheck_groups_non_trpc: ${{ steps.affected.outputs.typecheck_groups_non_trpc }}
       lint_groups: ${{ steps.affected.outputs.lint_groups }}
       lint_groups_non_trpc: ${{ steps.affected.outputs.lint_groups_non_trpc }}
       cloud_agent_next_parts: ${{ steps.affected.outputs.cloud_agent_next_parts }}
     steps:
-      # Full history so the detection resolves the PR's base sha or
-      # `github.event.before`, and no blobs up front: the diff is tree-only,
-      # while the objects `scripts/affected-workspaces.mjs` reads come from the
-      # public repository on demand.
-      # The pinned checkout skips its Git mirror when BLACKSMITH_VM_ID is
-      # empty. Scope that to checkout so other actions still see Blacksmith.
+      # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
+      # and HEAD^2 for pull_request merge commits. Non-PR bases are fetched
+      # lazily one commit at a time below, avoiding a 25-30s full history clone.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
-          # Nothing here pushes, and the repository is public: the lazy blob
-          # fetches below need no token.
           persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      # dorny/paths-filter has no built-in retry: one dropped connection to
-      # api.github.com ("other side closed" while listing the PR's changed
-      # files) fails the step and, with it, every check that needs this job.
-      # The first attempt is allowed to fail so the retry below absorbs
-      # transient resets; a persistent failure still fails the job.
-      - name: Detect dependency-input changes
-        id: filter_resources
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            resources:
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-      - name: Detect dependency-input changes (retry)
-        id: filter_resources_retry
-        if: steps.filter_resources.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            resources:
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-
-      # dorny/paths-filter answers from the pull request's own diff (its
-      # merge-base), while scripts/affected-workspaces.mjs diffs the base tip.
-      # On a branch that is behind main the two disagree about a dependency
-      # input main changed after the branch point: only the detector's diff
-      # names it, and its run then calls scripts/changed-dependencies.mjs, which
-      # imports js-yaml. This check diffs the detector's own base for that run.
-      # The input set comes from the detector, so it stays in one place.
-      - name: Detect dependency-input changes against the detector base
-        id: resources_base
-        env:
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
-        run: |
-          # A base that is not a commit in the checkout selects every
-          # workspace, and that selection parses no dependency.
-          if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            echo "manifests=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # The input set is asked of the detector, never listed here.
-          answer=$(git diff --name-only "$BASE_SHA" HEAD | node -e '
-            const read = require("node:fs").readFileSync;
-            import("./scripts/affected-workspaces.mjs").then(module => {
-              const files = read(0, "utf8").split("\n").filter(Boolean);
-              console.log(files.some(module.isDependencyInput));
-            });
-          ' 2>/dev/null || true)
-          if [ "$answer" != true ] && [ "$answer" != false ]; then
-            # An unreadable detector cannot prove the diff is clean, so keep the
-            # install rather than risk a run without js-yaml.
-            answer=true
-          fi
-          echo "manifests=$answer" >> "$GITHUB_OUTPUT"
-
-      # scripts/changed-dependencies.mjs parses a resource manifest with
-      # js-yaml when the diff touches one, so the root install runs only on
-      # that run: every detection step would otherwise read the repository,
-      # not node_modules.
-      - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
-      # The detector runs without the install unless a diff touches a resource
-      # manifest, so a wrong skip fails its step and the run.
+      # On canonical main pushes, verify via GitHub API whether a merge_group CI
+      # run already succeeded for the exact Git tree SHA at HEAD^{tree}. Fails
+      # closed to full CI on direct pushes, admin bypasses, or any API error.
+      - name: Verify canonical merge-queue CI reuse on main
+        id: main_reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          res=$(node scripts/ci/verify-main-tree-reuse.mjs)
+          echo "$res"
+          echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
+
+      # Resolve the exact diff base SHA once for both path filters and the
+      # affected-workspace detector: HEAD^1 on PR merge commits (preventing
+      # stale base.sha drift), merge_group.base_sha on merge_group, and
+      # event.before on main push.
+      - name: Resolve diff base SHA
+        id: base
+        if: steps.main_reuse.outputs.reused != 'true'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            parents=$(git rev-list --parents -n 1 HEAD | wc -w)
+            if [ "$parents" -ne 3 ]; then
+              git fetch --no-tags --filter=blob:none --unshallow 2>/dev/null || true
+            fi
+          else
+            candidate="${MERGE_GROUP_BASE_SHA:-${PUSH_BEFORE_SHA:-}}"
+            if [ -n "$candidate" ] && [ "$candidate" != "0000000000000000000000000000000000000000" ] && ! git cat-file -e "${candidate}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --filter=blob:none --depth=1 origin "$candidate" 2>/dev/null || true
+            fi
+          fi
+          sha=$(node scripts/ci/resolve-base-sha.mjs)
+          echo "base_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Resolved base_sha=${sha:-<full>}"
+
+      # Evaluate every CI path filter locally from git diff in one deterministic
+      # pass (replaces 11 sequential dorny/paths-filter API calls and retries).
+      - name: Evaluate path filters
+        id: filters
+        env:
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
+          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+        run: node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"
+
+      # Only dependency-input diffs call scripts/changed-dependencies.mjs
+      # (which imports js-yaml), so both the store mount and the root install
+      # skip on normal source PRs.
+      - name: Mount pnpm store
+        if: steps.filters.outputs.manifests == 'true'
+        uses: ./.github/actions/pnpm-store
+
       - name: Install root dependencies
-        if: steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true'
+        if: steps.filters.outputs.manifests == 'true'
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
-      - name: Detect changes
-        id: filter
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            kilocode_backend:
-              - 'apps/web/src/**'
-              - 'apps/web/.env'
-              - 'apps/web/.env.test'
-              - 'apps/web/.env.development.local.example'
-              - '.env.local.example'
-              - 'apps/web/package.json'
-              - 'apps/web/tsconfig.json'
-              - 'apps/web/tsconfig.*.json'
-              - 'apps/web/next.config.mjs'
-              - 'apps/web/ai-gateway-rewrites*.mjs'
-              - 'apps/ai-gateway/src/**'
-              - 'apps/web/jest.config.ts'
-              - 'apps/web/postcss.config.mjs'
-              - 'apps/web/sentry.*'
-              - 'packages/db/**'
-              - 'packages/encryption/**'
-              - 'packages/trpc/**'
-              - 'packages/web-shared/**'
-              - 'packages/worker-utils/**'
-              - 'services/session-ingest/**'
-              - 'tools/admin-audit/**'
-              - 'tools/lib/**'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-            cloud_agent_next:
-              - 'services/cloud-agent-next/**'
-              - '.github/workflows/ci.yml'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-            ai_gateway:
-              - 'apps/ai-gateway/**'
-              - 'apps/web/.env'
-              - 'apps/web/.env.test'
-              - 'packages/**'
-              - '.github/workflows/ci.yml'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-      - name: Detect changes (retry)
-        id: filter_retry
-        # Keep the filters byte-identical to the attempt above:
-        # scripts/changes-filter-retry.test.mjs fails the job when they drift.
-        if: steps.filter.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            kilocode_backend:
-              - 'apps/web/src/**'
-              - 'apps/web/.env'
-              - 'apps/web/.env.test'
-              - 'apps/web/.env.development.local.example'
-              - '.env.local.example'
-              - 'apps/web/package.json'
-              - 'apps/web/tsconfig.json'
-              - 'apps/web/tsconfig.*.json'
-              - 'apps/web/next.config.mjs'
-              - 'apps/web/ai-gateway-rewrites*.mjs'
-              - 'apps/ai-gateway/src/**'
-              - 'apps/web/jest.config.ts'
-              - 'apps/web/postcss.config.mjs'
-              - 'apps/web/sentry.*'
-              - 'packages/db/**'
-              - 'packages/encryption/**'
-              - 'packages/trpc/**'
-              - 'packages/web-shared/**'
-              - 'packages/worker-utils/**'
-              - 'services/session-ingest/**'
-              - 'tools/admin-audit/**'
-              - 'tools/lib/**'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-            cloud_agent_next:
-              - 'services/cloud-agent-next/**'
-              - '.github/workflows/ci.yml'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-            ai_gateway:
-              - 'apps/ai-gateway/**'
-              - 'apps/web/.env'
-              - 'apps/web/.env.test'
-              - 'packages/**'
-              - '.github/workflows/ci.yml'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-      # The harness-sdk filter runs as its own attempt/retry pair: it cannot
-      # drift from the shared pair above, whose filter set is pinned by
-      # scripts/changes-filter-retry.test.mjs.
-      - name: Detect harness-sdk changes
-        id: filter_harness
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            harness_sdk:
-              - 'packages/harness-sdk/**'
-      - name: Detect harness-sdk changes (retry)
-        id: filter_harness_retry
-        if: steps.filter_harness.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            harness_sdk:
-              - 'packages/harness-sdk/**'
-      - name: Detect ai-gateway-secure-proxy changes
-        id: filter_secure_proxy
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            ai_gateway_secure_proxy:
-              - 'apps/ai-gateway-secure-proxy/**'
-              - 'packages/ai-gateway-secure-proxy-contracts/**'
-              - 'packages/sts-contracts/**'
-              - 'packages/verify/**'
-              - '.github/workflows/ci.yml'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-      - name: Detect ai-gateway-secure-proxy changes (retry)
-        id: filter_secure_proxy_retry
-        if: steps.filter_secure_proxy.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            ai_gateway_secure_proxy:
-              - 'apps/ai-gateway-secure-proxy/**'
-              - 'packages/ai-gateway-secure-proxy-contracts/**'
-              - 'packages/sts-contracts/**'
-              - 'packages/verify/**'
-              - '.github/workflows/ci.yml'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-      - name: Detect diagram host changes
-        id: filter_diagram
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            mobile_diagram_host:
-              - 'apps/mobile/src/components/agents/markdown-mermaid*'
-              - 'apps/mobile/assets/vendor/mermaid-*'
-              - 'apps/web/tests/mobile-mermaid-host/**'
-              - 'apps/web/playwright.mobile-mermaid.config.ts'
-              - 'apps/web/package.json'
-              - '.github/workflows/ci.yml'
-              - 'pnpm-lock.yaml'
-      - name: Detect diagram host changes (retry)
-        id: filter_diagram_retry
-        if: steps.filter_diagram.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            mobile_diagram_host:
-              - 'apps/mobile/src/components/agents/markdown-mermaid*'
-              - 'apps/mobile/assets/vendor/mermaid-*'
-              - 'apps/web/tests/mobile-mermaid-host/**'
-              - 'apps/web/playwright.mobile-mermaid.config.ts'
-              - 'apps/web/package.json'
-              - '.github/workflows/ci.yml'
-              - 'pnpm-lock.yaml'
-      - name: Detect session-sync changes
-        id: filter_session_sync
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            session_sync:
-              - 'services/session-sync/**'
-              - 'packages/db/**'
-              - 'packages/worker-utils/**'
-              - '.github/workflows/ci.yml'
-              - 'pnpm-lock.yaml'
-      - name: Detect session-sync changes (retry)
-        id: filter_session_sync_retry
-        if: steps.filter_session_sync.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            session_sync:
-              - 'services/session-sync/**'
-              - 'packages/db/**'
-              - 'packages/worker-utils/**'
-              - '.github/workflows/ci.yml'
-              - 'pnpm-lock.yaml'
-      - name: Detect UTS identity-store changes
-        id: filter_uts
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            uts:
-              - 'services/uts/**'
-              - 'packages/sts-contracts/**'
-              - '.github/workflows/ci.yml'
-              - 'pnpm-lock.yaml'
-      - name: Detect UTS identity-store changes (retry)
-        id: filter_uts_retry
-        if: steps.filter_uts.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            uts:
-              - 'services/uts/**'
-              - 'packages/sts-contracts/**'
-              - '.github/workflows/ci.yml'
-              - 'pnpm-lock.yaml'
-      - name: Detect STS database-lease changes
-        id: filter_sts_db_lease
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            sts_db_lease:
-              - 'services/sts/**'
-              - 'packages/sts-contracts/**'
-              - 'scripts/prod-operator/**'
-              - 'scripts/check-production-db-startup.ts'
-              - 'apps/web/src/scripts/**'
-              - 'apps/web/src/lib/auth/revoke-all-device-sessions.ts'
-              - 'packages/db/src/database-url.ts'
-              - 'packages/web-shared/src/lib/drizzle.ts'
-              - '.github/actions/sts-db-lease/**'
-              - '.github/workflows/prod-operator-script.yml'
-              - '.github/workflows/ci.yml'
-              - 'pnpm-lock.yaml'
-      - name: Detect STS database-lease changes (retry)
-        id: filter_sts_db_lease_retry
-        if: steps.filter_sts_db_lease.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            sts_db_lease:
-              - 'services/sts/**'
-              - 'packages/sts-contracts/**'
-              - 'scripts/prod-operator/**'
-              - 'scripts/check-production-db-startup.ts'
-              - 'apps/web/src/scripts/**'
-              - 'apps/web/src/lib/auth/revoke-all-device-sessions.ts'
-              - 'packages/db/src/database-url.ts'
-              - 'packages/web-shared/src/lib/drizzle.ts'
-              - '.github/actions/sts-db-lease/**'
-              - '.github/workflows/prod-operator-script.yml'
-              - '.github/workflows/ci.yml'
-              - 'pnpm-lock.yaml'
-      # The ci-wiring job reads more than one workflow: two of its suites scan
-      # .github/workflows/ as a directory, so every workflow there is an input.
-      # The paths below are the inputs those suites read, each one taken from
-      # the suite that reads it: the workflows and the actions their cache keys
-      # hash, the scripts they execute, the workspace manifests and the lockfile
-      # they parse, the files two suites copy into a fixture root, and the node
-      # version and install policy every step runs on. A path that cannot reach
-      # one of them belongs elsewhere; a wider list only costs this one job.
-      - name: Detect wiring changes
-        id: filter_wiring
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            wiring:
-              - '.github/workflows/**'
-              - '.github/actions/**'
-              - 'scripts/**'
-              - 'services/cloud-agent-next/scripts/**'
-              - 'services/usage-ingest/scripts/provision-queues.mjs'
-              - '**/wrangler*.json'
-              - '**/wrangler*.toml'
-              - 'services/**/wrangler*.json*'
-              - 'services/**/wrangler*.toml'
-              - 'services/**/wrangler*.json*/**'
-              - '.wrangler/**'
-              - '.wrangler'
-              - 'services/.wrangler/**'
-              - 'services/.wrangler'
-              - 'services/*/.wrangler'
-              - 'services/*/.wrangler/**'
-              - 'services/sts/policy/ci-deploy-cloud*.yaml'
-              - 'services/sts/test/repo/external-workloads.json'
-              - 'packages/harness-sdk/tsconfig.json'
-              - 'package.json'
-              - '**/package.json'
-              - 'pnpm-workspace.yaml'
-              - 'pnpm-lock.yaml'
-              - 'patches/**'
-              - 'apps/mobile/eas.json'
-              - '.gitignore'
-              - '.nvmrc'
-              - '.npmrc'
-      - name: Detect wiring changes (retry)
-        id: filter_wiring_retry
-        if: steps.filter_wiring.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            wiring:
-              - '.github/workflows/**'
-              - '.github/actions/**'
-              - 'scripts/**'
-              - 'services/cloud-agent-next/scripts/**'
-              - 'services/usage-ingest/scripts/provision-queues.mjs'
-              - '**/wrangler*.json'
-              - '**/wrangler*.toml'
-              - 'services/**/wrangler*.json*'
-              - 'services/**/wrangler*.toml'
-              - 'services/**/wrangler*.json*/**'
-              - '.wrangler/**'
-              - '.wrangler'
-              - 'services/.wrangler/**'
-              - 'services/.wrangler'
-              - 'services/*/.wrangler'
-              - 'services/*/.wrangler/**'
-              - 'services/sts/policy/ci-deploy-cloud*.yaml'
-              - 'services/sts/test/repo/external-workloads.json'
-              - 'packages/harness-sdk/tsconfig.json'
-              - 'package.json'
-              - '**/package.json'
-              - 'pnpm-workspace.yaml'
-              - 'pnpm-lock.yaml'
-              - 'patches/**'
-              - 'apps/mobile/eas.json'
-              - '.gitignore'
-              - '.nvmrc'
-              - '.npmrc'
-      # The script chain behind `pnpm run test:scripts`. Every entry below comes
-      # from what a suite in that chain imports or reads: scripts/** for the
-      # mobile-artifacts, mobile-sbom, kilo-app-release, kilo-mcp-release and
-      # kilo-extension-release suites; dev/** for dev-local and the policy
-      # sources it imports; tools/oxlint/** for
-      # enumerates the route directories of both apps, the dev-local suites read
-      # the mobile design-gate sources and the mobile route files (the coverage
-      # map needs a row per route), the web env example, the auto-routing and
-      # meter dev-vars examples, the fake LLM used by the tunnel tests, the
-      # native build workflow, the web load-env module and four workspace
-      # packages (including the `@kilocode/sts-contracts` the dev-local policy
-      # runner imports). The extension suite pins the store build's sources
-      # allowlist in apps/extension/wxt.config.ts, and the store release workflow
-      # is the other caller of the notes script it tests, so a change to either
-      # starts the chain. None of this is web source outside those paths, so a
-      # web-only diff no longer starts the chain. Add an entry here when a suite
-      # starts reading a new path: a missing entry stops its suite silently on the
-      # change it protects.
-      - name: Detect script-suite changes
-        id: filter_test_scripts
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            test_scripts:
-              - 'scripts/**'
-              - 'dev/**'
-              - 'tools/oxlint/**'
-              - 'apps/web/ai-gateway-rewrites*.mjs'
-              - 'apps/web/src/app/**/route.ts'
-              - 'apps/ai-gateway/src/app/**/route.ts'
-              - 'apps/web/src/lib/load-env.ts'
-              - 'apps/web/.env.development.local.example'
-              - 'apps/mobile/src/lib/design-gate/**'
-              - 'apps/mobile/src/app/**'
-              - 'services/*/package.json'
-              - 'services/*/wrangler.jsonc'
-              - 'services/notifications/src/secrets.ts'
-              - 'services/sts/policy/**'
-              - 'services/sts/src/policy/schema.ts'
-              - 'services/sts/src/policy/local.ts'
-              - 'services/auto-routing/.dev.vars.example'
-              - 'services/container-usage-meter/.dev.vars.example'
-              - 'services/cloud-agent-next/test/e2e/**'
-              - '.github/workflows/mobile-native-build.yml'
-              - '.github/workflows/extension-store-release.yml'
-              - '.github/workflows/kilo-mcp-release.yml'
-              - '.github/workflows/deploy-production.yml'
-              - 'apps/extension/wxt.config.ts'
-              - 'packages/db/**'
-              - 'packages/worker-utils/**'
-              - 'packages/session-ingest-contracts/**'
-              - 'packages/sts-contracts/**'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-      - name: Detect script-suite changes (retry)
-        id: filter_test_scripts_retry
-        if: steps.filter_test_scripts.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            test_scripts:
-              - 'scripts/**'
-              - 'dev/**'
-              - 'tools/oxlint/**'
-              - 'apps/web/ai-gateway-rewrites*.mjs'
-              - 'apps/web/src/app/**/route.ts'
-              - 'apps/ai-gateway/src/app/**/route.ts'
-              - 'apps/web/src/lib/load-env.ts'
-              - 'apps/web/.env.development.local.example'
-              - 'apps/mobile/src/lib/design-gate/**'
-              - 'apps/mobile/src/app/**'
-              - 'services/*/package.json'
-              - 'services/*/wrangler.jsonc'
-              - 'services/notifications/src/secrets.ts'
-              - 'services/sts/policy/**'
-              - 'services/sts/src/policy/schema.ts'
-              - 'services/sts/src/policy/local.ts'
-              - 'services/auto-routing/.dev.vars.example'
-              - 'services/container-usage-meter/.dev.vars.example'
-              - 'services/cloud-agent-next/test/e2e/**'
-              - '.github/workflows/mobile-native-build.yml'
-              - '.github/workflows/extension-store-release.yml'
-              - '.github/workflows/kilo-mcp-release.yml'
-              - '.github/workflows/deploy-production.yml'
-              - 'apps/extension/wxt.config.ts'
-              - 'packages/db/**'
-              - 'packages/worker-utils/**'
-              - 'packages/session-ingest-contracts/**'
-              - 'packages/sts-contracts/**'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-      # The Postgres and Durable Object regressions of the same job: the meter
-      # suite and the two session-ingest suites read the trees below, and each
-      # workspace named here is one the two packages declare or import. A
-      # workspace further down that closure, and a file a suite reads as data,
-      # are covered by the detector answers this job's gate also reads. These
-      # suites read no script input, so they get their own subject and the chain
-      # above does not run for a service-only change.
-      - name: Detect data-regression changes
-        id: filter_test_scripts_db
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            test_scripts_db:
-              - 'services/session-ingest/**'
-              - 'services/container-usage-meter/**'
-              - 'packages/db/**'
-              - 'packages/encryption/**'
-              - 'packages/app-shared/**'
-              - 'packages/notifications/**'
-              - 'packages/worker-utils/**'
-              - 'packages/session-ingest-contracts/**'
-              - 'packages/container-usage/**'
-              - 'packages/organization-entitlement/**'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-      - name: Detect data-regression changes (retry)
-        id: filter_test_scripts_db_retry
-        if: steps.filter_test_scripts_db.outcome == 'failure'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            test_scripts_db:
-              - 'services/session-ingest/**'
-              - 'services/container-usage-meter/**'
-              - 'packages/db/**'
-              - 'packages/encryption/**'
-              - 'packages/app-shared/**'
-              - 'packages/notifications/**'
-              - 'packages/worker-utils/**'
-              - 'packages/session-ingest-contracts/**'
-              - 'packages/container-usage/**'
-              - 'packages/organization-entitlement/**'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-      # A pull request and a main push both check only the workspaces their own
-      # diff can affect: the pull request the branch's base, the push the commit
-      # main moved from. The merge queue passes no base, so it still checks
-      # every workspace as the last gate before a merge. A base that is not a
-      # commit in the checkout (a first push or a force push) selects every
-      # workspace too. The document names the base it was computed for, so the
-      # matrix step below reuses it instead of selecting the repository again.
       - name: Detect affected workspaces
         id: affected
         env:
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
-          CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filter.outputs.cloud_agent_next || steps.filter_retry.outputs.cloud_agent_next }}
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
+          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
         run: |
+          if [ "$MAIN_REUSED" = "true" ]; then
+            empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[]}'
+            {
+              echo "affected=$empty"
+              echo "full=false"
+              echo "typecheck_groups=[]"
+              echo "typecheck_groups_non_trpc=[]"
+              echo "lint_groups=[]"
+              echo "lint_groups_non_trpc=[]"
+              echo "cloud_agent_next_parts=[]"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           affected=$(node scripts/affected-workspaces.mjs "$BASE_SHA")
           jq . <<< "$affected"
-          # The matrix groups this selection pays for. scripts/affected-workspaces.mjs
-          # owns the decision, so the trpc rows follow the extension's own
-          # workflow: extension-ci.yml typechecks and lints the extension for
-          # this same selection, so those rows run only on a full check. That
-          # keeps the extension's gate on the merge queue, whose workflow has no
-          # extension trigger.
           groups=$(node scripts/affected-workspaces.mjs --groups <<< "$affected")
-          # Only the trpc rows read the trpc-declarations artifact, so those
-          # rows get their own jobs. These lists drive the matrices that must
-          # start as soon as `changes` completes.
+          # extension-ci.yml has no merge_group trigger, so a scoped merge_group
+          # batch that reaches apps/extension keeps the trpc typecheck and lint
+          # rows here.
+          if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] && jq -e '.dirs | index("apps/extension") != null' <<< "$affected" >/dev/null; then
+            groups=$(jq -c '{typecheck_groups: ((.typecheck_groups + ["trpc"]) | unique), lint_groups: ((.lint_groups + ["trpc"]) | unique)}' <<< "$groups")
+          fi
           typecheck_groups_non_trpc=$(jq -c '[.typecheck_groups[] | select(. != "trpc")]' <<< "$groups")
           lint_groups_non_trpc=$(jq -c '[.lint_groups[] | select(. != "trpc")]' <<< "$groups")
-          # Every part when cloud-agent-next is affected. When only its tests
-          # read changed data, the unit part covers a reading test under src/,
-          # scripts/ or test/unit/; any other reading test runs every part.
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
-            ["unit", "workers", "wrapper-process", "other"] as $all |
+            ["unit", "workers-1", "workers-2", "workers-3", "wrapper-process", "wrapper-other", "other"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
               | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit" else $all[] end
             ] | unique end' <<< "$affected")
           {
             echo "affected=$(jq -c . <<< "$affected")"
-            # The two service outputs below read this flag: a selection that
-            # could not attribute the change names every workspace, and these
-            # suites read none of them for such a diff.
             echo "full=$(jq -r .full <<< "$affected")"
             echo "typecheck_groups=$(jq -c .typecheck_groups <<< "$groups")"
             echo "typecheck_groups_non_trpc=$typecheck_groups_non_trpc"
@@ -699,33 +181,74 @@ jobs:
             echo "cloud_agent_next_parts=$cloud_agent_next_parts"
           } >> "$GITHUB_OUTPUT"
 
-      # Also test the workspaces whose tests read changed data
-      # (test_only_dirs); their typecheck and lint stay skipped. The matrix
-      # decides from the document the step above published, so one run selects
-      # the repository once.
       - name: Detect changed workspaces with tests
         id: workspaces
         env:
           AFFECTED: ${{ steps.affected.outputs.affected }}
-          HARNESS_SDK: ${{ steps.filter_harness.outputs.harness_sdk || steps.filter_harness_retry.outputs.harness_sdk }}
+          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk }}
+          RUNNER_MEDIUM: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+          RUNNER_LARGE: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
         run: |
+          if [ "$MAIN_REUSED" = "true" ]; then
+            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           mapfile -t includes < <(jq -r '.test_only_dirs[] | ("--include", .)' <<< "$AFFECTED")
           excludes=(--exclude services/cloud-agent-next --exclude apps/web --exclude apps/mobile)
-          # The dedicated harness-sdk job runs the same vitest suite through
-          # check:ci when the filter matches, so the matrix entry only repeats
-          # it. A dependency-driven selection (lockfile change, filter false)
-          # keeps calling for it.
           if [ "$HARNESS_SDK" = "true" ]; then
             excludes+=(--exclude packages/harness-sdk)
           fi
           matrix=$(scripts/changed-workspaces.sh "${excludes[@]}" "${includes[@]}")
-          # The STS Worker suite splits by file so its rows run in parallel: each mint file is one
-          # row, and the rest of the suite runs in two shards beside the repo and runtime suites.
-          # One mint file alone ran about as long as every other STS suite combined.
-          matrix=$(jq -c '[.[] | if .name == "cloudflare-sts"
-            then (. + {suite:"mint-core"}), (. + {suite:"mint-policy"}), (. + {suite:"mint-ci"}),
-                 (. + {suite:"mint-refusals"}), (. + {suite:"rest-1"}), (. + {suite:"rest-2"})
-            else . end]' <<< "$matrix")
+          matrix=$(jq -c --arg med "$RUNNER_MEDIUM" --arg large "$RUNNER_LARGE" '
+            [
+              "cloudflare-usage-ingest",
+              "cloudflare-session-sync",
+              "kilo-chat",
+              "kilo-extension",
+              "kiloclaw",
+              "cloudflare-audit-relay",
+              "cloudflare-git-token-service",
+              "notifications",
+              "cloudflare-internal-read-proxy",
+              "event-service",
+              "github-app-relay",
+              "cloudflare-webhook-agent-ingest",
+              "cloudflare-scim-sync",
+              "@kilocode/harness-sdk",
+              "kiloclaw-billing",
+              "kilo-mcp",
+              "cloudflare-session-ingest",
+              "@kilocode/worker-utils",
+              "@kilocode/auto-routing-contracts"
+            ] as $heavy |
+            [.[] | .name as $n |
+              if $n == "cloudflare-sts" then
+                (. + {suite:"mint-core", runner:$med}),
+                (. + {suite:"mint-policy", runner:$med}),
+                (. + {suite:"mint-ci", runner:$med}),
+                (. + {suite:"mint-refusals", runner:$med}),
+                (. + {suite:"rest-1", runner:$large}),
+                (. + {suite:"rest-2", runner:$large}),
+                (. + {suite:"rest-3", runner:$large}),
+                (. + {suite:"rest-4", runner:$large}),
+                (. + {suite:"node", runner:$large})
+              elif $n == "cloudflare-uts" then
+                (. + {suite:"shard-1", runner:$large}),
+                (. + {suite:"shard-2", runner:$large}),
+                (. + {suite:"shard-3", runner:$large}),
+                (. + {suite:"shard-4", runner:$large}),
+                (. + {suite:"repo-script", runner:$large})
+              elif $n == "auto-routing-benchmark" then
+                (. + {suite:"vitest-1", runner:$large}),
+                (. + {suite:"vitest-2", runner:$large}),
+                (. + {suite:"deploy-python", runner:$large})
+              elif ($heavy | index($n)) != null then
+                (. + {runner:$large})
+              else
+                .
+              end
+            ]' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # The workflow wiring suites and the checks that read the workflows. No job
@@ -741,7 +264,7 @@ jobs:
   ci-wiring:
     needs: changes
     if: needs.changes.outputs.wiring == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -753,7 +276,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -825,6 +348,9 @@ jobs:
           scripts/firewall-rule-inventory.test.mjs
           scripts/vercel-firewall-rules.test.mjs
           scripts/ci/mcp-catalog-token.test.mjs
+          scripts/ci/resolve-base-sha.test.mjs
+          scripts/ci/verify-main-tree-reuse.test.mjs
+          scripts/ci/match-path-filters.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
@@ -915,11 +441,8 @@ jobs:
   # of building it again.
   trpc-declarations:
     needs: changes
-    # Only the trpc rows consume the declarations, so only they wait for this
-    # job. The web and packages typecheck rows and the lint-rest row run in
-    # jobs that need `changes` alone and never read packages/trpc/dist.
     if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -930,7 +453,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -946,7 +469,7 @@ jobs:
         run: pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo
 
       - name: Restore or build tRPC declarations
-        uses: $/.github/actions/trpc-declarations
+        uses: ./.github/actions/trpc-declarations
 
       - name: Upload tRPC declarations
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -967,9 +490,7 @@ jobs:
       matrix:
         group: ${{ fromJSON(needs.changes.outputs.typecheck_groups_non_trpc) }}
     name: typecheck (${{ matrix.group }})
-    # tsgo loads the whole web program, which outgrows the 8 GB of the default
-    # 2 vCPU runner. The 4 vCPU runner has 16 GB.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -980,7 +501,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -993,12 +514,13 @@ jobs:
       # The harness-sdk row of workspace-tests saves the compiled plugin; this
       # group only reads it, so a skipped saver costs a compile, never a failure.
       - name: Restore compiler plugins
-        uses: $/.github/actions/ttsc-plugin-cache
+        uses: ./.github/actions/ttsc-plugin-cache
 
       - name: Typecheck
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
+          GOMEMLIMIT: 'off'
         run: scripts/typecheck-all.sh --group "$GROUP"
 
   # The trpc typecheck row: the extension group, the only typecheck row that
@@ -1011,9 +533,7 @@ jobs:
     needs: [changes, trpc-declarations]
     if: always() && needs.changes.result == 'success' && contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc')
     name: typecheck (trpc)
-    # tsgo loads the whole web program, which outgrows the 8 GB of the default
-    # 2 vCPU runner. The 4 vCPU runner has 16 GB.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1024,7 +544,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1037,7 +557,7 @@ jobs:
       # The harness-sdk row of workspace-tests saves the compiled plugin; this
       # group only reads it, so a skipped saver costs a compile, never a failure.
       - name: Restore compiler plugins
-        uses: $/.github/actions/ttsc-plugin-cache
+        uses: ./.github/actions/ttsc-plugin-cache
 
       - name: Download tRPC declarations
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1079,8 +599,7 @@ jobs:
       matrix:
         group: ${{ fromJSON(needs.changes.outputs.lint_groups_non_trpc) }}
     name: lint (${{ matrix.group }})
-    # Type-aware lint loads the same program as the typecheck groups.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1091,7 +610,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1117,8 +636,7 @@ jobs:
     needs: [changes, trpc-declarations]
     if: always() && needs.changes.result == 'success' && contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
     name: lint (trpc)
-    # Type-aware lint loads the same program as the typecheck groups.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1129,7 +647,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1148,7 +666,7 @@ jobs:
       # A full lint also covers apps/mobile, which needs the harness SDK build.
       - name: Restore or build the harness SDK
         if: contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint')
-        uses: $/.github/actions/harness-sdk-build
+        uses: ./.github/actions/harness-sdk-build
 
       - name: Lint
         env:
@@ -1188,7 +706,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1220,7 +738,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1235,17 +753,17 @@ jobs:
         env:
           POSTGRES_URL: postgresql://unused:unused@localhost:5432/unused
 
-  # Four shards run the web Jest suite in parallel; the `test` job below
-  # reports the combined result under the required check name. It also runs
-  # when a web test reads changed data.
+  # On scoped PRs affecting only web/web-shared/ai-gateway sources, runs one
+  # fast `--findRelatedTests` shard; on merge_group, main push, or shared-input
+  # PRs, fans out across 8 parallel shards.
   web-test:
     needs: changes
     if: needs.changes.outputs.kilocode_backend == 'true' || contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
-    name: web-test (${{ matrix.shard }}/4)
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/8)', matrix.shard) }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(needs.changes.outputs.web_test_shards) }}
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
@@ -1301,7 +819,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1319,20 +837,55 @@ jobs:
       - name: Run web tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pnpm --filter web test --shard="$SHARD/4"
+          WEB_TEST_MODE: ${{ needs.changes.outputs.web_test_mode }}
+          WEB_TEST_FILES: ${{ needs.changes.outputs.web_test_files }}
+        run: |
+          if [ "$WEB_TEST_MODE" = "related" ]; then
+            mapfile -t related_files < <(jq -r --arg root "$GITHUB_WORKSPACE" '.[] | "\($root)/\(.)"' <<< "$WEB_TEST_FILES")
+            if [ ${#related_files[@]} -gt 0 ]; then
+              pnpm --filter web test --findRelatedTests "${related_files[@]}" --passWithNoTests
+              exit 0
+            fi
+          fi
+          pnpm --filter web test --shard="$SHARD/8"
 
+  # Containerless script-suite job: runs in parallel with test-scripts-db
+  # without pulling or booting Postgres/Redis containers.
   test-scripts:
     needs: changes
-    # Two filters gate this job, and each step below reads the subject it needs,
-    # so a run that only one of them starts skips the other's steps. The two
-    # detector answers cover what a filter cannot name: a workspace in the
-    # closure of the packages these suites import, and data a suite reads as a
-    # file. A web-source diff matches no filter and no service, and the required
-    # `test` job passes this skipped job.
-    if: needs.changes.outputs.test_scripts == 'true' || needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true'
-    # The Postgres regressions ran on the large runner in the job this one
-    # replaces. The builder cleanup test drives two claims against the same
-    # rows, so keep the runner it was written for.
+    if: needs.changes.outputs.test_scripts == 'true'
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    timeout-minutes: 20
+    env:
+      NODE_ENV: test
+      TERM: xterm-256color
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run script tests
+        run: pnpm run test:scripts
+
+  # Postgres and Durable Object data regressions, split from test-scripts so
+  # script-only PRs skip container startup and DB-only PRs skip script suites.
+  test-scripts-db:
+    needs: changes
+    if: needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true'
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
@@ -1378,12 +931,6 @@ jobs:
       UPSTASH_REDIS_REST_URL: http://localhost:8079
       UPSTASH_REDIS_REST_TOKEN: example_token
       JEST_MAX_WORKERS: 2
-      # The dev-local tmux suite attaches a real client through script(1). A
-      # runner whose TERM is unset or dumb leaves tmux unable to drive that
-      # terminal ("terminal does not support clear"), the attach never
-      # completes, and the foreign-client test times out. Pin a real type so
-      # the suite does not depend on the runner image's terminal environment.
-      TERM: xterm-256color
 
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1394,7 +941,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1404,14 +951,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run script tests
-        if: needs.changes.outputs.test_scripts == 'true'
-        run: pnpm run test:scripts
-
       - name: Run container usage Postgres tests
         if: needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true'
-        # The meter suite connects to POSTGRES_URL directly. Avoid the Jest worker
-        # suffix that computeDatabaseUrl adds whenever NODE_ENV=test.
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter container-usage-meter test:postgres
 
       - name: Run Session Ingest Durable Object regressions
@@ -1420,19 +961,10 @@ jobs:
 
       - name: Run Session Ingest Postgres tests
         if: needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true'
-        # Copies of shared tables and the worktree regressions read the migrated
-        # schema, and this step runs alone when only the detector selects this
-        # service, so it applies the migrations instead of relying on the meter
-        # step above.
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres
 
       - name: Run worker-utils membership Postgres tests
-        # The detector names a workspace in the dependency closure of
-        # `@kilocode/worker-utils`, so this step runs whenever the membership
-        # rule or one of its readers changes.
         if: needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.data_meter == 'true'
-        # The suite reads the organizations and memberships tables directly, so
-        # it applies the migrations when it is the only step that runs.
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres
 
   # In its own job, madge runs beside the script tests instead of before them.
@@ -1450,7 +982,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1480,6 +1012,7 @@ jobs:
       - browser-acl
       - web-test
       - test-scripts
+      - test-scripts-db
       - dependency-cycle-check
       - workspace-tests
       - drizzle-check
@@ -1522,7 +1055,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1580,7 +1113,7 @@ jobs:
   build-ai-gateway:
     needs: changes
     if: needs.changes.outputs.ai_gateway == 'true' && (fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, 'ai-gateway'))
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1591,7 +1124,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1643,7 +1176,7 @@ jobs:
   build-ai-gateway-secure-proxy:
     needs: changes
     if: needs.changes.outputs.ai_gateway_secure_proxy == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1654,7 +1187,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1718,7 +1251,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1766,12 +1299,14 @@ jobs:
         run: pnpm --filter cloud-agent-next test
 
       - name: Build runtime artifacts for Worker integration tests
-        if: matrix.part == 'workers'
+        if: startsWith(matrix.part, 'workers-')
         run: pnpm --filter cloud-agent-next build:wrapper
 
       - name: Run cloud-agent-next Workers tests
-        if: matrix.part == 'workers'
-        run: pnpm --filter cloud-agent-next test:integration
+        if: startsWith(matrix.part, 'workers-')
+        env:
+          SHARD: ${{ matrix.part == 'workers-1' && '1' || matrix.part == 'workers-2' && '2' || '3' }}
+        run: pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/3"
 
       - name: Build wrapper bundles with isolated production dependencies
         if: matrix.part == 'other'
@@ -1812,7 +1347,7 @@ jobs:
       # Every other wrapper test file, in bun's own discovery order: some
       # files mock modules for the whole process, so the order matters.
       - name: Run the other wrapper tests
-        if: matrix.part == 'other'
+        if: matrix.part == 'wrapper-other'
         working-directory: services/cloud-agent-next/wrapper
         run: bun test src --path-ignore-patterns='**/control-plane/process.test.ts'
 
@@ -1823,7 +1358,7 @@ jobs:
   harness-sdk:
     needs: changes
     if: needs.changes.outputs.harness_sdk == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1834,7 +1369,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1853,7 +1388,7 @@ jobs:
       # The check below builds the SDK, so this job stores the plugin cache.
       - name: Restore compiler plugins
         id: plugins
-        uses: $/.github/actions/ttsc-plugin-cache
+        uses: ./.github/actions/ttsc-plugin-cache
 
       # Everything but the timing gate, which needs a machine nobody else is
       # using. The migration check is why this job exists: the store's SQL is
@@ -1884,7 +1419,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1923,7 +1458,7 @@ jobs:
   session-sync-postgres:
     needs: changes
     if: needs.changes.outputs.session_sync == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
     services:
@@ -1952,7 +1487,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1994,7 +1529,7 @@ jobs:
   uts-postgres:
     needs: changes
     if: needs.changes.outputs.uts == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
     services:
@@ -2033,7 +1568,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -2089,7 +1624,7 @@ jobs:
   sts-db-lease-postgres:
     needs: changes
     if: needs.changes.outputs.sts_db_lease == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
     services:
@@ -2131,7 +1666,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -2167,7 +1702,7 @@ jobs:
       contains(fromJSON(needs.changes.outputs.affected).packages, 'cloud-agent-next') ||
       contains(fromJSON(needs.changes.outputs.affected).packages, 'cloudflare-webhook-agent-ingest') ||
       contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'cloudflare-webhook-agent-ingest')
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -2178,7 +1713,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -2204,7 +1739,7 @@ jobs:
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
     name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -2215,7 +1750,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -2243,41 +1778,62 @@ jobs:
       - name: Restore compiler plugins
         id: plugins
         if: matrix.workspace.name == '@kilocode/harness-sdk'
-        uses: $/.github/actions/ttsc-plugin-cache
+        uses: ./.github/actions/ttsc-plugin-cache
 
       - name: Run tests
-        if: matrix.workspace.name != 'cloudflare-sts' && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group')
+        if: >-
+          matrix.workspace.name != 'cloudflare-sts' &&
+          matrix.workspace.name != 'cloudflare-uts' &&
+          matrix.workspace.name != 'auto-routing-benchmark' &&
+          (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group')
         env:
           WORKSPACE: ${{ matrix.workspace.name }}
         run: pnpm --filter "$WORKSPACE" test
 
-      # The egress stack ships a CloudFormation template outside the service's vitest include,
-      # so its row also runs the template test that asserts the network and IAM properties.
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress'
         run: pnpm --filter @kilocode/github-egress test:aws-templates
 
-      # One mint file per row: the matrix names the file, so four rows run the four files in
-      # parallel and no row pays for the others' tests.
       - name: Run STS mint tests
         if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-')
         env:
           SUITE: ${{ matrix.workspace.suite }}
         run: pnpm --filter cloudflare-sts run test:workers "test/worker/$SUITE.test.ts"
 
-      # The rest of the Worker suite shards by file. The repo and runtime suites need no Postgres
-      # and run in one row, so the second shard carries the Worker files alone. Only the two rest
-      # rows run this: a mint row's own file is its whole suite.
       - name: Run remaining STS tests
         if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-')
         env:
-          SHARD: ${{ matrix.workspace.suite == 'rest-2' && '2' || '1' }}
+          SHARD: ${{ matrix.workspace.suite == 'rest-1' && '1' || matrix.workspace.suite == 'rest-2' && '2' || matrix.workspace.suite == 'rest-3' && '3' || '4' }}
         run: |
-          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/2"
+          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/4"
 
       - name: Run STS repo and runtime tests
-        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'rest-1'
+        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node'
         run: pnpm --filter cloudflare-sts run test:node
+
+      - name: Run UTS Worker test shards
+        if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-')
+        env:
+          SHARD: ${{ matrix.workspace.suite == 'shard-1' && '1' || matrix.workspace.suite == 'shard-2' && '2' || matrix.workspace.suite == 'shard-3' && '3' || '4' }}
+        run: pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/4"
+
+      - name: Run UTS repo, script, and unit tests
+        if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script'
+        run: |
+          if jq -e '.scripts["test:unit"]' services/uts/package.json >/dev/null; then
+            pnpm --filter cloudflare-uts run test:unit
+          fi
+          pnpm --filter cloudflare-uts run test:repo && pnpm --filter cloudflare-uts run test:script
+
+      - name: Run auto-routing-benchmark vitest shards
+        if: matrix.workspace.name == 'auto-routing-benchmark' && startsWith(matrix.workspace.suite, 'vitest-')
+        env:
+          SHARD: ${{ matrix.workspace.suite == 'vitest-2' && '2' || '1' }}
+        run: pnpm --filter auto-routing-benchmark exec vitest run --shard="$SHARD/2"
+
+      - name: Run auto-routing-benchmark deploy and Python tests
+        if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'deploy-python'
+        run: pnpm --filter auto-routing-benchmark run test:deploy && pnpm --filter auto-routing-benchmark run test:python
 
       # Stores what the run compiled, unless this run selected the harness-sdk
       # job, which stores it then.

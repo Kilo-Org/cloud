@@ -346,6 +346,11 @@ test('partial selections distinguish direct roots, include dev for web, and hash
     'cloudflare-sts node policy suite fails closed (uncacheable)'
   );
   assert.equal(
+    run(repo.root, argsFor('services/sts', 'test', ['--shard', 'node'])).cacheable,
+    'false',
+    'services/sts dir target also fails closed for node policy suite'
+  );
+  assert.equal(
     run(repo.root, argsFor('cloudflare-uts', 'test', ['--shard', 'shard-1'])).cacheable,
     'true',
     'cloudflare-uts Worker shard stays cacheable'
@@ -354,6 +359,11 @@ test('partial selections distinguish direct roots, include dev for web, and hash
     run(repo.root, argsFor('cloudflare-uts', 'test', ['--shard', 'repo-script'])).cacheable,
     'false',
     'cloudflare-uts repo-script policy suite fails closed (uncacheable)'
+  );
+  assert.equal(
+    run(repo.root, argsFor('services/uts', 'test', ['--shard', 'repo-script'])).cacheable,
+    'false',
+    'services/uts dir target also fails closed for repo-script policy suite'
   );
 
   // Editing patches/ invalidates check keys.

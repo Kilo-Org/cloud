@@ -190,16 +190,31 @@ if [ -n "$group" ]; then
       # The partition comes from the same rule the detector and the cache key
       # read: sorted package names dealt alternately across the two groups.
       package_group_members=$(node "$script_dir/affected-workspaces.mjs" --package-group "$group")
+      other_group="packages-2"
+      [ "$group" = "packages-2" ] && other_group="packages-1"
+      other_members=$(node "$script_dir/affected-workspaces.mjs" --package-group "$other_group")
       filters=()
       if [ "$full" = true ]; then
-        while IFS= read -r name; do
-          [ -z "$name" ] && continue
-          filters+=(--filter "$name")
-        done <<< "$package_group_members"
+        if [ "$group" = "packages-1" ]; then
+          # Run every non-excluded workspace except packages-2 so any workspace
+          # missed by static partition enumeration still typechecks in full mode.
+          filters+=(
+            "${workspace_typecheck_filters[@]}"
+            --filter '!@kilocode/storybook'
+            --filter '!kilo-app'
+            --filter '!kilo-extension'
+          )
+          while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            filters+=(--filter "!$name")
+          done <<< "$other_members"
+        else
+          while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            filters+=(--filter "$name")
+          done <<< "$package_group_members"
+        fi
       else
-        other_group="packages-2"
-        [ "$group" = "packages-2" ] && other_group="packages-1"
-        other_members=$(node "$script_dir/affected-workspaces.mjs" --package-group "$other_group")
         while IFS= read -r name; do
           [ -z "$name" ] && continue
           case "$name" in

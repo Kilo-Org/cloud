@@ -202,11 +202,40 @@ function hasForbiddenDatabaseCredentialUri(
     const openingDelim = isProse && start > 0 ? value[start - 1] : '';
     let scoped = value.slice(start);
     let hasEnclosingDelim = false;
-    if (openingDelim === '"' || openingDelim === "'" || openingDelim === '`') {
-      const closingIdx = value.indexOf(openingDelim, start + match[0].length);
-      if (closingIdx !== -1) {
-        scoped = value.slice(start, closingIdx);
-        hasEnclosingDelim = true;
+    if (openingDelim === '`') {
+      // Match an exact CommonMark backtick delimiter run of equal length.
+      let runLen = 0;
+      for (let i = start - 1; i >= 0 && value[i] === '`'; i--) {
+        runLen++;
+      }
+      const closingRun = '`'.repeat(runLen);
+      let searchPos = start + match[0].length;
+      while (searchPos < value.length) {
+        const idx = value.indexOf(closingRun, searchPos);
+        if (idx === -1) break;
+        const prevIsTick = idx > 0 && value[idx - 1] === '`';
+        const nextIsTick = idx + runLen < value.length && value[idx + runLen] === '`';
+        if (!prevIsTick && !nextIsTick) {
+          scoped = value.slice(start, idx);
+          hasEnclosingDelim = true;
+          break;
+        }
+        searchPos = idx + 1;
+      }
+    } else if (openingDelim === '"' || openingDelim === "'") {
+      // Require a real closing-token boundary (end of string or whitespace/closing punctuation)
+      // so an embedded apostrophe/quote inside userinfo does not terminate the scan before `@`.
+      let searchPos = start + match[0].length;
+      while (searchPos < value.length) {
+        const idx = value.indexOf(openingDelim, searchPos);
+        if (idx === -1) break;
+        const afterChar = idx + 1 < value.length ? value[idx + 1] : '';
+        if (afterChar === '' || /[\s.,;:!?)\]}]/.test(afterChar)) {
+          scoped = value.slice(start, idx);
+          hasEnclosingDelim = true;
+          break;
+        }
+        searchPos = idx + 1;
       }
     }
 

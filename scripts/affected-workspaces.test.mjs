@@ -433,8 +433,8 @@ test('the packages typecheck groups partition sorted package names alternately',
     'c-package',
   ]);
   assert.deepEqual(partitioned, {
-    'packages-1': ['a-package', 'c-package', 'z-package'],
-    'packages-2': ['b-package'],
+    'packages-1': ['a-package', 'c-package'],
+    'packages-2': ['b-package', 'z-package'],
   });
 });
 

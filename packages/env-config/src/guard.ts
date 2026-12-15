@@ -231,10 +231,10 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
     // Reject database connection URIs carrying password query parameters (e.g. PostgreSQL
     // `?password=...`, `?passfile=...`, `?sslpassword=...`, `?pwd=...`) before any dev-host
     // exception.
-    const rawQueryIdx = tail.indexOf('?');
+    const rawQueryIdx = candidate.indexOf('?');
     if (rawQueryIdx !== -1) {
-      const rawQuery = tail.slice(rawQueryIdx + 1).split('#')[0] ?? '';
-      if (/(?:^|[&;\s"'`<>])(?:password|pwd|passfile|sslpassword)\s*=/i.test(rawQuery)) {
+      const rawQuery = candidate.slice(rawQueryIdx + 1).split('#')[0] ?? '';
+      if (/(?:^|[&;])(?:password|pwd|passfile|sslpassword)\s*=/i.test(rawQuery)) {
         return true;
       }
     }

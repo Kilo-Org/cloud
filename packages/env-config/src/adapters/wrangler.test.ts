@@ -99,5 +99,6 @@ describe('wrangler JSONC adapter', () => {
     const src = '{"name":"demo","env":{"local":{"name":"demo-local"}}}';
     expect(readWranglerVars(src, 'local')).toEqual(new Map());
     expect(() => readWranglerVars(src, 'missing')).toThrow(/does not define env\.missing/);
+    expect(() => readWranglerVars(src, '__proto__')).toThrow(/does not define env\.__proto__/);
   });
 });

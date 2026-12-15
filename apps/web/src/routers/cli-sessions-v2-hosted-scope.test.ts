@@ -33,6 +33,22 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'test-cloud-agent-control-token' })),
 }));
+jest.mock('@kilocode/web-shared/lib/config.server', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@kilocode/web-shared/lib/config.server'
+  );
+  return {
+    ...actual,
+    SESSION_INGEST_WORKER_URL: 'https://test-ingest.example.com',
+  };
+});
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual: Record<string, unknown> = jest.requireActual('@/lib/auth/kilo-token-signing');
+  return {
+    ...actual,
+    generateBoundedInternalServiceToken: jest.fn(async () => 'test-internal-token'),
+  };
+});
 
 jest.mock('@/lib/cloud-agent/hosted-session-rows', () => {
   const actual = jest.requireActual('@/lib/cloud-agent/hosted-session-rows') as Record<
@@ -53,11 +69,13 @@ import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/or
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
+  shared_cloud_agent_sessions,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/test-utils';
+import { cliSessionsV2Router } from '@/routers/cli-sessions-v2-router';
 
 const PERSONAL_SESSION = 'ses_11111111111111111111111111';
 const ORG_SESSION = 'ses_22222222222222222222222222';
@@ -65,6 +83,7 @@ const PERSONAL_CLOUD = 'workspace_11111111-1111-4111-8111-111111111111';
 const ORG_CLOUD = 'workspace_22222222-2222-4222-8222-222222222222';
 
 let user: User;
+let otherUser: User;
 let organization: Organization;
 
 function summary(sessionID: string, cloudAgentSessionId: string, tenant: object, title: string) {
@@ -103,6 +122,10 @@ beforeAll(async () => {
     google_user_email: 'cli-sessions-hosted-scope@example.com',
     google_user_name: 'Hosted Scope User',
   });
+  otherUser = await insertTestUser({
+    google_user_email: 'cli-sessions-hosted-scope-other@example.com',
+    google_user_name: 'Hosted Scope Other User',
+  });
   organization = await createTestOrganization('hosted-scope', user.id, 0);
   await addUserToOrganization(organization.id, user.id, 'member');
 });
@@ -111,6 +134,9 @@ beforeEach(async () => {
   mockCandidates.mockReset();
   mockLookupSummary.mockReset();
   await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.kilo_user_id, [user.id]));
+  await db
+    .delete(shared_cloud_agent_sessions)
+    .where(inArray(shared_cloud_agent_sessions.kilo_user_id, [user.id, otherUser.id]));
   await db.insert(cli_sessions_v2).values([
     {
       session_id: PERSONAL_SESSION,
@@ -144,6 +170,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+  await db
+    .delete(shared_cloud_agent_sessions)
+    .where(inArray(shared_cloud_agent_sessions.kilo_user_id, [user.id, otherUser.id]));
 });
 
 function hostedCandidate(
@@ -443,5 +472,140 @@ describe('hosted list and search tenant scope', () => {
     const ids = [...first.cliSessions, ...second.cliSessions].map(row => row.session_id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toContain(PERSONAL_SESSION);
+  });
+});
+
+describe('rowless hosted share revocation', () => {
+  const ROWLESS_PUBLIC_ID = '33333333-3333-4333-8333-333333333333';
+
+  function mockRowlessSummary(
+    sessionId: string,
+    cloudAgentSessionId: string,
+    tenant: { type: 'user'; id: string } | { type: 'organization'; id: string }
+  ) {
+    const expectedOrganizationId = tenant.type === 'organization' ? tenant.id : null;
+    mockLookupSummary.mockImplementation(
+      async (
+        scope: { userId: string; organizationId: string | null },
+        identity: { sessionId?: string }
+      ) =>
+        scope.userId === user.id &&
+        scope.organizationId === expectedOrganizationId &&
+        identity.sessionId === sessionId
+          ? { ok: true, value: summary(sessionId, cloudAgentSessionId, tenant, 'Rowless hosted') }
+          : { ok: true, value: null }
+    );
+  }
+
+  async function insertRowlessShare(options: {
+    sessionId: string;
+    cloudAgentSessionId: string;
+    organizationId: string | null;
+  }) {
+    await db.insert(shared_cloud_agent_sessions).values({
+      public_id: ROWLESS_PUBLIC_ID,
+      kilo_user_id: user.id,
+      organization_id: options.organizationId,
+      session_id: options.sessionId,
+      cloud_agent_session_id: options.cloudAgentSessionId,
+      include_new_messages: true,
+    });
+  }
+
+  it('lets the owner revoke a live rowless share and clears the authorized detail state', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    await insertRowlessShare({
+      sessionId: PERSONAL_SESSION,
+      cloudAgentSessionId: PERSONAL_CLOUD,
+      organizationId: null,
+    });
+    mockRowlessSummary(PERSONAL_SESSION, PERSONAL_CLOUD, { type: 'user', id: user.id });
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    try {
+      const owner = await createCallerForUser(user.id);
+      await expect(
+        owner.cliSessionsV2.get({ session_id: PERSONAL_SESSION })
+      ).resolves.toMatchObject({ public_id: ROWLESS_PUBLIC_ID });
+      await expect(owner.cliSessionsV2.unshare({ session_id: PERSONAL_SESSION })).resolves.toEqual({
+        success: true,
+      });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        `https://test-ingest.example.com/api/session/${encodeURIComponent(PERSONAL_SESSION)}/unshare`,
+        expect.objectContaining({ method: 'POST' })
+      );
+      await db
+        .update(shared_cloud_agent_sessions)
+        .set({ revoked_at: new Date().toISOString() })
+        .where(eq(shared_cloud_agent_sessions.public_id, ROWLESS_PUBLIC_ID));
+      await expect(
+        owner.cliSessionsV2.get({ session_id: PERSONAL_SESSION })
+      ).resolves.toMatchObject({ public_id: null });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('denies a non-owner unshare of a rowless hosted chat', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    await insertRowlessShare({
+      sessionId: PERSONAL_SESSION,
+      cloudAgentSessionId: PERSONAL_CLOUD,
+      organizationId: null,
+    });
+    mockRowlessSummary(PERSONAL_SESSION, PERSONAL_CLOUD, { type: 'user', id: user.id });
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+    try {
+      const nonOwner = await createCallerForUser(otherUser.id);
+      await expect(
+        nonOwner.cliSessionsV2.unshare({ session_id: PERSONAL_SESSION })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const [share] = await db
+        .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+        .from(shared_cloud_agent_sessions)
+        .where(eq(shared_cloud_agent_sessions.public_id, ROWLESS_PUBLIC_ID));
+      expect(share?.revokedAt).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('denies a wrong-tenant caller unshare of a rowless hosted chat', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    await insertRowlessShare({
+      sessionId: ORG_SESSION,
+      cloudAgentSessionId: ORG_CLOUD,
+      organizationId: organization.id,
+    });
+    mockRowlessSummary(ORG_SESSION, ORG_CLOUD, { type: 'organization', id: organization.id });
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+    try {
+      const wrongTenant = cliSessionsV2Router.createCaller({
+        user,
+        userBearerFamily: 'uts',
+        signedOrganizationId: crypto.randomUUID(),
+      });
+      await expect(wrongTenant.unshare({ session_id: ORG_SESSION })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const [share] = await db
+        .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+        .from(shared_cloud_agent_sessions)
+        .where(eq(shared_cloud_agent_sessions.public_id, ROWLESS_PUBLIC_ID));
+      expect(share?.revokedAt).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

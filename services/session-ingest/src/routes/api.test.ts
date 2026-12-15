@@ -5980,6 +5980,47 @@ describe('api routes', () => {
     expect(fns.selectFor).toHaveBeenCalledWith('update');
   });
 
+  it('POST /session/:sessionId/unshare revokes a live rowless hosted share', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const livePublicId = '11111111-1111-4111-8111-111111111111';
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: sessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: 'workspace_11111111-1111-4111-8111-111111111111',
+    });
+    const ingestStub = shareIngestStub();
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    // No cli_sessions_v2 row: the live generation is only in shared_cloud_agent_sessions.
+    fns.selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([{ publicId: livePublicId }]);
+
+    const res = await makeApiApp().fetch(
+      new Request(`http://local/session/${sessionId}/unshare`, { method: 'POST' }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ success: true });
+    expect(fns.update).toHaveBeenCalledTimes(1);
+    expect(fns.update).toHaveBeenCalledWith(shared_cloud_agent_sessions);
+    expect(fns.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ revoked_at: expect.anything() })
+    );
+    expect(fns.selectFor).toHaveBeenCalledWith('update');
+    const whereArg = fns.updateWhere.mock.calls[0]?.[0] as SQL | undefined;
+    expect(whereArg).toBeInstanceOf(SQL);
+    const compiled = new PgDialect().sqlToQuery(whereArg!);
+    expect(compiled.sql.toLowerCase()).toContain(
+      '"shared_cloud_agent_sessions"."revoked_at" is null'
+    );
+    expect(compiled.params).toContain(sessionId);
+    expect(compiled.params).toContain('usr_test');
+    expect(ingestStub.deleteShareInfo).toHaveBeenCalledExactlyOnceWith(livePublicId);
+  });
+
   it('keeps the committed unshare success and warns without identifiers when snapshot cleanup fails', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);

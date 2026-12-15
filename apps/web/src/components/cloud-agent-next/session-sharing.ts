@@ -1,4 +1,30 @@
 type SharingHistory = { source?: { version: 'v1' | 'v2' } };
+type SessionShareDetail = { public_id?: string | null } | null | undefined;
+
+/** The authorized session detail reports a non-revoked public share. */
+export function hasLiveSessionShare(sessionDetail: SessionShareDetail): boolean {
+  return typeof sessionDetail?.public_id === 'string' && sessionDetail.public_id.length > 0;
+}
+
+/**
+ * What the Share panel offers. Unshare follows a live share (the authorized detail after a reload,
+ * or a link created in this dialog); the create-link check never hides revocation.
+ */
+export function getSessionSharePanelControls({
+  sessionDetail,
+  hasCreatedLink,
+  sharingDisabledReason,
+}: {
+  sessionDetail: SessionShareDetail;
+  hasCreatedLink: boolean;
+  sharingDisabledReason: string | undefined;
+}): { showUnshare: boolean; showCreateLink: boolean; disabledReason: string | undefined } {
+  return {
+    showUnshare: hasCreatedLink || hasLiveSessionShare(sessionDetail),
+    showCreateLink: sharingDisabledReason === undefined,
+    disabledReason: sharingDisabledReason,
+  };
+}
 
 export function getSessionSharingDisabledReason({
   kiloSessionId,

@@ -1062,6 +1062,7 @@ async function resolveGitLabForgeBearerWithRetry(
   signal?: AbortSignal
 ): Promise<GitLabForgeGrantBearer> {
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
     const bearer = await gitLabForgeBearer(actor, integrationId, projectId);
     signal?.throwIfAborted();
     if (bearer.kind !== 'unavailable' || attempt >= GITLAB_READ_RETRY_DELAYS_MS.length) {
@@ -1155,10 +1156,18 @@ export async function getOrCreateProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor,
-  assertLeaseOwned?: () => void
+  assertLeaseOwned?: () => void,
+  signal?: AbortSignal
 ): Promise<string> {
   return (
-    await provisionGitLabProjectAccessToken(integration, projectId, actor, false, assertLeaseOwned)
+    await provisionGitLabProjectAccessToken(
+      integration,
+      projectId,
+      actor,
+      false,
+      assertLeaseOwned,
+      signal
+    )
   ).token;
 }
 

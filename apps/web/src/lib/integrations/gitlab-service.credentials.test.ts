@@ -5585,4 +5585,38 @@ describe('GitLab encrypted credential persistence', () => {
     expect(token).toBeTruthy();
     expect(bearerMock).toHaveBeenCalledTimes(2);
   });
+
+  it('does not resolve a forge bearer when the caller signal is already aborted', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const forgeGrantModule = jest.requireMock<typeof ForgeGrantModule>(
+      '@/lib/integrations/platforms/gitlab/forge-grant'
+    );
+    const bearerMock = jest.mocked(forgeGrantModule.gitLabForgeBearer);
+    bearerMock.mockClear();
+
+    const controller = new AbortController();
+    controller.abort(new DOMException('already aborted', 'AbortError'));
+
+    await expect(
+      getOrCreateProjectAccessToken(
+        integration,
+        42,
+        { userId: user.id },
+        undefined,
+        controller.signal
+      )
+    ).rejects.toThrow(/aborted/i);
+
+    expect(bearerMock).not.toHaveBeenCalled();
+  });
 });

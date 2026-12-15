@@ -623,7 +623,14 @@ export async function enrollGitLabForgeGrant(
     if (prepared.size === 0) {
       await abandonMintedGrant();
       if (skippedProjects.length === 1 && firstFailureError !== undefined) {
-        throw firstFailureError;
+        if (firstFailureError instanceof TRPCError) {
+          throw firstFailureError;
+        }
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: `Could not set up ${skippedProjects[0].repoFullName}: ${skippedProjects[0].reason}`,
+          cause: firstFailureError,
+        });
       }
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',

@@ -267,6 +267,72 @@ describe('fetchGitLabCredential', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('does not retry redirect or local auth-signing throws', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockRejectedValueOnce(
+        new TypeError('fetch failed', { cause: new TypeError('unexpected redirect') })
+      );
+
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        { credential: 'integration', integrationId: '22222222-2222-4222-8222-222222222222' }
+      )
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const authModule = jest.requireMock<{ gitTokenServiceAuth: jest.Mock }>(
+      '../git-token-service-auth'
+    );
+    authModule.gitTokenServiceAuth.mockRejectedValueOnce(new Error('missing signing key'));
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        { credential: 'integration', integrationId: '22222222-2222-4222-8222-222222222222' }
+      )
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails fast on 429 when Retry-After exceeds the retry budget and retries when within budget', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '60' } }));
+
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        { credential: 'integration', integrationId: '22222222-2222-4222-8222-222222222222' }
+      )
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '0' } }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          status: 'available',
+          token: 'after-429',
+          instanceUrl: 'https://gitlab.example.com',
+          glabIsOAuth2: false,
+        })
+      );
+
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        { credential: 'integration', integrationId: '22222222-2222-4222-8222-222222222222' }
+      )
+    ).resolves.toEqual({
+      status: 'available',
+      token: 'after-429',
+      instanceUrl: 'https://gitlab.example.com',
+      glabIsOAuth2: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it('does not retry after the caller signal aborts', async () => {
     const controller = new AbortController();
     const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () => {

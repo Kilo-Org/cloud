@@ -608,4 +608,71 @@ describe('rowless hosted share revocation', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('does not report another owner, session or tenant share on the authorized detail', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    await db.insert(shared_cloud_agent_sessions).values([
+      {
+        public_id: '44444444-4444-4444-8444-444444444444',
+        kilo_user_id: otherUser.id,
+        organization_id: null,
+        session_id: PERSONAL_SESSION,
+        cloud_agent_session_id: PERSONAL_CLOUD,
+        include_new_messages: true,
+      },
+      {
+        public_id: '55555555-5555-4555-8555-555555555555',
+        kilo_user_id: user.id,
+        organization_id: null,
+        session_id: 'ses_33333333333333333333333333',
+        cloud_agent_session_id: PERSONAL_CLOUD,
+        include_new_messages: true,
+      },
+      {
+        public_id: '66666666-6666-4666-8666-666666666666',
+        kilo_user_id: user.id,
+        organization_id: organization.id,
+        session_id: PERSONAL_SESSION,
+        cloud_agent_session_id: PERSONAL_CLOUD,
+        include_new_messages: true,
+      },
+    ]);
+    mockRowlessSummary(PERSONAL_SESSION, PERSONAL_CLOUD, { type: 'user', id: user.id });
+    const owner = await createCallerForUser(user.id);
+    await expect(owner.cliSessionsV2.get({ session_id: PERSONAL_SESSION })).resolves.toMatchObject({
+      public_id: null,
+    });
+  });
+
+  it('binds an organization hosted share to the organization tenant', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    await db.insert(shared_cloud_agent_sessions).values({
+      public_id: '77777777-7777-4777-8777-777777777777',
+      kilo_user_id: user.id,
+      organization_id: null,
+      session_id: ORG_SESSION,
+      cloud_agent_session_id: ORG_CLOUD,
+      include_new_messages: true,
+    });
+    mockRowlessSummary(ORG_SESSION, ORG_CLOUD, { type: 'organization', id: organization.id });
+    const owner = await createCallerForUser(user.id);
+    await expect(owner.cliSessionsV2.get({ session_id: ORG_SESSION })).resolves.toMatchObject({
+      public_id: null,
+    });
+
+    await db
+      .delete(shared_cloud_agent_sessions)
+      .where(eq(shared_cloud_agent_sessions.public_id, '77777777-7777-4777-8777-777777777777'));
+    await db.insert(shared_cloud_agent_sessions).values({
+      public_id: '88888888-8888-4888-8888-888888888888',
+      kilo_user_id: user.id,
+      organization_id: organization.id,
+      session_id: ORG_SESSION,
+      cloud_agent_session_id: ORG_CLOUD,
+      include_new_messages: true,
+    });
+    await expect(owner.cliSessionsV2.get({ session_id: ORG_SESSION })).resolves.toMatchObject({
+      public_id: '88888888-8888-4888-8888-888888888888',
+    });
+  });
 });

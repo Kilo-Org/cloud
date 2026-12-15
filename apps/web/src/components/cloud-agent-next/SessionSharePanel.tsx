@@ -50,6 +50,7 @@ export function SessionSharePanel({
   const [duration, setDuration] = useState<SessionShareDuration>('7d');
   const [includeNewMessages, setIncludeNewMessages] = useState(false);
   const [share, setShare] = useState<({ url: string } & SessionShareOptions) | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
   const [isUnsharing, setIsUnsharing] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
   const trpc = useRawTRPCClient();
@@ -96,6 +97,7 @@ export function SessionSharePanel({
   const handleShare = async () => {
     if (!kiloSessionId || sharingDisabledReason) return;
     onSharingChange(true);
+    setIsCreating(true);
     const options = { duration, include_new_messages: includeNewMessages };
     try {
       const result = await trpc.cliSessionsV2.share.mutate({
@@ -113,6 +115,7 @@ export function SessionSharePanel({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to share session');
     } finally {
+      setIsCreating(false);
       onSharingChange(false);
     }
   };
@@ -248,8 +251,8 @@ export function SessionSharePanel({
             previous link. You can unshare at any time.
           </p>
           <Button onClick={handleShare} disabled={isBusy || !kiloSessionId} className="w-full">
-            {isSharing && <Loader2 className="size-4 animate-spin" />}
-            {isSharing ? 'Creating link...' : 'Create new link'}
+            {isCreating && <Loader2 className="size-4 animate-spin" />}
+            {isCreating ? 'Creating link...' : 'Create new link'}
           </Button>
         </>
       ) : (

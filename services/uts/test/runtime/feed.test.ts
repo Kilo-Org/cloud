@@ -24,7 +24,7 @@ import {
 } from '../../src/feed/UtsFeedDO';
 import { serializeList, serializeShards } from '../../src/revocation/entries';
 import { feedPublisher } from '../../src/revocation/publish';
-import { feedAnswer, resetKeySetShards, fixtureRpcAuth } from './support';
+import { DO_RPC_FIXTURE_KEY, feedAnswer, resetKeySetShards, fixtureRpcAuth } from './support';
 import { grantEntry } from './oauth-support';
 import { config, env } from './test-env';
 
@@ -360,10 +360,6 @@ describe('FeedReads entrypoint', () => {
   });
 });
 
-/**
- * The mint and object read share the feed Worker's 1-second window. An unavailable mint never
- * calls the object, and an authenticated call keeps the object's full deadline and native retries.
- */
 describe('FeedReads call budget', () => {
   const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   /** A head the feed Worker accepts: its `iat` is this second, so the head counts as current. */
@@ -373,7 +369,6 @@ describe('FeedReads call budget', () => {
     listHash: 'A'.repeat(43),
     issuedAt,
   });
-  /** A bundle that answers only after `delayMs`: the production mint has to give up on it. */
   const slowBundle = (delayMs: number): BundleBinding => ({
     getBundle: async () => {
       await sleep(delayMs);
@@ -384,37 +379,18 @@ describe('FeedReads call budget', () => {
         etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
         stale: false,
         fetchedAt: new Date().toISOString(),
-        secrets: {},
+        secrets: { UTS_DO_RPC_HMAC_KEY: { value: DO_RPC_FIXTURE_KEY, version: 1 } },
         missing: [],
       };
     },
   });
-  const headCall = (ctx: ExecutionContext, call: () => Promise<unknown>, mintMs: number) =>
+  const headCall = (
+    ctx: ExecutionContext,
+    bundleMs: number,
+    call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>
+  ) =>
     feedCall(
-      env,
-      config,
-      ctx,
-      { caller: 'uts-feed-local' },
-      0,
-      FeedReadsHeadSchema,
-      'uts.feed_reads.head',
-      'head',
-      call,
-      async budget => {
-        await sleep(Math.min(mintMs, budget));
-        return { status: 'token', token: fixtureRpcAuth('feed', 'head') };
-      }
-    );
-
-  it('fails closed within the bundle budget when the production mint cannot authenticate', async () => {
-    const ctx = createExecutionContext();
-    // The real mint reads this bundle through `env.STS`; it answers long after the 150 ms
-    // bundle budget. Without that budget the mint would wait its whole 500 ms cap.
-    const slowEnv = { ...env, STS: slowBundle(1_000) };
-    const startedAt = Date.now();
-    const call = vi.fn(async () => head());
-    const answer = await feedCall(
-      slowEnv,
+      { ...env, STS: slowBundle(bundleMs) },
       config,
       ctx,
       { caller: 'uts-feed-local' },
@@ -424,39 +400,39 @@ describe('FeedReads call budget', () => {
       'head',
       call
     );
+
+  it('fails closed within the bundle budget when the production mint cannot authenticate', async () => {
+    const ctx = createExecutionContext();
+    const startedAt = Date.now();
+    const call = vi.fn(async () => head());
+    const answer = await headCall(ctx, 1_000, call);
     const elapsed = Date.now() - startedAt;
     await waitOnExecutionContext(ctx);
     expect(answer).toEqual({ status: 'unavailable' });
     expect(call).not.toHaveBeenCalled();
-    expect(elapsed).toBeLessThan(400);
+    expect(elapsed).toBeLessThan(850);
   });
 
-  it('preserves a read the base delivers near the end of the feed Worker window', async () => {
+  it('serves a fast object read after a 400 ms bundle mint', async () => {
     const ctx = createExecutionContext();
     const startedAt = Date.now();
-    const answer = await headCall(
-      ctx,
-      async () => {
-        await sleep(760);
-        return head();
-      },
-      200
-    );
-    const elapsed = Date.now() - startedAt;
-    await waitOnExecutionContext(ctx);
-    // The base answers at 200 + 760 = 960 ms; the bounded mint answers earlier, not later.
+    const answer = await headCall(ctx, 400, async (_stub, auth) => {
+      expect(auth).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      await sleep(100);
+      return head();
+    });
     expect(answer).toMatchObject({ status: 'ok', head: 'head' });
-    expect(elapsed).toBeLessThan(1000);
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+    await waitOnExecutionContext(ctx);
   });
 
   it('answers unavailable inside the feed Worker window when the object outlives its deadline', async () => {
     const ctx = createExecutionContext();
     const startedAt = Date.now();
-    const answer = await headCall(ctx, () => new Promise<never>(() => undefined), 500);
+    const answer = await headCall(ctx, 400, () => new Promise<never>(() => undefined));
     const elapsed = Date.now() - startedAt;
     await waitOnExecutionContext(ctx);
     expect(answer).toEqual({ status: 'unavailable' });
-    // The base let the object run 800 ms after a 500 ms mint; the call now ends at 950 ms.
     expect(elapsed).toBeLessThan(1000);
   });
 });

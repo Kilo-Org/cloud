@@ -794,7 +794,7 @@ test('the deploy admits only canonical main push CI completions and keeps the 15
       types: ['completed'],
       branches: ['main'],
     });
-    assert.deepEqual(deployment.on.schedule, [{ cron: '*/15 * * * *' }]);
+    assert.deepEqual(deployment.on.schedule, [{ cron: '7,22,37,52 * * * *' }]);
     assert.ok(Object.hasOwn(deployment.on, 'workflow_dispatch'));
     assert.equal(deployment.concurrency['cancel-in-progress'], false);
     assert.equal(deployment.jobs['check-changes'].with.workflow_file, `deploy-${name}.yml`);

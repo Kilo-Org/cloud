@@ -1,6 +1,10 @@
 import { describe, expect, it } from '@jest/globals';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { effectiveAppTypeCondition, occupiesAnotherGitHubInstallationSlot } from './predicates';
+import {
+  builtInGitHubAppTypeCondition,
+  effectiveAppTypeCondition,
+  occupiesAnotherGitHubInstallationSlot,
+} from './predicates';
 
 describe('occupiesAnotherGitHubInstallationSlot', () => {
   it.each([
@@ -56,6 +60,17 @@ describe('effectiveAppTypeCondition', () => {
   it('keeps legacy NULL rows in the standard scope', () => {
     const query = dialect.sqlToQuery(effectiveAppTypeCondition('standard'));
     expect(query.sql).toContain('IS NULL');
+    expect(query.params).toEqual([]);
+  });
+});
+
+describe('builtInGitHubAppTypeCondition', () => {
+  const dialect = new PgDialect();
+
+  it('excludes custom rows while keeping legacy NULL rows in scope', () => {
+    const query = dialect.sqlToQuery(builtInGitHubAppTypeCondition());
+    expect(query.sql).toMatch(/IS DISTINCT FROM 'custom'/);
+    expect(query.sql).not.toMatch(/<>\s*'custom'/);
     expect(query.params).toEqual([]);
   });
 });

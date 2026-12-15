@@ -66,6 +66,19 @@ describe('automation repository githubIntegrationId expansion', () => {
       }).success
     ).toBe(false);
   });
+
+  it.each(['gitlab', 'bitbucket'] as const)(
+    'rejects githubIntegrationId on %s repository entries',
+    platform => {
+      expect(
+        AutomationRepositorySchema.safeParse({
+          platform,
+          identity: 'acme/repo',
+          githubIntegrationId: integrationId,
+        }).success
+      ).toBe(false);
+    }
+  );
 });
 
 describe('automation execution source', () => {

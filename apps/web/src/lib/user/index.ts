@@ -2595,7 +2595,27 @@ export async function anonymizeCloudUserData(
         )
       );
   }
-  await tx.delete(github_custom_apps).where(eq(github_custom_apps.owned_by_user_id, userId));
+  await tx
+    .delete(github_custom_apps)
+    .where(
+      and(
+        eq(github_custom_apps.owned_by_user_id, userId),
+        notExists(
+          tx
+            .select({ id: github_app_installations.id })
+            .from(github_app_installations)
+            .where(eq(github_app_installations.github_custom_app_id, github_custom_apps.id))
+        )
+      )
+    );
+  await tx
+    .update(github_custom_apps)
+    .set({
+      status: 'disabled',
+      disabled_at: sql`now()`,
+      private_key_encrypted: null,
+    })
+    .where(eq(github_custom_apps.owned_by_user_id, userId));
   await tx
     .update(github_custom_apps)
     .set({ created_by_user_id: null })

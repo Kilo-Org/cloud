@@ -370,6 +370,8 @@ export async function authorizeGitHubRepository(params: {
   const { platformIntegration, repository, threadRepository, actorLogin } = params;
 
   if (platformIntegration.platform !== PLATFORM.GITHUB) return { allowed: true };
+  const appType = resolveBuiltInGitHubAppType(platformIntegration.github_app_type);
+  if (!appType) return notAllowed(repository ?? null);
   // Personally owned GitHub integrations stay owner-controlled.
   if (!platformIntegration.owned_by_organization_id) return { allowed: true };
 
@@ -383,8 +385,7 @@ export async function authorizeGitHubRepository(params: {
   }
 
   const installationId = platformIntegration.platform_installation_id;
-  const appType = resolveBuiltInGitHubAppType(platformIntegration.github_app_type);
-  if (!installationId || !appType) return notAllowed(repository);
+  if (!installationId) return notAllowed(repository);
 
   const writeAccess = await hasRepositoryWriteAccess({
     installationId,

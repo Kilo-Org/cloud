@@ -5620,6 +5620,10 @@ export const github_custom_apps = pgTable(
       sql`${table.github_app_id} ~ '^[1-9][0-9]*$'`
     ),
     check(
+      'CHK_github_custom_apps_app_owner_account_id_canonical',
+      sql`${table.app_owner_account_id} ~ '^[1-9][0-9]*$'`
+    ),
+    check(
       'CHK_github_custom_apps_owner_type',
       sql`${table.app_owner_account_type} IN ('Organization', 'User')`
     ),

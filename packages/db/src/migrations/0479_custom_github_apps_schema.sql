@@ -29,6 +29,7 @@ BEGIN
 			CONSTRAINT "CHK_github_custom_apps_owner_xor" CHECK ((("github_custom_apps"."owned_by_user_id" IS NOT NULL) <> ("github_custom_apps"."owned_by_organization_id" IS NOT NULL))),
 			CONSTRAINT "CHK_github_custom_apps_status" CHECK ("github_custom_apps"."status" IN ('active', 'disabled')),
 			CONSTRAINT "CHK_github_custom_apps_github_app_id_canonical" CHECK ("github_custom_apps"."github_app_id" ~ '^[1-9][0-9]*$'),
+			CONSTRAINT "CHK_github_custom_apps_app_owner_account_id_canonical" CHECK ("github_custom_apps"."app_owner_account_id" ~ '^[1-9][0-9]*$'),
 			CONSTRAINT "CHK_github_custom_apps_owner_type" CHECK ("github_custom_apps"."app_owner_account_type" IN ('Organization', 'User')),
 			CONSTRAINT "CHK_github_custom_apps_bot_user_id_canonical" CHECK ("github_custom_apps"."bot_user_id" IS NULL OR "github_custom_apps"."bot_user_id" ~ '^[1-9][0-9]*$'),
 			CONSTRAINT "CHK_github_custom_apps_key_state" CHECK ((("github_custom_apps"."status" = 'active' AND "github_custom_apps"."private_key_encrypted" IS NOT NULL) OR ("github_custom_apps"."status" = 'disabled' AND "github_custom_apps"."private_key_encrypted" IS NULL))),
@@ -212,7 +213,7 @@ BEGIN
 	IF EXISTS (
 		SELECT 1 FROM pg_constraint
 		WHERE conrelid = to_regclass('public.github_app_installations')
-			AND conname = 'github_app_installations_github_custom_app_id_github_custom_apps_id_fk'
+			AND conname = 'github_app_installations_github_custom_app_id_github_custom_app'
 	) THEN
 		RETURN;
 	END IF;
@@ -245,7 +246,7 @@ BEGIN
 	IF NOT EXISTS (
 		SELECT 1 FROM pg_constraint
 		WHERE conrelid = to_regclass('public.github_app_installations')
-			AND conname = 'github_app_installations_github_custom_app_id_github_custom_apps_id_fk'
+			AND conname = 'github_app_installations_github_custom_app_id_github_custom_app'
 			AND NOT convalidated
 	) THEN
 		RETURN;

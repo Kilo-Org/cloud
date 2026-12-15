@@ -3954,6 +3954,86 @@ describe('User', () => {
       });
     });
 
+    it('disables and wipes a personal custom app retained by another owner canonical row', async () => {
+      const user = await insertTestUser();
+      const organizationOwner = await insertTestUser();
+      const organization = await createTestOrganization(
+        'Retained custom GitHub Apps organization',
+        organizationOwner.id,
+        0
+      );
+      const encryptedKey = {
+        scheme: 'github_custom_app_private_key',
+        version: 1 as const,
+        keyId: 'key-1',
+        ciphertext: {
+          encryptedData: 'ciphertext',
+          encryptedDEK: 'dek',
+          algorithm: 'rsa-aes-256-gcm' as const,
+          version: 1 as const,
+        },
+      };
+      const [userApp] = await db
+        .insert(github_custom_apps)
+        .values({
+          owned_by_user_id: user.id,
+          github_app_id: '9000103',
+          app_slug: 'custom-app',
+          app_name: 'Custom App',
+          app_owner_account_id: '12345',
+          app_owner_account_login: 'owner',
+          app_owner_account_type: 'User',
+          bot_login: 'custom-app[bot]',
+          private_key_encrypted: encryptedKey,
+          private_key_fingerprint: 'a'.repeat(64),
+          verified_at: new Date().toISOString(),
+          created_by_user_id: user.id,
+          updated_by_user_id: user.id,
+        })
+        .returning();
+      if (!userApp) throw new Error('custom app fixture missing');
+      const [retainedCanonical] = await db
+        .insert(github_app_installations)
+        .values({
+          github_app_type: 'custom',
+          github_custom_app_id: userApp.id,
+          installation_id: '9000204',
+          lifecycle_state: 'active',
+        })
+        .returning();
+      if (!retainedCanonical) throw new Error('canonical fixture missing');
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: organization.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: '9000204',
+        github_app_type: 'custom',
+        github_connection_role: 'agent_only',
+        github_installation_id: retainedCanonical.id,
+        integration_status: 'active',
+      });
+
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      await expect(
+        db
+          .select()
+          .from(github_app_installations)
+          .where(eq(github_app_installations.id, retainedCanonical.id))
+      ).resolves.toHaveLength(1);
+      const [retainedApp] = await db
+        .select()
+        .from(github_custom_apps)
+        .where(eq(github_custom_apps.id, userApp.id));
+      expect(retainedApp).toMatchObject({
+        status: 'disabled',
+        private_key_encrypted: null,
+        created_by_user_id: null,
+        updated_by_user_id: null,
+      });
+      expect(retainedApp?.disabled_at).not.toBeNull();
+    });
+
     it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {
       const user = await insertTestUser();
       const other = await insertTestUser();

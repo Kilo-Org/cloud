@@ -66,12 +66,26 @@ export const AutomationRuntimeSourceSchema = z
   });
 export type AutomationRuntimeSource = z.infer<typeof AutomationRuntimeSourceSchema>;
 
-export const AutomationRepositorySchema = z.strictObject({
-  platform: z.enum(['github', 'gitlab', 'bitbucket']),
+const automationRepositoryFields = {
   identity: z.string().min(1).max(1024),
   cloneUrl: z.url().optional(),
-  githubIntegrationId: z.uuid().optional(),
-});
+};
+
+export const AutomationRepositorySchema = z.discriminatedUnion('platform', [
+  z.strictObject({
+    platform: z.literal('github'),
+    ...automationRepositoryFields,
+    githubIntegrationId: z.uuid().optional(),
+  }),
+  z.strictObject({
+    platform: z.literal('gitlab'),
+    ...automationRepositoryFields,
+  }),
+  z.strictObject({
+    platform: z.literal('bitbucket'),
+    ...automationRepositoryFields,
+  }),
+]);
 export type AutomationRepository = z.infer<typeof AutomationRepositorySchema>;
 
 export const AutomationRuntimeAdmissionSchema = z.strictObject({

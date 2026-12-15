@@ -75,6 +75,12 @@ async function link(request: NextRequest) {
     return errorPage('Access Denied', 'You are not the owner of this GitHub integration.', 403);
   }
 
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) {
+    logCustomGitHubAppRefusal('github.account_link_custom_app_denied');
+    return errorPage('Link Failed', 'Custom GitHub Apps do not support account linking.', 403);
+  }
+
   if (request.method === 'GET') {
     return new Response(
       `<!doctype html><title>Link Kilo to GitHub</title><h1>Link Kilo to GitHub</h1>
@@ -90,11 +96,6 @@ async function link(request: NextRequest) {
     );
   }
 
-  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
-  if (!appType) {
-    logCustomGitHubAppRefusal('github.account_link_custom_app_denied');
-    return errorPage('Link Failed', 'Custom GitHub Apps do not support account linking.', 403);
-  }
   const credentials = await getGitHubAppCredentials(appType);
   const authorizeUrl = new URL(GITHUB_AUTHORIZE_URL);
   authorizeUrl.searchParams.set('client_id', credentials.clientId);

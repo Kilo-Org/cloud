@@ -397,6 +397,19 @@ describe('migration 0479 stages owner foreign keys after the new-table transacti
       expect(block).toMatch(/END \$\$;$/);
     }
   });
+
+  it('compares catalog constraint names in their PostgreSQL-truncated 63-byte form', () => {
+    const guardedNames = [...migration.matchAll(/conname = '([^']+)'/g)].map(match => match[1]!);
+    expect(guardedNames).toContain(
+      'github_app_installations_github_custom_app_id_github_custom_app'
+    );
+    for (const name of guardedNames) {
+      expect(Buffer.byteLength(name)).toBeLessThanOrEqual(63);
+    }
+    expect(migration).not.toContain(
+      "conname = 'github_app_installations_github_custom_app_id_github_custom_apps_id_fk'"
+    );
+  });
 });
 
 describe('migration 0455 makes the webhook event bodies nullable', () => {
@@ -3753,6 +3766,13 @@ describe('github custom apps schema', () => {
         {
           row: customApp({ github_app_id: '0' + String(appIdBase + 3) }),
           constraint: 'CHK_github_custom_apps_github_app_id_canonical',
+        },
+        {
+          row: customApp({
+            github_app_id: String(appIdBase + 9),
+            app_owner_account_id: '0' + String(appIdBase + 9),
+          }),
+          constraint: 'CHK_github_custom_apps_app_owner_account_id_canonical',
         },
         {
           row: customApp({

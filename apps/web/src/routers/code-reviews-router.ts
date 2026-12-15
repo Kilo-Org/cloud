@@ -1013,6 +1013,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
       z.object({
         platform: PlatformSchema,
         isEnabled: z.boolean(),
+        allowPartialEnable: z.boolean().optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -1028,6 +1029,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           workGrantConsent: input.isEnabled
             ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
             : undefined,
+          allowPartialEnable: input.allowPartialEnable === true,
         });
         await clearCodeReviewActionRequiredState({ owner, platform });
 

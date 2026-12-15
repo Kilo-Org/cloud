@@ -319,7 +319,12 @@ export function ReviewConfigForm({
   // Webhook sync result from last save or explicit setup
   const [webhookSyncResult, setWebhookSyncResult] = useState<WebhookSyncSummary | null>(null);
   const [skippedRepositoriesOnEnable, setSkippedRepositoriesOnEnable] = useState<
-    Array<{ projectId: number; repoFullName: string; reason: string }>
+    Array<{
+      projectId: number;
+      repoFullName: string;
+      reason: string;
+      webhookCleanupFailed?: boolean;
+    }>
   >([]);
   const [showManualWebhookSetup, setShowManualWebhookSetup] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
@@ -667,17 +672,25 @@ export function ReviewConfigForm({
     })
   );
 
+  const isTogglePending = orgToggleMutation.isPending || personalToggleMutation.isPending;
+  const isSavePending = orgSaveMutation.isPending || personalSaveMutation.isPending;
+  const isReconcilePending = orgReconcileMutation.isPending || personalReconcileMutation.isPending;
+  const isMutationPending = isTogglePending || isSavePending || isReconcilePending;
+
   const handleToggle = (checked: boolean) => {
+    if (isMutationPending) return;
     if (organizationId) {
       orgToggleMutation.mutate({
         organizationId,
         platform,
         isEnabled: checked,
+        ...(isGitLab && checked ? { allowPartialEnable: true } : {}),
       });
     } else {
       personalToggleMutation.mutate({
         platform,
         isEnabled: checked,
+        ...(isGitLab && checked ? { allowPartialEnable: true } : {}),
       });
     }
   };
@@ -819,7 +832,7 @@ export function ReviewConfigForm({
   };
 
   const handleSave = () => {
-    if (orgReconcileMutation.isPending || personalReconcileMutation.isPending) return;
+    if (isMutationPending) return;
     let guidelineSources: string[] | null = null;
     if (!isGitLab) {
       const sources = parseGuidelineSourceRepositories(guidelineSourcesInput);
@@ -957,7 +970,7 @@ export function ReviewConfigForm({
   // request carries no selection, so a stale browser copy cannot write an old
   // scope back, and it works after a reload or a save with auto-setup off.
   const handleSetupWebhooks = () => {
-    if (orgSaveMutation.isPending || personalSaveMutation.isPending) return;
+    if (isMutationPending) return;
     if (organizationId) {
       orgReconcileMutation.mutate({ organizationId });
     } else {
@@ -1034,7 +1047,7 @@ export function ReviewConfigForm({
               id="enable-agent"
               checked={isEnabled}
               onCheckedChange={handleToggle}
-              disabled={orgToggleMutation.isPending || personalToggleMutation.isPending}
+              disabled={isMutationPending}
             />
           </div>
 
@@ -1058,6 +1071,9 @@ export function ReviewConfigForm({
                   {skippedRepositoriesOnEnable.map(repo => (
                     <li key={repo.projectId}>
                       <span className="font-mono">{repo.repoFullName}</span>: {repo.reason}
+                      {repo.webhookCleanupFailed
+                        ? ' Managed webhook could not be removed automatically; delete it in GitLab or re-sync webhooks.'
+                        : ''}
                     </li>
                   ))}
                 </ul>
@@ -1221,16 +1237,9 @@ export function ReviewConfigForm({
                       variant="outline"
                       size="sm"
                       onClick={handleSetupWebhooks}
-                      disabled={
-                        orgReconcileMutation.isPending ||
-                        personalReconcileMutation.isPending ||
-                        orgSaveMutation.isPending ||
-                        personalSaveMutation.isPending
-                      }
+                      disabled={isMutationPending}
                     >
-                      {orgReconcileMutation.isPending || personalReconcileMutation.isPending
-                        ? 'Setting up webhooks...'
-                        : 'Set up webhooks'}
+                      {isReconcilePending ? 'Setting up webhooks...' : 'Set up webhooks'}
                     </Button>
                     <p className="text-muted-foreground text-sm">
                       Uses the saved repository selection and does not change which repositories are
@@ -1511,7 +1520,7 @@ export function ReviewConfigForm({
                 id="use-review-md"
                 checked={useReviewMd}
                 onCheckedChange={setUseReviewMd}
-                disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
+                disabled={isMutationPending}
               />
             </div>
 
@@ -1530,7 +1539,7 @@ export function ReviewConfigForm({
                   }}
                   placeholder="acme/review-guidelines"
                   rows={3}
-                  disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
+                  disabled={isMutationPending}
                   aria-invalid={!!guidelineSourcesError}
                   aria-describedby="review-guideline-sources-help review-guideline-sources-error"
                 />
@@ -1567,7 +1576,7 @@ export function ReviewConfigForm({
                   id="skip-bot-prs"
                   checked={skipBotPullRequests}
                   onCheckedChange={setSkipBotPullRequests}
-                  disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
+                  disabled={isMutationPending}
                 />
               </div>
             )}
@@ -1595,7 +1604,7 @@ export function ReviewConfigForm({
                   id="auto-resolve-fixed-threads"
                   checked={autoResolveFixedThreads}
                   onCheckedChange={setAutoResolveFixedThreads}
-                  disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
+                  disabled={isMutationPending}
                 />
               </div>
             )}
@@ -1682,7 +1691,7 @@ export function ReviewConfigForm({
               repositoryEntryCount={
                 repositoryExcludedBaseBranches.filter(entry => entry.branches.length > 0).length
               }
-              disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
+              disabled={isMutationPending}
             />
 
             {/* Shared council settings — one place for every council-enabled repository. */}
@@ -1700,7 +1709,7 @@ export function ReviewConfigForm({
                   onChange={setCouncilSelections}
                   modelOptions={modelOptions}
                   isLoadingModels={isLoadingModels}
-                  disabled={orgSaveMutation.isPending}
+                  disabled={isMutationPending}
                   defaultModelSlug={selectedModel}
                 />
                 <div className="space-y-2">
@@ -1710,7 +1719,7 @@ export function ReviewConfigForm({
                     onValueChange={value =>
                       setCouncilAggregation(value as CouncilAggregationStrategy)
                     }
-                    disabled={orgSaveMutation.isPending}
+                    disabled={isMutationPending}
                   >
                     <SelectTrigger id="council-aggregation" className="w-full">
                       <SelectValue />
@@ -1740,7 +1749,7 @@ export function ReviewConfigForm({
                     value={councilRequiredLabelsInput}
                     onChange={event => setCouncilRequiredLabelsInput(event.target.value)}
                     placeholder="e.g. council, deep review"
-                    disabled={orgSaveMutation.isPending}
+                    disabled={isMutationPending}
                     aria-describedby="council-required-labels-help"
                   />
                   <p id="council-required-labels-help" className="text-muted-foreground text-sm">
@@ -1761,7 +1770,7 @@ export function ReviewConfigForm({
               models={modelOptions}
               isLoadingModels={isLoadingModels}
               councilAvailable={councilAvailableForOwner}
-              disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
+              disabled={isMutationPending}
               onAddRepository={handleAddOverrideRepository}
               onRemoveRepository={handleRemoveOverrideRepository}
               onOverrideChange={handleOverrideChange}
@@ -1771,19 +1780,9 @@ export function ReviewConfigForm({
 
             {/* Save Button */}
             <div className="flex justify-end pt-2">
-              <Button
-                onClick={handleSave}
-                disabled={
-                  orgSaveMutation.isPending ||
-                  personalSaveMutation.isPending ||
-                  orgReconcileMutation.isPending ||
-                  personalReconcileMutation.isPending
-                }
-              >
+              <Button onClick={handleSave} disabled={isMutationPending}>
                 <Save className="mr-2 h-4 w-4" />
-                {orgSaveMutation.isPending || personalSaveMutation.isPending
-                  ? 'Saving...'
-                  : 'Save Configuration'}
+                {isSavePending ? 'Saving...' : 'Save Configuration'}
               </Button>
             </div>
 

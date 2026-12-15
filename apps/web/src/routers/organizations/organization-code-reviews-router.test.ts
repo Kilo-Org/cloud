@@ -221,6 +221,7 @@ describe('organization review agent router: toggleReviewAgent', () => {
       organizationId: organization.id,
       platform: 'gitlab',
       isEnabled: true,
+      allowPartialEnable: true,
     });
 
     expect(result).toEqual({
@@ -244,6 +245,50 @@ describe('organization review agent router: toggleReviewAgent', () => {
         message: 'Enabled AI Code Review Agent for gitlab (turned off 1 failing repository)',
       },
     ]);
+  });
+
+  it('does not opt into partial GitLab enrollment when allowPartialEnable is omitted or config is already enabled', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const seenOptions: unknown[] = [];
+    mockEnrollSelectedGitLabProjects.mockImplementation(async (...args: unknown[]) => {
+      seenOptions.push(args[5]);
+      const onCommitInTx = args[2];
+      if (typeof onCommitInTx === 'function') {
+        await db.transaction(async tx => {
+          await onCommitInTx(tx);
+        });
+      }
+      return 'enrolled';
+    });
+
+    const caller = await createCallerForUser(owner.id);
+    // Without allowPartialEnable (e.g. mobile or API callers), partial enrollment stays off.
+    await caller.organizations.reviewAgent.toggleReviewAgent({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      isEnabled: true,
+    });
+    // Repeat enable on an already-enabled config must never enable partial pruning either.
+    await caller.organizations.reviewAgent.toggleReviewAgent({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      isEnabled: true,
+      allowPartialEnable: true,
+    });
+
+    expect(seenOptions).toEqual([undefined, undefined]);
+    mockEnrollSelectedGitLabProjects.mockReset();
   });
 });
 

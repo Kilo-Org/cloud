@@ -44,6 +44,7 @@ export type SkippedGitLabRepository = {
   projectId: number;
   repoFullName: string;
   reason: string;
+  webhookCleanupFailed?: boolean;
 };
 
 export type GitLabProjectEnrollmentFailureClassification =

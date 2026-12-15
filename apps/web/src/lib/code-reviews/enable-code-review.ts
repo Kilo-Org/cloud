@@ -9,6 +9,7 @@ import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-co
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import type { SkippedGitLabRepository } from '@/lib/integrations/platforms/gitlab/forge-grant';
+import { cleanupManagedGitLabWebhooksForOwner } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { createDefaultCodeReviewConfig } from './core/default-config';
 import type { ReviewWorkGrantConsent } from './work-grant-consent';
 
@@ -32,6 +33,12 @@ export async function setCodeReviewEnabled(params: {
   isEnabled: boolean;
   createdBy: string;
   workGrantConsent?: ReviewWorkGrantConsent;
+  /**
+   * Opt-in partial enrollment for callers that surface `skippedRepositories` to the user.
+   * Only applies on a disabled → enabled transition so repeat enable requests never prune
+   * repositories without advancing `config_revision` and recording an audit entry.
+   */
+  allowPartialEnable?: boolean;
 }): Promise<{ changed: boolean; skippedRepositories: SkippedGitLabRepository[] }> {
   const existingConfig = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
 
@@ -46,6 +53,8 @@ export async function setCodeReviewEnabled(params: {
       // runs inline instead of being held for a publish that would never come.
       { deferRetirements: params.platform === 'gitlab' && params.isEnabled }
     );
+    const wasEnabled = written.predecessor?.is_enabled ?? existingConfig.is_enabled;
+    const allowPartialEnrollment = params.allowPartialEnable === true && !wasEnabled;
     let skippedRepositories: SkippedGitLabRepository[] = [];
     if (params.platform === 'gitlab' && params.isEnabled) {
       // Run the reviewer work-grant settlement inside enrolment's final fenced
@@ -93,13 +102,15 @@ export async function setCodeReviewEnabled(params: {
             updatedAt: written.updated_at,
           },
           undefined,
-          {
-            partialEnrollment: {
-              onSkippedProjects: skipped => {
-                skippedRepositories = [...skipped];
-              },
-            },
-          }
+          allowPartialEnrollment
+            ? {
+                partialEnrollment: {
+                  onSkippedProjects: skipped => {
+                    skippedRepositories = [...skipped];
+                  },
+                },
+              }
+            : undefined
         );
       } catch (error) {
         await settleAndThrow(error);
@@ -118,9 +129,22 @@ export async function setCodeReviewEnabled(params: {
         });
       }
       await written.publishStagedRetirements(settlement.retirements);
+      if (skippedRepositories.length > 0) {
+        const cleanup = await cleanupManagedGitLabWebhooksForOwner({
+          owner: params.owner,
+          userId: params.createdBy,
+          projectIds: skippedRepositories.map(repo => repo.projectId),
+        });
+        if (cleanup.failedProjectIds.length > 0) {
+          const failedIds = new Set(cleanup.failedProjectIds);
+          skippedRepositories = skippedRepositories.map(repo =>
+            failedIds.has(repo.projectId) ? { ...repo, webhookCleanupFailed: true } : repo
+          );
+        }
+      }
     }
     return {
-      changed: existingConfig.is_enabled !== params.isEnabled,
+      changed: wasEnabled !== params.isEnabled,
       skippedRepositories,
     };
   }

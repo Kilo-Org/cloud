@@ -1585,6 +1585,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       OrganizationIdInputSchema.extend({
         platform: PlatformSchema,
         isEnabled: z.boolean(),
+        allowPartialEnable: z.boolean().optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -1704,6 +1705,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             workGrantConsent: input.isEnabled
               ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
               : undefined,
+            allowPartialEnable: input.allowPartialEnable === true,
           });
           // Re-toggling to the same value is a no-op and must not be audited.
           didChange = toggle.changed;

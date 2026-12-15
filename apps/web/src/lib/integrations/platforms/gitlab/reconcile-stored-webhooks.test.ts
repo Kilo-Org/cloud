@@ -5,7 +5,10 @@ import {
   type GitLabWebhook,
   updateProjectWebhook,
 } from './adapter';
-import { reconcileStoredGitLabWebhooks } from './reconcile-stored-webhooks';
+import {
+  reconcileStoredGitLabWebhooks,
+  removeManagedGitLabWebhooks,
+} from './reconcile-stored-webhooks';
 import { KILO_GITLAB_WEBHOOK_URL } from './webhook-sync';
 
 // The lookup stays real here; only the mutations and the HTTP layer are mocked.
@@ -187,5 +190,76 @@ describe('reconcileStoredGitLabWebhooks', () => {
     expect(mockDeleteProjectWebhook).toHaveBeenCalledWith('token', 123, 5, 'https://gitlab.com');
     expect(summary).toEqual({ created: 0, updated: 0, deleted: 1, errors: [] });
     expect(persistConfiguredWebhooks).toHaveBeenCalledWith({});
+  });
+});
+
+describe('removeManagedGitLabWebhooks', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetValidGitLabToken.mockResolvedValue('token');
+  });
+
+  it('skips token resolution and provider calls when none of the removed projects have a managed webhook', async () => {
+    const removeConfiguredWebhookKeys = jest.fn().mockResolvedValue(undefined);
+
+    const result = await removeManagedGitLabWebhooks({
+      integration: {
+        id: integrationId,
+        metadata: {
+          configured_webhooks: { '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' } },
+        },
+      },
+      userId: 'user-1',
+      projectIds: [202],
+      removeConfiguredWebhookKeys,
+    });
+
+    expect(result).toEqual({ deletedProjectIds: [], failedProjectIds: [] });
+    expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
+    expect(mockDeleteProjectWebhook).not.toHaveBeenCalled();
+    expect(removeConfiguredWebhookKeys).not.toHaveBeenCalled();
+  });
+
+  it('deletes only the removed projects webhooks and reports failures without removing failed keys', async () => {
+    mockDeleteProjectWebhook
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('GitLab delete webhook failed: 403'));
+    const removeConfiguredWebhookKeys = jest.fn().mockResolvedValue(undefined);
+
+    const result = await removeManagedGitLabWebhooks({
+      integration: {
+        id: integrationId,
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          configured_webhooks: {
+            '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+            '202': { hook_id: 8, created_at: '2026-01-01T00:00:00.000Z' },
+            '303': { hook_id: 9, created_at: '2026-01-01T00:00:00.000Z' },
+          },
+        },
+      },
+      userId: 'user-1',
+      organizationId: 'org-1',
+      projectIds: [202, 303],
+      removeConfiguredWebhookKeys,
+    });
+
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(2);
+    expect(mockDeleteProjectWebhook).toHaveBeenNthCalledWith(
+      1,
+      'token',
+      202,
+      8,
+      'https://gitlab.example.com'
+    );
+    expect(mockDeleteProjectWebhook).toHaveBeenNthCalledWith(
+      2,
+      'token',
+      303,
+      9,
+      'https://gitlab.example.com'
+    );
+    expect(removeConfiguredWebhookKeys).toHaveBeenCalledWith(['202']);
+    expect(result).toEqual({ deletedProjectIds: [202], failedProjectIds: [303] });
   });
 });

@@ -13,12 +13,16 @@ export const SOURCE_MESSAGE_RETENTION_SECONDS = 345_600;
 
 export async function prepareQueues(
   environment,
-  { token = process.env.CLOUDFLARE_API_TOKEN, request = fetch } = {}
+  {
+    token = process.env.CLOUDFLARE_API_TOKEN,
+    request = fetch,
+    configPath = new URL('../wrangler.jsonc', import.meta.url).pathname,
+  } = {}
 ) {
   if (!supportedEnvironments.includes(environment))
     throw new Error('Queue preparation requires production.');
   const { rawConfig: config } = experimental_readRawConfig({
-    config: new URL('../wrangler.jsonc', import.meta.url).pathname,
+    config: configPath,
   });
   const selected = config;
   const suffix = '';

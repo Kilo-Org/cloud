@@ -4,7 +4,7 @@
 # Cloudflare container run the same runtime. toolset.test.mjs checks that the versions match.
 set -eu
 
-NODE_VERSION="24.22.1"
+NODE_VERSION="24.24.0"
 BUN_VERSION="1.4.4"
 PNPM_VERSION="12.14.0"
 GLAB_VERSION="1.124.0"

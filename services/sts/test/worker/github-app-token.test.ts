@@ -706,7 +706,7 @@ describe('mint', () => {
     expect(remaining).toBe(0);
   });
 
-  it('keeps a pre-existing sealed entry without policyIdentityDigest parseable and grant-checked', async () => {
+  it('revokes a pre-existing sealed entry without policyIdentityDigest on the first sweep, even with an unchanged policy', async () => {
     const installed = fake();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const token = issued((await mint()).result);
@@ -720,27 +720,19 @@ describe('mint', () => {
       delete legacy.policyIdentityDigest;
       state.storage.kv.put(key, legacy);
     });
-    // Unchanged policy: the legacy entry is not dropped or spuriously revoked.
+    // Fail closed: a missing digest cannot prove the token was minted under the current
+    // `policy.identity`, so the first post-deploy sweep revokes it even though the grant
+    // and identity are unchanged since the (simulated) pre-deploy mint.
     await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
-    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].path).toBe('/installation/token');
+    expect(deletes[0].authorization).toBe(`token ${token.token}`);
     const remaining = await runInDurableObject(
       getGithubAppTokenStub(env, config),
       (_instance, state) => [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length
     );
-    expect(remaining).toBe(1);
-
-    // Withdrawing the grant still revokes a legacy entry through grant coverage.
-    GithubAppTokenDO.policyIndexOverride = {
-      ...authority.policies,
-      get: (environment, workload) => {
-        const policy = authority.policies.get(environment, workload);
-        return policy !== null && workload === 'ci-app-token' ? { ...policy, dynamic: [] } : policy;
-      },
-    };
-    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
-    const deletes = installed.calls.filter(call => call.method === 'DELETE');
-    expect(deletes).toHaveLength(1);
-    expect(deletes[0].authorization).toBe(`token ${token.token}`);
+    expect(remaining).toBe(0);
   });
 
   it('revokes a sealed token past the first kv.list page when its grant is withdrawn', async () => {

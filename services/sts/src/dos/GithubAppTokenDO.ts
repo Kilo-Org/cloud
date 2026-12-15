@@ -1014,10 +1014,13 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         nextCheck =
           nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, entry.expiresAt);
         const policy = index.get(this.#config.environment, entry.workload);
+        // Fail closed for pre-deploy entries sealed before `policyIdentityDigest` existed:
+        // a missing digest cannot prove the token was minted under the current identity, so
+        // the first post-deploy sweep revokes it (bounded cost: one re-mint per workload).
         const identityMatches =
           policy !== null &&
-          (entry.policyIdentityDigest === undefined ||
-            entry.policyIdentityDigest === (await policyIdentityDigest(policy)));
+          entry.policyIdentityDigest !== undefined &&
+          entry.policyIdentityDigest === (await policyIdentityDigest(policy));
         const grants = policy === null ? [] : githubAppTokenGrants(policy);
         const covered =
           identityMatches &&

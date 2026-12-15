@@ -572,7 +572,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       });
     });
 
-    it('is not used for a free model', async () => {
+    it('uses the enabled OpenRouter key and preserves free pricing for a free model', async () => {
       setUserAuth();
       mockedIsFreeModel.mockResolvedValue(true);
       storeKeys({ providerId: 'openrouter', isEnabled: true });
@@ -581,9 +581,9 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       const response = await transcribe();
 
       expect(response.status).toBe(200);
-      expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
       expect(jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1]).toMatchObject({
-        user_byok: false,
+        user_byok: true,
+        is_free: true,
       });
     });
   });

@@ -1,4 +1,5 @@
 import type { User } from '@kilocode/db/schema';
+import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { isAnonymousContext, type AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
@@ -31,6 +32,11 @@ import type { ByokUnservableReason } from '@kilocode/web-shared/lib/ai-gateway/p
  * `evaluation` for System One decisions.
  */
 export type NonChatVercelModelType = 'embedding' | 'evaluation';
+
+/** Non-chat endpoints cannot resolve Auto routers or the internal Auto Small fallback. */
+export function isNonChatByokModel(modelId: string): boolean {
+  return !isVirtualAutoModelId(modelId) && !isAutoSmallFreeModel(modelId);
+}
 
 export type NonChatRoute = {
   provider: Provider;
@@ -110,8 +116,8 @@ function byokRefusal(
  * - the owner's OpenRouter key, which serves any model OpenRouter does,
  * - the owner's Vercel AI Gateway key, when Vercel serves the mapped model.
  *
- * Direct BYOK keys never serve these endpoints. Only the internal Auto Small free target skips
- * BYOK; other free models follow the same route order as paid models.
+ * Direct BYOK keys never serve these endpoints. Free catalog models follow the same route
+ * order as paid models.
  * Without a key Kilo pays: through OpenRouter, or through Kilo's Vercel AI Gateway when the
  * organization disabled OpenRouter and Vercel serves the mapped model. Kilo's Vercel opt-out list
  * does not apply to these endpoints; the gateway settings decide afterwards whether the route may
@@ -141,7 +147,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
   const reasons: ByokUnservableReason[] = [];
   let firstError: { error: unknown } | undefined;
 
-  if (!isAnonymousContext(user)) {
+  if (!isAnonymousContext(user) && isNonChatByokModel(requestedModel)) {
     const allowedProviderIds = await getAllowedGatewayRoutedByokProviders(requestedModel, {
       getAllowedProviders: async () => input.allowedProviders,
     });
@@ -233,7 +239,7 @@ export async function resolveTranscriptionRoute(input: {
   const { requestedModel, user, organizationId, kiloCreditsFallback } = input;
   const reasons: ByokUnservableReason[] = [];
   let firstError: { error: unknown } | undefined;
-  if (!isAnonymousContext(user) && !isAutoSmallFreeModel(requestedModel)) {
+  if (!isAnonymousContext(user) && isNonChatByokModel(requestedModel)) {
     const { keys, decrypt } = await loadKeysInRouteOrder(user, organizationId);
     const key = keys.find(candidate => candidate.providerId === 'openrouter');
     // A key the owner turned off does not count as configured.

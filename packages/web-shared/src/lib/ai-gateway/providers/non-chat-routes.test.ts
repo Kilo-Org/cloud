@@ -52,6 +52,7 @@ const unreadable: ByokKeysUnreadable = { kind: 'unreadable' };
 const model = 'mistralai/mistral-embed-2312';
 const vercelModelId = 'mistral/mistral-embed-2312';
 const freeModel = 'mistralai/mistral-embed-2312:free';
+const freeVercelModelId = 'mistral/mistral-embed-2312-free';
 const user = { id: 'test-user-id' } as User;
 const anonymous = createAnonymousContext('127.0.0.1');
 
@@ -128,9 +129,11 @@ async function resolveEmbedding(
 beforeEach(() => {
   mockedGetStoredByokKeys.mockReset();
   mockedGetModelInferenceUserByokProviders.mockReset().mockResolvedValue([]);
-  mockedMapModelIdToVercel
-    .mockReset()
-    .mockImplementation(async id => (id === model ? vercelModelId : id));
+  mockedMapModelIdToVercel.mockReset().mockImplementation(async id => {
+    if (id === model) return vercelModelId;
+    if (id === freeModel) return freeVercelModelId;
+    return id;
+  });
   vercelServes('embedding');
   storeKeys();
 });
@@ -456,7 +459,7 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
       'use the first eligible gateway key for a free %s model',
       async modelType => {
         storeKeys(key('vercel-ai-gateway'), key('openrouter'));
-        vercelServes(modelType, freeModel);
+        vercelServes(modelType, freeVercelModelId);
 
         const route = await resolveEmbedding({ requestedModel: freeModel, modelType });
 
@@ -467,7 +470,7 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
 
     it('use the owner’s OpenRouter key when OpenRouter is disabled for Kilo', async () => {
       storeKeys(key('openrouter'));
-      vercelServes('embedding', freeModel);
+      vercelServes('embedding', freeVercelModelId);
 
       const route = await resolveEmbedding({ requestedModel: freeModel, openRouterDisabled: true });
 
@@ -475,14 +478,17 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
       expect(route.userByok).toEqual([credential('openrouter')]);
     });
 
-    it('skip BYOK for the internal Auto Small free target', async () => {
-      storeKeys(key('openrouter'));
+    it.each([AUTO_SMALL_TARGET_MODELS.free, 'kilo-auto/free'])(
+      'skips BYOK for %s',
+      async requestedModel => {
+        storeKeys(key('openrouter'));
 
-      const route = await resolveEmbedding({ requestedModel: AUTO_SMALL_TARGET_MODELS.free });
+        const route = await resolveEmbedding({ requestedModel });
 
-      expect(route).toEqual({ provider: OPENROUTER, userByok: null });
-      expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
-    });
+        expect(route).toEqual({ provider: OPENROUTER, userByok: null });
+        expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('Kilo’s route', () => {
@@ -1143,14 +1149,17 @@ describe('resolveTranscriptionRoute', () => {
     expect(route.userByok).toEqual([credential('openrouter')]);
   });
 
-  it('skips BYOK for the internal Auto Small free target', async () => {
-    storeKeys(key('openrouter'));
+  it.each([AUTO_SMALL_TARGET_MODELS.free, 'kilo-auto/free'])(
+    'skips BYOK for %s',
+    async requestedModel => {
+      storeKeys(key('openrouter'));
 
-    const route = await resolveTranscription({ requestedModel: AUTO_SMALL_TARGET_MODELS.free });
+      const route = await resolveTranscription({ requestedModel });
 
-    expect(route).toEqual({ provider: OPENROUTER, userByok: null });
-    expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
-  });
+      expect(route).toEqual({ provider: OPENROUTER, userByok: null });
+      expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
+    }
+  );
 
   it('does not use a key for an anonymous caller', async () => {
     storeKeys(key('openrouter'));

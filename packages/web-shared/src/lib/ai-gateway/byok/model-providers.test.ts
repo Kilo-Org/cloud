@@ -128,8 +128,10 @@ describe('getModelUserByokProviders', () => {
   });
 
   test('offers both gateway keys for a free model both gateways serve', async () => {
-    const modelId = 'vendor/model:free';
-    jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set([modelId]));
+    const modelId = 'mistralai/model-free';
+    jest
+      .mocked(getVercelLanguageModelIdsFromDatabase)
+      .mockResolvedValue(new Set(['mistral/model-free']));
 
     const providers = await getModelUserByokProviders(modelId);
 

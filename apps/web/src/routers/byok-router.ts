@@ -101,7 +101,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
-import type { NonChatVercelModelType } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
+import {
+  isNonChatByokModel,
+  type NonChatVercelModelType,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import { getOpenRouterTranscriptionModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import DIRECT_BYOK_PROVIDERS from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
@@ -593,7 +596,7 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
     model: { id: string; name: string },
     endpoint: { label: string; vercelType?: NonChatVercelModelType }
   ) => {
-    if (isAutoSmallFreeModel(model.id)) return;
+    if (!isNonChatByokModel(model.id)) return;
     const labelled = { id: model.id, name: `${model.name}, ${endpoint.label}` };
     addSupportedModel('openrouter', labelled);
     if (!endpoint.vercelType) return;

@@ -30,21 +30,28 @@ export function sendHttpResponse(
   body.pipe(outgoing);
 }
 
+const forbiddenMethods = new Set(['TRACE', 'TRACK', 'CONNECT']);
+
 /** Forward origin-form requests without hop-by-hop headers. */
 export function incomingRequest(request: IncomingMessage, target: URL, signal: AbortSignal) {
+  if (request.method && forbiddenMethods.has(request.method.toUpperCase())) return null;
   const hasBody =
     request.headers['transfer-encoding'] !== undefined ||
     Number(request.headers['content-length']) > 0;
   if (hasBody && (request.method === 'GET' || request.method === 'HEAD')) return null;
-  const headers = headersOf(request);
-  if (!hasBody) headers.delete('content-length');
-  const options: RequestInit & { duplex: 'half' } = {
-    method: request.method,
-    headers,
-    redirect: 'manual',
-    signal,
-    duplex: 'half',
-    ...(hasBody ? { body: Readable.toWeb(request) as ReadableStream<Uint8Array> } : {}),
-  };
-  return new Request(target, options);
+  try {
+    const headers = headersOf(request);
+    if (!hasBody) headers.delete('content-length');
+    const options: RequestInit & { duplex: 'half' } = {
+      method: request.method,
+      headers,
+      redirect: 'manual',
+      signal,
+      duplex: 'half',
+      ...(hasBody ? { body: Readable.toWeb(request) as ReadableStream<Uint8Array> } : {}),
+    };
+    return new Request(target, options);
+  } catch {
+    return null;
+  }
 }

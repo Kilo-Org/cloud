@@ -318,6 +318,9 @@ export function ReviewConfigForm({
   const [autoConfigureWebhooks, setAutoConfigureWebhooks] = useState(true);
   // Webhook sync result from last save or explicit setup
   const [webhookSyncResult, setWebhookSyncResult] = useState<WebhookSyncSummary | null>(null);
+  const [skippedRepositoriesOnEnable, setSkippedRepositoriesOnEnable] = useState<
+    Array<{ projectId: number; repoFullName: string; reason: string }>
+  >([]);
   const [showManualWebhookSetup, setShowManualWebhookSetup] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
@@ -519,11 +522,20 @@ export function ReviewConfigForm({
   const orgToggleMutation = useMutation(
     trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
       onSuccess: async data => {
-        toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
+        const skipped = data.skippedRepositories ?? [];
+        setSkippedRepositoriesOnEnable(skipped);
+        if (data.isEnabled && skipped.length > 0) {
+          toast.warning('Code Reviewer enabled with skipped repositories', {
+            description: `${skipped.length} ${skipped.length === 1 ? 'repository was' : 'repositories were'} turned off. Review the details below.`,
+          });
+        } else {
+          toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
+        }
         setIsEnabled(data.isEnabled);
         await refetch();
       },
       onError: error => {
+        setSkippedRepositoriesOnEnable([]);
         toast.error('Failed to toggle Code Reviewer', {
           description: error.message,
         });
@@ -534,6 +546,7 @@ export function ReviewConfigForm({
   const orgSaveMutation = useMutation(
     trpc.organizations.reviewAgent.patchReviewConfig.mutationOptions({
       onSuccess: async data => {
+        setSkippedRepositoriesOnEnable([]);
         if (data.webhookSync) {
           setWebhookSyncResult(data.webhookSync);
           const { created, updated, deleted, errors } = data.webhookSync;
@@ -564,11 +577,20 @@ export function ReviewConfigForm({
   const personalToggleMutation = useMutation(
     trpc.personalReviewAgent.toggleReviewAgent.mutationOptions({
       onSuccess: async data => {
-        toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
+        const skipped = data.skippedRepositories ?? [];
+        setSkippedRepositoriesOnEnable(skipped);
+        if (data.isEnabled && skipped.length > 0) {
+          toast.warning('Code Reviewer enabled with skipped repositories', {
+            description: `${skipped.length} ${skipped.length === 1 ? 'repository was' : 'repositories were'} turned off. Review the details below.`,
+          });
+        } else {
+          toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
+        }
         setIsEnabled(data.isEnabled);
         await refetch();
       },
       onError: error => {
+        setSkippedRepositoriesOnEnable([]);
         toast.error('Failed to toggle Code Reviewer', {
           description: error.message,
         });
@@ -579,6 +601,7 @@ export function ReviewConfigForm({
   const personalSaveMutation = useMutation(
     trpc.personalReviewAgent.patchReviewConfig.mutationOptions({
       onSuccess: async data => {
+        setSkippedRepositoriesOnEnable([]);
         if (data.webhookSync) {
           setWebhookSyncResult(data.webhookSync);
           const { created, updated, deleted, errors } = data.webhookSync;
@@ -1002,6 +1025,9 @@ export function ReviewConfigForm({
               </Label>
               <p className="text-muted-foreground text-sm">
                 Automatically review {prLabel} when they are opened or updated
+                {!isEnabled
+                  ? '. Code Reviewer is off; you can still update and save these settings before enabling it.'
+                  : ''}
               </p>
             </div>
             <Switch
@@ -1012,8 +1038,36 @@ export function ReviewConfigForm({
             />
           </div>
 
+          {skippedRepositoriesOnEnable.length > 0 && (
+            <Alert variant="warning">
+              <AlertCircle className="h-4 w-4" />
+              <AlertTitle>
+                {skippedRepositoriesOnEnable.length === 1
+                  ? '1 repository was turned off while enabling Code Reviewer'
+                  : `${skippedRepositoriesOnEnable.length} repositories were turned off while enabling Code Reviewer`}
+              </AlertTitle>
+              <AlertDescription>
+                <p>
+                  Code Reviewer is enabled for your other selected repositories. The{' '}
+                  {skippedRepositoriesOnEnable.length === 1 ? 'repository' : 'repositories'} below
+                  could not be set up and{' '}
+                  {skippedRepositoriesOnEnable.length === 1 ? 'was' : 'were'} removed from your
+                  selection:
+                </p>
+                <ul className="list-disc space-y-1 pl-4">
+                  {skippedRepositoriesOnEnable.map(repo => (
+                    <li key={repo.projectId}>
+                      <span className="font-mono">{repo.repoFullName}</span>: {repo.reason}
+                    </li>
+                  ))}
+                </ul>
+                <p>Fix access or project settings in GitLab, then select them again and save.</p>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {/* Configuration Fields */}
-          <div className={cn('space-y-8', !isEnabled && 'pointer-events-none opacity-50')}>
+          <div className="space-y-8">
             {/* Organization compute choice. Personal settings never render it. */}
             {organizationId && (
               <CodeReviewComputeField
@@ -1457,7 +1511,7 @@ export function ReviewConfigForm({
                 id="use-review-md"
                 checked={useReviewMd}
                 onCheckedChange={setUseReviewMd}
-                disabled={orgSaveMutation.isPending || personalSaveMutation.isPending || !isEnabled}
+                disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
               />
             </div>
 
@@ -1476,9 +1530,7 @@ export function ReviewConfigForm({
                   }}
                   placeholder="acme/review-guidelines"
                   rows={3}
-                  disabled={
-                    !isEnabled || orgSaveMutation.isPending || personalSaveMutation.isPending
-                  }
+                  disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
                   aria-invalid={!!guidelineSourcesError}
                   aria-describedby="review-guideline-sources-help review-guideline-sources-error"
                 />
@@ -1515,9 +1567,7 @@ export function ReviewConfigForm({
                   id="skip-bot-prs"
                   checked={skipBotPullRequests}
                   onCheckedChange={setSkipBotPullRequests}
-                  disabled={
-                    orgSaveMutation.isPending || personalSaveMutation.isPending || !isEnabled
-                  }
+                  disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
                 />
               </div>
             )}
@@ -1545,9 +1595,7 @@ export function ReviewConfigForm({
                   id="auto-resolve-fixed-threads"
                   checked={autoResolveFixedThreads}
                   onCheckedChange={setAutoResolveFixedThreads}
-                  disabled={
-                    orgSaveMutation.isPending || personalSaveMutation.isPending || !isEnabled
-                  }
+                  disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
                 />
               </div>
             )}
@@ -1634,7 +1682,7 @@ export function ReviewConfigForm({
               repositoryEntryCount={
                 repositoryExcludedBaseBranches.filter(entry => entry.branches.length > 0).length
               }
-              disabled={!isEnabled}
+              disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
             />
 
             {/* Shared council settings — one place for every council-enabled repository. */}
@@ -1713,7 +1761,7 @@ export function ReviewConfigForm({
               models={modelOptions}
               isLoadingModels={isLoadingModels}
               councilAvailable={councilAvailableForOwner}
-              disabled={!isEnabled}
+              disabled={orgSaveMutation.isPending || personalSaveMutation.isPending}
               onAddRepository={handleAddOverrideRepository}
               onRemoveRepository={handleRemoveOverrideRepository}
               onOverrideChange={handleOverrideChange}
@@ -1729,8 +1777,7 @@ export function ReviewConfigForm({
                   orgSaveMutation.isPending ||
                   personalSaveMutation.isPending ||
                   orgReconcileMutation.isPending ||
-                  personalReconcileMutation.isPending ||
-                  !isEnabled
+                  personalReconcileMutation.isPending
                 }
               >
                 <Save className="mr-2 h-4 w-4" />

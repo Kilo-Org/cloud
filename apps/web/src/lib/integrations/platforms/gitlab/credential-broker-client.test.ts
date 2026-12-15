@@ -198,6 +198,92 @@ describe('fetchGitLabCredential', () => {
       )
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
   });
+
+  it('retries transient temporarily_unavailable responses and succeeds when a retry recovers', async () => {
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ status: 'temporarily_unavailable' }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          status: 'available',
+          token: 'recovered-token',
+          instanceUrl: 'https://gitlab.example.com',
+          glabIsOAuth2: false,
+          credentialId: '33333333-3333-4333-8333-333333333333',
+          credentialVersion: 4,
+        })
+      );
+
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        { credential: 'integration', integrationId: '22222222-2222-4222-8222-222222222222' }
+      )
+    ).resolves.toEqual({
+      status: 'available',
+      token: 'recovered-token',
+      instanceUrl: 'https://gitlab.example.com',
+      glabIsOAuth2: false,
+      credentialId: '33333333-3333-4333-8333-333333333333',
+      credentialVersion: 4,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries transient bearer unavailability on project-exact runtime reads', async () => {
+    const bearerMock = jest.mocked(gitLabForgeBearer);
+    bearerMock.mockClear();
+    bearerMock.mockResolvedValueOnce({ kind: 'unavailable' }).mockResolvedValueOnce({
+      kind: 'token',
+      token: 'uts-fixture-token',
+      actor: { userId: 'user-1' },
+    });
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      jsonResponse({
+        status: 'available',
+        token: 'project-token',
+        instanceUrl: 'https://gitlab.example.com',
+        glabIsOAuth2: false,
+      })
+    );
+
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        {
+          credential: 'project-exact',
+          integrationId: '22222222-2222-4222-8222-222222222222',
+          projectId: '42',
+        }
+      )
+    ).resolves.toEqual({
+      status: 'available',
+      token: 'project-token',
+      instanceUrl: 'https://gitlab.example.com',
+      glabIsOAuth2: false,
+    });
+    expect(bearerMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry after the caller signal aborts', async () => {
+    const controller = new AbortController();
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () => {
+      controller.abort();
+      throw new DOMException('aborted', 'AbortError');
+    });
+
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        { credential: 'integration', integrationId: '22222222-2222-4222-8222-222222222222' },
+        'runtime',
+        controller.signal
+      )
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('GitLabCredentialBrokerResultSchema', () => {

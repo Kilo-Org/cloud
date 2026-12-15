@@ -283,18 +283,24 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   repo.write('dev/helper.ts', 'export const h = 1;\n');
   repo.write('services/sts/package.json', JSON.stringify({ name: 'cloudflare-sts' }) + '\n');
   repo.write('services/sts/src/index.ts', 'export const s = 1;\n');
+  repo.write('services/uts/package.json', JSON.stringify({ name: 'cloudflare-uts' }) + '\n');
+  repo.write('services/uts/src/index.ts', 'export const u = 1;\n');
   repo.commit('initial');
 
-  // Direct roots vs transitive closure: selecting only b vs both a and b.
-  const onlyB = run(
+  // Direct roots vs transitive closure: @t/a and @t/peer are both in packages-1;
+  // selecting only @t/a vs both @t/a and @t/peer must both be cacheable and distinct.
+  const onlyA = run(repo.root, argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a"]']));
+  const bothAPeer = run(
     repo.root,
-    argsFor('packages-1', 'typecheck', ['--dirs', '["packages/b"]'])
-  ).key;
-  const bothAB = run(
-    repo.root,
-    argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a","packages/b"]'])
-  ).key;
-  assert.notEqual(onlyB, bothAB, 'direct root selection changes key even within same closure');
+    argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a","packages/peer"]'])
+  );
+  assert.equal(onlyA.cacheable, 'true');
+  assert.equal(bothAPeer.cacheable, 'true');
+  assert.notEqual(
+    onlyA.key,
+    bothAPeer.key,
+    'direct root selection changes key even within same group'
+  );
 
   // Partial web typecheck includes dev/.
   const webPartialBefore = run(
@@ -321,12 +327,44 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   const lintAfterPlugin = run(repo.root, argsFor('trpc', 'lint')).key;
   assert.notEqual(lintAfterRule, lintAfterPlugin, 'oxlint-plugin-drizzle.js edits change lint key');
 
-  // Adding a root wrangler.json invalidates cloudflare-sts test key.
-  const stsBefore = run(repo.root, argsFor('cloudflare-sts', 'test')).key;
+  // Adding a root wrangler.json invalidates cloudflare-sts Worker shard test key,
+  // while repo-wide policy suites (sts node, uts repo-script) stay uncacheable.
+  const stsBefore = run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'rest-1']));
+  assert.equal(stsBefore.cacheable, 'true');
   repo.write('wrangler.json', '{}\n');
   repo.commit('root wrangler');
-  const stsAfter = run(repo.root, argsFor('cloudflare-sts', 'test')).key;
-  assert.notEqual(stsBefore, stsAfter, 'repo-wide wrangler configs invalidate STS test key');
+  const stsAfter = run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'rest-1']));
+  assert.equal(stsAfter.cacheable, 'true');
+  assert.notEqual(
+    stsBefore.key,
+    stsAfter.key,
+    'repo-wide wrangler configs invalidate STS test key'
+  );
+  assert.equal(
+    run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'node'])).cacheable,
+    'false',
+    'cloudflare-sts node policy suite fails closed (uncacheable)'
+  );
+  assert.equal(
+    run(repo.root, argsFor('services/sts', 'test', ['--shard', 'node'])).cacheable,
+    'false',
+    'services/sts dir target also fails closed for node policy suite'
+  );
+  assert.equal(
+    run(repo.root, argsFor('cloudflare-uts', 'test', ['--shard', 'shard-1'])).cacheable,
+    'true',
+    'cloudflare-uts Worker shard stays cacheable'
+  );
+  assert.equal(
+    run(repo.root, argsFor('cloudflare-uts', 'test', ['--shard', 'repo-script'])).cacheable,
+    'false',
+    'cloudflare-uts repo-script policy suite fails closed (uncacheable)'
+  );
+  assert.equal(
+    run(repo.root, argsFor('services/uts', 'test', ['--shard', 'repo-script'])).cacheable,
+    'false',
+    'services/uts dir target also fails closed for repo-script policy suite'
+  );
 
   // Editing patches/ invalidates check keys.
   repo.write('patches/dep.patch', 'v1\n');
@@ -365,18 +403,22 @@ test('partial group targets intersect explicit dirs with the group shard', t => 
 
   // packages/a (@t/a) -> packages-1, packages/b (@t/b) -> packages-2
   const bothDirs = '["packages/a","packages/b"]';
-  const p1Before = run(repo.root, argsFor('packages-1', 'typecheck', ['--dirs', bothDirs])).key;
-  const p2Before = run(repo.root, argsFor('packages-2', 'typecheck', ['--dirs', bothDirs])).key;
-  assert.notEqual(p1Before, p2Before);
+  const p1Before = run(repo.root, argsFor('packages-1', 'typecheck', ['--dirs', bothDirs]));
+  const p2Before = run(repo.root, argsFor('packages-2', 'typecheck', ['--dirs', bothDirs]));
+  assert.equal(p1Before.cacheable, 'true');
+  assert.equal(p2Before.cacheable, 'true');
+  assert.notEqual(p1Before.key, p2Before.key);
 
   // Editing packages/b (in packages-2 only, not a dep of packages/a) must NOT
   // invalidate packages-1's partial key, while it MUST invalidate packages-2.
   repo.write('packages/b/src/index.ts', 'export const b = 99;\n');
   repo.commit('edit b only');
-  const p1After = run(repo.root, argsFor('packages-1', 'typecheck', ['--dirs', bothDirs])).key;
-  const p2After = run(repo.root, argsFor('packages-2', 'typecheck', ['--dirs', bothDirs])).key;
-  assert.equal(p1After, p1Before, 'packages-1 partial key ignores packages-2 edits');
-  assert.notEqual(p2After, p2Before, 'packages-2 partial key changes on packages-2 edits');
+  const p1After = run(repo.root, argsFor('packages-1', 'typecheck', ['--dirs', bothDirs]));
+  const p2After = run(repo.root, argsFor('packages-2', 'typecheck', ['--dirs', bothDirs]));
+  assert.equal(p1After.cacheable, 'true');
+  assert.equal(p2After.cacheable, 'true');
+  assert.equal(p1After.key, p1Before.key, 'packages-1 partial key ignores packages-2 edits');
+  assert.notEqual(p2After.key, p2Before.key, 'packages-2 partial key changes on packages-2 edits');
 });
 
 test('every required ROOT_FILES entry exists in the live repository', () => {

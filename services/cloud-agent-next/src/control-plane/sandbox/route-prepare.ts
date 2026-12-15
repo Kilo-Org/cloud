@@ -97,7 +97,7 @@ import {
   type RouteRecord,
 } from './routes.js';
 import { pinFromInput, type EnsureAllocationInput } from './provider-pin.js';
-import { mergeWorkspaceEnsure } from './workspace-placement.js';
+import { workspacePlacementInput } from './workspace-placement.js';
 import { parsePersistedPrepareSpec, workspaceGitUrls } from './prepare-spec.js';
 import type { Platform } from './platform.js';
 import type { createLaunchState } from './launch.js';
@@ -513,7 +513,7 @@ export async function runPrepare(
   if (state.kind === 'connected' || state.kind === 'disconnected')
     owners.snapshots.fence('preparation', spec.sessionId);
   // A sandbox_v1 attachment never re-decides the workspace's admitted
-  // placement. The chat's selection is merged only to detect a conflict.
+  // placement: the record decides it, and the chat's selection is ignored.
   const workspace = readWorkspaceSpec(db);
   const workspaceOwned = isSandboxV1Workspace(workspace);
   if (workspace !== null && workspaceOwned) {
@@ -585,7 +585,7 @@ export async function runPrepare(
     environment = workspace.spec.environment ?? undefined;
   }
   const selection: EnsureAllocationInput | undefined = workspaceOwned
-    ? mergeWorkspaceEnsure(readWorkspaceSpec(db), platform.sandboxId, sandboxSelection)
+    ? workspacePlacementInput(workspace, platform.sandboxId)
     : sandboxSelection;
   if (
     PROVIDER_DESCRIPTORS[selection?.provider ?? owners.provider.kind()]

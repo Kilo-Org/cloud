@@ -388,6 +388,16 @@ export function computeCheckCacheKey({
     if (!workspaces) return uncacheable;
     const resolved = resolveTarget(kind, target, workspaces, dirs);
     if (!resolved) return uncacheable;
+    // Repository-wide policy suites inspect arbitrary repo files via join(repoRoot, ...)
+    // beyond ROOT_FILES and relative imports; fail closed regardless of whether target
+    // was passed by package name or workspace directory.
+    if (
+      kind === 'test' &&
+      ((resolved.roots.includes('services/sts') && shard === 'node') ||
+        (resolved.roots.includes('services/uts') && shard === 'repo-script'))
+    ) {
+      return uncacheable;
+    }
 
     const closure = new Set(resolved.roots);
     const queue = [...resolved.roots];

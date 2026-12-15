@@ -8,8 +8,13 @@ import { availableParallelism } from 'node:os';
 const SUITES = [
   ['test:web-rewrites', ['pnpm', 'run', 'test:web-rewrites']],
   [
-    'check-permission-policy-etag',
-    ['node', '--test', 'scripts/check-permission-policy-etag.test.mjs'],
+    'check-permission-policy-contracts',
+    [
+      'node',
+      '--test',
+      'scripts/check-permission-policy-etag.test.mjs',
+      'scripts/check-permission-policy-v2-contract.test.mjs',
+    ],
   ],
   ['test:firewall-rules', ['pnpm', 'run', 'test:firewall-rules']],
   ['test:dev-local', ['pnpm', 'run', 'test:dev-local']],
@@ -30,6 +35,7 @@ function parseShard(argv) {
     if (arg === '--') {
       continue;
     } else if (arg === '--shard') {
+      if (index + 1 >= argv.length) throw new Error('missing value for --shard');
       value = argv[++index];
     } else if (arg.startsWith('--shard=')) {
       value = arg.slice('--shard='.length);

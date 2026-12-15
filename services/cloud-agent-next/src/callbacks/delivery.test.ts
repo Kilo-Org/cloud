@@ -303,6 +303,24 @@ describe('deliverCallbackJob', () => {
         })
       );
     });
+
+    it('names the delivery attempt and the sender limit on every request', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      globalThis.fetch = mockFetch;
+      const target: CallbackTarget = { url: 'https://example.com/callback' };
+
+      await deliverCallbackJob(target, mockPayload, 4, SENDER);
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://example.com/callback',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'x-kilo-callback-delivery-attempt': '4',
+            'x-kilo-callback-delivery-attempt-limit': '5',
+          }) as unknown,
+        })
+      );
+    });
   });
 
   describe('network errors', () => {

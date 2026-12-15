@@ -1080,7 +1080,11 @@ export async function refreshScmCapability(
           rejectionProvenance
         )
       );
-      throw new ScmCapabilityIssueError('github', issued.success ? 'unknown' : issued.error.reason);
+      throw new ScmCapabilityIssueError(
+        'github',
+        issued.success ? 'unknown' : issued.error.reason,
+        rejectionProvenance
+      );
     }
     const issuedSigning = personalSigningGrant(issued.value, grant.provider);
     // A renewal must not replace or add signing authority. The refreshed grant

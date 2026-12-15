@@ -210,7 +210,8 @@ let held: { key: string; verifier: Verifier<false> } | null = null;
 function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): Verifier<false> {
   const environment = config.environment;
   const issuer = STS_ISSUERS[environment];
-  const key = `${environment}|${issuer}`;
+  const additionalIssuers = config.stsAdditionalIssuers ?? [];
+  const key = `${environment}|${issuer}|${additionalIssuers.join(',')}`;
   if (held?.key !== key) {
     held = {
       key,
@@ -220,6 +221,7 @@ function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): V
         resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
         sts: {
           issuer,
+          ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
           jwks: jwks(issuer),
           scopeRegistry: { [UTS_ACCOUNT_AUDIENCE]: { scopes: UTS_STS_SCOPES } },
         },

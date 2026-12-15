@@ -97,6 +97,7 @@ import {
   STS_ISSUERS,
   acceptedStsIssuers,
   cleanOriginBeside,
+  stsAdditionalIssuers,
   stsIssuerOf,
   ScopeSchema,
   ServiceTokenClaimsSchema,
@@ -897,6 +898,23 @@ describe('issuers', () => {
       'http://localhost:8825',
       'http://127.0.0.1:8826',
     ]);
+  });
+
+  it('derives additional issuers beside an already derived primary, loopback included', () => {
+    expect(stsAdditionalIssuers('production', 'https://sts.kiloapps.io')).toEqual([]);
+    expect(stsAdditionalIssuers('production', 'https://sts.kiloapps.io', '')).toEqual([]);
+    expect(
+      stsAdditionalIssuers('production', 'https://sts.kiloapps.io', 'https://sts.kilo-sts.dev')
+    ).toEqual(['https://sts.kilo-sts.dev']);
+    expect(
+      stsAdditionalIssuers('development', 'http://127.0.0.1:9409', 'http://127.0.0.1:9410')
+    ).toEqual(['http://127.0.0.1:9410']);
+    expect(
+      stsAdditionalIssuers('production', 'https://sts.kiloapps.io', 'https://sts.kiloapps.io')
+    ).toBeNull();
+    expect(
+      stsAdditionalIssuers('production', 'https://sts.kiloapps.io', 'https://sts.kilo-sts.dev/x')
+    ).toBeNull();
   });
 
   it('accepts the old canonical origin as secondary beside a swapped new primary (Step 3)', () => {

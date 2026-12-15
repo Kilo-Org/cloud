@@ -32,6 +32,57 @@ const stsManifest = () =>
     experimental_readRawConfig({ config: join(repoRoot, 'services/sts/wrangler.jsonc') }).rawConfig
   );
 
+/** The dedicated-zone origin of cutover step 2: dual-accepted everywhere, minted nowhere yet. */
+const DEDICATED_STS_ISSUER = 'https://sts.kilo-sts.dev';
+
+const ReceiverManifestSchema = z.looseObject({
+  vars: z.looseObject({ STS_ISSUER_SECONDARY: z.string().optional() }).optional(),
+  env: z
+    .record(
+      z.string(),
+      z.looseObject({
+        vars: z.looseObject({ STS_ISSUER_SECONDARY: z.string().optional() }).optional(),
+      })
+    )
+    .optional(),
+});
+
+/**
+ * Every Worker that verifies STS service tokens: the `@kilocode/worker-utils` internal
+ * receivers and the direct `createVerifier` receivers (audit-relay, internal-read-proxy,
+ * usage-ingest's canary, uts, uts-feed).
+ */
+const STS_RECEIVER_MANIFESTS = [
+  'services/ai-attribution/wrangler.jsonc',
+  'services/audit-relay/wrangler.jsonc',
+  'services/auto-routing/wrangler.jsonc',
+  'services/auto-routing-benchmark/wrangler.jsonc',
+  'services/cloud-agent-next/wrangler.jsonc',
+  'services/code-review-infra/wrangler.jsonc',
+  'services/event-service/wrangler.jsonc',
+  'services/git-token-service/wrangler.jsonc',
+  'services/internal-read-proxy/wrangler.jsonc',
+  'services/kilo-chat/wrangler.jsonc',
+  'services/kiloclaw/wrangler.jsonc',
+  'services/model-eval-ingest/wrangler.jsonc',
+  'services/notifications/wrangler.jsonc',
+  'services/o11y/wrangler.jsonc',
+  'services/security-auto-analysis/wrangler.jsonc',
+  'services/security-sync/wrangler.jsonc',
+  'services/session-ingest/wrangler.jsonc',
+  'services/session-sync/wrangler.jsonc',
+  'services/usage-ingest/wrangler.jsonc',
+  'services/user-data-export/wrangler.jsonc',
+  'services/uts/wrangler.jsonc',
+  'services/uts-feed/wrangler.jsonc',
+  'services/webhook-agent-ingest/wrangler.jsonc',
+];
+
+const receiverManifest = (path: string) =>
+  ReceiverManifestSchema.parse(
+    experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig
+  );
+
 const ActionSchema = z.looseObject({
   inputs: z.looseObject({
     'sts-url': z.looseObject({ default: z.string() }),
@@ -60,11 +111,23 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(manifest.env.local.vars.MANAGER_BASE_URL).toBe(managerOrigin);
   });
 
-  it('keeps the dedicated-zone secondary issuer dormant in every STS manifest block', () => {
+  it('dual-accepts the dedicated-zone issuer in production STS only (cutover step 2)', () => {
     const manifest = stsManifest();
-    expect(manifest.vars.STS_ISSUER_SECONDARY).toBe('');
+    expect(manifest.vars.STS_ISSUER).toBe(STS_ISSUERS.production);
+    expect(manifest.vars.STS_ISSUER_SECONDARY).toBe(DEDICATED_STS_ISSUER);
     expect(manifest.env.local.vars.STS_ISSUER_SECONDARY).toBe('');
   });
+
+  it.each(STS_RECEIVER_MANIFESTS)(
+    'dual-accepts the dedicated-zone issuer in production vars of %s only',
+    path => {
+      const manifest = receiverManifest(path);
+      expect(manifest.vars?.STS_ISSUER_SECONDARY).toBe(DEDICATED_STS_ISSUER);
+      for (const block of Object.values(manifest.env ?? {})) {
+        expect(block.vars?.STS_ISSUER_SECONDARY ?? '').toBe('');
+      }
+    }
+  );
 
   it('serves the local STS issuer on the manifest dev port', () => {
     expect(stsManifest().dev.port).toBe(Number(new URL(LOCAL_STS_ISSUER).port));

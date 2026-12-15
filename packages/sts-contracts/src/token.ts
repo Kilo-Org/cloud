@@ -136,6 +136,23 @@ export function acceptedStsIssuers(
   return [primary, candidate];
 }
 
+/**
+ * The `sts.additionalIssuers` for a verifier whose primary is already derived (a canonical
+ * `STS_ISSUERS` entry, or a loopback issuer of a local run): the cleaned secondary beside it, or
+ * an empty list when no secondary is configured. `null`: a non-empty `secondary` is not a clean
+ * origin beside `primary`, so the receiver fails closed instead of silently accepting only the
+ * primary.
+ */
+export function stsAdditionalIssuers(
+  environment: StsEnvironment,
+  primary: string,
+  secondary?: string
+): readonly string[] | null {
+  if (secondary === undefined || secondary === '') return [];
+  const candidate = cleanOriginBeside(environment, primary, secondary);
+  return candidate === null ? null : [candidate];
+}
+
 /** A service that accepts tokens: one audience per token, never a list. */
 export const AudienceSchema = z.string().regex(/^[a-z0-9-]+$/);
 export type Audience = z.infer<typeof AudienceSchema>;

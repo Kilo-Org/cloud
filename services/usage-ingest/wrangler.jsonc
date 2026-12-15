@@ -57,6 +57,7 @@
     // STS canary switch: exactly "true" runs the 5-minute canary; anything else skips it.
     "STS_CANARY_ENABLED": "true",
     "STS_URL": "https://sts.kiloapps.io",
+    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
     // The one `env` claim the STS canary verify route accepts; matches STS_URL's environment.
     "STS_ENVIRONMENT": "production",
     "WEB_STS_CANARY_URL": "https://app.kilo.ai/api/internal/sts-canary",

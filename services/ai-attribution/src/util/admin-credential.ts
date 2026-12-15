@@ -70,6 +70,7 @@ export const adminReceiver = createInternalServiceReceiver({
 /** The deployment settings this Worker reads. */
 export type AdminCredentialEnv = Pick<Env, 'ENVIRONMENT'> & {
   STS_ENVIRONMENT?: string;
+  STS_ISSUER_SECONDARY?: string;
   STS_RESOURCE_ORIGIN?: string;
 };
 
@@ -83,6 +84,7 @@ export function adminReceiverEnv(env: AdminCredentialEnv): InternalReceiverEnv {
       env.ENVIRONMENT === 'production' && env.STS_ENVIRONMENT === 'production'
         ? 'production'
         : undefined,
+    STS_ISSUER_SECONDARY: env.STS_ISSUER_SECONDARY,
     STS_RESOURCE_ORIGIN: env.STS_RESOURCE_ORIGIN,
   };
 }

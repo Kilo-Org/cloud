@@ -1,4 +1,4 @@
-import type { StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, stsAdditionalIssuers, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { LimitConfig } from './limits';
 import {
   DEFAULT_CONNECT_TIMEOUT_MS,
@@ -24,6 +24,8 @@ export type EgressConfig = {
   publicUrl: string;
   /** The STS environments whose tokens the service accepts. */
   environments: StsEnvironment[];
+  /** Further accepted STS issuers from `STS_ISSUER_SECONDARY`; empty accepts the primary alone. */
+  stsAdditionalIssuers: readonly string[];
   limits: LimitConfig;
   connectTimeoutMs: number;
   upstreamTimeoutMs: number;
@@ -101,6 +103,21 @@ function environments(env: NodeJS.ProcessEnv): StsEnvironment[] {
   return ['production'];
 }
 
+function secondaryIssuers(env: NodeJS.ProcessEnv): readonly string[] {
+  const additional = stsAdditionalIssuers(
+    'production',
+    STS_ISSUERS.production,
+    env.STS_ISSUER_SECONDARY
+  );
+  if (additional === null) {
+    throw new ConfigurationError(
+      'STS_ISSUER_SECONDARY',
+      'must be a clean origin beside the STS issuer'
+    );
+  }
+  return additional;
+}
+
 export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
   const limits: LimitConfig = {
     orgPerMinute: integer(
@@ -137,6 +154,7 @@ export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
     port: integer(env, 'GITHUB_EGRESS_PORT', DEFAULT_PORT, 1, 65_535),
     publicUrl: publicUrl(env),
     environments: environments(env),
+    stsAdditionalIssuers: secondaryIssuers(env),
     limits,
     connectTimeoutMs: integer(
       env,

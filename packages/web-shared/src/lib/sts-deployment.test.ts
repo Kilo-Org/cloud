@@ -5,6 +5,7 @@ import {
   matchesUtsEnvironment,
   stsEnvironmentOfRuntime,
   stsIssuerOfDeployment,
+  stsAdditionalIssuersOfDeployment,
 } from './sts-deployment';
 
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const;
@@ -45,6 +46,34 @@ describe('stsIssuerOfDeployment', () => {
     expect(stsIssuerOfDeployment(LOCAL, FOREIGN_ISSUER)).toBeNull();
     expect(stsIssuerOfDeployment(LOCAL, 'http://localhost:9999')).toBeNull();
     expect(stsIssuerOfDeployment(STAGING, LOCAL_STS_ISSUER)).toBeNull();
+  });
+});
+
+describe('stsAdditionalIssuersOfDeployment', () => {
+  it('accepts the primary alone when no secondary is configured', () => {
+    expect(
+      stsAdditionalIssuersOfDeployment(PRODUCTION, 'production', STS_ISSUERS.production)
+    ).toEqual([]);
+  });
+
+  it('names the dedicated-zone secondary beside the production primary', () => {
+    expect(
+      stsAdditionalIssuersOfDeployment(
+        { ...PRODUCTION, STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev' },
+        'production',
+        STS_ISSUERS.production
+      )
+    ).toEqual(['https://sts.kilo-sts.dev']);
+  });
+
+  it('fails closed on a secondary that is not a clean origin beside the primary', () => {
+    expect(
+      stsAdditionalIssuersOfDeployment(
+        { ...PRODUCTION, STS_ISSUER_SECONDARY: STS_ISSUERS.production },
+        'production',
+        STS_ISSUERS.production
+      )
+    ).toBeNull();
   });
 });
 

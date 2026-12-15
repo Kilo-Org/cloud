@@ -1,4 +1,4 @@
-import type { InternalReadProxyKnownService } from '@kilocode/sts-contracts';
+import { stsAdditionalIssuers, type InternalReadProxyKnownService } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
@@ -9,6 +9,8 @@ export interface Env {
   ENVIRONMENT: string;
   DO_JURISDICTION?: string;
   STS_ISSUER: string;
+  /** A second STS issuer origin accepted beside `STS_ISSUER` during the dedicated-zone cutover. */
+  STS_ISSUER_SECONDARY?: string;
   WEB_ORIGIN: string;
   /**
    * Direct-binding override (test/local) for the DO RPC HMAC key: a valid direct value wins
@@ -49,6 +51,7 @@ export type ProxyConfig = {
   environment: 'production' | 'development';
   doJurisdiction: 'eu' | 'none';
   stsIssuer: string;
+  stsAdditionalIssuers: readonly string[];
   webOrigin: string;
 };
 
@@ -56,6 +59,7 @@ type CachedConfig = {
   environment: string;
   doJurisdiction: string | undefined;
   stsIssuer: string;
+  stsIssuerSecondary: string | undefined;
   webOrigin: string;
   config: ProxyConfig;
 };
@@ -67,6 +71,7 @@ export function readConfig(env: Env): ProxyConfig {
     cachedConfig.environment === env.ENVIRONMENT &&
     cachedConfig.doJurisdiction === env.DO_JURISDICTION &&
     cachedConfig.stsIssuer === env.STS_ISSUER &&
+    cachedConfig.stsIssuerSecondary === env.STS_ISSUER_SECONDARY &&
     cachedConfig.webOrigin === env.WEB_ORIGIN
   ) {
     return cachedConfig.config;
@@ -84,11 +89,22 @@ export function readConfig(env: Env): ProxyConfig {
   ) {
     throw new Error('production origins must use https');
   }
-  const config: ProxyConfig = { environment, doJurisdiction, stsIssuer, webOrigin };
+  const additional = stsAdditionalIssuers(environment, stsIssuer, env.STS_ISSUER_SECONDARY);
+  if (additional === null) {
+    throw new Error('STS_ISSUER_SECONDARY must be a clean origin beside STS_ISSUER');
+  }
+  const config: ProxyConfig = {
+    environment,
+    doJurisdiction,
+    stsIssuer,
+    stsAdditionalIssuers: additional,
+    webOrigin,
+  };
   cachedConfig = {
     environment: env.ENVIRONMENT,
     doJurisdiction: env.DO_JURISDICTION,
     stsIssuer: env.STS_ISSUER,
+    stsIssuerSecondary: env.STS_ISSUER_SECONDARY,
     webOrigin: env.WEB_ORIGIN,
     config,
   };

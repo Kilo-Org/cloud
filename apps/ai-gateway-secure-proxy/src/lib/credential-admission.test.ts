@@ -142,6 +142,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('forwards a token naming the secondary issuer when STS_ISSUER_SECONDARY is set', async () => {
+  stubEnv({ STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev' });
+  const network = mockNetwork();
+
+  const response = await newHandler()(
+    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.kilo-sts.dev' })}`)
+  );
+
+  expect(response.status).toBe(200);
+  expect(network.forwarded()).toEqual([FORWARDED]);
+  expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.production}${JWKS_PATH}`]);
+});
+
+it('refuses a token naming the secondary issuer when STS_ISSUER_SECONDARY is unset', async () => {
+  const network = mockNetwork();
+
+  const response = await newHandler()(
+    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.kilo-sts.dev' })}`)
+  );
+
+  expect(response.status).toBe(401);
+  expect(network.forwarded()).toEqual([]);
+});
+
 it('forwards a valid ai-gateway token using the production key set', async () => {
   const network = mockNetwork();
 

@@ -707,7 +707,7 @@
           ],
           "UserData": {
             "Fn::Base64": {
-              "Fn::Sub": "#!/bin/sh\nset -eu\ninstall -d -m 0750 -o root -g kilo-egress /etc/kilo\ncat >/etc/kilo/github-egress.env <<'EOF'\nGITHUB_EGRESS_PUBLIC_URL=${PublicUrl}\nGITHUB_EGRESS_PORT=8080\nEOF\nchown root:kilo-egress /etc/kilo/github-egress.env\nchmod 0640 /etc/kilo/github-egress.env\nsystemctl enable --now github-egress.service\n"
+              "Fn::Sub": "#!/bin/sh\nset -eu\ninstall -d -m 0750 -o root -g kilo-egress /etc/kilo\ncat >/etc/kilo/github-egress.env <<'EOF'\nGITHUB_EGRESS_PUBLIC_URL=${PublicUrl}\nGITHUB_EGRESS_PORT=8080\nSTS_ISSUER_SECONDARY=https://sts.kilo-sts.dev\nEOF\nchown root:kilo-egress /etc/kilo/github-egress.env\nchmod 0640 /etc/kilo/github-egress.env\nsystemctl enable --now github-egress.service\n"
             }
           }
         }

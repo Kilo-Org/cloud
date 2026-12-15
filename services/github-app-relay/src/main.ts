@@ -1,4 +1,8 @@
-import { STS_GITHUB_APP_RELAY_STS_MINT, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  STS_GITHUB_APP_RELAY_STS_MINT,
+  STS_ISSUERS,
+  stsAdditionalIssuers,
+} from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import { parseRelayEnvironments } from './environments';
 import { createRelay, type StsVerifier } from './relay';
@@ -17,16 +21,30 @@ const environments = parseRelayEnvironments(process.env.RELAY_STS_ENVIRONMENTS ?
 const publicUrl = process.env.RELAY_PUBLIC_URL ?? 'https://github-app-relay.kiloapps.io';
 const port = Number(process.env.RELAY_PORT ?? '8080');
 
-const verifiers: StsVerifier[] = environments.map(environment => ({
-  issuer: STS_ISSUERS[environment],
-  environment,
-  verifier: createVerifier({
-    audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
+const verifiers: StsVerifier[] = environments.map(environment => {
+  const additionalIssuers = stsAdditionalIssuers(
     environment,
-    resourceMetadataUrl: `${publicUrl}/.well-known/oauth-protected-resource`,
-    sts: { issuer: STS_ISSUERS[environment], jwks: httpJwksSource(STS_ISSUERS[environment]) },
-  }),
-}));
+    STS_ISSUERS[environment],
+    process.env.STS_ISSUER_SECONDARY
+  );
+  if (additionalIssuers === null) {
+    throw new Error('STS_ISSUER_SECONDARY must be a clean origin beside the STS issuer');
+  }
+  return {
+    issuer: STS_ISSUERS[environment],
+    environment,
+    verifier: createVerifier({
+      audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
+      environment,
+      resourceMetadataUrl: `${publicUrl}/.well-known/oauth-protected-resource`,
+      sts: {
+        issuer: STS_ISSUERS[environment],
+        ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
+        jwks: httpJwksSource(STS_ISSUERS[environment]),
+      },
+    }),
+  };
+});
 
 const relay = createRelay({
   verifiers,

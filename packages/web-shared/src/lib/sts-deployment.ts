@@ -1,4 +1,9 @@
-import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  stsAdditionalIssuers,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 
 /**
@@ -69,6 +74,19 @@ export function stsIssuerOfDeployment(
 ): string | null {
   const environment = stsEnvironmentOfRuntime(runtime);
   return environment !== null && stsUrl === STS_ISSUERS[environment] ? stsUrl : null;
+}
+
+/**
+ * The `sts.additionalIssuers` of this deployment's receivers: the secondary origin its
+ * `STS_ISSUER_SECONDARY` names beside the already derived `issuer`, during the dedicated-zone
+ * cutover. An unset or empty value accepts the primary alone; `null` fails closed.
+ */
+export function stsAdditionalIssuersOfDeployment(
+  runtime: StsDeploymentRuntime,
+  environment: StsEnvironment,
+  issuer: string
+): readonly string[] | null {
+  return stsAdditionalIssuers(environment, issuer, runtime.STS_ISSUER_SECONDARY);
 }
 
 const STS_TO_UTS_ENVIRONMENT = {

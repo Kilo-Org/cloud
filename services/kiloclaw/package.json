@@ -33,6 +33,7 @@
     "drizzle-orm": "catalog:",
     "hono": "catalog:",
     "jose": "catalog:",
+    "kiloclaw-billing": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {

@@ -6,8 +6,11 @@ export type UsageForTableDisplay = MicrodollarUsageView & {
   is_ja4_whitelisted: boolean;
 };
 
-export type TimeDimension = 'day' | 'week' | 'month';
-export type GroupByDimension = TimeDimension | 'model' | 'feature';
+export const TIME_DIMENSIONS = ['day', 'week', 'month', 'total'] as const;
+export type TimeDimension = (typeof TIME_DIMENSIONS)[number];
+export const OTHER_DIMENSIONS = ['organization', 'model', 'feature'] as const;
+export type OtherDimension = (typeof OTHER_DIMENSIONS)[number];
+export type GroupByDimension = TimeDimension | OtherDimension;
 
 export const TIME_WINDOW_OPTIONS = ['7d', '30d', '90d', 'all'] as const;
 export type TimeWindow = (typeof TIME_WINDOW_OPTIONS)[number];

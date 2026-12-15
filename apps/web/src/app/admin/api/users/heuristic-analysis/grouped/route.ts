@@ -2,32 +2,29 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
+import { readProfileUsage } from '@/lib/profile-usage';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { timedUsageQuery } from '@/lib/usage-query';
-import type {
-  GroupByDimension,
-  GroupedData,
-  GroupedDataResponse,
-  HeuristicAnalysisResponse,
-  TimeDimension,
+import {
+  OTHER_DIMENSIONS,
+  TIME_DIMENSIONS,
+  type OtherDimension,
+  type GroupedData,
+  type GroupedDataResponse,
+  type HeuristicAnalysisResponse,
+  type TimeDimension,
 } from '../types';
 import { parseTimeWindow, timeWindowSince } from '../timeWindow';
-import { parseUsageScope } from '../usageScope';
 
-// Grouping by model and feature over a long window can yield many groups, so cap the result.
+// Combining dimensions over a long window can yield many groups, so cap the result.
 const MAX_GROUPS = 500;
 
-const TIME_DIMENSIONS: readonly GroupByDimension[] = ['day', 'week', 'month'];
-const OTHER_DIMENSIONS = ['model', 'feature'] as const satisfies readonly GroupByDimension[];
-type OtherDimension = (typeof OTHER_DIMENSIONS)[number];
-
 function isTimeDimension(dimension: string | undefined): dimension is TimeDimension {
-  return TIME_DIMENSIONS.includes(dimension as GroupByDimension);
+  return TIME_DIMENSIONS.some(option => option === dimension);
 }
 
 function isOtherDimension(dimension: string): dimension is OtherDimension {
-  return (OTHER_DIMENSIONS as readonly string[]).includes(dimension);
+  return OTHER_DIMENSIONS.some(option => option === dimension);
 }
 
 function capGroups(groups: GroupedData[], coverage: UsageCoverage | null): GroupedDataResponse {
@@ -46,7 +43,7 @@ function dayString(value: string | Date): string {
  * The UTC day, ISO week (Monday) or month a day falls in, labelled as PostgreSQL prints
  * `DATE(created_at)` and `DATE_TRUNC(...)` under a UTC session.
  */
-function bucketStart(day: string, dimension: TimeDimension): string {
+function bucketStart(day: string, dimension: Exclude<TimeDimension, 'total'>): string {
   if (dimension === 'day') return day;
   const date = new Date(`${day}T00:00:00.000Z`);
   if (dimension === 'week') date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
@@ -62,18 +59,15 @@ function compareNullsLast(a: string | null, b: string | null): number {
 }
 
 /**
- * Time groups, optionally split by model and feature, from the per-day sums of
- * `readProfileUsage`. Newest first, then by model and feature.
+ * Combine per-day sums into time buckets, newest first, then sort by the selected dimensions.
  */
 async function readGroups({
   userId,
-  scope,
   timeDimension,
   otherDimensions,
   since,
 }: {
   userId: string;
-  scope: ProfileUsageScope;
   timeDimension: TimeDimension;
   otherDimensions: readonly OtherDimension[];
   since: string | null;
@@ -95,9 +89,10 @@ async function readGroups({
     tx =>
       readProfileUsage(tx, {
         userId,
-        scope,
+        scope: { kind: 'all' },
         since,
         groupBy: {
+          organization: otherDimensions.includes('organization'),
           model: otherDimensions.includes('model') ? 'served' : undefined,
           feature: otherDimensions.includes('feature'),
         },
@@ -108,9 +103,10 @@ async function readGroups({
   // Cost is summed in microdollars and converted once, so weeks and months round like days.
   const groups = new Map<string, GroupedData & { costMicrodollars: number }>();
   for (const day of days) {
-    const groupValues: GroupedData['groups'] = {
-      [timeDimension]: bucketStart(dayString(day.date as string | Date), timeDimension),
-    };
+    const groupValues: GroupedData['groups'] = {};
+    if (timeDimension !== 'total') {
+      groupValues[timeDimension] = bucketStart(dayString(day.date), timeDimension);
+    }
     for (const dimension of otherDimensions) groupValues[dimension] = day[dimension] ?? null;
     const key = JSON.stringify(groupValues);
     let group = groups.get(key);
@@ -162,11 +158,6 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
       return NextResponse.json({ error: 'userId parameter is required' }, { status: 400 });
     }
 
-    const scope = parseUsageScope(searchParams.get('scope'));
-    if (!scope) {
-      return NextResponse.json({ error: 'Invalid usage scope' }, { status: 400 });
-    }
-
     if (!groupByParam) {
       return NextResponse.json({ error: 'groupBy is required' }, { status: 400 });
     }
@@ -179,7 +170,8 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
     ) {
       return NextResponse.json(
         {
-          error: 'groupBy must be day, week or month, optionally followed by model and/or feature',
+          error:
+            'groupBy must start with day, week, month or total, optionally followed by organization, model and feature in any combination without duplicates',
         },
         { status: 400 }
       );
@@ -187,7 +179,6 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
 
     const { groups, coverage } = await readGroups({
       userId,
-      scope,
       timeDimension,
       otherDimensions,
       since: timeWindowSince(timeWindow, Date.now()),

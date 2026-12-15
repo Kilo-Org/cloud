@@ -35,13 +35,17 @@ const MODELS = [
   { requested_model: 'kilo-auto/frontier', model: null },
 ];
 
-const TIME_DIMENSIONS = ['day', 'week', 'month'] as const;
+const TIME_DIMENSIONS = ['day', 'week', 'month', 'total'] as const;
 const OTHER_DIMENSIONS = [
   [],
   ['model'],
   ['feature'],
   ['model', 'feature'],
   ['feature', 'model'],
+  ['organization'],
+  ['organization', 'model'],
+  ['organization', 'feature'],
+  ['organization', 'model', 'feature'],
 ] as const;
 const TIME_WINDOWS: TimeWindow[] = ['7d', '30d', '90d', 'all'];
 
@@ -51,13 +55,18 @@ const FEATURES = ['vscode-extension', 'cli', null, 'cloud-agent'];
 // The raw query's time buckets, pinned to UTC, labelled as PostgreSQL printed them under a UTC
 // session.
 const TIME_SQL = {
+  total: 'NULL::text',
   day: "to_char(mu.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')",
   week: "to_char(date_trunc('week', mu.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') || ' 00:00:00+00'",
   month:
     "to_char(date_trunc('month', mu.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') || ' 00:00:00+00'",
 } as const;
 
-const OTHER_SQL = { model: 'mu.model', feature: 'f.feature' } as const;
+const OTHER_SQL = {
+  model: 'mu.model',
+  feature: 'f.feature',
+  organization: "o.name || ' (' || mu.organization_id::text || ')'",
+} as const;
 
 async function routeGroups(userId: string, groupBy: string, since: TimeWindow) {
   const response = await GET(
@@ -113,6 +122,7 @@ async function referenceGroups(
       sum(mu.input_tokens)::float AS input_tokens,
       sum(mu.output_tokens)::float AS output_tokens
     FROM microdollar_usage mu
+    LEFT JOIN organizations o ON o.id = mu.organization_id
     LEFT JOIN microdollar_usage_metadata meta ON meta.id = mu.id
     LEFT JOIN feature f ON f.feature_id = meta.feature_id
     WHERE mu.kilo_user_id = ${userId}
@@ -127,7 +137,7 @@ async function referenceGroups(
   `);
   return result.rows.map(row => ({
     groups: {
-      [timeDimension]: String(row.time),
+      ...(timeDimension === 'total' ? {} : { [timeDimension]: String(row.time) }),
       ...Object.fromEntries(otherDimensions.map(dimension => [dimension, row[dimension] ?? null])),
     },
     count: row.count,
@@ -175,6 +185,8 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
     const otherUser = await insertTestUser();
     userId = user.id;
     const organizationId = (await createTestOrganization('Rollup Org', user.id, 0)).id;
+    // A same-named organization with usage but no direct membership for this user.
+    const otherOrganizationId = (await createTestOrganization('Rollup Org', otherUser.id, 0)).id;
     salesDemoOrganizationId = (
       await createTestOrganization('Sales Demo', user.id, 0, demoOrganizationSettings(new Date()))
     ).id;
@@ -182,8 +194,10 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
     const owners = [
       { kilo_user_id: user.id, organization_id: null },
       { kilo_user_id: user.id, organization_id: organizationId },
+      { kilo_user_id: user.id, organization_id: otherOrganizationId },
       { kilo_user_id: user.id, organization_id: salesDemoOrganizationId },
       { kilo_user_id: otherUser.id, organization_id: null },
+      { kilo_user_id: otherUser.id, organization_id: otherOrganizationId },
       // An organization without a row, whose usage the hourly rollup skips.
       { kilo_user_id: user.id, organization_id: unmappedOrganizationId },
     ];
@@ -199,7 +213,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
             return {
               ...owner,
               ...MODELS[n % MODELS.length],
-              cost: 1_000 * n + 7,
+              cost: owner.organization_id === otherOrganizationId ? 0 : 1_000 * n + 7,
               input_tokens: 100 * n,
               output_tokens: 10 * n + 1,
               cache_write_tokens: 0,
@@ -259,7 +273,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
         }
       }
     }
-    expect(compared).toBe(60);
+    expect(compared).toBe(TIME_DIMENSIONS.length * OTHER_DIMENSIONS.length * TIME_WINDOWS.length);
   });
 
   it('groups by feature, with usage without a feature in a null group', async () => {
@@ -285,14 +299,14 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
   });
 
   it('reads built hours from the rollups, not from raw usage', async () => {
-    const before = await routeGroups(userId, 'day,model,feature', 'all');
+    const before = await routeGroups(userId, 'total,organization,model,feature', 'all');
     await db.execute(sql`
       DELETE FROM microdollar_usage
       WHERE created_at >= ${iso(builtFrom)}::timestamptz
         AND created_at < ${iso(builtUntil)}::timestamptz
     `);
 
-    expect(await routeGroups(userId, 'day,model,feature', 'all')).toEqual(before);
+    expect(await routeGroups(userId, 'total,organization,model,feature', 'all')).toEqual(before);
   });
 
   it('counts neither unbuilt hours, history before built coverage nor sales demo usage', async () => {

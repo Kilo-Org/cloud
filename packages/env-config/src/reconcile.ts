@@ -317,6 +317,8 @@ export async function reconcileRemoteTargets(options: {
   auth: RemoteAuthConfig;
   targetFilter?: ReadonlySet<string>;
   kindFilter?: ReadonlySet<'github-repo' | 'github-env' | 'vercel' | 'eas'>;
+  /** Caller-enforced control-plane keys that are never modified or pruned regardless of manifest. */
+  protectedKeys?: ReadonlySet<string>;
 }): Promise<ReconcilePlan[]> {
   const prepared: PreparedRemoteTarget[] = [];
 
@@ -329,6 +331,11 @@ export async function reconcileRemoteTargets(options: {
 
     const desired = desiredProductionMap(target);
     const manualKeys = new Set(target.manual.keys());
+    if (options.protectedKeys) {
+      for (const key of options.protectedKeys) {
+        manualKeys.add(key);
+      }
+    }
 
     if (def.kind === 'github-repo' || def.kind === 'github-env') {
       const token = options.auth.githubToken;

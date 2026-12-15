@@ -27,9 +27,9 @@
 // Usage: node scripts/vercel-app-decision.mjs --role <app|ai_gateway> \
 //          --live <sha> --target <sha>
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -71,20 +71,42 @@ function extraInput(cwd, live, target, pathspecs) {
 }
 
 /**
- * Computes the resolved production env-var SHA-256 for `targetId` at commit `rev` by extracting
- * `config/env` as pure data. Returns null if `config/env` does not exist at `rev`.
+ * Computes the resolved production env-var SHA-256 for `targetId` at commit `rev` by reading raw
+ * regular-file Git blobs under `config/env` (immune to `.gitattributes` `export-ignore` and
+ * rejecting symlinks or special Git entries). Returns null if `config/env` does not exist at `rev`.
  */
 function hashEnvConfigTargetAtRev(cwd, rev, targetId) {
-  const listed = git(cwd, 'ls-tree', '--name-only', rev, '--', 'config/env').trim();
-  if (!listed) return null;
+  const rawTree = execFileSync('git', ['ls-tree', '-r', '-z', rev, '--', 'config/env'], {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const entries = rawTree.split('\0').filter(Boolean);
+  if (entries.length === 0) return null;
 
   const tmp = mkdtempSync(join(tmpdir(), 'vercel-env-hash-'));
   try {
-    const tar = execFileSync('git', ['archive', '--format=tar', rev, '--', 'config/env'], {
-      cwd,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    execFileSync('tar', ['-xf', '-', '-C', tmp], { input: tar });
+    for (const entry of entries) {
+      const tabIdx = entry.indexOf('\t');
+      if (tabIdx === -1) throw new Error('Malformed git ls-tree entry');
+      const [mode, type, oid] = entry.slice(0, tabIdx).split(' ');
+      const relPath = entry.slice(tabIdx + 1);
+      if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+        throw new Error(`Unsupported Git entry mode '${mode}' at '${relPath}'`);
+      }
+      const norm = normalize(relPath);
+      if (norm.startsWith('..') || norm.startsWith(sep)) {
+        throw new Error(`Unsafe manifest path '${relPath}'`);
+      }
+      const dest = join(tmp, norm);
+      mkdirSync(dirname(dest), { recursive: true });
+      const blob = execFileSync('git', ['cat-file', 'blob', oid], {
+        cwd,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      writeFileSync(dest, blob);
+    }
+
     const manifestDir = join(tmp, 'config', 'env');
     if (!existsSync(manifestDir)) return null;
     return execFileSync(

@@ -25,6 +25,7 @@ type ParsedArgs = {
   targetFlagProvided: boolean;
   kinds: RemoteKind[];
   kindFlagProvided: boolean;
+  protectedKeys: string[];
   allowEasPrune: boolean;
   failOnDiff: boolean;
   json: boolean;
@@ -49,6 +50,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   let targetFlagProvided = false;
   const kinds: RemoteKind[] = [];
   let kindFlagProvided = false;
+  const protectedKeys: string[] = [];
   let allowEasPrune = false;
   let failOnDiff = false;
   let json = false;
@@ -103,6 +105,15 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
         }
         kinds.push(mapped);
       }
+    } else if (arg === '--protect-key') {
+      const value = argv[++i];
+      if (!value) throw new Error('--protect-key requires a comma-separated key list');
+      const items = value
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      if (items.length === 0) throw new Error('--protect-key must name at least one key');
+      protectedKeys.push(...items);
     } else if (arg === '--allow-eas-prune') {
       allowEasPrune = true;
     } else if (arg === '--fail-on-diff') {
@@ -125,6 +136,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     targetFlagProvided,
     kinds,
     kindFlagProvided,
+    protectedKeys,
     allowEasPrune,
     failOnDiff,
     json,
@@ -181,6 +193,7 @@ export async function runCli(
         '  --docs <path>            Markdown file to splice catalog into (e.g. ENVIRONMENT.md)',
         '  --target <id[,id]>       Filter to specific target id(s)',
         '  --kind <k[,k]>           Filter remote targets by kind (github, vercel, eas)',
+        '  --protect-key <k[,k]>    Caller-protected control-plane keys never modified or pruned',
         '  --allow-eas-prune        Explicitly permit EAS deletion in an exclusive maintenance window',
         '  --fail-on-diff           Exit with code 2 when `plan` finds drift (conflicts exit 1)',
         '  --json                   Output structured key/action JSON (never prints raw values)',
@@ -308,6 +321,7 @@ export async function runCli(
       },
       targetFilter,
       kindFilter,
+      protectedKeys: args.protectedKeys.length > 0 ? new Set(args.protectedKeys) : undefined,
     });
     if ((args.targetFlagProvided || args.kindFlagProvided) && plans.length === 0) {
       io.stderr('No remote target matched the provided --target / --kind filter');

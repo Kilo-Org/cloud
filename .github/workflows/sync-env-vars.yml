@@ -1,8 +1,9 @@
 name: Sync Non-Secret Env Vars
 
-# Validates centralized non-secret env manifests on PRs and reconciles / drift-checks
-# hosted platforms (GitHub Actions vars, EAS production plaintext) on main.
-# Vercel production vars are synced before staging inside deploy-production.yml.
+# Validates centralized non-secret env manifests on PRs (zero OIDC permissions) and reconciles /
+# drift-checks hosted platforms on main.
+# Vercel production writes happen EXCLUSIVELY inside deploy-production.yml (sync-vercel-env) so
+# manual dispatches can never race with candidate staging; drift-vercel here is strictly read-only.
 on:
   pull_request:
     paths:
@@ -20,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Mode: plan (read-only drift check) or apply (reconcile to targets)'
+        description: 'Mode: plan (read-only drift check) or apply (github/eas only; vercel apply runs in deploy-production.yml)'
         required: true
         default: 'plan'
         type: choice
@@ -28,7 +29,7 @@ on:
           - plan
           - apply
       kind:
-        description: 'Target kind to reconcile'
+        description: 'Target kind'
         required: true
         default: 'github'
         type: choice
@@ -64,25 +65,26 @@ jobs:
       - name: Check whether config/env manifest exists
         id: check
         run: |
-          if [ -d config/env ] && [ -n "$(find config/env -maxdepth 3 \( -name '*.yaml' -o -name '*.yml' \) -print -quit)" ]; then
+          if [ -d config/env ] && [ -n "$(find config/env -type f \( -name '*.yaml' -o -name '*.yml' \) -print -quit)" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # Read-only PR validation (calls OIDC-free validate-env-vars.yml on the PR merge commit).
   validate:
     needs: check-manifest-present
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.event_name == 'pull_request' &&
       needs.check-manifest-present.outputs.present == 'true'
-    uses: ./.github/workflows/reconcile-env-vars.yml
+    uses: ./.github/workflows/validate-env-vars.yml
     with:
-      mode: validate
+      engine_ref: main
       manifest_path: config/env
       docs_path: ENVIRONMENT.md
       visibility: public
-      source_sha: ${{ github.event.pull_request.head.sha }}
+      source_sha: ${{ github.sha }}
 
   reconcile-github:
     needs: check-manifest-present
@@ -99,9 +101,11 @@ jobs:
     uses: ./.github/workflows/reconcile-env-vars.yml
     with:
       mode: ${{ github.event_name == 'schedule' && 'plan' || (github.event_name == 'workflow_dispatch' && inputs.mode || 'apply') }}
+      engine_ref: ${{ github.sha }}
       manifest_path: config/env
       visibility: public
       kind: github
+      protected_keys: ENV_SYNC_GITHUB_ENABLED,ENV_SYNC_EAS_ENABLED,ENV_SYNC_VERCEL_OIDC_POLICY_ID,DEPLOY_RECONCILER_PAUSED
       fail_on_diff: true
       target_environment: production-env-sync
       sts_github_repo: Kilo-Org/cloud
@@ -121,6 +125,7 @@ jobs:
     uses: ./.github/workflows/reconcile-env-vars.yml
     with:
       mode: ${{ github.event_name == 'schedule' && 'plan' || (github.event_name == 'workflow_dispatch' && inputs.mode || 'apply') }}
+      engine_ref: ${{ github.sha }}
       manifest_path: config/env
       visibility: public
       kind: eas
@@ -129,6 +134,8 @@ jobs:
       target_environment: production-env-sync
       sts_eas_workload: ci-env-sync-eas
 
+  # Strictly read-only drift detection for Vercel; production writes run exclusively in
+  # deploy-production.yml (`sync-vercel-env`) so they stay serialized with staging.
   drift-vercel:
     needs: check-manifest-present
     if: >-
@@ -143,7 +150,8 @@ jobs:
       id-token: write
     uses: ./.github/workflows/reconcile-env-vars.yml
     with:
-      mode: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'plan' }}
+      mode: plan
+      engine_ref: ${{ github.sha }}
       manifest_path: config/env
       visibility: public
       kind: vercel

@@ -182,6 +182,7 @@ jobs:
     uses: ./.github/workflows/reconcile-env-vars.yml
     with:
       mode: apply
+      engine_ref: ${{ github.sha }}
       manifest_path: config/env
       visibility: public
       kind: vercel
@@ -413,6 +414,7 @@ jobs:
         decide-apps,
         db-gate,
         firewall-gate,
+        sync-vercel-env,
         stage-app,
         stage-ai-gateway,
         promote-app,
@@ -426,6 +428,7 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
+        (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped') &&
         (
           (needs.stage-app.result == 'skipped' && needs.stage-ai-gateway.result == 'skipped') ||
           needs.firewall-gate.result == 'success'

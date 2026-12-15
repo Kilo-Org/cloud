@@ -1563,6 +1563,42 @@ test('the serving read keeps warnings off stdout', () => {
   }
 });
 
+test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {
+  const record = production.jobs['record-deployment'];
+  assert.ok(record.needs.includes('sync-vercel-env'));
+  const condition = record.if
+    .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+    .replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+  const baseNeeds = {
+    'check-changes': { outputs: { should_deploy: 'true' } },
+    'db-gate': { result: 'success' },
+    'firewall-gate': { result: 'success' },
+    'sync-vercel-env': { result: 'failure' },
+    'stage-app': { result: 'skipped' },
+    'stage-ai-gateway': { result: 'skipped' },
+    'promote-app': { result: 'skipped' },
+    'promote-ai-gateway': { result: 'skipped' },
+    'deploy-github-app-relay': { result: 'skipped' },
+    'deploy-workers': { result: 'success' },
+  };
+  assert.equal(
+    runInNewContext(condition, {
+      github: { repository: 'Kilo-Org/cloud' },
+      cancelled: () => false,
+      needs: baseNeeds,
+    }),
+    false
+  );
+  assert.equal(
+    runInNewContext(condition, {
+      github: { repository: 'Kilo-Org/cloud' },
+      cancelled: () => false,
+      needs: { ...baseNeeds, 'sync-vercel-env': { result: 'skipped' } },
+    }),
+    true
+  );
+});
+
 test('a skipped Vercel leg still records the release and a failed one does not', () => {
   const condition = job => {
     const body = job.if.replace(/^\$\{\{|\}\}$/g, '').replace(/needs\.([\w-]+)\./g, 'needs["$1"].');

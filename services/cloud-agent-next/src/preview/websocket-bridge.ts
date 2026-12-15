@@ -48,11 +48,10 @@ function forwardMessages(
   let pending = 0;
   from.addEventListener('message', event => {
     pending += 1;
-    const data = messageData(event);
     previous = previous
       .then(async () => {
-        const payload = await data;
         if (options.isClosed?.() === true) return;
+        const payload = await messageData(event);
         if (options.maxFrameBytes !== undefined && frameBytes(payload) > options.maxFrameBytes) {
           options.onFrameTooLarge?.();
           return;
@@ -71,6 +70,7 @@ function forwardMessages(
 }
 
 const MAX_TIMER_MS = 2_147_483_647;
+const UPSTREAM_CLOSE_DRAIN_MS = 5_000;
 
 /** Decides whether frames may still cross a relay; a close decision ends both sockets. */
 export type SocketRelayGate = {
@@ -104,23 +104,28 @@ export function relaySockets(
   let pendingUpstreamClose: { code: number; reason: string } | null = null;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let recheckTimer: ReturnType<typeof setInterval> | undefined;
+  let upstreamCloseTimer: ReturnType<typeof setTimeout> | undefined;
   const finish = () => {
     closed = true;
     clearTimeout(expiryTimer);
     clearInterval(recheckTimer);
+    clearTimeout(upstreamCloseTimer);
   };
   const closeBoth = (code: number, reason: string) => {
     finish();
     closeQuietly(client, code, reason);
     closeQuietly(upstream, code, reason);
   };
-  function finalizeUpstreamClose(): void {
+  function closeDeferredUpstream(): void {
     if (closed || pendingUpstreamClose === null) return;
-    if (upstreamToClient.pending() > 0) return;
     const { code, reason } = pendingUpstreamClose;
     pendingUpstreamClose = null;
     finish();
     closeQuietly(client, code, reason);
+  }
+  function finalizeUpstreamClose(): void {
+    if (upstreamToClient.pending() > 0) return;
+    closeDeferredUpstream();
   }
 
   let mayForward: (() => Promise<boolean>) | undefined;
@@ -187,6 +192,7 @@ export function relaySockets(
       return;
     }
     pendingUpstreamClose = { code: event.code, reason: event.reason };
+    upstreamCloseTimer = setTimeout(closeDeferredUpstream, UPSTREAM_CLOSE_DRAIN_MS);
   });
   client.addEventListener('error', () => {
     if (clientEnded) return;

@@ -214,4 +214,26 @@ describe('relaySockets', () => {
     await settle();
     expect(upstream.sent).toEqual([]);
   });
+
+  it('bounds a deferred upstream close when a queued frame gate never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      const check = vi.fn(() => new Promise<never>(() => {}));
+      relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+        gate: { intervalMs: 60_000, check },
+      });
+      upstream.emit('message', { data: 'exit' });
+      upstream.receiveClose(1000, 'Terminal exited');
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(client.closes).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.closes).toEqual([{ code: 1000, reason: 'Terminal exited' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

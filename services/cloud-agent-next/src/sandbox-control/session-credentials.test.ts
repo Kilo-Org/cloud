@@ -847,6 +847,34 @@ describe('personal commit signing grants', () => {
     expect(scm.signing).toEqual(identity);
   });
 
+  it.each(['vercel', 'cloudflare-containers', 'aws-ec2'] as const)(
+    'validates a prepared %s grant when the broker signing grant includes githubUserId',
+    async provider => {
+      const input = localPreparation();
+      input.provider = provider;
+      input.source.createdOnPlatform = 'cloud-agent-web';
+      input.source.repository = { type: 'github', repo: 'acme/widgets' };
+      const issue = vi.fn().mockResolvedValue({
+        success: true,
+        capability: `${CURRENT_CAPABILITY_PREFIX.github}synthetic`,
+        installationId: '1',
+        accountLogin: 'user-1',
+        appType: 'standard',
+        source: 'user',
+        gitAuthor: { name: 'user-1', email: identity.email },
+        gitSigning: { ...identity, githubUserId: '101' },
+      });
+      input.env.GIT_TOKEN_SERVICE = {
+        issueGitHubSessionCapability: issue,
+      } as unknown as typeof input.env.GIT_TOKEN_SERVICE;
+
+      const { grant } = await prepareCredentialGrant(input);
+
+      expect(grant.scm?.signing).toEqual(identity);
+      expect(grantGitSigning(grant)).toEqual(identity);
+    }
+  );
+
   it('keeps the stored identity on a renewal that seals the same key', async () => {
     const issue = vi.fn().mockResolvedValue({
       success: true,

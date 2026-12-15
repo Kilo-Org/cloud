@@ -228,6 +228,11 @@ export type GitHubCommitSigningGrant = {
   email: string;
 };
 
+type BrokerGitHubCommitSigningGrant = GitHubCommitSigningGrant & {
+  /** Included by older `git-token-service` builds; never stored in session grants. */
+  githubUserId?: string;
+};
+
 /** The dedicated `GitCommitSigningRPCEntrypoint` of `git-token-service`. */
 export type GitCommitSigner = {
   signGitCommit(params: {
@@ -276,7 +281,7 @@ type IssueGitHubSessionCapabilityResult =
       source: 'user' | 'installation';
       gitAuthor: GitAuthorConfig;
       commitCoAuthor?: GitAuthorConfig;
-      gitSigning?: GitHubCommitSigningGrant;
+      gitSigning?: BrokerGitHubCommitSigningGrant;
       fallbackReason?: ManagedGitHubFallbackReason;
     }
   | {

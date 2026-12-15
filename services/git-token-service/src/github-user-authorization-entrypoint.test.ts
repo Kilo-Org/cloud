@@ -261,10 +261,13 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     if (!issued.success) throw new Error('Expected a personal capability');
     expect(issued).toMatchObject({
       source: 'user',
-      gitSigning: {
-        authorizationId: '11111111-1111-4111-8111-111111111111',
-        signingKeyVersion: 3,
-      },
+    });
+    expect(issued.gitSigning).toEqual({
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      connectionGeneration: '22222222-2222-4222-8222-222222222222',
+      signingKeyVersion: 3,
+      publicKey: 'ssh-ed25519 AAAA',
+      email: '42+octocat@users.noreply.github.com',
     });
     expect(new GitHubSessionCapabilityCodec(key).decode(issued.capability)).toMatchObject({
       version: 2,

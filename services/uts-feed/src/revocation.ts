@@ -481,15 +481,20 @@ async function coalesceRead<T extends HeadRead | ListRead>(
         }
         const completedAt = Date.now();
         slot.result = { value, until: completedAt + HTTPS_RESULT_MS };
-        if (
-          (value.status !== 'ok' ||
+        if (slots.get(key) === slot) {
+          if (
+            value.status !== 'ok' ||
             ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES) ||
             ('listBytes' in value &&
               value.listBytes !== undefined &&
-              value.listBytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
-          slots.get(key) === slot
-        ) {
-          slots.delete(key);
+              value.listBytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)
+          ) {
+            slots.delete(key);
+          } else {
+            // Move to the tail so completed-slot eviction stays oldest-completed-first.
+            slots.delete(key);
+            slots.set(key, slot);
+          }
         }
         pruneCompletedSlots(slots, completedAt);
         return value;

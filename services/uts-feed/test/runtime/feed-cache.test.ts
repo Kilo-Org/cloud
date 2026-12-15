@@ -483,4 +483,73 @@ describe('serveList zone-cache streaming cap', () => {
       putSpy.mockRestore();
     }
   });
+
+  it('evicts the earlier-completed slot when fills finish out of start order', async () => {
+    resetFeedFailures();
+    const sixtyPctPayload = 'y'.repeat(Math.floor(HTTPS_MAX_HELD_LIST_BYTES * 0.6));
+    const listA = JSON.stringify({ v: 1, pad: `a-${sixtyPctPayload}` });
+    const listB = JSON.stringify({ v: 1, pad: `b-${sixtyPctPayload}` });
+    const hashA = await feedListHash(new Uint8Array(new TextEncoder().encode(listA)));
+    const hashB = await feedListHash(new Uint8Array(new TextEncoder().encode(listB)));
+
+    const { promise: startedA, resolve: markStartedA } = Promise.withResolvers<void>();
+    const { promise: gateA, resolve: releaseA } = Promise.withResolvers<void>();
+    const { promise: startedB, resolve: markStartedB } = Promise.withResolvers<void>();
+    const { promise: gateB, resolve: releaseB } = Promise.withResolvers<void>();
+    const matchSpy = vi.spyOn(caches.default, 'match').mockResolvedValue(undefined);
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async (_feed: number, hash: string) => {
+        if (hash === hashA) {
+          markStartedA();
+          await gateA;
+          return { status: 'ok', list: listA };
+        }
+        markStartedB();
+        await gateB;
+        return { status: 'ok', list: listB };
+      }),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+
+    try {
+      // A starts before B, but B finishes first and A finishes second.
+      const ownerA = serveList(reads, config, hashA, ctx, undefined, 'git-token-service');
+      await startedA;
+      const ownerB = serveList(reads, config, hashB, ctx, undefined, 'git-token-service');
+      await startedB;
+
+      releaseB();
+      const resB = await ownerB;
+      releaseA();
+      const resA = await ownerA;
+      await Promise.all(pending);
+
+      expect(resA.status).toBe('ok');
+      expect(resB.status).toBe('ok');
+      expect(reads.list).toHaveBeenCalledTimes(2);
+      expect(getHeldList(config, hashB)).toBeNull();
+      expect(getHeldList(config, hashA)).not.toBeNull();
+
+      // B completed first, so byte-pressure eviction must have removed B from completed slots
+      // rather than the newly completed A.
+      const resBAgain = await serveList(reads, config, hashB, ctx, undefined, 'git-token-service');
+      await Promise.all(pending);
+      expect(resBAgain.status).toBe('ok');
+      expect(reads.list).toHaveBeenCalledTimes(3);
+    } finally {
+      releaseA();
+      releaseB();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
 });

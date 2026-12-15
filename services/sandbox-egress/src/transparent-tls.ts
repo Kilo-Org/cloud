@@ -24,6 +24,7 @@ import {
   type EgressPolicy,
 } from './egress-lease.js';
 import { openWebSocketAtAddress } from './websocket-at-address.js';
+import { createSourceConnectionLimiter, defaultPerSourceLimit } from './source-limit.js';
 
 type PublicTlsConnection = {
   client: Socket;
@@ -42,12 +43,18 @@ type TransparentTlsOptions = {
   send?: HttpsRequestFactory;
   /** The total for the listener. The lease source bounds each allocation's share. */
   maxConnections?: number;
+  /** Per-source TCP cap enforced on acceptance, before the ClientHello is read. */
+  maxConnectionsPerSource?: number;
 };
 
 export function createTransparentTlsServer(input: TransparentTlsOptions) {
   const maxConnections = input.maxConnections ?? 64;
+  const sourceLimiter = createSourceConnectionLimiter(
+    input.maxConnectionsPerSource ?? defaultPerSourceLimit(maxConnections, 32)
+  );
   const clients = new Set<Socket>();
   const server = createServer({ pauseOnConnect: true }, client => {
+    if (!sourceLimiter.admit(client)) return;
     if (clients.size >= maxConnections) {
       client.destroy();
       return;

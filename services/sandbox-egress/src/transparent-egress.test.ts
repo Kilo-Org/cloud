@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { get } from 'node:http';
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { connect as connectTls } from 'node:tls';
+import { connect as netConnect, type Socket } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { EgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
@@ -106,9 +107,117 @@ describe('transparent HTTP ingress', () => {
       f.leases.close();
     }
   });
+
+  it('bounds stalled connections per source so one source cannot exhaust the listener', async () => {
+    const f = fixture();
+    const proxy = createTransparentHttpServer({
+      leases: f.leases,
+      resolve: f.resolve,
+      maxConnections: 4,
+      maxConnectionsPerSource: 2,
+    });
+    proxy.server.listen(0);
+    await once(proxy.server, 'listening');
+    const address = proxy.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+    const sockets: Socket[] = [];
+    const loopback = (last: number) => [127, 0, 0, last].join('.');
+    const firstSource = loopback(1);
+    const openStalled = async (localAddress: string) => {
+      const socket = netConnect({ host: firstSource, port: address.port, localAddress });
+      sockets.push(socket);
+      socket.on('error', () => {});
+      await once(socket, 'connect');
+      return socket;
+    };
+    const closedWithin = async (socket: Socket, ms: number) => {
+      if (socket.closed || socket.destroyed) return true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          once(socket, 'close').then(() => true),
+          new Promise<false>(resolve => {
+            timer = setTimeout(() => resolve(false), ms);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+    try {
+      await openStalled(firstSource);
+      await openStalled(firstSource);
+      const excess = [await openStalled(firstSource), await openStalled(firstSource)];
+      for (const socket of excess) expect(await closedWithin(socket, 2_000)).toBe(true);
+      const other = await openStalled(loopback(2));
+      expect(await closedWithin(other, 250)).toBe(false);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      f.leases.close();
+    }
+  });
 });
 
 describe('transparent TLS ingress', () => {
+  it('bounds stalled connections per source so one source cannot exhaust the listener', async () => {
+    const f = fixture();
+    const proxy = createTransparentTlsServer({
+      leases: f.leases,
+      resolve: f.resolve,
+      certificate: host => certificates.certificate(host),
+      maxConnections: 4,
+      maxConnectionsPerSource: 2,
+    });
+    proxy.server.listen(0);
+    await once(proxy.server, 'listening');
+    const address = proxy.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+    const sockets: Socket[] = [];
+    const loopback = (last: number) => [127, 0, 0, last].join('.');
+    const firstSource = loopback(1);
+    // Bind the client source explicitly: the destination alone does not
+    // select which loopback source address the socket originates from.
+    const openStalled = async (localAddress: string) => {
+      const socket = netConnect({ host: firstSource, port: address.port, localAddress });
+      sockets.push(socket);
+      socket.on('error', () => {});
+      await once(socket, 'connect');
+      return socket;
+    };
+    const closedWithin = async (socket: Socket, ms: number) => {
+      if (socket.closed || socket.destroyed) return true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          once(socket, 'close').then(() => true),
+          new Promise<false>(resolve => {
+            timer = setTimeout(() => resolve(false), ms);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+    try {
+      const stalled = [await openStalled(firstSource), await openStalled(firstSource)];
+      const excess = [await openStalled(firstSource), await openStalled(firstSource)];
+      for (const socket of excess) expect(await closedWithin(socket, 2_000)).toBe(true);
+      const other = await openStalled(loopback(2));
+      expect(await closedWithin(other, 250)).toBe(false);
+      for (const socket of stalled) socket.destroy();
+      await Promise.all(stalled.map(socket => closedWithin(socket, 2_000)));
+      // Capacity is released once sockets close.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const regained = await openStalled(firstSource);
+      expect(await closedWithin(regained, 250)).toBe(false);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      f.leases.close();
+    }
+  });
+
   it('brokers a normal Git HTTPS stream for the source grant', async () => {
     const f = fixture();
     const certificate = vi.fn((host: string) => certificates.certificate(host));

@@ -4,6 +4,7 @@ import {
   type AwsStackProxyGrant,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { logGitSignRefusal } from './stack-link.js';
+import { createSourceConnectionLimiter, defaultPerSourceLimit } from './source-limit.js';
 
 /** A stalled signing body would hold its in-flight slot until the request deadline. */
 const GIT_SIGN_BODY_READ_DEADLINE_MS = 15_000;
@@ -91,7 +92,15 @@ export function createVmEndpointServer(input: {
     commitBytes: Uint8Array<ArrayBuffer>,
     signal: AbortSignal
   ): Promise<Response>;
+  /** The total for the listener. Defaults to 256. */
+  maxConnections?: number;
+  /** Per-source TCP cap enforced on acceptance, before headers are parsed. */
+  maxConnectionsPerSource?: number;
 }) {
+  const maxConnections = input.maxConnections ?? 256;
+  const sourceLimiter = createSourceConnectionLimiter(
+    input.maxConnectionsPerSource ?? defaultPerSourceLimit(maxConnections, 16)
+  );
   async function route(request: IncomingMessage, signal: AbortSignal): Promise<Response> {
     const path = request.url;
     if (path === '/ca.pem' && request.method === 'GET')
@@ -203,7 +212,10 @@ export function createVmEndpointServer(input: {
       else response.destroy();
     });
   });
-  server.maxConnections = 256;
+  server.on('connection', socket => {
+    sourceLimiter.admit(socket);
+  });
+  server.maxConnections = maxConnections;
   server.maxRequestsPerSocket = 1;
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;

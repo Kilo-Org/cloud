@@ -115,6 +115,16 @@ jobs:
           BLACKSMITH_VM_ID: ''
         with:
           persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/sts-db-lease
+            /.nvmrc
+            /package.json
+            /packages/sts-contracts
+            /pnpm-lock.yaml
+            /pnpm-workspace.yaml
+            /services/uts
 
       - name: Setup Node
         if: needs.build.outputs.run_migrate != 'false'

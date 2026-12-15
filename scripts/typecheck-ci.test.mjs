@@ -2666,7 +2666,11 @@ test('a group checks every workspace when the selection is a full check', t => {
     affected: selection({ full: true }),
   });
   assert.equal(p2.status, 0);
-  assert.deepEqual(workspaceRuns(p2), [packageGroupCommand(packageGroups['packages-2'])], 'packages-2');
+  assert.deepEqual(
+    workspaceRuns(p2),
+    [packageGroupCommand(packageGroups['packages-2'])],
+    'packages-2'
+  );
 });
 
 test('a group typechecks the packages the selection names', t => {

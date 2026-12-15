@@ -130,7 +130,7 @@ type StartSecurityAnalysisParams = {
   analysisModel: string;
   analysisMode: AnalysisMode;
   nextAuthSecret: string;
-  callbackTokenSecret: string;
+  callbackTokenSecret?: string;
   forceSandbox?: boolean;
   retrySandboxOnly?: boolean;
   manualCommandId?: string;
@@ -154,9 +154,11 @@ export async function buildSecurityAnalysisCallbackTarget(
     | 'SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL'
   >,
   findingId: string,
-  callbackTokenSecret: string,
+  callbackTokenSecret: string | undefined,
   attemptToken: string
 ): Promise<{ url: string; headers: Record<string, string> }> {
+  if (callbackTokenSecret === undefined)
+    throw new Error('Development callback secret is not configured');
   const resourceParts = [findingId, attemptToken];
   const headers: Record<string, string> = {
     'X-Callback-Token': await deriveCallbackToken({

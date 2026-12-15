@@ -29,15 +29,6 @@ void test('local Code Review receives the shared secrets its verifiers read', ()
   assert.ok(granted.includes('CODE_REVIEW_CALLBACK_TOKEN_SECRET'));
 });
 
-void test('local Benchmark keeps the shared Gateway case-inference credential', () => {
-  const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
-  assert.equal(
-    config.vars?.BENCHMARK_CASE_GATEWAY_AUTH,
-    undefined,
-    'the dropped legacy switch leaves paid case inference on the shared capability secret'
-  );
-});
-
 void test('local Benchmark mints its bot tokens at UTS', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
   assert.equal(
@@ -96,11 +87,8 @@ void test('local Session Ingest receives the shared NextAuth secret its verifier
   assert.ok(granted.includes('INTERNAL_API_SECRET'));
 });
 
-void test('local Git token service keeps both assertion arms on every broker route', () => {
+void test('local Git token service configures both assertion verifiers', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/git-token-service'), 0);
-  // The unified internal-credential acceptance governs every broker route: locally the
-  // Web-signed legacy assertion and the STS proof are both admitted.
-  assert.equal(config.vars?.INTERNAL_CREDENTIAL_ACCEPT, 'legacy-and-sts');
   assert.equal(typeof config.vars?.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS, 'string');
   // Without the feed binding the renderer strips `UTS_FEED` and local UTS credential reads
   // fail with `server_misconfigured`.

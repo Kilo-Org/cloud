@@ -452,11 +452,10 @@ describe('dispatchOne email web internal auth', () => {
     }));
   }
 
-  it('sends an STS bearer and no internal secret when WEB_INTERNAL_AUTH is sts', async () => {
+  it('sends an STS bearer and no internal secret to production web', async () => {
     const mintTokens = mintStub();
     const env = {
       BACKEND_API_URL: 'https://app.kilo.ai',
-      WEB_INTERNAL_AUTH: 'sts',
       STS: { mintTokens },
     } as unknown as KiloClawEnv;
     const fetchSpy = vi
@@ -487,7 +486,6 @@ describe('dispatchOne email web internal auth', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const env = {
       BACKEND_API_URL: 'https://app.kilo.ai',
-      WEB_INTERNAL_AUTH: 'sts',
       INTERNAL_API_SECRET: 'internal-secret',
       STS: {
         mintTokens: vi.fn(async () => ({ status: 'unavailable' as const, retryAfterSeconds: 0 })),
@@ -509,7 +507,6 @@ describe('dispatchOne email web internal auth', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const env = {
       BACKEND_API_URL: 'https://app.kilo.ai',
-      WEB_INTERNAL_AUTH: 'sts',
       INTERNAL_API_SECRET: 'internal-secret',
       STS: {
         mintTokens: vi.fn(async () => ({
@@ -540,7 +537,6 @@ describe('dispatchOne email web internal auth', () => {
   it('defers in sts mode without an STS binding', async () => {
     const env = {
       BACKEND_API_URL: 'https://app.kilo.ai',
-      WEB_INTERNAL_AUTH: 'sts',
       INTERNAL_API_SECRET: 'internal-secret',
     } as unknown as KiloClawEnv;
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -552,28 +548,11 @@ describe('dispatchOne email web internal auth', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('defers for an invalid WEB_INTERNAL_AUTH value', async () => {
-    const env = {
-      BACKEND_API_URL: 'https://app.kilo.ai',
-      WEB_INTERNAL_AUTH: 'dual',
-      INTERNAL_API_SECRET: 'internal-secret',
-      STS: { mintTokens: mintStub() },
-    } as unknown as KiloClawEnv;
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-
-    expect(hasWebInternalCredential(env)).toBe(false);
-    const result = await dispatchOne(env, makeRow());
-
-    expect(result).toMatchObject({ ok: false, defer: true });
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  it('defers with origin_mismatch for a non-production BACKEND_API_URL in sts mode', async () => {
+  it('defers with origin_mismatch for an untrusted backend origin', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const mintTokens = mintStub();
     const env = {
       BACKEND_API_URL: 'https://kilo.test',
-      WEB_INTERNAL_AUTH: 'sts',
       INTERNAL_API_SECRET: 'internal-secret',
       STS: { mintTokens },
     } as unknown as KiloClawEnv;
@@ -590,9 +569,9 @@ describe('dispatchOne email web internal auth', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('sends the legacy internal secret while WEB_INTERNAL_AUTH is unset', async () => {
+  it('sends the local internal secret to loopback without an STS binding', async () => {
     const env = {
-      BACKEND_API_URL: 'https://kilo.test',
+      BACKEND_API_URL: 'http://localhost:3000',
       INTERNAL_API_SECRET: 'internal-secret',
     } as unknown as KiloClawEnv;
     const fetchSpy = vi
@@ -606,7 +585,7 @@ describe('dispatchOne email web internal auth', () => {
       string,
       { headers: Record<string, string> },
     ];
-    expect(url).toBe('https://kilo.test/api/internal/kiloclaw/scheduled-action-side-effects');
+    expect(url).toBe('http://localhost:3000/api/internal/kiloclaw/scheduled-action-side-effects');
     expect(init.headers).toEqual({
       'Content-Type': 'application/json',
       'X-Internal-Secret': 'internal-secret',

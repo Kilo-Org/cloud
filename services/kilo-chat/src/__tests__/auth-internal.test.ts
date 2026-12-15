@@ -92,10 +92,9 @@ describe('post-as-user resource metadata', () => {
   it('uses the same Hono 404 as an unregistered path unless STS is configured', async () => {
     const urls = stubFetch();
     const configs: Record<string, string>[] = [
-      { ...STS_MODE, INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts' },
-      { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only' },
-      { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'prod' },
-      { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'staging' },
+      {},
+      { STS_ENVIRONMENT: 'prod' },
+      { STS_ENVIRONMENT: 'staging' },
     ];
     const hono = app();
     for (const vars of configs) {
@@ -112,7 +111,6 @@ describe('post-as-user resource metadata', () => {
 
   it('names the local issuer when the deployment names the local STS', async () => {
     const { env } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
@@ -124,22 +122,9 @@ describe('post-as-user resource metadata', () => {
     });
   });
 
-  it('requires STS in production whatever a legacy switch says', async () => {
+  it('publishes only static metadata in production', async () => {
     const urls = stubFetch();
     const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-only',
-      STS_ENVIRONMENT: 'production',
-    });
-    const res = await app().request(`https://chat.kiloapps.io${METADATA_PATH}`, {}, env);
-    expect(res.status).toBe(200);
-    expect(reads()).toBe(0);
-    expect(urls).toEqual([]);
-  });
-
-  it('publishes only static metadata under the production switches', async () => {
-    const urls = stubFetch();
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
     });
     const res = await app().request(`https://chat.kiloapps.io${METADATA_PATH}`, {}, env);
@@ -204,7 +189,7 @@ function observed(log: { mock: { calls: unknown[][] } }) {
 
 const STS_MODE = { STS_ENVIRONMENT: 'production' };
 
-describe('internal auth, default legacy-only', () => {
+describe('local internal auth', () => {
   it('refuses a missing key with 403 before any secret read or fetch', async () => {
     const urls = stubFetch();
     const { env, reads } = makeEnv();
@@ -220,13 +205,12 @@ describe('internal auth, default legacy-only', () => {
     expect(res.status).toBe(403);
   });
 
-  it('accepts the key under the route label and ignores a bearer', async () => {
+  it('accepts the local key under the route label', async () => {
     const urls = stubFetch();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { env } = makeEnv();
     const res = await call(env, {
       'x-internal-api-key': SECRET,
-      authorization: `Bearer ${await token()}`,
       'x-kilo-caller': 'web',
     });
     await expectAdmitted(res);
@@ -240,33 +224,9 @@ describe('internal auth, default legacy-only', () => {
       },
     ]);
   });
-
-  it('stays dormant: a valid web token alone is refused, with no fetch or read', async () => {
-    const urls = stubFetch();
-    const { env, reads } = makeEnv();
-    const res = await call(env, { authorization: `Bearer ${await token()}` });
-    expect(res.status).toBe(403);
-    expect(reads()).toBe(0);
-    expect(urls).toEqual([]);
-  });
 });
 
 describe('internal auth, configuration', () => {
-  it('answers 500 for an unknown mode without reading the secret', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { env, reads } = makeEnv({ INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts' });
-    const res = await call(env, { 'x-internal-api-key': SECRET });
-    expect(res.status).toBe(500);
-    expect(reads()).toBe(0);
-  });
-
-  it('refuses both credentials when disabled', async () => {
-    const { env, reads } = makeEnv({ INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'disabled' });
-    const res = await call(env, { 'x-internal-api-key': SECRET });
-    expect(res.status).toBe(401);
-    expect(reads()).toBe(0);
-  });
-
   it('answers 500 without a valid STS environment or an origin there', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const urls = stubFetch();
@@ -276,7 +236,7 @@ describe('internal auth, configuration', () => {
       { STS_ENVIRONMENT: 'staging' },
     ];
     for (const vars of varSets) {
-      const { env } = makeEnv({ INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only', ...vars });
+      const { env } = makeEnv(vars);
       const res = await call(env, { authorization: `Bearer ${await token()}` });
       expect(res.status).toBe(500);
     }
@@ -288,10 +248,7 @@ describe('internal auth, STS modes', () => {
   it('refuses a request carrying both credentials, reading nothing', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const urls = stubFetch();
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      ...STS_MODE,
-    });
+    const { env, reads } = makeEnv(STS_MODE);
     const res = await call(env, {
       'x-internal-api-key': SECRET,
       authorization: `Bearer ${await token()}`,
@@ -301,33 +258,10 @@ describe('internal auth, STS modes', () => {
     expect(urls).toEqual([]);
   });
 
-  it('runs the legacy check without a bearer in legacy-and-sts, under the route label', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'development',
-    });
-    expect((await call(env, {})).status).toBe(403);
-    expect(reads()).toBe(0);
-    const res = await call(env, { 'x-internal-api-key': SECRET, 'x-kilo-caller': 'web' });
-    await expectAdmitted(res);
-    expect(observed(log)).toEqual([
-      {
-        receiver: 'kilo-chat',
-        route: 'post_message_as_user',
-        auth: 'legacy_shared_secret',
-        caller: 'web',
-      },
-    ]);
-  });
-
-  it('challenges missing bearers in sts-only with a resolvable resource document', async () => {
+  it('challenges missing bearers with a resolvable resource document in production', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const urls = stubFetch();
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only',
-      ...STS_MODE,
-    });
+    const { env, reads } = makeEnv(STS_MODE);
     const headerSets: Record<string, string>[] = [{}, { 'x-internal-api-key': SECRET }];
     for (const headers of headerSets) {
       const res = await call(env, headers);
@@ -349,13 +283,10 @@ describe('internal auth, STS modes', () => {
     expect(urls).toEqual([]);
   });
 
-  it('refuses an invalid bearer in legacy-and-sts with no fallback to the secret', async () => {
+  it('refuses an invalid bearer without falling back to the secret', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     stubFetch();
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      ...STS_MODE,
-    });
+    const { env, reads } = makeEnv(STS_MODE);
     const res = await call(env, { authorization: `Bearer ${SECRET}` });
     expect(res.status).toBe(401);
     expect(reads()).toBe(0);
@@ -363,7 +294,7 @@ describe('internal auth, STS modes', () => {
 
   it('never lets another request form reach the handler past sts-only with the secret', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { env } = makeEnv({ INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only', ...STS_MODE });
+    const { env } = makeEnv(STS_MODE);
     const forms = [
       ROUTE,
       `${ROUTE}?x=1`,
@@ -385,29 +316,10 @@ describe('internal auth, STS modes', () => {
 
 /** The authoritative `STS_SCOPE_REGISTRY` registers the route's scope under `kilo-chat`. */
 describe('internal auth, STS with the registered scope', () => {
-  it('admits a web token in legacy-and-sts without reading the secret', async () => {
-    const urls = stubFetch();
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      ...STS_MODE,
-    });
-    const res = await call(env, { authorization: `Bearer ${await token()}` });
-    await expectAdmitted(res);
-    expect(reads()).toBe(0);
-    expect(urls.every(url => url === JWKS_URL)).toBe(true);
-    expect(observed(log)).toEqual([
-      { receiver: 'kilo-chat', route: 'post_message_as_user', auth: 'sts', caller: 'web' },
-    ]);
-  });
-
   it('accepts a web token, reads no secret, and counts it under fixed labels', async () => {
     stubFetch();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only',
-      ...STS_MODE,
-    });
+    const { env, reads } = makeEnv(STS_MODE);
     const res = await call(env, {
       authorization: `Bearer ${await token()}`,
       'x-kilo-caller': 'kiloclaw',
@@ -422,10 +334,7 @@ describe('internal auth, STS with the registered scope', () => {
   it('refuses another workload with 403 insufficient_scope', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     stubFetch();
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      ...STS_MODE,
-    });
+    const { env, reads } = makeEnv(STS_MODE);
     const res = await call(env, { authorization: `Bearer ${await token({}, 'kiloclaw')}` });
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
@@ -439,10 +348,7 @@ describe('internal auth, STS with the registered scope', () => {
     // createInternalServiceReceiver logs STS refusals through console.warn.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     stubFetch();
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      ...STS_MODE,
-    });
+    const { env, reads } = makeEnv(STS_MODE);
     const now = Math.floor(Date.now() / 1000);
     const cases: [Record<string, unknown>, number, string][] = [
       [{ aud: 'web', scope: 'web:usage.record' }, 403, 'audience'],

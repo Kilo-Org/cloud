@@ -60,7 +60,6 @@ function makeEnv(options?: {
   workerEnv?: string;
   tryMarkInstanceReady?: Mock;
   internalApiSecret?: string;
-  webInternalAuth?: string;
   sts?: {
     mintTokens: (request: { tokens: { audience: string; scope: string }[] }) => Promise<unknown>;
   };
@@ -100,8 +99,7 @@ function makeEnv(options?: {
           writeDataPoint: options.writeDataPoint,
         }
       : undefined,
-    BACKEND_API_URL: options?.backendApiUrl ?? 'https://kilo.test',
-    WEB_INTERNAL_AUTH: options?.webInternalAuth,
+    BACKEND_API_URL: options?.backendApiUrl ?? 'http://localhost:3000',
     STS: options?.sts,
     NEXT_PUBLIC_POSTHOG_KEY: options?.posthogKey,
     HYPERDRIVE: options?.hyperdriveConnectionString
@@ -612,7 +610,7 @@ describe('POST /checkin', () => {
       expect(fetchSpy).toHaveBeenCalled();
     });
     expect(fetchSpy).toHaveBeenCalledWith(
-      'https://kilo.test/api/internal/kiloclaw/instance-ready',
+      'http://localhost:3000/api/internal/kiloclaw/instance-ready',
       {
         method: 'POST',
         headers: {
@@ -652,7 +650,7 @@ describe('POST /checkin', () => {
       expect(fetchSpy).toHaveBeenCalled();
     });
     expect(fetchSpy).toHaveBeenCalledWith(
-      'https://kilo.test/api/internal/kiloclaw/instance-ready',
+      'http://localhost:3000/api/internal/kiloclaw/instance-ready',
       {
         method: 'POST',
         headers: {
@@ -674,7 +672,7 @@ describe('instance-ready web internal auth', () => {
     vi.restoreAllMocks();
   });
 
-  it('sends an STS bearer and no internal secret when WEB_INTERNAL_AUTH is sts', async () => {
+  it('sends an STS bearer and no internal secret to production web', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
     const mintTokens = vi.fn(
       async (request: { tokens: { audience: string; scope: string }[] }) => ({
@@ -691,7 +689,6 @@ describe('instance-ready web internal auth', () => {
     );
     const env = makeEnv({
       tryMarkInstanceReady,
-      webInternalAuth: 'sts',
       sts: { mintTokens },
       backendApiUrl: 'https://app.kilo.ai',
     });

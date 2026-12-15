@@ -42,7 +42,6 @@ import {
   CloudAgentCredentialUnavailableError,
   cloudAgentServiceBearer,
 } from './cloud-agent-service-token';
-import { executionCallbackAcceptance } from './util/callback-sts';
 
 async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   if (response.status < 300 || response.status >= 400) return;
@@ -457,14 +456,14 @@ async function processWebhookMessage(
       // The receiver's legacy check is the only consumer of this HMAC. A deployment that admits
       // STS only (production) proves every callback with the per-request capability, so reading
       // the secret and shipping an X-Callback-Token there would send a credential nothing checks.
-      const legacyCallbackAccepted = executionCallbackAcceptance(env)?.legacy === true;
-      const callbackToken = legacyCallbackAccepted
-        ? await deriveCallbackToken({
-            secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
-            scope: 'webhook-execution-callback',
-            resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-          })
-        : null;
+      const callbackToken =
+        env.ENVIRONMENT === 'development'
+          ? await deriveCallbackToken({
+              secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
+              scope: 'webhook-execution-callback',
+              resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+            })
+          : null;
       const callbackCapability = await issueCallbackCapability();
       const callbackTarget = {
         url: callbackUrl,

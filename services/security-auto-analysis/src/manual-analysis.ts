@@ -307,14 +307,18 @@ export async function processManualAnalysisStart(params: {
   let repository: ManualAnalysisRepository | null;
   let config: Awaited<ReturnType<typeof getSecurityAgentConfigForOwner>>;
   let nextAuthSecret: string;
-  let callbackTokenSecret: string;
+  const readCallbackToken = () =>
+    params.env.ENVIRONMENT === 'development'
+      ? readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx)
+      : undefined;
+  let callbackTokenSecret: string | undefined;
 
   if (isActiveRestart) {
     [repository, config, nextAuthSecret, callbackTokenSecret] = await Promise.all([
       resolveManualAnalysisRepository(params.env, finding, actor.id, owner),
       getSecurityAgentConfigForOwner(params.db, owner),
       readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
+      readCallbackToken(),
     ]);
     if (!repository) return { status: 'token-missing' };
 
@@ -368,7 +372,7 @@ export async function processManualAnalysisStart(params: {
     config = await getSecurityAgentConfigForOwner(params.db, owner);
     [nextAuthSecret, callbackTokenSecret] = await Promise.all([
       readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
+      readCallbackToken(),
     ]);
   }
 

@@ -7,10 +7,5 @@ import type { MintBinding } from '@kilocode/service-token-client';
 declare global {
   interface Env {
     STS?: Service & BundleBinding & MintBinding;
-    /**
-     * The credentials `POST /api/callbacks/execution` accepts (src/util/callback-sts.ts).
-     * Production always requires `sts-only`; the switch governs `env.dev` only.
-     */
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT?: string;
   }
 }

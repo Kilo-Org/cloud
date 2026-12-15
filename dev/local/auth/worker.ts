@@ -50,20 +50,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'auto-routing': {
     caller: 'auto-routing',
     feed: true,
-    vars: {
-      WEB_INTERNAL_AUTH: 'sts',
-      AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
-    },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
   'auto-routing-benchmark': {
     caller: 'auto-routing-benchmark',
-    vars: {
-      WEB_INTERNAL_AUTH: 'sts',
-      // Production sends the Gateway's paid case-inference credential from STS; the local
-      // STS grant carries only the Web scopes, so the dropped switch keeps the shared
-      // capability secret.
-      BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
-    },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
@@ -81,14 +72,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     useDevVars: true,
   },
   'event-service': { caller: 'event-service', feed: true },
-  notifications: {
-    caller: 'notifications',
-    feed: true,
-    vars: {
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
-    },
-  },
+  notifications: { caller: 'notifications', feed: true },
   'container-usage-meter': {
     caller: 'container-usage-meter',
     useDevVars: true,
@@ -98,20 +82,13 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'git-token-service-dev',
     feed: true,
     profile: 'dev',
-    vars: {
-      GIT_TOKEN_DEV_SECRET_BINDINGS: 'false',
-      // Every broker route admits the Web-signed legacy assertion beside the STS proof locally.
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    },
+    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
   },
   'kilo-chat': {
     caller: 'kilo-chat-local',
     profile: 'local',
     feed: true,
-    vars: {
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only',
-      KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false',
-    },
+    vars: { KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false' },
   },
   'kilo-mcp': {
     caller: 'kilo-mcp',

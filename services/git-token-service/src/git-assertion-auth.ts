@@ -28,7 +28,6 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
-  internalCredentialAcceptance,
   type InternalReceiverEnv,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { readBoundedBytes } from './lib/bounded-read.js';
@@ -65,9 +64,6 @@ export const gitServiceReceiver = createInternalServiceReceiver({
   resourcePath: '/internal',
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   routes: [...routes.values()],
-  // Production requires the STS service token without a selector: a stale legacy mode can never
-  // re-admit the shared secret there. The switch governs non-production deployments.
-  production: env => env.WORKER_ENV === 'production',
 });
 
 /** The web app is the one workload that mints from `git-forge` workflow grants. */
@@ -220,9 +216,9 @@ function refused(status: number, error: string): Admission {
   return { kind: 'refused', response: Response.json({ error }, { status, headers: noStore }) };
 }
 
-/** The STS-protected resource document of the receiver, under the production pin. */
+/** The STS-protected resource document of the receiver. */
 export function gitServiceResourceMetadata(env: GitAssertionEnv): Response | null {
-  return gitServiceReceiver.protectedResourceMetadata(env);
+  return gitServiceReceiver.stsProtectedResourceMetadata(env);
 }
 
 let verifyingKeys: { source: string; keys: Promise<ReadonlyMap<string, CryptoKey>> } | undefined;
@@ -241,42 +237,31 @@ export async function admitGitAssertion(
   ctx?: ExecutionContext,
   options: { unenrolledFallback?: boolean } = {}
 ): Promise<Admission> {
-  const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
-    production: env.WORKER_ENV === 'production',
-  });
   const assertion = request.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
-  const serviceHeader = request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
   const utsRoute = UTS_ASSERTION_ROUTES[path];
-  if (acceptance?.legacy && !acceptance.sts) {
-    return assertion !== null || serviceHeader ? refused(401, 'unauthorized') : legacy;
+  if (
+    env.WORKER_ENV !== 'production' &&
+    !request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)
+  ) {
+    return assertion === null ? legacy : refused(401, 'unauthorized');
   }
   const route = routes.get(path);
   if (!route) return refused(500, 'server_misconfigured');
   let workload: string | undefined;
   let refusal: Response | null;
   try {
-    refusal = await gitServiceReceiver.admit(
-      request,
-      env,
-      route,
-      async () =>
-        assertion === null
-          ? null
-          : Response.json({ error: 'unauthorized' }, { status: 401, headers: noStore }),
-      {
-        waitUntil: promise => ctx?.waitUntil(promise),
-        onStsVerified: caller => {
-          workload = caller;
-        },
-      }
-    );
+    refusal = await gitServiceReceiver.admitSts(request, env, route, {
+      waitUntil: promise => ctx?.waitUntil(promise),
+      onStsVerified: caller => {
+        workload = caller;
+      },
+    });
   } catch {
     // A malformed credential header rejects inside the receiver; it is a refusal, not a fault.
     return refused(401, 'unauthorized');
   }
   if (refusal !== null) return { kind: 'refused', response: refusal };
-  if (workload === undefined) return legacy;
-  if (!assertion) return refused(401, 'unauthorized');
+  if (workload === undefined || !assertion) return refused(401, 'unauthorized');
   let family: ReturnType<typeof userBearerFamily> | undefined;
   try {
     family = userBearerFamily(assertion);

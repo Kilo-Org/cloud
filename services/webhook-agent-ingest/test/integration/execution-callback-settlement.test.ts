@@ -85,7 +85,6 @@ beforeAll(async () => {
   Object.defineProperties(env, {
     ENVIRONMENT: { configurable: true, value: 'development' },
     STS_ENVIRONMENT: { configurable: true, value: 'production' },
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: { configurable: true, value: 'legacy-and-sts' },
     CALLBACK_TOKEN_SECRET: { configurable: true, value: { get: async () => callbackSecret } },
   });
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -117,12 +116,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   vi.unstubAllGlobals();
-  for (const name of [
-    'ENVIRONMENT',
-    'STS_ENVIRONMENT',
-    'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT',
-    'CALLBACK_TOKEN_SECRET',
-  ]) {
+  for (const name of ['ENVIRONMENT', 'STS_ENVIRONMENT', 'CALLBACK_TOKEN_SECRET']) {
     Reflect.deleteProperty(env, name);
   }
 });
@@ -499,7 +493,6 @@ it('settles once when two authenticated callbacks reach the request concurrently
   }
   const routeEnv = {
     ENVIRONMENT: 'development',
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
     TRIGGER_DO: {
       idFromName: () => trigger.id,

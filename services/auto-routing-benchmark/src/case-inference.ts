@@ -40,7 +40,7 @@ import {
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
-import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -896,7 +896,6 @@ async function assignmentHeaders(
 export type CaseInferenceBindings = {
   BENCH_DB: D1Database;
   KILO_WEB_API_BASE_URL: string;
-  BENCHMARK_CASE_GATEWAY_AUTH?: string;
   STS?: NonNullable<Env['STS']>;
   STS_ENVIRONMENT?: string;
 } & WebInternalAuthEnv;
@@ -993,13 +992,10 @@ export async function createCaseInferenceDeps(
   // answer the runner's marked `503 not_configured`, not an unmarked 500. The dedicated split
   // secret is the one capability verifier; the shared secret survives only as the non-production
   // legacy gateway arm's assignment signing key, which reads nothing in production's `sts` mode.
-  // Production pins the gateway arm to STS: the wrangler var governs local development only.
-  const gatewayMode =
-    env.STS_ENVIRONMENT === 'production' ? 'sts' : senderAuth(env.BENCHMARK_CASE_GATEWAY_AUTH);
-  const internalApiSecret =
-    gatewayMode === 'legacy'
-      ? await readOptionalAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx)
-      : undefined;
+  const localGateway = env.STS_ENVIRONMENT !== 'production';
+  const internalApiSecret = localGateway
+    ? await readOptionalAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx)
+    : undefined;
   const splitCapabilitySecret = await readOptionalAutoRoutingBenchmarkSecret(
     env,
     'BENCHMARK_CASE_CAPABILITY_SECRET',
@@ -1194,20 +1190,17 @@ export async function createCaseInferenceDeps(
   return {
     capabilitySecrets,
     gatewayBaseUrl: env.KILO_WEB_API_BASE_URL,
-    ...(gatewayMode === 'legacy'
+    ...(localGateway
       ? {}
       : {
           gatewayToken: async signal => {
-            if (gatewayMode !== 'sts') return null;
             const read = await readStsToken(env.STS, STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE, ctx, {
               signal,
             });
             return read.kind === 'token' ? read.token : null;
           },
         }),
-    ...(gatewayMode === 'legacy' && legacySecret === undefined
-      ? {}
-      : { resolvePayer: selectPayer }),
+    ...(localGateway && legacySecret === undefined ? {} : { resolvePayer: selectPayer }),
     refusePayer,
     reconcilePayer,
     fetchImpl,

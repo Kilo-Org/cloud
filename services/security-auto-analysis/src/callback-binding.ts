@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { serviceBindingCallerSchema } from '@kilocode/worker-utils/service-binding-caller';
 import { SecurityCallbackAttemptSchema } from '@kilocode/worker-utils/security-callback-binding';
 import { analysisAttemptState, remediationAttemptState } from './callback-attempt.js';
-import { securityCallbackAcceptMode } from './callback-credential.js';
 import { SecurityAnalysisCallbackPayloadSchema } from './callbacks.js';
 import { SecurityRemediationCallbackPayloadSchema } from './remediation.js';
 
@@ -17,9 +16,7 @@ export async function receiveSecurityCallback(
   env: CloudflareEnv,
   context: ExecutionContext | undefined
 ): Promise<Response> {
-  const mode = securityCallbackAcceptMode(env);
-  if (mode === null) return new Response(null, { status: 500 });
-  if (mode !== 'legacy-and-binding' && mode !== 'binding-only') {
+  if (env.ENVIRONMENT !== 'production') {
     return new Response(null, { status: 404 });
   }
   const props = context && 'props' in context ? context.props : undefined;

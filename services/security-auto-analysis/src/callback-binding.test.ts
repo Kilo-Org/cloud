@@ -15,7 +15,6 @@ const ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const PROOF = '0b7e4c1a-2d3f-4a5b-8c6d-7e8f9a0b1c2d';
 const OTHER_PROOF = '1b7e4c1a-2d3f-4a5b-8c6d-7e8f9a0b1c2d';
 const CALLER = { caller: 'cloud-agent-next' };
-const LEGACY_AND_BINDING = 'legacy-and-binding';
 const ORIGIN = 'http://127.0.0.1:8082';
 const CALLBACK_SECRET = 'fixture-callback-secret';
 
@@ -34,17 +33,15 @@ function bindingRequest(body: unknown): Request {
   });
 }
 
-function setup(mode?: string, ingress = 'true') {
+function setup(environment = 'production', ingress = 'true') {
   const sendBatch = vi.fn(async (_messages: Array<{ body: unknown }>) => undefined);
   const limit = vi.fn<() => Promise<unknown[]>>();
   const query = { from: () => query, innerJoin: () => query, where: () => query, limit };
   vi.mocked(getWorkerDb).mockReturnValue({ select: () => query } as never);
   const env = {
-    ENVIRONMENT: 'development',
+    ENVIRONMENT: environment,
     WORKER_ENV: 'development',
     CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
-    SECURITY_CALLBACK_CREDENTIAL_ACCEPT: mode,
-    SECURITY_CALLBACK_TARGET_AUTH: 'binding',
     SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
     SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED: ingress,
     HYPERDRIVE: { connectionString: 'postgres://unused' },
@@ -68,34 +65,29 @@ describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind 
       ? { queueStatus: 'running', findingStatus: 'running', claimToken: PROOF }
       : { status: 'running', tokenHash: await hashToken(PROOF) };
 
-  it.each([LEGACY_AND_BINDING, 'binding-only'])(
-    'enqueues a running attempt with the proof under %s',
-    async mode => {
-      const { env, limit, send, sendBatch } = setup(mode);
-      limit.mockResolvedValue([await running()]);
-      const prepared = securityBindingTarget(env, kind, ID, PROOF);
-      expect(prepared?.url).toBe('security-callback:binding');
-      expect(prepared?.url).not.toContain(PROOF);
-      expect(prepared?.securityCallback).toEqual(target);
-      await expect(send(CALLER, bindingRequest({ target, payload }))).resolves.toBe(202);
-      expect(sendBatch).toHaveBeenCalledWith([
-        {
-          body: {
-            [kind === 'analysis' ? 'findingId' : 'attemptId']: ID,
-            payload,
-            attemptToken: PROOF,
-            requireRunning: true,
-          },
-          contentType: 'json',
+  it('enqueues a running attempt with its proof', async () => {
+    const { env, limit, send, sendBatch } = setup();
+    limit.mockResolvedValue([await running()]);
+    const prepared = securityBindingTarget(env, kind, ID, PROOF);
+    expect(prepared).toEqual({ url: 'security-callback:binding', securityCallback: target });
+    await expect(send(CALLER, bindingRequest({ target, payload }))).resolves.toBe(202);
+    expect(sendBatch).toHaveBeenCalledWith([
+      {
+        body: {
+          [kind === 'analysis' ? 'findingId' : 'attemptId']: ID,
+          payload,
+          attemptToken: PROOF,
+          requireRunning: true,
         },
-      ]);
-    }
-  );
+        contentType: 'json',
+      },
+    ]);
+  });
 
   it.each([undefined, {}, { caller: 'web' }, { ...CALLER, extra: true }])(
     'refuses malformed caller props before touching state: %j',
     async props => {
-      const { send, sendBatch } = setup(LEGACY_AND_BINDING);
+      const { send, sendBatch } = setup();
       const request = bindingRequest({ target, payload });
       const parseBody = vi.spyOn(request, 'json');
       await expect(send(props, request)).resolves.toBe(401);
@@ -105,17 +97,12 @@ describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind 
     }
   );
 
-  it('refuses a binding caller in a misconfigured receiver before touching state', async () => {
-    const { send, sendBatch } = setup('invalid');
-    await expect(send(CALLER, bindingRequest({ target, payload }))).resolves.toBe(500);
-    expect(getWorkerDb).not.toHaveBeenCalled();
-    expect(sendBatch).not.toHaveBeenCalled();
-  });
-
-  it('is dormant by default and respects the ingress pause', async () => {
-    await expect(setup().send(CALLER, bindingRequest({ target, payload }))).resolves.toBe(404);
+  it('keeps binding ingress off in development and respects the production pause', async () => {
     await expect(
-      setup('binding-only', 'false').send(CALLER, bindingRequest({ target, payload }))
+      setup('development').send(CALLER, bindingRequest({ target, payload }))
+    ).resolves.toBe(404);
+    await expect(
+      setup('production', 'false').send(CALLER, bindingRequest({ target, payload }))
     ).resolves.toBe(503);
     expect(getWorkerDb).not.toHaveBeenCalled();
   });
@@ -123,7 +110,7 @@ describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind 
   it.each(['', `manual-restart:${ID}`])(
     'refuses a missing or deterministic proof',
     async attemptProof => {
-      const { send, sendBatch } = setup('binding-only');
+      const { send, sendBatch } = setup();
       await expect(
         send(CALLER, bindingRequest({ target: { ...target, attemptProof }, payload }))
       ).resolves.toBe(400);
@@ -133,7 +120,7 @@ describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind 
   );
 
   it('permanently refuses a wrong proof or a settled attempt', async () => {
-    const { limit, send, sendBatch } = setup('binding-only');
+    const { limit, send, sendBatch } = setup();
     limit.mockResolvedValueOnce([await running()]).mockResolvedValueOnce([]);
     await expect(
       send(CALLER, bindingRequest({ target: { ...target, attemptProof: OTHER_PROOF }, payload }))
@@ -143,7 +130,7 @@ describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind 
   });
 
   it.each(['settled', 'read failure'])('rechecks at consume time: %s', async outcome => {
-    const { env, limit, send, sendBatch } = setup('binding-only');
+    const { env, limit, send, sendBatch } = setup();
     limit.mockResolvedValueOnce([await running()]);
     await expect(send(CALLER, bindingRequest({ target, payload }))).resolves.toBe(202);
     const [{ body }] = sendBatch.mock.calls[0]![0];
@@ -190,8 +177,8 @@ describe.each(['analysis', 'remediation'] as const)('%s HTTP callback', kind => 
     };
   }
 
-  it('accepts a legacy HMAC under legacy-and-binding', async () => {
-    const { send, sendBatch } = setup(LEGACY_AND_BINDING);
+  it('accepts a legacy HMAC in development', async () => {
+    const { send, sendBatch } = setup('development');
     await expect(send(undefined, request(await legacy()))).resolves.toBe(202);
     expect(getWorkerDb).not.toHaveBeenCalled();
     expect(sendBatch.mock.calls[0]?.[0][0]?.body).toEqual({
@@ -202,7 +189,7 @@ describe.each(['analysis', 'remediation'] as const)('%s HTTP callback', kind => 
   });
 
   it('refuses a service bearer on the HTTP route', async () => {
-    const { send, sendBatch } = setup(LEGACY_AND_BINDING);
+    const { send, sendBatch } = setup('development');
     await expect(send(undefined, request({ authorization: 'Bearer service-token' }))).resolves.toBe(
       401
     );
@@ -210,23 +197,23 @@ describe.each(['analysis', 'remediation'] as const)('%s HTTP callback', kind => 
     expect(sendBatch).not.toHaveBeenCalled();
   });
 
-  it('refuses HTTP callbacks without credentials in dual mode', async () => {
-    const { send, sendBatch } = setup(LEGACY_AND_BINDING);
+  it('refuses HTTP callbacks without credentials in development', async () => {
+    const { send, sendBatch } = setup('development');
     await expect(send(undefined, request({}))).resolves.toBe(401);
     expect(getWorkerDb).not.toHaveBeenCalled();
     expect(sendBatch).not.toHaveBeenCalled();
   });
 
-  it('refuses valid legacy credentials in a misconfigured receiver', async () => {
-    const { send, sendBatch } = setup('invalid');
-    await expect(send(undefined, request(await legacy()))).resolves.toBe(500);
+  it('refuses valid legacy credentials in production', async () => {
+    const { send, sendBatch } = setup();
+    await expect(send(undefined, request(await legacy()))).resolves.toBe(401);
     expect(getWorkerDb).not.toHaveBeenCalled();
     expect(sendBatch).not.toHaveBeenCalled();
   });
 });
 
 it('asks the sender to retry a matching analysis claim whose start is not yet recorded', async () => {
-  const { limit, send, sendBatch } = setup('binding-only');
+  const { limit, send, sendBatch } = setup();
   limit.mockResolvedValue([
     { queueStatus: 'pending', findingStatus: 'pending', claimToken: PROOF },
   ]);

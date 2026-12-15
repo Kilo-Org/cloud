@@ -34,11 +34,7 @@ import {
 export type EffectiveOrganizationModelPolicy = {
   requireModelInCurrentSnapshot: boolean;
   organizationModelDenyList: string[];
-  /**
-   * The enterprise organization's `model_allow_list` (`getEnforcedModelAllowList`). When set, it
-   * alone decides which models the organization baseline admits, and `organizationModelDenyList`,
-   * which is derived from it, is not consulted; absent, the deny list decides.
-   */
+  /** The initialized baseline wins over denial history. Without it, the deny list decides. */
   organizationModelAllowList?: ReadonlySet<string>;
   organizationProviderCeiling?: string[];
   memberGrant:

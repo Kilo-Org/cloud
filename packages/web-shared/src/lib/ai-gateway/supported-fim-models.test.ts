@@ -10,7 +10,7 @@ import {
   injectSupportedFimModels,
 } from '@kilocode/web-shared/lib/ai-gateway/supported-fim-models';
 import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
-import { createAllowPredicateFromProviderAllowList } from '@kilocode/web-shared/lib/model-allow.server';
+import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 
 function provider(slug: string): OpenRouterProvider {
   return {
@@ -121,11 +121,14 @@ describe('supported FIM models', () => {
   it('applies provider allow lists to each FIM model using its direct provider', async () => {
     const index = buildModelIdToProviderSlugsIndex(makeSnapshot());
     const providerLookup = async (modelId: string) => index.get(modelId) ?? new Set<string>();
-    const mistralOnly = createAllowPredicateFromProviderAllowList([], ['mistral'], providerLookup);
-    const otherOnly = createAllowPredicateFromProviderAllowList([], ['other'], providerLookup);
+    const only = (provider: string) =>
+      createAllowPredicateFromRestrictions(
+        { requireModelInCurrentSnapshot: true, modelDenyList: [], providerAllowList: [provider] },
+        providerLookup
+      );
 
-    await expect(mistralOnly(CODESTRAL_FIM_MODEL_ID)).resolves.toBe(true);
-    await expect(otherOnly(CODESTRAL_FIM_MODEL_ID)).resolves.toBe(false);
+    await expect(only('mistral')(CODESTRAL_FIM_MODEL_ID)).resolves.toBe(true);
+    await expect(only('other')(CODESTRAL_FIM_MODEL_ID)).resolves.toBe(false);
   });
 
   it('only resolves exact supported ids and never invents aliases', () => {

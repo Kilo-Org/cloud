@@ -78,6 +78,7 @@ const OrganizationModelPolicySummarySchema = z.object({
   organizationRestrictions: z.object({
     enforcement: z.enum(['enforced', 'inactive_plan']),
     modelDenyListSource: z.enum(['legacy', 'catalog', 'unavailable']),
+    pendingAutoEnableCount: z.number().int().nonnegative().nullable(),
     configured: ModelRestrictionsSchema,
     effective: ModelRestrictionsSchema,
   }),
@@ -118,6 +119,7 @@ export const SubOrganizationModelPolicyOutputSchema = z.object({
       snapshotId: z.number().int().nonnegative(),
       generatedAt: z.string(),
       distinctModelCount: z.number().int().nonnegative(),
+      kiloRouteModelCount: z.number().int().nonnegative(),
       providerCount: z.number().int().nonnegative(),
     }),
   ]),
@@ -312,19 +314,34 @@ function summarizeOrganization(params: {
   const enforced = params.organization.plan === 'enterprise';
   const stored = readModelAllowList(settings);
   const allowed = stored ? new Set(stored.map(normalizeModelId)) : null;
-  const configuredModels = allowed ? summarizeAllowedModels([...allowed].sort()) : null;
-  const fallbackModels =
-    !allowed && enforced && params.catalogModelIds
+  const configuredIds = allowed ? [...allowed].sort() : null;
+  const { catalogModelIds } = params;
+  // Count the model list against Kilo routes before provider and group restrictions.
+  // Configured IDs can outlive a catalog entry until the next sync.
+  const effectiveModels =
+    enforced && catalogModelIds
       ? summarizeAllowedModels(
-          computeModelAllowList(params.catalogModelIds, settings.model_deny_list)
+          configuredIds
+            ? configuredIds.filter(id => catalogModelIds.has(id))
+            : computeModelAllowList(catalogModelIds, settings.model_deny_list)
         )
       : null;
   // Older clients read these arrays. Never report stale denials over an initialized list.
   const modelDenyList = allowed
-    ? params.catalogModelIds
-      ? setDifference(params.catalogModelIds, allowed)
+    ? catalogModelIds
+      ? setDifference(catalogModelIds, allowed)
       : []
     : (settings.model_deny_list ?? []);
+  // The compatibility projection includes every currently excluded ID. Only unseen IDs
+  // are due to be enabled automatically; an explicit opt-out survives the next sync.
+  let pendingAutoEnableCount: number | null = null;
+  if (enforced && catalogModelIds) {
+    const seenDisabled = new Set(settings.model_deny_list?.map(normalizeModelId));
+    pendingAutoEnableCount =
+      allowed && !settings.disable_new_models
+        ? modelDenyList.filter(id => !seenDisabled.has(id)).length
+        : 0;
+  }
   const configuredDefaultPolicy = params.configuredDefaultPolicies
     ? summarizePolicy(params.configuredDefaultPolicies)
     : null;
@@ -340,15 +357,16 @@ function summarizeOrganization(params: {
     dataCollection: settings.data_collection ?? null,
     organizationRestrictions: {
       enforcement: enforced ? 'enforced' : 'inactive_plan',
-      modelDenyListSource: !allowed ? 'legacy' : params.catalogModelIds ? 'catalog' : 'unavailable',
+      modelDenyListSource: !allowed ? 'legacy' : catalogModelIds ? 'catalog' : 'unavailable',
+      pendingAutoEnableCount,
       configured: {
         providerAllowList: settings.provider_allow_list ?? null,
-        modelAllowList: configuredModels,
+        modelAllowList: configuredIds ? summarizeAllowedModels(configuredIds) : null,
         modelDenyList,
       },
       effective: {
         providerAllowList: enforced ? (settings.provider_allow_list ?? null) : null,
-        modelAllowList: enforced ? (configuredModels ?? fallbackModels) : null,
+        modelAllowList: effectiveModels,
         modelDenyList: enforced ? [...new Set(modelDenyList.map(normalizeModelId))] : [],
       },
     },
@@ -453,7 +471,7 @@ export async function summarizeSubOrganizationModelPolicies(
   const parentData = organizationData.get(input.parent.id);
   if (!parentData) throw new Error('Parent organization summary is missing');
 
-  if (!input.catalogSnapshot || !parsedCatalog?.success) {
+  if (!input.catalogSnapshot || !parsedCatalog?.success || !catalogModelIds) {
     return SubOrganizationModelPolicyOutputSchema.parse({
       catalog: { status: 'unavailable' },
       parent: parentData.summary,
@@ -512,6 +530,7 @@ export async function summarizeSubOrganizationModelPolicies(
       snapshotId: input.catalogSnapshot.id,
       generatedAt: parsedCatalog.data.generated_at,
       distinctModelCount: catalog.modelIds.size,
+      kiloRouteModelCount: catalogModelIds.size,
       providerCount: catalog.providerSlugs.size,
     },
     parent: parentData.summary,

@@ -45,7 +45,6 @@ import {
   dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
   deniedAutoRoutingModelIdsForMember,
-  deniedModelIdsForCandidates,
   policyNeedsCandidateEvaluation,
 } from './auto-routing-denied-models';
 
@@ -167,6 +166,48 @@ describe('collectDeniedAutoRoutingModelIds', () => {
     expect(getCachedRoutingTable).not.toHaveBeenCalled();
   });
 
+  it('prefilters known baseline exclusions outside a stale table without overriding the allow list', async () => {
+    jest.mocked(getCachedRoutingTable).mockResolvedValue({
+      routes: {
+        'implementation/code_generation': [
+          { model: 'openai/gpt-4o:free' },
+          { model: 'new/model:free' },
+          { model: 'kilo-auto/frontier' },
+          { model: 'new/model:free' },
+          { model: 'new/model' },
+        ],
+      },
+    } as never);
+    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['openai']));
+    const baseline = policy({
+      memberGrant: { mode: 'organization_baseline' },
+      requireModelInCurrentSnapshot: true,
+      organizationModelAllowList: new Set(['openai/gpt-4o']),
+      organizationModelDenyList: ['openai/gpt-4o', 'unrelated/model', 'kilo-auto/frontier'],
+    });
+
+    await expect(collectDeniedAutoRoutingModelIds(baseline, 'efficient')).resolves.toEqual([
+      'new/model:free',
+      'new/model',
+      'unrelated/model',
+    ]);
+  });
+
+  it('prefilters known exclusions without a cached table and still checks unknown picks', async () => {
+    jest.mocked(getCachedRoutingTable).mockResolvedValue(null);
+    const baseline = policy({
+      memberGrant: { mode: 'organization_baseline' },
+      organizationModelAllowList: new Set(),
+      organizationModelDenyList: ['unrelated/model'],
+    });
+    await expect(collectDeniedAutoRoutingModelIds(baseline, 'frontier')).resolves.toEqual([
+      'unrelated/model',
+    ]);
+    await expect(deniedAutoRoutingCandidates(baseline, ['new/model'])).resolves.toEqual([
+      'new/model',
+    ]);
+  });
+
   it('denies platform routing-table candidates outside the member grant', async () => {
     jest.mocked(getCachedRoutingTable).mockResolvedValue({
       routes: {
@@ -286,6 +327,64 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
     jest.mocked(hasInferenceProviderUserByokForModel).mockResolvedValue(false);
   });
 
+  it('does not look up keys to override a baseline model block, even with an empty allow list', async () => {
+    const candidates = ['moonshotai/kimi-k2.6', 'z-ai/glm-5.2', 'openai/gpt-5'];
+    await expect(
+      deniedAutoRoutingCandidates(
+        policy({
+          memberGrant: { mode: 'organization_baseline' },
+          organizationModelAllowList: new Set(),
+        }),
+        candidates
+      )
+    ).resolves.toEqual(candidates);
+    expect(getDirectByokCatalogModelIds).not.toHaveBeenCalled();
+    expect(getOrganizationByokProviderIds).not.toHaveBeenCalled();
+  });
+
+  it('keeps baseline model blocks when other candidates need provider-specific BYOK checks', async () => {
+    const allowed = 'z-ai/glm-5.2';
+    const blocked = 'moonshotai/kimi-k2.6';
+    jest.mocked(getDirectByokCatalogModelIds).mockResolvedValue(new Set([allowed, blocked]));
+    jest.mocked(hasInferenceProviderUserByokForModel).mockResolvedValue(false);
+    await expect(
+      deniedAutoRoutingCandidates(
+        policy({
+          memberGrant: { mode: 'organization_baseline' },
+          organizationModelAllowList: new Set([allowed]),
+          organizationModelDenyList: [allowed],
+          organizationProviderCeiling: ['z-ai'],
+        }),
+        [allowed, blocked]
+      )
+    ).resolves.toEqual([blocked]);
+    expect(hasInferenceProviderUserByokForModel).toHaveBeenCalledTimes(1);
+    expect(hasInferenceProviderUserByokForModel).toHaveBeenCalledWith(allowed, ['openai']);
+  });
+
+  it('honors the model list but not the provider ceiling for a private catalog key', async () => {
+    jest.mocked(hasInferenceProviderUserByokForModel).mockResolvedValue(false);
+    const served = 'openai/gpt-5';
+    jest
+      .mocked(getDirectByokCatalogModelIds)
+      .mockImplementation(async (_owner, check) =>
+        (await check?.(served, { kind: 'private-provider' }))
+          ? new Set([served])
+          : new Set<string>()
+      );
+    await expect(
+      deniedAutoRoutingCandidates(
+        policy({
+          memberGrant: { mode: 'organization_baseline' },
+          organizationModelAllowList: new Set([served]),
+          organizationModelDenyList: [served],
+          organizationProviderCeiling: [],
+        }),
+        [served, 'openai/o3']
+      )
+    ).resolves.toEqual(['openai/o3']);
+  });
+
   it('admits models outside the provider allow-list that an inference provider key serves', async () => {
     const denied = await deniedAutoRoutingCandidates(
       policy({
@@ -342,22 +441,26 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
     expect(denied).toEqual(['moonshotai/kimi-k2.6']);
   });
 
-  it('admits a catalog model whose key provider a selected grant names', async () => {
-    const denied = await deniedAutoRoutingCandidates(
-      policy({
-        memberGrant: {
-          mode: 'selected',
-          includeOrganizationBaseline: false,
-          modelAllowList: new Set<string>(),
-          providerAllowList: new Set(['z-ai']),
-        },
-      }),
-      ['moonshotai/kimi-k2.6', 'z-ai/glm-5.2']
-    );
+  it.each([false, true])(
+    'admits a catalog model via a selected provider grant (include baseline: %s)',
+    async includeOrganizationBaseline => {
+      const denied = await deniedAutoRoutingCandidates(
+        policy({
+          organizationModelAllowList: new Set(),
+          memberGrant: {
+            mode: 'selected',
+            includeOrganizationBaseline,
+            modelAllowList: new Set<string>(),
+            providerAllowList: new Set(['z-ai']),
+          },
+        }),
+        ['moonshotai/kimi-k2.6', 'z-ai/glm-5.2']
+      );
 
-    expect(denied).toEqual(['moonshotai/kimi-k2.6']);
-    expect(hasInferenceProviderUserByokForModel).not.toHaveBeenCalled();
-  });
+      expect(denied).toEqual(['moonshotai/kimi-k2.6']);
+      expect(hasInferenceProviderUserByokForModel).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('deniedAutoRoutingCandidates with providers Kilo does not route to', () => {
@@ -768,11 +871,11 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
     jest.mocked(getStoredByokKeys).mockClear();
   });
 
-  it('applies the organization deny list to a baseline grant', async () => {
+  it('falls back to normalized baseline denials for uninitialized organizations, returning only exact candidates', async () => {
     jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(
       policy({
         memberGrant: { mode: 'organization_baseline' },
-        organizationModelDenyList: ['openai/gpt-4o'],
+        organizationModelDenyList: ['openai/gpt-4o', 'unrelated/model'],
       })
     );
     await expect(
@@ -780,7 +883,7 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
         ...member,
         modelIds: ['openai/gpt-4o:free', 'anthropic/claude'],
       })
-    ).resolves.toEqual(['openai/gpt-4o', 'openai/gpt-4o:free']);
+    ).resolves.toEqual(['openai/gpt-4o:free']);
   });
 
   it('denies candidates outside the member group policy grant', async () => {
@@ -857,47 +960,57 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
     ).resolves.toEqual(['inception/mercury-3']);
   });
 
-  it('resolves catalog-mode bespoke BYOK targets before checking unavailability', async () => {
-    jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(policy());
-    jest
-      .mocked(getConfiguredUnavailableModelIdSet)
-      .mockResolvedValue(new Set(['minimax/minimax-m4']));
-    const provider = { id: 'synthetic' };
-    jest
-      .mocked(getDirectByokModel)
-      .mockImplementation(async modelId =>
-        modelId === 'synthetic/minimax-m4' ? ({ provider } as never) : null
+  it.each(['unavailability', 'model policy'])(
+    'resolves catalog-mode bespoke BYOK targets before checking %s',
+    async check => {
+      jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(
+        check === 'model policy'
+          ? policy({
+              memberGrant: { mode: 'organization_baseline' },
+              organizationModelAllowList: new Set(['anthropic/claude']),
+            })
+          : policy()
       );
-    jest.mocked(supportsCatalogMode).mockImplementation(p => p === (provider as never));
-    const storedKey = {
-      providerId: 'synthetic',
-      isEnabled: true,
-      serveCatalogModels: true,
-    } as ByokKeyState;
-    jest.mocked(getStoredByokKeys).mockResolvedValue({
-      keys: [storedKey],
-      decrypt: jest.fn(),
-    } as unknown as StoredByokKeys);
-    jest
-      .mocked(createDirectByokReferenceResolver)
-      .mockReturnValue(async modelId =>
-        modelId === 'synthetic/minimax-m4' ? 'minimax/minimax-m4' : modelId
-      );
+      jest
+        .mocked(getConfiguredUnavailableModelIdSet)
+        .mockResolvedValue(new Set(check === 'unavailability' ? ['minimax/minimax-m4'] : []));
+      const provider = { id: 'synthetic' };
+      jest
+        .mocked(getDirectByokModel)
+        .mockImplementation(async modelId =>
+          modelId === 'synthetic/minimax-m4' ? ({ provider } as never) : null
+        );
+      jest.mocked(supportsCatalogMode).mockImplementation(p => p === (provider as never));
+      const storedKey = {
+        providerId: 'synthetic',
+        isEnabled: true,
+        serveCatalogModels: true,
+      } as ByokKeyState;
+      jest.mocked(getStoredByokKeys).mockResolvedValue({
+        keys: [storedKey],
+        decrypt: jest.fn(),
+      } as unknown as StoredByokKeys);
+      jest
+        .mocked(createDirectByokReferenceResolver)
+        .mockReturnValue(async modelId =>
+          modelId === 'synthetic/minimax-m4' ? 'minimax/minimax-m4' : modelId
+        );
 
-    await expect(
-      deniedAutoRoutingModelIdsForMember({
-        ...member,
-        modelIds: ['synthetic/minimax-m4', 'anthropic/claude'],
-      })
-    ).resolves.toEqual(['synthetic/minimax-m4']);
-    const byokCalls = jest.mocked(getStoredByokKeys).mock.calls;
-    expect(byokCalls.length).toBe(1);
-    expect(byokCalls[0]?.[0]).toBe(readDb);
-    expect(byokCalls[0]?.[1]).toEqual({ type: 'organization', id: member.organizationId });
-    expect(createDirectByokReferenceResolver).toHaveBeenCalledWith([
-      expect.objectContaining({ providerId: 'synthetic', serveCatalogModels: true }),
-    ]);
-  });
+      await expect(
+        deniedAutoRoutingModelIdsForMember({
+          ...member,
+          modelIds: ['synthetic/minimax-m4', 'anthropic/claude'],
+        })
+      ).resolves.toEqual(['synthetic/minimax-m4']);
+      const byokCalls = jest.mocked(getStoredByokKeys).mock.calls;
+      expect(byokCalls.length).toBe(1);
+      expect(byokCalls[0]?.[0]).toBe(readDb);
+      expect(byokCalls[0]?.[1]).toEqual({ type: 'organization', id: member.organizationId });
+      expect(createDirectByokReferenceResolver).toHaveBeenCalledWith([
+        expect.objectContaining({ providerId: 'synthetic', serveCatalogModels: true }),
+      ]);
+    }
+  );
 });
 
 describe('deniedAutoRoutingModelIdsForMember with organization gateway settings', () => {
@@ -959,6 +1072,31 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
       userId: member.userId,
       organizationId: member.organizationId,
     });
+  });
+
+  it('combines initialized model access with privacy and region denials', async () => {
+    const member = await setUp({ settings: { data_region: 'eu', data_collection: 'deny' } });
+    jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(
+      policy({
+        memberGrant: { mode: 'organization_baseline' },
+        organizationModelAllowList: new Set([
+          'anthropic/claude',
+          'openai/gpt-5',
+          'vendor/training',
+        ]),
+        organizationModelDenyList: ['anthropic/claude'],
+        dataCollection: 'deny',
+      })
+    );
+    jest
+      .mocked(getModelNonTrainingProviderSlugsIndex)
+      .mockResolvedValue(nonTrainingIndexOf({ 'vendor/training': [] }));
+    await expect(
+      deniedAutoRoutingModelIdsForMember({
+        ...member,
+        modelIds: [...modelIds, 'new/model', 'vendor/training'],
+      })
+    ).resolves.toEqual(['openai/gpt-5', 'new/model', 'vendor/training']);
   });
 
   it('forwards organization bot identity to gateway settings checks', async () => {
@@ -1157,69 +1295,42 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
   });
 });
 
-describe('deniedModelIdsForCandidates', () => {
-  it('does not apply the organization deny list to an unrestricted grant', () => {
-    expect(
-      deniedModelIdsForCandidates(
-        policy({ organizationModelDenyList: ['openai/gpt-4o:free'] }),
-        ['anthropic/claude'],
-        () => true
-      )
-    ).toEqual([]);
-  });
-
-  it('adds models that fail the effective access policy', () => {
-    expect(
-      deniedModelIdsForCandidates(
-        policy({
-          organizationProviderCeiling: ['anthropic'],
-          organizationModelDenyList: ['openai/o3'],
-          memberGrant: { mode: 'organization_baseline' },
-        }),
-        ['anthropic/claude', 'google/gemini-2.5-flash', 'kilo-auto/efficient'],
-        modelId => modelId !== 'google/gemini-2.5-flash'
-      )
-    ).toEqual(['openai/o3', 'google/gemini-2.5-flash']);
-  });
-
-  it('keeps the exact denied candidate id, including suffixes', () => {
-    expect(
-      deniedModelIdsForCandidates(
-        policy({ organizationProviderCeiling: ['example'] }),
-        ['example/model', 'example/model:suffix'],
-        modelId => modelId !== 'example/model:suffix'
-      )
-    ).toEqual(['example/model:suffix']);
-  });
-
-  it('expands a normalized deny-list entry to matching suffixed candidates', () => {
-    expect(
-      deniedModelIdsForCandidates(
-        policy({
-          organizationModelDenyList: ['example/model'],
-          memberGrant: { mode: 'organization_baseline' },
-        }),
-        ['anthropic/claude', 'example/model:suffix'],
-        () => true
-      )
-    ).toEqual(['example/model', 'example/model:suffix']);
-  });
-
-  it('denies a candidate excluded by a selected member grant', () => {
-    expect(
-      deniedModelIdsForCandidates(
-        policy({
-          memberGrant: {
-            mode: 'selected',
-            includeOrganizationBaseline: false,
-            modelAllowList: new Set(['anthropic/claude']),
-            providerAllowList: new Set<string>(),
-          },
-        }),
-        ['other/model', 'anthropic/claude'],
-        modelId => modelId === 'anthropic/claude'
-      )
-    ).toEqual(['other/model']);
+describe('deniedAutoRoutingCandidates policy exemptions', () => {
+  it('keeps granted custom LLMs and bespoke BYOK models eligible even when neither list admits them', async () => {
+    const organizationId = '00000000-0000-4000-8000-0000000000a2';
+    const custom = 'acme/auto-granted-model';
+    const bespoke = 'synthetic/bespoke';
+    await insertCustomLlmForTest(
+      custom,
+      customLlmDefinition({ organization_ids: [organizationId] })
+    );
+    try {
+      jest
+        .mocked(getDirectByokModel)
+        .mockImplementation(async id =>
+          id === bespoke ? ({ provider: { id: 'synthetic' } } as never) : null
+        );
+      const baseline = policy({
+        memberGrant: { mode: 'organization_baseline' },
+        requireModelInCurrentSnapshot: true,
+        organizationModelAllowList: new Set(),
+        organizationModelDenyList: [custom, bespoke],
+        customLlmGrantee: { organizationId, groupIds: [] },
+      });
+      await expect(
+        deniedAutoRoutingCandidates(baseline, [
+          custom,
+          bespoke,
+          'other/model',
+          'kilo-auto/frontier',
+        ])
+      ).resolves.toEqual(['other/model']);
+      jest.mocked(getCachedRoutingTable).mockResolvedValueOnce(null);
+      await expect(collectDeniedAutoRoutingModelIds(baseline, 'frontier')).resolves.toEqual([]);
+    } finally {
+      jest.mocked(getDirectByokModel).mockResolvedValue(null);
+      await deleteCustomLlmForTest(custom);
+    }
   });
 });
 

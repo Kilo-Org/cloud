@@ -33,6 +33,7 @@ import {
 import {
   readChatGptUsageLimit,
   chatGptUsageLimitFromMetadata,
+  type ChatGptSharingLimitCode,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import {
   readStreamAdmissionError,
@@ -94,6 +95,8 @@ export type SendUpstreamAttemptResult =
       type: 'success';
       response: Response;
       streamErrorCode?: string;
+      /** A limit seen while forwarding the final response updates the notice, never triggers a retry. */
+      onUsageLimit?: (code: ChatGptSharingLimitCode) => void;
       toolsAvailable: string[];
       toolsUsed: string[];
     };
@@ -223,16 +226,23 @@ export async function sendUpstreamAttempt({
       ? readStreamAdmissionError(request, result.response, signal)
       : undefined;
   const refusal = hasFailoverRoute ? await probe : undefined;
+  let onUsageLimit: ((code: ChatGptSharingLimitCode) => void) | undefined;
   if (
     provider.type === OPENAI_CHATGPT_PROVIDER_ID ||
     provider.type === CLAUDE_BILLING_PROVIDER_ID
   ) {
+    let observedLimit: StreamAdmissionError | undefined;
     const syncConnection = async () => {
       const error = await probe;
       if (provider.type === CLAUDE_BILLING_PROVIDER_ID) {
         await recordClaudeBillingRefusalResponse(result.response, provider, error);
       } else {
-        await syncChatGptUsageLimit(result.response, provider.chatGptOwner, accessToken, error);
+        await syncChatGptUsageLimit(
+          result.response,
+          provider.chatGptOwner,
+          accessToken,
+          error ?? observedLimit
+        );
         await recordChatGptNotEligible(
           result.response,
           provider.chatGptOwner,
@@ -244,6 +254,12 @@ export async function sendUpstreamAttempt({
     if (!result.response.ok || refusal) {
       await syncConnection();
     } else if (tracksNotices) {
+      // The bounded probe may have stopped before the error. The rewrite sees it before after() runs.
+      if (provider.type === OPENAI_CHATGPT_PROVIDER_ID) {
+        onUsageLimit = code => {
+          observedLimit = { code };
+        };
+      }
       try {
         after(syncConnection);
       } catch {
@@ -256,6 +272,7 @@ export async function sendUpstreamAttempt({
     type: 'success',
     response: result.response,
     ...(refusal && { streamErrorCode: refusal.code }),
+    ...(onUsageLimit && { onUsageLimit }),
     toolsAvailable: getToolsAvailable(request),
     toolsUsed: getToolsUsed(request),
   };

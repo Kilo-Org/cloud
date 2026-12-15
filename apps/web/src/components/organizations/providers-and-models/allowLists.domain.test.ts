@@ -4,7 +4,6 @@ import {
   canonicalizeProviderAllowList,
   computeAllProviderSlugsWithEndpoints,
   computeEnabledProviderSlugs,
-  deriveProviderAllowListFromLegacyDenyList,
   toggleProviderEnabled,
 } from '@/components/organizations/providers-and-models/allowLists.domain';
 
@@ -78,11 +77,6 @@ describe('allowLists.domain', () => {
       'anthropic',
       'openai',
     ]);
-  });
-
-  test('legacy provider deny list can be inverted into an allow list snapshot', () => {
-    const allowed = deriveProviderAllowListFromLegacyDenyList(['openai'], ['anthropic', 'openai']);
-    expect(allowed).toEqual(['anthropic']);
   });
 
   test('toggleProviderEnabled(disable) removes provider from allow list', () => {

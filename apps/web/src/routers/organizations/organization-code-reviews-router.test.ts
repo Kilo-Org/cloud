@@ -178,6 +178,118 @@ describe('organization review agent router: toggleReviewAgent', () => {
     const stored = await getAgentConfig(organization.id, 'code_review', 'github');
     expect(stored?.config).toEqual(expect.objectContaining({ repository_selection_mode: 'all' }));
   });
+
+  it('prunes skipped GitLab repositories atomically on enable and surfaces them to the caller', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+        manually_added_repositories: [
+          { id: 202, name: 'broken-repo', full_name: 'group/broken-repo' },
+          { id: 303, name: 'healthy-manual', full_name: 'group/healthy-manual' },
+        ],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const skipped = [
+      {
+        projectId: 202,
+        repoFullName: 'group/broken-repo',
+        reason: 'GitLab returned a server error (HTTP 500) while setting up this project.',
+      },
+    ];
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async (...args: unknown[]) => {
+      const onCommitInTx = args[2];
+      const options = args[5] as
+        | { partialEnrollment?: { onSkippedProjects?: (items: typeof skipped) => void } }
+        | undefined;
+      if (typeof onCommitInTx !== 'function') throw new Error('missing commit callback');
+      await db.transaction(async tx => {
+        expect(await onCommitInTx(tx, skipped)).toBe(true);
+      });
+      options?.partialEnrollment?.onSkippedProjects?.(skipped);
+      return 'enrolled';
+    });
+
+    const caller = await createCallerForUser(owner.id);
+    const result = await caller.organizations.reviewAgent.toggleReviewAgent({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      isEnabled: true,
+      allowPartialEnable: true,
+    });
+
+    expect(result).toEqual({
+      success: true,
+      isEnabled: true,
+      skippedRepositories: skipped,
+    });
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.is_enabled).toBe(true);
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        selected_repository_ids: [101],
+        manually_added_repositories: [
+          { id: 303, name: 'healthy-manual', full_name: 'group/healthy-manual' },
+        ],
+      })
+    );
+    const audits = await settingsChangeAuditLogs(organization.id);
+    expect(audits).toEqual([
+      {
+        message: 'Enabled AI Code Review Agent for gitlab (turned off 1 failing repository)',
+      },
+    ]);
+  });
+
+  it('does not opt into partial GitLab enrollment when allowPartialEnable is omitted or config is already enabled', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const seenOptions: unknown[] = [];
+    mockEnrollSelectedGitLabProjects.mockImplementation(async (...args: unknown[]) => {
+      seenOptions.push(args[5]);
+      const onCommitInTx = args[2];
+      if (typeof onCommitInTx === 'function') {
+        await db.transaction(async tx => {
+          await onCommitInTx(tx);
+        });
+      }
+      return 'enrolled';
+    });
+
+    const caller = await createCallerForUser(owner.id);
+    // Without allowPartialEnable (e.g. mobile or API callers), partial enrollment stays off.
+    await caller.organizations.reviewAgent.toggleReviewAgent({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      isEnabled: true,
+    });
+    // Repeat enable on an already-enabled config must never enable partial pruning either.
+    await caller.organizations.reviewAgent.toggleReviewAgent({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      isEnabled: true,
+      allowPartialEnable: true,
+    });
+
+    expect(seenOptions).toEqual([undefined, undefined]);
+    mockEnrollSelectedGitLabProjects.mockReset();
+  });
 });
 
 describe('organization review agent router: council config', () => {

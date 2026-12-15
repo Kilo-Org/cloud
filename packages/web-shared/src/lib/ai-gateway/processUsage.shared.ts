@@ -80,6 +80,8 @@ export const upstreamStreamErrorSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
+export type UpstreamStreamError = z.infer<typeof upstreamStreamErrorSchema>;
+
 export const openRouterUsageSchema = usageCostSchema.extend({
   prompt_tokens: z.number().nullish(),
   completion_tokens: z.number().nullish(),
@@ -394,14 +396,6 @@ const ACCOUNT_ERROR_TYPES = new Set<unknown>([
   'insufficient_quota',
   'billing_hard_limit_reached',
 ]);
-
-type UpstreamStreamError = {
-  message?: string | null;
-  code?: number | string | null;
-  type?: string | null;
-  error_type?: string | null;
-  metadata?: Record<string, unknown>;
-};
 
 function isAccountError(error: UpstreamStreamError): boolean {
   return (

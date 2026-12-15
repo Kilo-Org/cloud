@@ -26,7 +26,6 @@ import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai
 import { byokOnlyIneligibleCandidates } from './byok-only-candidates';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { isDeniedByProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { autoProviderPreferences } from './model-provider-access';
@@ -79,25 +78,6 @@ export function candidateModelIdsFromTable(
   return [...new Set(fromTable.filter(id => !isVirtualAutoModelId(id)))];
 }
 
-export function deniedModelIdsForCandidates(
-  policy: EffectiveOrganizationModelPolicy,
-  candidateIds: ReadonlyArray<string>,
-  isAllowed: (modelId: string) => boolean
-): string[] {
-  const normalizedDeny = new Set(
-    policy.memberGrant.mode === 'organization_baseline'
-      ? policy.organizationModelDenyList.map(normalizeModelId)
-      : []
-  );
-  const denied = new Set(normalizedDeny);
-  for (const candidate of new Set(candidateIds.filter(id => !isVirtualAutoModelId(id)))) {
-    if (normalizedDeny.has(normalizeModelId(candidate)) || !isAllowed(candidate)) {
-      denied.add(candidate);
-    }
-  }
-  return [...denied];
-}
-
 export type PolicyEvaluationMemo = {
   getDecision: (modelId: string) => Promise<EffectiveModelDecision>;
   getDirectByokCatalogModelIds: () => Promise<ReadonlySet<string>>;
@@ -132,11 +112,21 @@ export async function collectDeniedAutoRoutingModelIds(
   memo?: PolicyEvaluationMemo
 ): Promise<string[]> {
   if (!policyNeedsCandidateEvaluation(policy)) return [];
-  return deniedAutoRoutingCandidates(
-    policy,
-    candidateModelIdsFromTable(await getCachedRoutingTable(router)),
-    memo
-  );
+  const candidates = candidateModelIdsFromTable(await getCachedRoutingTable(router));
+  // The worker may have a newer table. Check known exclusions too, through the same
+  // evaluator so grants and exemptions still win. Private IDs never enter a built-in pool.
+  if (policy.memberGrant.mode === 'organization_baseline') {
+    for (const id of policy.organizationModelDenyList) {
+      if (
+        id.trim() &&
+        !policy.organizationModelAllowList?.has(id) &&
+        !isByokPrivateModelId(id.toLowerCase())
+      ) {
+        candidates.push(id);
+      }
+    }
+  }
+  return deniedAutoRoutingCandidates(policy, candidates, memo);
 }
 
 /**
@@ -202,13 +192,11 @@ export async function deniedAutoRoutingCandidates(
   candidateIds: ReadonlyArray<string>,
   memo: PolicyEvaluationMemo = createPolicyEvaluationMemo(policy)
 ): Promise<string[]> {
-  // A policy that needs no evaluation has an unrestricted member grant, and the organization
-  // deny list applies to baseline grants only, so it denies nothing.
   if (!policyNeedsCandidateEvaluation(policy)) return [];
 
   const uniqueCandidates = [...new Set(candidateIds.filter(id => !isVirtualAutoModelId(id)))];
   const allowed = new Set<string>();
-  const denied: string[] = [];
+  const directByokCandidates: string[] = [];
   const allowedForInferenceProviderUserByok: string[] = [];
   const organizationId = policy.customLlmGrantee.organizationId;
   let isNonTrialEnterprise: Promise<boolean> | undefined;
@@ -219,27 +207,33 @@ export async function deniedAutoRoutingCandidates(
   await Promise.all(
     uniqueCandidates.map(async modelId => {
       const decision = await memo.getDecision(modelId);
-      if (decision.allowed) {
-        if (
-          !(await kiloRoutesExhausted(modelId, decision.eligibleProviderRoutes)) ||
-          (await keyServing(modelId, decision))
-        ) {
-          allowed.add(modelId);
-        } else {
-          denied.push(modelId);
-        }
+      if (
+        decision.allowed &&
+        (!(await kiloRoutesExhausted(modelId, decision.eligibleProviderRoutes)) ||
+          (await keyServing(modelId, decision)))
+      ) {
+        allowed.add(modelId);
         return;
       }
-      denied.push(modelId);
-      if (allowsInferenceProviderUserByok(decision)) {
+      // A key cannot override a baseline model block. A selected grant can still admit a
+      // catalog-mode key's provider even when it admits none of the snapshot's providers.
+      if (
+        policy.memberGrant.mode === 'organization_baseline' &&
+        decision.denialSource === 'organization_model'
+      ) {
+        return;
+      }
+      directByokCandidates.push(modelId);
+      if (!decision.allowed && allowsInferenceProviderUserByok(decision)) {
         allowedForInferenceProviderUserByok.push(modelId);
       }
     })
   );
-  const directByokCatalogModelIds =
-    denied.length > 0 ? await memo.getDirectByokCatalogModelIds() : new Set<string>();
-  for (const modelId of denied) {
-    if (directByokCatalogModelIds.has(modelId)) allowed.add(modelId);
+  if (directByokCandidates.length > 0) {
+    const directByokCatalogModelIds = await memo.getDirectByokCatalogModelIds();
+    for (const modelId of directByokCandidates) {
+      if (directByokCatalogModelIds.has(modelId)) allowed.add(modelId);
+    }
   }
   for (const modelId of await modelsServedByOrganizationInferenceProviderUserByok(
     policy.customLlmGrantee.organizationId,
@@ -247,7 +241,8 @@ export async function deniedAutoRoutingCandidates(
   )) {
     allowed.add(modelId);
   }
-  return deniedModelIdsForCandidates(policy, uniqueCandidates, modelId => allowed.has(modelId));
+  // The worker matches exact ids (including variants), while policy normalizes model access.
+  return uniqueCandidates.filter(modelId => !allowed.has(modelId));
 }
 
 export type PrivacyCandidateOptions = {
@@ -431,7 +426,6 @@ export async function deniedAutoRoutingModelIdsForMember(
   const loadStoredByokKeys = () => (storedKeys ??= getStoredByokKeys(readDb, owner));
   const servedIds = await resolveCatalogModeCandidateIds(candidateIds, loadStoredByokKeys);
   const uniqueServedIds = [...new Set(servedIds)];
-  const servedIdSet = new Set(uniqueServedIds);
   const memo = policy ? createPolicyEvaluationMemo(policy) : undefined;
   const [deniedByPolicy, deniedByPrivacy, deniedByGatewaySettings, configuredUnavailable] =
     await Promise.all([
@@ -455,12 +449,7 @@ export async function deniedAutoRoutingModelIdsForMember(
     ...deniedByGatewaySettings,
     ...deniedByUnavailable,
   ]);
-  return [
-    ...new Set([
-      ...deniedByPolicy.filter(id => !servedIdSet.has(id)),
-      ...candidateIds.filter((_, index) => deniedServed.has(servedIds[index])),
-    ]),
-  ];
+  return candidateIds.filter((_, index) => deniedServed.has(servedIds[index]));
 }
 
 async function routeDeniedCandidatesForMember(

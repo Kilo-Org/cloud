@@ -75,7 +75,6 @@ jest.mock('@/lib/slack-bot/model-allow-list', () => ({
 
 jest.mock('@kilocode/web-shared/lib/model-allow.server', () => ({
   createAllowPredicateFromRestrictions: jest.fn(),
-  hasActiveModelRestrictions: jest.fn(() => false),
 }));
 
 jest.mock('@/lib/organizations/model-restrictions', () => ({

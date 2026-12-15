@@ -2292,7 +2292,11 @@ export async function fetchGitLabProjectAccessLevel(
         `GitLab rejected the credential while reading the access level of project ${projectPath} (HTTP ${response.status}). Reconnect the GitLab integration and try again.`
       );
     }
-    throw new Error(`GitLab project access level fetch failed: ${response.status}`);
+    throw new GitLabProjectAccessTokenRequestError(
+      projectPath,
+      response.status,
+      `GitLab project access level fetch failed: ${response.status}`
+    );
   }
 
   return readGitLabAccessLevel(await readGitLabJson(response, 'project access level fetch'));
@@ -2516,6 +2520,23 @@ export class GitLabProjectAccessTokenPermissionError extends Error {
 }
 
 /**
+ * Thrown when a GitLab project-token or access-level request fails with an HTTP
+ * status other than an explicit auth or permission refusal. Carries the status
+ * so callers can separate permanent project errors (400/404) from rate limits
+ * (429) and server errors (5xx) without parsing error text.
+ */
+export class GitLabProjectAccessTokenRequestError extends Error {
+  constructor(
+    public projectId: string | number,
+    public statusCode: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'GitLabProjectAccessTokenRequestError';
+  }
+}
+
+/**
  * Thrown when GitLab does not confirm a Project Access Token revocation.
  * Carries the response status so callers can record it and choose when to retry.
  */
@@ -2657,7 +2678,9 @@ export async function createProjectAccessToken(
 
     // 404 might mean the project doesn't exist or feature is disabled
     if (response.status === 404) {
-      throw new Error(
+      throw new GitLabProjectAccessTokenRequestError(
+        projectId,
+        404,
         `Project ${projectId} not found or Project Access Tokens are disabled for this project.`
       );
     }
@@ -2670,7 +2693,11 @@ export async function createProjectAccessToken(
       );
     }
 
-    throw new Error(`GitLab create Project Access Token failed: ${response.status}`);
+    throw new GitLabProjectAccessTokenRequestError(
+      projectId,
+      response.status,
+      `GitLab create Project Access Token failed: ${response.status}`
+    );
   }
 
   const token = await readGitLabObject<GitLabProjectAccessToken>(
@@ -2900,10 +2927,18 @@ export async function rotateProjectAccessToken(
     }
 
     if (response.status === 404) {
-      throw new Error(`Project Access Token ${tokenId} not found in project ${projectId}.`);
+      throw new GitLabProjectAccessTokenRequestError(
+        projectId,
+        404,
+        `Project Access Token ${tokenId} not found in project ${projectId}.`
+      );
     }
 
-    throw new Error(`GitLab rotate Project Access Token failed: ${response.status}`);
+    throw new GitLabProjectAccessTokenRequestError(
+      projectId,
+      response.status,
+      `GitLab rotate Project Access Token failed: ${response.status}`
+    );
   }
 
   const token = await readGitLabObject<GitLabProjectAccessToken>(

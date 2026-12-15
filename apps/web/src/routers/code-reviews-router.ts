@@ -1013,6 +1013,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
       z.object({
         platform: PlatformSchema,
         isEnabled: z.boolean(),
+        allowPartialEnable: z.boolean().optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -1020,7 +1021,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
         const platform = input.platform ?? 'github';
 
-        await setCodeReviewEnabled({
+        const toggle = await setCodeReviewEnabled({
           owner,
           platform,
           isEnabled: input.isEnabled,
@@ -1028,10 +1029,17 @@ export const personalReviewAgentRouter = createTRPCRouter({
           workGrantConsent: input.isEnabled
             ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
             : undefined,
+          allowPartialEnable: input.allowPartialEnable === true,
         });
         await clearCodeReviewActionRequiredState({ owner, platform });
 
-        return { success: true, isEnabled: input.isEnabled };
+        return {
+          success: true,
+          isEnabled: input.isEnabled,
+          ...(toggle.skippedRepositories.length > 0
+            ? { skippedRepositories: toggle.skippedRepositories }
+            : {}),
+        };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
         console.error('Error toggling review agent:', error);

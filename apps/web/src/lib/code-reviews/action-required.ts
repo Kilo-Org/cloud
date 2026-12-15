@@ -127,11 +127,13 @@ export function classifyCodeReviewActionRequiredFailure(
 
   if (
     normalized.includes('project access token') &&
-    (normalized.includes('failed to create project access token for gitlab code review') ||
-      normalized.includes('cannot create project access token for gitlab code review') ||
+    (normalized.includes('cannot create project access token for gitlab code review') ||
       normalized.includes('insufficient permissions to create project access token') ||
       normalized.includes('requires maintainer role or higher') ||
-      normalized.includes('project access tokens are disabled for this project'))
+      normalized.includes('you need maintainer role or higher') ||
+      normalized.includes('project access tokens are disabled for this project') ||
+      normalized.includes('user does not have permission') ||
+      normalized.includes('check that the group plan and settings allow project access tokens'))
   ) {
     return 'gitlab_project_access_required';
   }

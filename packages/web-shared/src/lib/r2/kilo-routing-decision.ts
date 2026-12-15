@@ -26,6 +26,9 @@ export type AiProviderMetadataCapture = UpstreamIdCapture & {
   captureEnkryptReport: (report: () => Promise<EnkryptGuardrailReport | null>) => void;
   /** Awaited at upload time, after the response. */
   captureByokFailoverAttempts: (attempts: Promise<readonly ByokFailoverAttempt[]>) => void;
+  captureUpstreamErrorCode: (
+    code: NonNullable<KiloRoutingDecisionRecord['upstream_error_code']>
+  ) => void;
   waitFor: (promise: Promise<unknown>) => void;
 };
 
@@ -98,6 +101,9 @@ export function createAiProviderMetadataCapture(
     },
     captureByokFailoverAttempts(attempts) {
       byokFailoverAttempts = () => attempts;
+    },
+    captureUpstreamErrorCode(code) {
+      if (record) record.upstream_error_code = code;
     },
     captureUpstreamId(id) {
       upstreamId ??= id;

@@ -312,3 +312,62 @@ test('a missing or malformed serving commit stages the app', () =>
     assert.equal(decide('app', 'main').deploy, true);
     assert.match(decide('app', 'main').reason, /not a SHA/);
   }));
+
+test('removing a manual Vercel env var changes the target digest and stages only that app', () =>
+  withFixture(({ write, commit, decide }) => {
+    write(
+      'config/env/env.yaml',
+      `targets:
+  vercel:kilocode-app:
+    kind: vercel
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+    projectName: kilocode-app
+  vercel:kilocode-ai-gateway:
+    kind: vercel
+    projectId: prj_cFtsRYRBCm4qa8D35LC2j183FohC
+    projectName: kilocode-ai-gateway
+vars:
+  MANAGED_APP_VAR:
+    description: Managed app var.
+    production: one
+    targets: [vercel:kilocode-app]
+  LEGACY_MANUAL_APP_VAR:
+    description: Manual app var later removed so reconciliation prunes it.
+    manual: true
+    targets: [vercel:kilocode-app]
+  MANAGED_GW_VAR:
+    description: Managed gateway var.
+    production: two
+    targets: [vercel:kilocode-ai-gateway]
+`
+    );
+    const live = commit('add manifest with manual var');
+    write(
+      'config/env/env.yaml',
+      `targets:
+  vercel:kilocode-app:
+    kind: vercel
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+    projectName: kilocode-app
+  vercel:kilocode-ai-gateway:
+    kind: vercel
+    projectId: prj_cFtsRYRBCm4qa8D35LC2j183FohC
+    projectName: kilocode-ai-gateway
+vars:
+  MANAGED_APP_VAR:
+    description: Managed app var.
+    production: one
+    targets: [vercel:kilocode-app]
+  MANAGED_GW_VAR:
+    description: Managed gateway var.
+    production: two
+    targets: [vercel:kilocode-ai-gateway]
+`
+    );
+    commit('remove manual app var');
+    const appDecision = decide('app', live);
+    assert.equal(appDecision.deploy, true, appDecision.reason);
+    assert.match(appDecision.reason, /env-config production vars changed for vercel:kilocode-app/);
+    const gwDecision = decide('ai_gateway', live);
+    assert.equal(gwDecision.deploy, false, gwDecision.reason);
+  }));

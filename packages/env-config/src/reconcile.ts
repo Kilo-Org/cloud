@@ -127,7 +127,19 @@ export function hashTargetProductionVars(manifest: LoadedManifest, targetId: Tar
   const sortedEntries = [...target.production.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([key, item]) => [key, item.value]);
-  return createHash('sha256').update(JSON.stringify(sortedEntries)).digest('hex');
+  const sortedManualKeys = [...target.manual.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const sortedDefinition = Object.fromEntries(
+    Object.entries(target.definition).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  );
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        definition: sortedDefinition,
+        production: sortedEntries,
+        manual: sortedManualKeys,
+      })
+    )
+    .digest('hex');
 }
 
 /**
@@ -333,6 +345,7 @@ export async function reconcileRemoteTargets(options: {
     const manualKeys = new Set(target.manual.keys());
     if (options.protectedKeys) {
       for (const key of options.protectedKeys) {
+        desired.delete(key);
         manualKeys.add(key);
       }
     }

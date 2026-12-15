@@ -14,6 +14,7 @@ on:
       - mobile-native-build
       - SBOM
       - Secret Scanning
+      - Sync Non-Secret Env Vars
     types: [completed]
     branches: [main]
 

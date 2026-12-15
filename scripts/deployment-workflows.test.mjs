@@ -1563,6 +1563,34 @@ test('the serving read keeps warnings off stdout', () => {
   }
 });
 
+test('sync-env-vars protects all deployment control-plane variables and isolates Vercel drift policy', () => {
+  const syncWf = workflow('sync-env-vars');
+  const ghJob = syncWf.jobs['sync-github'];
+  assert.equal(ghJob.with.kind, 'github-repo');
+  const protectedKeys = new Set(String(ghJob.with.protected_keys).split(','));
+  for (const key of [
+    'DEPLOY_RECONCILER_PAUSED',
+    'ENV_SYNC_GITHUB_ENABLED',
+    'ENV_SYNC_EAS_ENABLED',
+    'ENV_SYNC_VERCEL_OIDC_POLICY_ID',
+    'ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID',
+    'VERCEL_ORG_ID',
+    'VERCEL_PROJECT_ID_APP',
+    'VERCEL_PROJECT_ID_AI_GATEWAY',
+    'VERCEL_FIREWALL_OIDC_POLICY_ID',
+    'RUNNER_DEFAULT_LABEL',
+    'RUNNER_MEDIUM_LABEL',
+    'RUNNER_LARGE_LABEL',
+  ]) {
+    assert.ok(protectedKeys.has(key), `sync-github must protect ${key}`);
+  }
+  const driftJob = syncWf.jobs['drift-vercel'];
+  assert.equal(driftJob.with.mode, 'plan');
+  assert.equal(driftJob.with.target_environment, 'production-vercel-env-drift');
+  assert.match(String(driftJob.with.vercel_oidc_policy_id), /ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID/);
+  assert.match(String(production.jobs['sync-vercel-env'].if), /has_env_manifest == 'true'/);
+});
+
 test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {
   const record = production.jobs['record-deployment'];
   assert.ok(record.needs.includes('sync-vercel-env'));
@@ -2281,6 +2309,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
       target_sha: git('rev-parse', 'HEAD'),
       should_deploy: 'true',
       github_app_relay_changed: 'false',
+      has_env_manifest: 'false',
     });
     assert.match(
       readFileSync(join(directory, '.git', 'test-summary'), 'utf8'),

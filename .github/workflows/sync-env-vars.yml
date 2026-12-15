@@ -3,98 +3,96 @@ name: Sync Non-Secret Env Vars
 # Validates centralized non-secret env manifests on PRs (zero OIDC permissions) and reconciles /
 # drift-checks hosted platforms on main.
 # Vercel production writes happen EXCLUSIVELY inside deploy-production.yml (sync-vercel-env) so
-# manual dispatches can never race with candidate staging; drift-vercel here is strictly read-only.
+# manual dispatches can never race an in-flight Vercel staging build. Drift detection for Vercel
+# uses a separate read-only OIDC policy and environment (`production-vercel-env-drift`).
+
 on:
   pull_request:
     paths:
       - 'config/env/**'
       - 'packages/env-config/**'
+      - 'services/*/wrangler.jsonc'
+      - 'services/sts/policy/**'
       - 'ENVIRONMENT.md'
-      - '**/wrangler.jsonc'
+      - '.github/workflows/validate-env-vars.yml'
+      - '.github/workflows/reconcile-env-vars.yml'
+      - '.github/workflows/sync-env-vars.yml'
   push:
     branches: [main]
     paths:
       - 'config/env/**'
+      - 'packages/env-config/**'
+      - '.github/workflows/sync-env-vars.yml'
   schedule:
-    # Daily read-only drift check (alerts/fails without silently overwriting manual incident hotfixes).
-    - cron: '17 9 * * *'
+    # Twice-daily drift check (06:15 and 18:15 UTC) — plan mode with --fail-on-diff.
+    - cron: '15 6,18 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Mode: plan (read-only drift check) or apply (github/eas only; vercel apply runs in deploy-production.yml)'
+        description: 'Execution mode for GitHub/EAS targets (Vercel is always read-only plan here)'
         required: true
-        default: 'plan'
+        default: plan
         type: choice
         options:
           - plan
           - apply
-      kind:
-        description: 'Target kind'
-        required: true
-        default: 'github'
-        type: choice
-        options:
-          - github
-          - vercel
-          - eas
-      allow_eas_prune:
-        description: 'Explicitly permit EAS deletion during an exclusive maintenance window'
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
 
 jobs:
-  check-manifest-present:
-    if: github.repository == 'Kilo-Org/cloud'
+  # Check whether `config/env/` contains manifest files yet so the workflow stays green
+  # before the initial inventory cutover PR lands.
+  detect-manifest:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
-      present: ${{ steps.check.outputs.present }}
+      has_manifest: ${{ steps.check.outputs.has_manifest }}
     steps:
       - name: Checkout repository
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
-          fetch-depth: 1
           persist-credentials: false
 
-      - name: Check whether config/env manifest exists
+      - name: Detect config/env manifest files
         id: check
         run: |
           if [ -d config/env ] && [ -n "$(find config/env -type f \( -name '*.yaml' -o -name '*.yml' \) -print -quit)" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "has_manifest=true" >> "$GITHUB_OUTPUT"
           else
-            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "has_manifest=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Read-only PR validation (calls OIDC-free validate-env-vars.yml on the PR merge commit).
+  # Runs on every PR, push, schedule, and manual dispatch with ZERO OIDC permissions.
   validate:
-    needs: check-manifest-present
-    if: >-
-      github.repository == 'Kilo-Org/cloud' &&
-      github.event_name == 'pull_request' &&
-      needs.check-manifest-present.outputs.present == 'true'
+    needs: detect-manifest
+    if: needs.detect-manifest.outputs.has_manifest == 'true'
+    permissions:
+      contents: read
     uses: ./.github/workflows/validate-env-vars.yml
     with:
-      engine_ref: main
       manifest_path: config/env
-      docs_path: ENVIRONMENT.md
       visibility: public
       source_sha: ${{ github.sha }}
+      check_files: true
+      docs_path: ENVIRONMENT.md
 
-  reconcile-github:
-    needs: check-manifest-present
+  # Reconcile GitHub Actions repository variables on main push (apply) or schedule (plan --fail-on-diff).
+  # Gated by vars.ENV_SYNC_GITHUB_ENABLED == 'true' until GitHub App actions_variables:write grant is provisioned.
+  # Every deployment & control-plane variable is protected independently of the manifest so
+  # reconciliation can never write or prune production deployment controls.
+  sync-github:
+    needs: [detect-manifest, validate]
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
-      needs.check-manifest-present.outputs.present == 'true' &&
-      vars.ENV_SYNC_GITHUB_ENABLED == 'true' &&
-      (github.event_name == 'push' || github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.kind == 'github'))
+      github.event_name != 'pull_request' &&
+      needs.detect-manifest.outputs.has_manifest == 'true' &&
+      vars.ENV_SYNC_GITHUB_ENABLED == 'true'
     permissions:
       contents: read
       id-token: write
@@ -104,21 +102,22 @@ jobs:
       engine_ref: ${{ github.sha }}
       manifest_path: config/env
       visibility: public
-      kind: github
-      protected_keys: ENV_SYNC_GITHUB_ENABLED,ENV_SYNC_EAS_ENABLED,ENV_SYNC_VERCEL_OIDC_POLICY_ID,DEPLOY_RECONCILER_PAUSED
-      fail_on_diff: true
+      kind: github-repo
+      fail_on_diff: ${{ github.event_name == 'schedule' }}
+      protected_keys: DEPLOY_RECONCILER_PAUSED,ENV_SYNC_GITHUB_ENABLED,ENV_SYNC_EAS_ENABLED,ENV_SYNC_VERCEL_OIDC_POLICY_ID,ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID,VERCEL_ORG_ID,VERCEL_PROJECT_ID,VERCEL_PROJECT_ID_APP,VERCEL_PROJECT_ID_AI_GATEWAY,VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY,VERCEL_PROJECT_ID_GLOBAL_APP,VERCEL_FIREWALL_OIDC_POLICY_ID,VERCEL_FIREWALL_PR_OIDC_POLICY_ID,RUNNER_DEFAULT_LABEL,RUNNER_MEDIUM_LABEL,RUNNER_LARGE_LABEL
       target_environment: production-env-sync
-      sts_github_repo: Kilo-Org/cloud
+      sts_workload: kilo-maintainer
 
-  reconcile-eas:
-    needs: check-manifest-present
+  # Reconcile EAS plaintext environment variables on main push (apply) or schedule (plan --fail-on-diff).
+  # Gated by vars.ENV_SYNC_EAS_ENABLED == 'true' until EAS STS bundle policy is provisioned.
+  sync-eas:
+    needs: [detect-manifest, validate]
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
-      needs.check-manifest-present.outputs.present == 'true' &&
-      vars.ENV_SYNC_EAS_ENABLED == 'true' &&
-      (github.event_name == 'push' || github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.kind == 'eas'))
+      github.event_name != 'pull_request' &&
+      needs.detect-manifest.outputs.has_manifest == 'true' &&
+      vars.ENV_SYNC_EAS_ENABLED == 'true'
     permissions:
       contents: read
       id-token: write
@@ -129,22 +128,23 @@ jobs:
       manifest_path: config/env
       visibility: public
       kind: eas
-      fail_on_diff: true
-      allow_eas_prune: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_eas_prune || false }}
-      target_environment: production-env-sync
-      sts_eas_workload: ci-env-sync-eas
+      fail_on_diff: ${{ github.event_name == 'schedule' }}
+      target_environment: production-eas-env-sync
+      sts_workload: ci-kilo-app-release
+      sts_bundle_key: EXPO_TOKEN
 
-  # Strictly read-only drift detection for Vercel; production writes run exclusively in
-  # deploy-production.yml (`sync-vercel-env`) so they stay serialized with staging.
+  # Read-only Vercel drift check on schedule or manual plan.
+  # Uses a separate read-only Vercel OIDC policy and environment (`production-vercel-env-drift`).
+  # Vercel production writes happen ONLY inside deploy-production.yml (sync-vercel-env) under
+  # the production deploy lock so env changes never race staging builds.
   drift-vercel:
-    needs: check-manifest-present
+    needs: [detect-manifest, validate]
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
-      needs.check-manifest-present.outputs.present == 'true' &&
-      vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != '' &&
-      (github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.kind == 'vercel'))
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      needs.detect-manifest.outputs.has_manifest == 'true' &&
+      vars.ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID != ''
     permissions:
       contents: read
       id-token: write
@@ -156,6 +156,6 @@ jobs:
       visibility: public
       kind: vercel
       fail_on_diff: true
-      target_environment: production-vercel-env-sync
-      vercel_oidc_policy_id: ${{ vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID }}
+      target_environment: production-vercel-env-drift
+      vercel_oidc_policy_id: ${{ vars.ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID }}
       vercel_team_id: ${{ vars.VERCEL_ORG_ID }}

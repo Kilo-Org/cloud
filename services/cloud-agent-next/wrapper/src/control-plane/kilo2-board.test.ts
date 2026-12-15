@@ -116,7 +116,7 @@ function native(...responses: Array<(signal: AbortSignal) => Response | Promise<
     { preconnect: fetch.preconnect }
   );
   spyOn(globalThis, 'fetch').mockImplementation(fetchNative);
-  const read = (signal = new AbortController().signal, timeoutMs = BOARD_STARTUP_TIMEOUT_MS) =>
+  const read = (signal = new AbortController().signal, timeoutMs?: number) =>
     readKilo2AgentBoard(
       createKilo2Api(server),
       board.ownerSessionID,

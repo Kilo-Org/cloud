@@ -352,16 +352,20 @@ for (const environment of ['production'])
     });
 
     test('CLI formats API failures without leaking response bodies or tokens', async t => {
-      const f = await fixture(t, [dlq, source]);
-      f.fault = 'HTTP';
-      await assert.rejects(
-        f.cli(),
-        error =>
-          !error.stderr.includes('private response') &&
-          !error.stderr.includes('synthetic-token') &&
-          /HTTP 503/.test(error.stderr)
-      );
-      assert.ok(f.calls.every(c => c.method === 'GET'));
+      for (const fault of ['HTTP', 'invalid JSON']) {
+        const f = await fixture(t, [dlq, source]);
+        f.fault = fault;
+        await assert.rejects(
+          f.cli(),
+          error =>
+            !error.stderr.includes('private response') &&
+            !error.stderr.includes('synthetic-token') &&
+            (fault === 'HTTP'
+              ? /HTTP 503/.test(error.stderr)
+              : /invalid JSON \(HTTP 200, SyntaxError\)/.test(error.stderr))
+        );
+        assert.ok(f.calls.every(c => c.method === 'GET'));
+      }
     });
 
     test('CLI validates arguments and requires a token before API access', async t => {

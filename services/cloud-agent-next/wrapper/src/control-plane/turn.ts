@@ -556,7 +556,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
       turn.route.sessionId,
       'Review publication recovery failed',
       'recovery_failed',
-      'bitbucket'
+      'bitbucket',
+      turn.publication.summaryWriteSignal()
     );
     return true;
   }

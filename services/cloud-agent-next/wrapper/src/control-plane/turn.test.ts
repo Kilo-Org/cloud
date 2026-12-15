@@ -5056,6 +5056,7 @@ describe('Bitbucket review publication recovery', () => {
       fatal: false,
       gitLabReviewRecoveryWarning: 'recovery_failed',
       reviewPublicationRecoveryProvider: 'bitbucket',
+      reviewPublicationSummaryWrite: 'not_attempted',
     },
   };
 
@@ -5186,6 +5187,58 @@ describe('Bitbucket review publication recovery', () => {
           gitLabReviewRecoveryWarning: 'unverified',
           reviewPublicationRecoveryProvider: 'bitbucket',
           reviewPublicationSummaryWrite: 'attempted_exit_zero',
+        },
+      },
+    ]);
+  });
+
+  it('records the stop signal when the recovery turn fails after a non-zero write', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        1,
+        runtimeKey(spec),
+        SUMMARY_RESPONSE
+      )
+    );
+    // The recovery turn fails after the failed write, so the review stays completed.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'APIError',
+          data: { statusCode: 503, message: 'Assistant service is unavailable' },
+        },
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review publication recovery failed',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'recovery_failed',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
         },
       },
     ]);

@@ -121,9 +121,23 @@ export function createReviewPublication(input: {
     reportDecision('seal');
   }
 
+  /**
+   * The Bitbucket summary write stop signal for a review with no verified
+   * summary, or undefined when the summary is verified or the review has no
+   * Bitbucket target. Telemetry only: it reads the same observation the warning
+   * uses and changes no recovery state.
+   */
+  function summaryWriteSignal(): ReviewPublicationSummaryWrite | undefined {
+    if (bitbucketTarget === undefined) return undefined;
+    if (isVerifiedPublicationSignal(signal)) return undefined;
+    return summaryWriteStopSignal(bitbucketSummaryWrite);
+  }
+
   return {
     /** Reports the final sealed result; recovery behavior is unchanged. */
     finalizeResult,
+    /** The bounded Bitbucket write stop signal; undefined for a verified summary. */
+    summaryWriteSignal,
     /**
      * Marks the observation incomplete after an event-feed interruption. A
      * hidden publish call can no longer be ruled out, so telemetry reports
@@ -228,9 +242,7 @@ export function createReviewPublication(input: {
           input.warn(
             'Review summary was not verified as published',
             'unverified',
-            bitbucketTarget === undefined
-              ? undefined
-              : summaryWriteStopSignal(bitbucketSummaryWrite)
+            summaryWriteSignal()
           );
         }
         return false;

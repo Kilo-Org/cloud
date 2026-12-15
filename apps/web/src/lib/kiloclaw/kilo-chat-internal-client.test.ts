@@ -299,6 +299,7 @@ describe('postMessageAsUser in confirmed production', () => {
     jest.useRealTimers();
     process.env = { ...originalEnv };
     jest.dontMock('@kilocode/web-shared/lib/sts-service-tokens');
+    jest.dontMock('@kilocode/web-shared/lib/internal-api-secret');
     jest.restoreAllMocks();
   });
 
@@ -385,21 +386,35 @@ describe('postMessageAsUser in confirmed production', () => {
     expect(headers.get('authorization')).toBe('Bearer chat-token');
   });
 
-  it('refuses STS with only the public URL, without minting or fetching', async () => {
-    delete process.env.KILO_CHAT_INTERNAL_URL;
-    process.env.NEXT_PUBLIC_KILO_CHAT_URL = 'https://chat.kiloapps.io';
-    const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
-    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+  it.each(['production', 'development'])(
+    'refuses a public-only URL in %s STS before reading credentials or fetching',
+    async environment => {
+      if (environment === 'development') {
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_ENV;
+        delete process.env.VERCEL_TARGET_ENV;
+        process.env.STS_URL = 'http://localhost:8825';
+      }
+      delete process.env.KILO_CHAT_INTERNAL_URL;
+      process.env.NEXT_PUBLIC_KILO_CHAT_URL = 'https://chat.kiloapps.io';
+      const legacyRead = jest.fn(async () => 'legacy-fixture');
+      jest.doMock('@kilocode/web-shared/lib/internal-api-secret', () => ({
+        readInternalApiSecret: legacyRead,
+      }));
+      const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
+      const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
 
-    await expect(send(VALID_PARAMS)).resolves.toMatchObject({
-      ok: false,
-      delivery: 'refused',
-      code: 'configuration',
-      error: 'KILO_CHAT_INTERNAL_URL is not configured',
-    });
-    expect(mint).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
+      await expect(send(VALID_PARAMS)).resolves.toMatchObject({
+        ok: false,
+        delivery: 'refused',
+        code: 'configuration',
+        error: 'KILO_CHAT_INTERNAL_URL is not configured',
+      });
+      expect(mint).not.toHaveBeenCalled();
+      expect(legacyRead).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  );
 
   it('classifies a credential deadline as a retryable pre-send failure', async () => {
     jest.useFakeTimers();

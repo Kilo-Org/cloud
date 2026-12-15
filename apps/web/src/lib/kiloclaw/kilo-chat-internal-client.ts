@@ -5,7 +5,6 @@ import {
   type PostMessageAsUserOk,
 } from '@kilocode/kilo-chat';
 import { STS_KILO_CHAT_MESSAGES_POST_AS_USER } from '@kilocode/sts-contracts';
-import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import {
   resolveServiceSenderAuth,
@@ -28,11 +27,8 @@ const POST_MESSAGE_AS_USER_TIMEOUT_MS = 5_000;
  *
  * Two env vars are required at runtime:
  * - `KILO_CHAT_INTERNAL_URL` — server-only destination for the internal
- *   call. Required in production, so the key + prompt
- *   destination is never sourced from a browser-exposed `NEXT_PUBLIC_*` var.
- *   Outside production falls back to
- *   `NEXT_PUBLIC_KILO_CHAT_URL` with a warning until the new var is
- *   provisioned on every project; a follow-up drops that fallback.
+ *   call. Required when using STS. Legacy callers can fall back to
+ *   `NEXT_PUBLIC_KILO_CHAT_URL` with a warning.
  * - `INTERNAL_API_SECRET` — shared secret with kilo-chat's Secrets Store
  *   binding, used only by the legacy credential.
  */
@@ -96,11 +92,11 @@ function isAllowedKiloChatOrigin(url: URL): boolean {
   return false;
 }
 
-/**
- * Reads the internal-call destination. Production requires the server-only URL.
- */
-function readKiloChatDestination(requireInternalUrl: boolean): KiloChatDestination {
-  let raw = process.env.KILO_CHAT_INTERNAL_URL;
+function readKiloChatDestination(
+  internalUrl: string | undefined,
+  requireInternalUrl: boolean
+): KiloChatDestination {
+  let raw = internalUrl;
   if (!raw && !requireInternalUrl) {
     raw = process.env.NEXT_PUBLIC_KILO_CHAT_URL;
     if (raw) {
@@ -159,8 +155,16 @@ function secretReadRetryable(error: unknown): boolean | null {
 export async function postMessageAsUser(
   params: PostMessageAsUserParams
 ): Promise<KiloChatSendResult> {
-  const production = isConfirmedProductionRuntime();
-  const destination = readKiloChatDestination(production);
+  const internalUrl = process.env.KILO_CHAT_INTERNAL_URL;
+  const sender = resolveServiceSenderAuth({
+    localSts: true,
+    url: internalUrl ?? '',
+    productionOrigin: KILO_CHAT_PRODUCTION_ORIGIN,
+    runtime: process.env,
+    webOnly: true,
+  });
+  const requireInternalUrl = sender.kind !== 'legacy';
+  const destination = readKiloChatDestination(internalUrl, requireInternalUrl);
   if (!destination.ok) {
     if (destination.reason === 'disallowed_origin') {
       return failure('refused', 'configuration', 'kilo-chat internal URL is not an allowed origin');
@@ -171,20 +175,13 @@ export async function postMessageAsUser(
     return failure(
       'refused',
       'configuration',
-      production
+      requireInternalUrl
         ? 'KILO_CHAT_INTERNAL_URL is not configured'
         : 'Neither KILO_CHAT_INTERNAL_URL nor NEXT_PUBLIC_KILO_CHAT_URL is configured'
     );
   }
   const baseUrl = destination.baseUrl;
 
-  const sender = resolveServiceSenderAuth({
-    localSts: Boolean(process.env.KILO_CHAT_INTERNAL_URL),
-    url: baseUrl,
-    productionOrigin: KILO_CHAT_PRODUCTION_ORIGIN,
-    runtime: process.env,
-    webOnly: true,
-  });
   if (sender.kind === 'refused') {
     return failure('refused', 'policy', `Kilo Chat sender refused: ${sender.reason}`);
   }

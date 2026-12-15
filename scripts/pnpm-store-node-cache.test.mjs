@@ -8,9 +8,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { readNodeVersion, restoreNodeToolcache, saveNodeToolcache } = require(
-  '../.github/actions/pnpm-store/node-cache/node-cache.cjs',
-);
+const {
+  readNodeVersion,
+  restoreNodeToolcache,
+  saveNodeToolcache,
+} = require('../.github/actions/pnpm-store/node-cache/node-cache.cjs');
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const cleanupScript = join(repoRoot, '.github/actions/pnpm-store/cleanup/cleanup.cjs');
 
@@ -32,7 +34,8 @@ const makeToolCache = version => {
   return dir;
 };
 
-const staleCacheDir = workspace => join(workspace, 'node_modules', '.pnpm-store', '.node-toolcache');
+const staleCacheDir = workspace =>
+  join(workspace, 'node_modules', '.pnpm-store', '.node-toolcache');
 
 test('readNodeVersion validates .nvmrc', () => {
   const valid = makeWorkspace(VERSION);
@@ -53,10 +56,7 @@ test('readNodeVersion validates .nvmrc', () => {
 test('cold restore returns miss without creating toolcache', () => {
   const workspace = makeWorkspace(VERSION);
   const toolCache = mkdtempSync(join(tmpdir(), 'node-toolcache-test-'));
-  assert.deepEqual(
-    restoreNodeToolcache({ workspace, toolCache, arch: ARCH }),
-    { status: 'miss' },
-  );
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache, arch: ARCH }), { status: 'miss' });
   assert.equal(existsSync(join(toolCache, 'node', VERSION, ARCH)), false);
   rmSync(workspace, { recursive: true, force: true });
   rmSync(toolCache, { recursive: true, force: true });
@@ -64,21 +64,18 @@ test('cold restore returns miss without creating toolcache', () => {
 
 test('restore fails open on missing env and invalid .nvmrc', () => {
   const valid = makeWorkspace(VERSION);
-  assert.deepEqual(
-    restoreNodeToolcache({ workspace: valid, toolCache: undefined, arch: ARCH }),
-    { status: 'skip' },
-  );
-  assert.deepEqual(
-    restoreNodeToolcache({ workspace: valid, toolCache: '', arch: ARCH }),
-    { status: 'skip' },
-  );
+  assert.deepEqual(restoreNodeToolcache({ workspace: valid, toolCache: undefined, arch: ARCH }), {
+    status: 'skip',
+  });
+  assert.deepEqual(restoreNodeToolcache({ workspace: valid, toolCache: '', arch: ARCH }), {
+    status: 'skip',
+  });
   rmSync(valid, { recursive: true, force: true });
 
   const invalid = makeWorkspace('not-a-version');
-  assert.deepEqual(
-    restoreNodeToolcache({ workspace: invalid, toolCache: tmpdir(), arch: ARCH }),
-    { status: 'skip' },
-  );
+  assert.deepEqual(restoreNodeToolcache({ workspace: invalid, toolCache: tmpdir(), arch: ARCH }), {
+    status: 'skip',
+  });
   rmSync(invalid, { recursive: true, force: true });
 });
 
@@ -96,9 +93,10 @@ test('save on main stores toolcache and prunes stale versions', () => {
       toolCache,
       arch: ARCH,
       ref: 'refs/heads/main',
+      repository: 'Kilo-Org/cloud',
       forceSave: '0',
     }),
-    { status: 'saved' },
+    { status: 'saved' }
   );
   assert.equal(existsSync(join(cacheRoot, VERSION, ARCH, 'bin', 'node')), true);
   assert.equal(existsSync(join(cacheRoot, '22.11.0')), false);
@@ -118,7 +116,7 @@ test('save is skipped on pull request refs', () => {
       ref: 'refs/pull/1/merge',
       forceSave: '0',
     }),
-    { status: 'skip' },
+    { status: 'skip' }
   );
   assert.equal(existsSync(staleCacheDir(workspace)), false);
   rmSync(workspace, { recursive: true, force: true });
@@ -136,12 +134,9 @@ test('save skipped on PR ref can be forced', () => {
       ref: 'refs/pull/1/merge',
       forceSave: '1',
     }),
-    { status: 'saved' },
+    { status: 'saved' }
   );
-  assert.equal(
-    existsSync(join(staleCacheDir(workspace), VERSION, ARCH, 'bin', 'node')),
-    true,
-  );
+  assert.equal(existsSync(join(staleCacheDir(workspace), VERSION, ARCH, 'bin', 'node')), true);
   rmSync(workspace, { recursive: true, force: true });
   rmSync(toolCache, { recursive: true, force: true });
 });
@@ -158,9 +153,10 @@ test('save reports no-source when toolcache marker is missing', () => {
       toolCache,
       arch: ARCH,
       ref: 'refs/heads/main',
+      repository: 'Kilo-Org/cloud',
       forceSave: '0',
     }),
-    { status: 'no-source' },
+    { status: 'no-source' }
   );
   rmSync(workspace, { recursive: true, force: true });
   rmSync(toolCache, { recursive: true, force: true });
@@ -175,23 +171,22 @@ test('warm restore creates node binary and .complete marker and is idempotent', 
       toolCache: savedToolCache,
       arch: ARCH,
       ref: 'refs/heads/main',
+      repository: 'Kilo-Org/cloud',
       forceSave: '0',
     }),
-    { status: 'saved' },
+    { status: 'saved' }
   );
 
   const destToolCache = mkdtempSync(join(tmpdir(), 'node-toolcache-test-'));
-  assert.deepEqual(
-    restoreNodeToolcache({ workspace, toolCache: destToolCache, arch: ARCH }),
-    { status: 'restored' },
-  );
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache: destToolCache, arch: ARCH }), {
+    status: 'restored',
+  });
   const dest = join(destToolCache, 'node', VERSION, ARCH);
   assert.equal(existsSync(join(dest, 'bin', 'node')), true);
   assert.equal(existsSync(`${dest}.complete`), true);
-  assert.deepEqual(
-    restoreNodeToolcache({ workspace, toolCache: destToolCache, arch: ARCH }),
-    { status: 'already-present' },
-  );
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache: destToolCache, arch: ARCH }), {
+    status: 'already-present',
+  });
 
   rmSync(workspace, { recursive: true, force: true });
   rmSync(savedToolCache, { recursive: true, force: true });

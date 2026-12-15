@@ -74,8 +74,10 @@ const restoreNodeToolcache = ({ workspace, toolCache, arch }) => {
   }
 };
 
-const saveNodeToolcache = ({ workspace, toolCache, arch, ref, forceSave }) => {
-  if (ref !== 'refs/heads/main' && forceSave !== '1') return { status: 'skip' };
+const saveNodeToolcache = ({ workspace, toolCache, arch, ref, repository, forceSave }) => {
+  if (forceSave !== '1' && (ref !== 'refs/heads/main' || repository !== 'Kilo-Org/cloud')) {
+    return { status: 'skip' };
+  }
   const version = readNodeVersion(workspace);
   if (!workspace || !toolCache || !arch || !version) return { status: 'skip' };
 
@@ -119,6 +121,7 @@ const run = () => {
       toolCache,
       arch,
       ref: process.env.GITHUB_REF,
+      repository: process.env.GITHUB_REPOSITORY,
       forceSave: process.env.INPUT_FORCE_SAVE,
     });
     return;

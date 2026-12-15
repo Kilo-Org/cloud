@@ -51,6 +51,8 @@ export type StsCanaryEnv = {
    * It must be the environment `STS_ISSUERS` names `STS_URL` under.
    */
   STS_ENVIRONMENT?: string;
+  /** A second STS issuer origin accepted beside `STS_URL` during the dedicated-zone cutover. */
+  STS_ISSUER_SECONDARY?: string;
   WEB_STS_CANARY_URL?: string;
   /** Staging only: the web app's staging deployment sits behind Vercel deployment protection. */
   USAGE_WRITER_PROTECTION_BYPASS?: string;
@@ -133,8 +135,12 @@ function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
  */
 let verifier: { key: string; instance: Verifier<false> } | null = null;
 
-function verifierFor(stsUrl: string, environment: StsEnvironment): Verifier<false> {
-  const key = `${stsUrl}|${environment}`;
+function verifierFor(
+  stsUrl: string,
+  environment: StsEnvironment,
+  additionalIssuers: readonly string[]
+): Verifier<false> {
+  const key = `${stsUrl}|${environment}|${additionalIssuers.join(',')}`;
   if (verifier?.key !== key) {
     verifier = {
       key,
@@ -142,7 +148,11 @@ function verifierFor(stsUrl: string, environment: StsEnvironment): Verifier<fals
         audience: USAGE_INGEST_CANARY_TOKEN.audience,
         environment,
         resourceMetadataUrl: `${USAGE_INGEST_RESOURCE_ORIGINS[environment]}${STS_CANARY_METADATA_PATH}`,
-        sts: { issuer: stsUrl, jwks: httpJwksSource(stsUrl) },
+        sts: {
+          issuer: stsUrl,
+          ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
+          jwks: httpJwksSource(stsUrl),
+        },
       }),
     };
   }
@@ -206,11 +216,11 @@ export async function handleStsCanaryVerify(
     if (ctx === undefined) void promise;
     else ctx.waitUntil(promise);
   };
-  const result = await verifierFor(configured.stsUrl, configured.environment).verify(
-    request,
-    { issuer: 'sts', scope: USAGE_INGEST_CANARY_TOKEN.scope },
-    { waitUntil }
-  );
+  const result = await verifierFor(
+    configured.stsUrl,
+    configured.environment,
+    configured.stsAdditionalIssuers
+  ).verify(request, { issuer: 'sts', scope: USAGE_INGEST_CANARY_TOKEN.scope }, { waitUntil });
   const run = runIdOf(request);
   if (!result.ok) {
     logSafely('warn', () => ({

@@ -2,6 +2,7 @@ import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_SECURE_PROXY_FORWARD,
+  stsAdditionalIssuers,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
@@ -32,6 +33,7 @@ type DeploymentEnv = Partial<
     | 'VERCEL'
     | 'VERCEL_ENV'
     | 'VERCEL_TARGET_ENV'
+    | 'STS_ISSUER_SECONDARY'
     | typeof ORIGIN_ENV
     | typeof LOCAL_STS_FIXTURE_ENV,
     string
@@ -39,7 +41,13 @@ type DeploymentEnv = Partial<
 >;
 
 /** The STS environment this deployment verifies against, its issuer, and its canonical origin. */
-export type StsDeployment = { environment: StsEnvironment; issuer: string; origin: string };
+export type StsDeployment = {
+  environment: StsEnvironment;
+  issuer: string;
+  origin: string;
+  /** Further accepted STS issuers from `STS_ISSUER_SECONDARY`; empty accepts the primary alone. */
+  additionalIssuers: readonly string[];
+};
 
 /** The `next dev` origin of this app (`package.json`): the fixture's origin when none is set. */
 const LOCAL_ORIGIN = 'http://localhost:3020';
@@ -74,6 +82,7 @@ export function stsDeployment(): StsDeployment | null {
     VERCEL: process.env.VERCEL,
     VERCEL_ENV: process.env.VERCEL_ENV,
     VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+    STS_ISSUER_SECONDARY: process.env.STS_ISSUER_SECONDARY,
     [ORIGIN_ENV]: process.env[ORIGIN_ENV],
     [LOCAL_STS_FIXTURE_ENV]: process.env[LOCAL_STS_FIXTURE_ENV],
   };
@@ -83,14 +92,24 @@ export function stsDeployment(): StsDeployment | null {
   const origin = configured === undefined ? null : canonicalOrigin(configured);
   if (env[LOCAL_STS_FIXTURE_ENV] !== undefined) {
     if (onVercel || env[LOCAL_STS_FIXTURE_ENV] !== '1') return null;
-    const local = { environment: 'development' as const, issuer: LOCAL_STS_ISSUER };
+    const local = {
+      environment: 'development' as const,
+      issuer: LOCAL_STS_ISSUER,
+      additionalIssuers: [] as readonly string[],
+    };
     if (configured === undefined) return { ...local, origin: LOCAL_ORIGIN };
     return origin === null ? null : { ...local, origin };
   }
   const environment = vercelEnvironment(env);
-  return environment === null || origin === null
+  if (environment === null || origin === null) return null;
+  const additionalIssuers = stsAdditionalIssuers(
+    environment,
+    STS_ISSUERS[environment],
+    env.STS_ISSUER_SECONDARY
+  );
+  return additionalIssuers === null
     ? null
-    : { environment, issuer: STS_ISSUERS[environment], origin };
+    : { environment, issuer: STS_ISSUERS[environment], origin, additionalIssuers };
 }
 
 /**
@@ -139,15 +158,24 @@ export function createServiceTokenAdmission(
 ): (request: Request) => Promise<Response | null> {
   const verifiers = new Map<string, Verifier<false>>();
 
-  function verifierFor({ environment, issuer, origin }: StsDeployment): Verifier<false> {
-    const key = `${environment}|${issuer}|${origin}`;
+  function verifierFor({
+    environment,
+    issuer,
+    origin,
+    additionalIssuers,
+  }: StsDeployment): Verifier<false> {
+    const key = `${environment}|${issuer}|${origin}|${additionalIssuers.join(',')}`;
     const held = verifiers.get(key);
     if (held !== undefined) return held;
     const verifier = createVerifier({
       audience: STS_SECURE_PROXY_FORWARD.audience,
       environment,
       resourceMetadataUrl: `${origin}${PROTECTED_RESOURCE_PATH}`,
-      sts: { issuer, jwks: httpJwksSource(issuer) },
+      sts: {
+        issuer,
+        ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
+        jwks: httpJwksSource(issuer),
+      },
     });
     verifiers.set(key, verifier);
     return verifier;

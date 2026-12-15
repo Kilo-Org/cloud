@@ -94,6 +94,26 @@ afterEach(() => {
 });
 
 describe('deployed STS callers', () => {
+  it('admits a token naming the secondary issuer beside the primary', async () => {
+    const secondary = 'http://127.0.0.1:8826';
+    const config: UtsConfig = { ...configFor('development'), stsAdditionalIssuers: [secondary] };
+    const { serviceTokens } = deployedStsCallers(config, createExecutionContext(), () => served);
+    const token = await stsToken('web', UTS_AUTHORITY_SCOPE, { issuer: secondary });
+    expect(await serviceTokens(`Bearer ${token}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    const refused = deployedStsCallers(
+      configFor('development'),
+      createExecutionContext(),
+      () => served
+    );
+    resetStsCallerVerifier();
+    expect(await refused.serviceTokens(`Bearer ${token}`, UTS_AUTHORITY_SCOPE)).not.toMatchObject({
+      status: 'verified',
+    });
+  });
+
   it('admits the web app on every internal route scope', async () => {
     for (const scope of [UTS_AUTHORITY_SCOPE, 'uts:subjects.revoke']) {
       const token = await stsToken('web', scope);

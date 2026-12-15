@@ -40,6 +40,7 @@
     "CLOUD_AGENT_NEXT_CALLER_AUTH": "sts",
     "CODE_REVIEW_STATUS_CALLBACK_AUTH": "sts",
     "STS_ENVIRONMENT": "production",
+    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
   },
   "services": [
     // STS serves both entry points over the account-internal binding. `props.caller` is what STS

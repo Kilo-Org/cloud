@@ -1,5 +1,10 @@
 import type { MintBinding } from '@kilocode/service-token-client';
-import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  StsEnvironmentSchema,
+  stsAdditionalIssuers,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 
 /**
  * The STS settings the publish routes, the usage writer and the STS canary use. The canary keeps
@@ -11,6 +16,8 @@ export type StsEnv = {
   STS_URL?: string;
   /** `production` or `development`: the one `env` claim accepted; must match `STS_URL`. */
   STS_ENVIRONMENT?: string;
+  /** A second STS issuer origin accepted beside `STS_URL` during the dedicated-zone cutover. */
+  STS_ISSUER_SECONDARY?: string;
 };
 
 /**
@@ -26,7 +33,11 @@ export const USAGE_INGEST_RESOURCE_ORIGINS: Readonly<Record<StsEnvironment, stri
 
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
-export type StsVerifyConfig = { stsUrl: string; environment: StsEnvironment };
+export type StsVerifyConfig = {
+  stsUrl: string;
+  environment: StsEnvironment;
+  stsAdditionalIssuers: readonly string[];
+};
 
 /**
  * The issuer and environment this Worker accepts: `STS_ENVIRONMENT` when `STS_ISSUERS` names
@@ -34,22 +45,22 @@ export type StsVerifyConfig = { stsUrl: string; environment: StsEnvironment };
  * tests' stand-in). Shared by the publish metadata and the STS canary; `null`: not configured.
  */
 export function stsVerifyConfig(
-  env: Pick<StsEnv, 'STS_URL' | 'STS_ENVIRONMENT'>
+  env: Pick<StsEnv, 'STS_URL' | 'STS_ENVIRONMENT' | 'STS_ISSUER_SECONDARY'>
 ): StsVerifyConfig | null {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!env.STS_URL || !environment.success) return null;
-  if (STS_ISSUERS[environment.data] === env.STS_URL) {
-    return { stsUrl: env.STS_URL, environment: environment.data };
-  }
+  const resolved = environment.data;
+  const additional = stsAdditionalIssuers(resolved, env.STS_URL, env.STS_ISSUER_SECONDARY);
+  if (additional === null) return null;
+  const base = { stsUrl: env.STS_URL, environment: resolved, stsAdditionalIssuers: additional };
+  if (STS_ISSUERS[resolved] === env.STS_URL) return base;
   // Production names its own issuer: a deployed block never accepts a loopback stand-in.
-  if (environment.data === 'production') return null;
+  if (resolved === 'production') return null;
   let hostname: string;
   try {
     hostname = new URL(env.STS_URL).hostname;
   } catch {
     return null;
   }
-  return hostname === '127.0.0.1' || hostname === 'localhost'
-    ? { stsUrl: env.STS_URL, environment: environment.data }
-    : null;
+  return hostname === '127.0.0.1' || hostname === 'localhost' ? base : null;
 }

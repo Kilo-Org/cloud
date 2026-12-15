@@ -41,6 +41,7 @@
     "AXIOM_DATASET": "kilo-audit",
     "AXIOM_URL": "https://api.axiom.co",
     "AUDIT_ENVIRONMENT": "production",
+    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
     // Durable Object jurisdiction plumbing: 'none' keeps the base namespaces (zero change).
     // Flipping to 'eu' must wait for the eu-sub-namespace cutover; see src/env.ts helpers.
     "AUDIT_DO_JURISDICTION": "none",

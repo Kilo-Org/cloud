@@ -743,14 +743,13 @@ the old table, by a scheduled job, not a migration or a manual script.
   the month started, and the verification results.
 - Each run reads `enabled` from the table, so an operator can pause or resume
   the job with one `UPDATE`, without a deploy.
-- **Serialization.** `withCronRunLock` runs unlocked when Redis is unreachable,
-  so it is not the only guard. Every step locks the progress row
-  (`SELECT ... FOR UPDATE`) in the transaction that does its work and commits
-  its progress there, so overlapping runs serialize, a second run sees the
-  first run's progress, and a killed run loses nothing. Each step is also safe
-  to repeat: the table is created only when absent, a batch's range comes from
-  the locked row, and the attach is skipped when `pg_inherits` already lists
-  the table.
+- **Serialization.** Only the Redis run lock keeps runs apart. Today
+  `withCronRunLock` runs the job unlocked when Redis is unreachable, so it gets
+  an option to skip the run instead; the next run tries again. Its TTL is
+  above `maxDuration` plus the statement timeout, so a killed run's last
+  statement has ended before the lock frees. Each step commits its progress in
+  the same transaction as its work, so a killed run loses nothing and the next
+  run resumes where it stopped.
 - Every statement is bounded so it finishes well inside one run. A run skips
   its work while replica replay lag is above a threshold.
 - It stops at the attach. Lowering `B` stays a deploy, after the post-attach

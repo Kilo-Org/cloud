@@ -408,5 +408,8 @@ test('CLI prints GITHUB_OUTPUT-compatible lines and fails closed without github 
   assert.equal(lines.length, 2);
   assert.equal(lines[0], 'run_migrate=true');
   assert.match(lines[1], /^reason=\S/);
-  assert.equal(sanitizeOutputValue('  bad\nreason\twith\r\nnewlines  '), 'bad reason with newlines');
+  assert.equal(
+    sanitizeOutputValue('  bad\nreason\twith\r\nnewlines  '),
+    'bad reason with newlines'
+  );
 });

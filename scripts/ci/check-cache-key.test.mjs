@@ -333,7 +333,11 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   repo.commit('root wrangler');
   const stsAfter = run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'rest-1']));
   assert.equal(stsAfter.cacheable, 'true');
-  assert.notEqual(stsBefore.key, stsAfter.key, 'repo-wide wrangler configs invalidate STS test key');
+  assert.notEqual(
+    stsBefore.key,
+    stsAfter.key,
+    'repo-wide wrangler configs invalidate STS test key'
+  );
   assert.equal(
     run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'node'])).cacheable,
     'false',

@@ -283,6 +283,8 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   repo.write('dev/helper.ts', 'export const h = 1;\n');
   repo.write('services/sts/package.json', JSON.stringify({ name: 'cloudflare-sts' }) + '\n');
   repo.write('services/sts/src/index.ts', 'export const s = 1;\n');
+  repo.write('services/uts/package.json', JSON.stringify({ name: 'cloudflare-uts' }) + '\n');
+  repo.write('services/uts/src/index.ts', 'export const u = 1;\n');
   repo.commit('initial');
 
   // Direct roots vs transitive closure: @t/a and @t/peer are both in packages-1;
@@ -342,6 +344,11 @@ test('partial selections distinguish direct roots, include dev for web, and hash
     run(repo.root, argsFor('cloudflare-sts', 'test', ['--shard', 'node'])).cacheable,
     'false',
     'cloudflare-sts node policy suite fails closed (uncacheable)'
+  );
+  assert.equal(
+    run(repo.root, argsFor('cloudflare-uts', 'test', ['--shard', 'shard-1'])).cacheable,
+    'true',
+    'cloudflare-uts Worker shard stays cacheable'
   );
   assert.equal(
     run(repo.root, argsFor('cloudflare-uts', 'test', ['--shard', 'repo-script'])).cacheable,

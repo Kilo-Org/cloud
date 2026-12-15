@@ -247,6 +247,28 @@ describe('internalApiProtectedProcedure with STS', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
+  it('challenges prepareSession without a service bearer on the local broker profile', async () => {
+    await expect(
+      caller({ 'x-internal-api-key': SECRET }, 'development', {
+        env: {
+          ENVIRONMENT: 'development',
+          SECRETS_SOURCE: 'sts',
+          STS_ENVIRONMENT: 'development',
+          STS_ISSUER: 'http://localhost:8825',
+        } as TRPCContext['env'],
+      }).prepareSession({})
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      cause: {
+        headers: {
+          'www-authenticate': expect.stringContaining(
+            'resource_metadata="http://localhost:8794/.well-known/oauth-protected-resource/internal"'
+          ),
+        },
+      },
+    });
+  });
+
   it('never reads the secret in sts-only', async () => {
     await expect(
       caller({ 'x-internal-api-key': SECRET }, 'production', {

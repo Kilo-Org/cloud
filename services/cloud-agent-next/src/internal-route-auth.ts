@@ -25,6 +25,7 @@ import {
   checkInternalApiKey,
   internalServiceReceiver,
   logStsRefusal,
+  requiresInternalSts,
   type ServiceContract,
 } from './internal-service-auth.js';
 import { requestContext } from './request-context.js';
@@ -171,13 +172,13 @@ async function stsCheck(c: Context<HonoContext>, route: InternalRoute): Promise<
   });
 }
 
-/** Require a scoped STS token in production; local requests can use their shared key. */
+/** Only local profiles that use the legacy secret source can admit the shared key. */
 export async function requireInternalApi(
   c: Context<HonoContext>,
   route: InternalRoute
 ): Promise<Response | null> {
   if (
-    c.env.ENVIRONMENT !== 'production' &&
+    !requiresInternalSts(c.env) &&
     !c.req.raw.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)
   ) {
     return legacyCheck(c, route);

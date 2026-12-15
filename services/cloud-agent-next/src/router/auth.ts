@@ -15,6 +15,7 @@ import {
   INTERNAL_PROCEDURES,
   checkInternalApiKey,
   logStsRefusal,
+  requiresInternalSts,
   serviceTokenRefusalCause,
   verifyServiceToken,
 } from '../internal-service-auth.js';
@@ -217,7 +218,7 @@ const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
 async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<InternalAdmission> {
   const headers = ctx.request.headers;
   const credential = headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
-  if (credential === null && ctx.env.ENVIRONMENT !== 'production') {
+  if (credential === null && !requiresInternalSts(ctx.env)) {
     const key = await checkInternalApiKey(
       headers.get(INTERNAL_API_KEY_HEADER),
       ctx.env,

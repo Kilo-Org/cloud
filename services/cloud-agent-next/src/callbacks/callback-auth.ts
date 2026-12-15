@@ -138,7 +138,7 @@ export function selectWebhookCallbackAuth(
     Number.isSafeInteger(expiresAt) &&
     expiresAt > Date.now()
     ? 'sts'
-    : 'legacy';
+    : undefined;
 }
 
 function hasWebProof(headers: Record<string, string>, proofHeader: string): boolean {
@@ -159,14 +159,15 @@ export async function callbackAuth(
   if (route === null) return { kind: 'headers', headers: stored };
   const production = env.ENVIRONMENT === 'production';
   const isWebhook = route.webhook;
-  // An unpinned job has no recorded choice of credential. Do not guess in production.
+  // Production cannot deliver a webhook job without an STS pin. Local jobs can still drain
+  // a stored legacy pin using their original HMAC.
   const webhookAuth = isWebhook ? pinnedWebhookAuth : undefined;
   if (isWebhook) {
     for (const name in stored) {
       if (name.toLowerCase() === WEBHOOK_CAPABILITY_EXPIRY) delete stored[name];
     }
   }
-  if (isWebhook && production && webhookAuth === undefined) {
+  if (isWebhook && production && webhookAuth !== 'sts') {
     return {
       kind: 'unavailable',
       reason: 'webhook_callback_capability_unavailable',

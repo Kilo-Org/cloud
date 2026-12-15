@@ -56,6 +56,8 @@ type TestEnv = {
   ENVIRONMENT?: string;
   INTERNAL_API_SECRET?: string;
   STS_ENVIRONMENT?: string;
+  STS_ISSUER?: string;
+  SECRETS_SOURCE?: Env['SECRETS_SOURCE'];
   STS?: Env['STS'];
 };
 
@@ -106,6 +108,23 @@ describe('requireInternalApi, unset mode', () => {
     );
     expect(response.status).toBe(500);
   });
+});
+
+it('challenges a missing service bearer on the local broker profile', async () => {
+  const response = await call(
+    'streamsClose',
+    { 'x-internal-api-key': SECRET },
+    {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS_ENVIRONMENT: 'development',
+      STS_ISSUER: 'http://localhost:8825',
+    }
+  );
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toContain(
+    'resource_metadata="http://localhost:8794/.well-known/oauth-protected-resource/internal"'
+  );
 });
 
 describe('requireInternalApi in production', () => {

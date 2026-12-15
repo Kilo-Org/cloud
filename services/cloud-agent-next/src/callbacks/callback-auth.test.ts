@@ -275,48 +275,75 @@ describe('callbackAuth', () => {
     ['missing', {}],
     ['missing expiry', { 'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY }],
     [
+      'invalid',
+      {
+        'X-Webhook-Callback-Capability': 'invalid',
+        'X-Webhook-Callback-Capability-Expires-At': String(Date.now() + 60_000),
+      },
+    ],
+    [
       'expired',
       {
         'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
         'X-Webhook-Callback-Capability-Expires-At': '1',
       },
     ],
-  ])('delivers by legacy HMAC when the capability is %s', async (_label, capabilityHeaders) => {
+  ])(
+    'does not pin or deliver a production job when the capability is %s',
+    async (_label, capabilityHeaders) => {
+      const STS = mintBinding();
+      const fetch = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      const target = {
+        url: WEBHOOK_URL,
+        headers: { ...capabilityHeaders, 'X-Callback-Token': 'derived' },
+      };
+      const webhookAuth = selectWebhookCallbackAuth('sts', target);
+      expect(webhookAuth).toBeUndefined();
+      await expect(
+        deliverCallbackJob(target, payload, 1, {
+          env: { STS, ENVIRONMENT: 'production' },
+          webhookAuth,
+        })
+      ).resolves.toEqual({
+        type: 'failed',
+        error: 'callback credential unavailable: webhook_callback_capability_unavailable',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(STS.mintTokens).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a stored legacy pin in production but drains it locally', async () => {
     const STS = mintBinding();
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
     vi.stubGlobal('fetch', fetch);
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    try {
-      const target = {
-        url: WEBHOOK_URL,
-        headers: {
-          ...capabilityHeaders,
-          'X-Callback-Token': 'derived',
-          Authorization: 'stale',
-          'X-Webhook-Request-Id': 'request',
-        },
-      };
-      expect(
-        await deliverCallbackJob(target, payload, 1, {
-          env: { STS, ENVIRONMENT: 'production' },
-          webhookAuth: selectWebhookCallbackAuth('sts', target),
-        })
-      ).toEqual({ type: 'success' });
-      expect(fetch).toHaveBeenCalledTimes(1);
-      expect(fetch.mock.calls[0]?.[1].headers).toEqual({
-        'Content-Type': 'application/json',
-        'X-Callback-Token': 'derived',
-        'X-Webhook-Request-Id': 'request',
-        ...deliveryHeaders(1),
-      });
-      expect(STS.mintTokens).not.toHaveBeenCalled();
-      const sends = log.mock.calls.filter(
-        ([event]) => event === 'webhook_execution_callback_legacy_send'
-      );
-      expect(sends).toEqual([['webhook_execution_callback_legacy_send']]);
-    } finally {
-      log.mockRestore();
-    }
+    const target = {
+      url: WEBHOOK_URL,
+      headers: { 'X-Callback-Token': 'derived', Authorization: 'stale' },
+    };
+
+    await expect(
+      deliverCallbackJob(target, payload, 1, {
+        env: { STS, ENVIRONMENT: 'production' },
+        webhookAuth: 'legacy',
+      })
+    ).resolves.toEqual({
+      type: 'failed',
+      error: 'callback credential unavailable: webhook_callback_capability_unavailable',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+
+    await expect(
+      deliverCallbackJob(target, payload, 1, { env: { STS }, webhookAuth: 'legacy' })
+    ).resolves.toEqual({ type: 'success' });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0]?.[1].headers).toEqual({
+      'Content-Type': 'application/json',
+      'X-Callback-Token': 'derived',
+      ...deliveryHeaders(1),
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
   });
 
   it('does not send a legacy request after a mint denial for a live capability', async () => {

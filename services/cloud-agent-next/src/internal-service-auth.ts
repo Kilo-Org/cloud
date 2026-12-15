@@ -25,6 +25,11 @@ export const CLOUD_AGENT_NEXT_STS_AUDIENCE = STS_CLOUD_AGENT_NEXT_SESSION_PREPAR
 export const INTERNAL_API_KEY_HEADER = 'x-internal-api-key';
 export const SKIP_BALANCE_CHECK_HEADER = 'x-skip-balance-check';
 
+/** The production and local broker profiles do not grant the legacy internal key. */
+export function requiresInternalSts(env: Pick<Env, 'ENVIRONMENT' | 'SECRETS_SOURCE'>): boolean {
+  return env.ENVIRONMENT === 'production' || env.SECRETS_SOURCE === 'sts';
+}
+
 /**
  * One action's STS contract: its one registered scope (`STS_CLOUD_AGENT_NEXT_*`) and the workloads
  * that may call it. STS policy grants the scope to these workloads; the receiver repeats the
@@ -287,7 +292,7 @@ export async function decideBalanceBypass(input: {
   }
   const credential = headers.get(BALANCE_BYPASS_AUTHORIZATION_HEADER);
   if (credential === null) {
-    if (input.actionWorkload !== undefined || input.env.ENVIRONMENT === 'production') {
+    if (input.actionWorkload !== undefined || requiresInternalSts(input.env)) {
       return refuse('missing_bypass_credential');
     }
     const key = await checkInternalApiKey(

@@ -304,13 +304,13 @@ branch is removed and these readers read only v2.
 | Reader | Location | Key | Tier | Plan |
 |---|---|---|---|---|
 | Duplicate lookup `findAlreadyRecordedUsage` | `processUsage.ts` | id, user | Full (by id) | Replaced by the in-statement pre-check and `ON CONFLICT`. |
-| First-usage probe (`first_usage` CTE) | `processUsage.ts` | user | Full (existence) | The probe fires for personal requests but counts an earlier row in any scope. The writer already sets `kilocode_users.has_usage` and skips the probe once it is set, but accounts that predate the column start false. Before `C`, backfill the flag from usage in every scope. Organization writes do not set the flag, so the probe keeps reading both tables until the old tables are frozen and a final backfill has run (Phase 4). It then reads v2 only. |
-| `hasGatewayUsage` | `apps/web/src/routers/user-router.ts` | user, primary | Full (existence) | Read both tables (cheap: one index probe each). Long term, use an "ever used" flag set by the same backfill. |
+| First-usage probe (`first_usage` CTE) | `processUsage.ts` | user | Full (existence) | The probe fires only for a personal request when the user's balance shows no prior usage and `has_usage` is false, and it counts an earlier row in any scope. The writer already sets `kilocode_users.has_usage` and skips the probe once it is set, but accounts that predate the column start false. Before `C`, backfill the flag from usage in every scope. Organization writes do not set the flag, so the probe keeps reading both tables until the old tables are frozen and a final backfill has run (Phase 4). It then reads v2 only. |
+| `hasGatewayUsage` | `apps/web/src/routers/user-router.ts` | user, primary | Full (existence) | Read both tables (cheap: one index probe each). It counts rows in any scope, including organization and zero-cost rows, so it cannot use `has_usage`, which only personal writes set. A flag would need to be set on every write in any scope; until then it probes the ledger, and v2 only after Phase 5. |
 | Spend-alert sweep | `apps/web/src/lib/spend-alerts/sweep.ts` (`dispatch-spend-alerts`, every 5 min) | created_at, primary | Recent (3 h) | Union both tables, each index-only. |
 | Spend-alert compute backfill | `apps/web/src/lib/spend-alerts/compute-backfill.ts` | created_at + scope, via `sweepHourlyBuckets` | Bounded (30 d) | Covered by the sweep's union. |
 | `usage_hourly` builder | `apps/web/src/lib/usage-hourly-rollup.ts` via `usage-analytics/request-source.ts` | created_at slices, primary | Recent; backfill by slice | The source helper returns id-keyed rows from both tables. See [Rollups](#rollups). |
 | `auto_routing_usage_hourly` builder | `apps/web/src/lib/auto-routing-usage-hourly-rollup.ts` (`auto-routing-usage-rollup` cron, gated by `AUTO_ROUTING_USAGE_SCHEDULED_BUILDS_ENABLED`) | created_at slices | Recent, 30 d backfill | Same source helper. |
-| Usage analytics live rows and sales demo reads | `apps/web/src/lib/usage-analytics/query.ts` (`usageSourceSql`), also used by `apps/web/src/lib/auto-routing-analytics/task-row-source.ts` | created_at + scope | Recent (hours not yet built, capped by `maxLiveMs` from `read.ts`); 30 d for demo orgs | Same source helper. |
+| Usage analytics live rows and sales demo reads | `apps/web/src/lib/usage-analytics/query.ts` (`usageSourceSql`), also used by `apps/web/src/lib/auto-routing-analytics/task-row-source.ts` | created_at + scope | Recent (hours not yet built, capped in production by `maxLiveMs` from `read.ts`, unbounded elsewhere); for sales demo orgs, the request window from `USAGE_HOURLY_START` (`liveUsageCoverage`), with seeded rows covering 30 d | Same source helper. |
 | Organization AI adoption interactions | `apps/web/src/lib/organizations/ai-adoption-interactions.ts`, `packages/web-shared/src/lib/organizations/organization-usage.ts` | organization, created_at | Recent (8 h tail); range for demo orgs | Union both. |
 | `/api/up` | `apps/web/src/app/api/up/route.ts` | created_at, primary | Recent (5 min) | Union, then v2 only. |
 | Auto-routing benchmark production profile | `apps/web/src/app/api/internal/auto-routing-benchmark/production-profile/route.ts` | metadata created_at + auto model | Recent (6 h) | Union both. |
@@ -325,7 +325,7 @@ branch is removed and these readers read only v2.
 | Kilo Pass current-period usage, admin | `apps/web/src/lib/kilo-pass/admin-period-usage.ts` | user, period | Bounded (one period) | Already reads rollups for built hours. Its raw gaps and tail union both tables. |
 | User balance recomputation | `apps/web/src/lib/user/recompute-balances.ts` (admin) | user, `ORDER BY created_at`, primary | **Full**, row order | Merge both tables in `created_at` order (see [Full-history readers](#full-history-readers)). |
 | Organization balance recomputation | `apps/web/src/lib/recomputeOrganizationBalances.ts` (admin) | organization, `ORDER BY created_at`, primary | **Full**, row order | Same as the user recomputation. |
-| Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query, and remove the view from the grant list in `services/sts/sql/harden-runtime-db-roles.sql` once nothing reads it. `all` reads both tables. |
+| Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query, and once nothing reads the view, remove its grant, its existence and owner check, and its privilege verification from `services/sts/sql/harden-runtime-db-roles.sql` together. `all` reads both tables. |
 | Admin provider-metadata download | `apps/web/src/app/admin/api/provider-metadata/download/route.ts` | id / user / organization / range / session, keyset | **Full** in SQL | The R2 objects it fetches expire after 30 days (lifecycle rule in `packages/web-shared/AGENTS.md`), so bound the range to about 35 days and union both. |
 | Benchmark scoreboard | `services/auto-routing-benchmark/src/scoreboard/production.ts`, `services/auto-routing-benchmark/scripts/scoreboard-prod.ts` (psql on a replica) | session, created_at windows | Bounded | Union both. |
 | One-off scripts | `apps/web/src/scripts/d2025-08-22_grant-sonic-usage-compensation.ts`, `apps/web/src/scripts/usage/analyze-usage-metadata.ts` | various | Historic | Leave as is. They keep reading the old tables. |
@@ -338,10 +338,12 @@ Kilo Pass 3-month average, the admin grouped heuristic analysis, and the
 autocomplete November check.
 
 `softDeleteUser` (`apps/web/src/lib/user/index.ts`) keeps ledger rows as billing
-records and touches neither table. The usage rollups, including
-`auto_routing_usage_hourly`, are derived billing data and keep erased users'
-ids as well. v2 changes nothing here and stores no new PII. The old tables stay
-as they are, and the history copy moves no new PII into v2.
+records and touches neither table. `usage_hourly` and
+`auto_routing_usage_hourly` are derived billing data and keep erased users' ids
+(older routing hours carry a null user until rebuilt); personal-scope
+`spend_alert_hourly` rows are deleted. v2 changes nothing here and stores no new
+PII. The old tables stay as they are, and the history copy moves no new PII into
+v2.
 
 ### Full-history readers
 
@@ -369,9 +371,11 @@ It is bounded by the 30-day R2 lifecycle, as listed in the inventory.
 
 #### `hasGatewayUsage` and the first-usage probe
 
-Both are existence checks. They become flags, backfilled before `C` and once
-more from the frozen old tables in Phase 4. After the copy, a check that still
-needs the ledger reads v2 only.
+Both are existence checks. The first-usage probe relies on `has_usage`,
+backfilled before `C` and once more from the frozen old tables in Phase 4.
+`hasGatewayUsage` counts usage in any scope, which `has_usage` does not track,
+so it keeps probing the ledger unless a flag set on every write is added. After
+the copy, both read v2 only.
 
 ## Foreign keys
 
@@ -457,11 +461,16 @@ rejected with a permanent error.
 - **Rollout.** The bound first ships in log-only mode, to measure how often it
   would fire, and is enforced before `C`.
 - **Contract.** `UsageRecordResponseSchema` in `@kilocode/usage-contracts` has
-  only `recorded`, `duplicate` and `not_recorded`, and senders treat a failed
-  write as retryable. Phase 2b therefore adds a permanent rejection outcome and
-  ships its handling in every sender before the bound is enforced: the
-  usage-ingest consumer dead-letters the message, and the grader drops the
-  pending payload.
+  only `recorded`, `duplicate` and `not_recorded`. Phase 2b adds a permanent
+  rejection outcome and ships its handling in every sender before the bound is
+  enforced:
+  - **SFO handoff client** (`usage-record-client.ts`): today a parsed outcome
+    returns without retry or fallback, and an HTTP error triggers the local
+    write. It must treat the new outcome as final and skip the local write.
+  - **Usage-ingest consumer** (`consume-usage.ts`): today it only acknowledges
+    or retries. Dead-lettering needs an explicit step, such as publishing the
+    body to the DLQ and then acknowledging.
+  - **Benchmark grader**: drops the pending payload.
 - **Effects.** `W` is an enforced acceptance policy, not a measured retry
   horizon. It guarantees that nothing writes `created_at < C` after `C + W`.
   For a redelivery, which carries its original `created_at`, it also makes the
@@ -542,8 +551,9 @@ changes apply.
    - **Cost.** The v2 branch prunes to a few partitions and probes the primary
      key in each. The old-table branch is one primary-key probe, and the writer
      omits it once `created_at - W >= C`. That condition stays in the code
-     until `C + 2W`: before then, a late record stamped just after `C` can still
-     have a same-id original in the old table within its window.
+     until `C + 2W`: a record stamped just below `C + W` still runs the probe,
+     passes the age bound until just before `C + 2W`, and can have a same-id
+     original in the old table just below `C`.
    - **Benchmark replays.** These reuse the signed id, but a 15-minute
      assignment TTL and one-use admission (`benchmark-case-admission.ts` in
      `@kilocode/web-shared`, `case-inference.ts` in the benchmark service)
@@ -655,7 +665,7 @@ never rises above it.
   rejects anything older than `W`, so every write lands at or above `month(C)`,
   the highest value `B` takes.
 - **Moving `B`.** `B` starts at `month(C)`. A month is loaded and attached
-  while it sits below `B`, so readers do not see it in v2 yet. A later deploy
+  while it sits below `B`, so shared-module readers do not see it in v2 yet. A later deploy
   lowers `B` past it, once it is verified. `B` can move one month or several
   months per deploy.
 - **End state.** When `B` reaches the oldest old-table month, a final PR
@@ -671,17 +681,21 @@ Code constants change only at a deploy, and old instances, standalone scripts
 and lagging replicas keep running in between. These barriers keep every query
 correct:
 
-- **Before the first copied row.** Every reader in production runs the Phase 5a
+- **Before the first attach.** Every reader in production runs the Phase 5a
   module with `B`, and no release without `B` is still serving. That includes
   the standalone scoreboard script, which runs from an operator's checkout. A
   reader without `B` would read an attached historic month from both tables.
+  Split months, if any, are copied before this, under their own `NOT EXISTS`
+  readers and wait (see [Split months](#split-months)).
 - **Before lowering `B`.** The month is attached on the primary, and every
   replica that serves reads has replayed past the attach (its replay LSN is
   past the primary's LSN after the attach commit). Replicas lag independently
   (see `packages/web-shared/src/lib/drizzle.ts`), and a reader with the new `B`
   on a replica without the partition would miss the month.
 - **Before detaching.** A rollback deploys a higher `B` first, and no instance
-  with the lower `B` is still serving when the month is detached.
+  with the lower `B` is still serving when the month is detached. Direct
+  consumers of v2 outside the module are coordinated separately (see
+  [External consumers](#external-consumers)).
 
 ### Split months
 
@@ -701,13 +715,15 @@ rows written after it, with disjoint ids. Those old rows are copied first:
    checksums.
 3. Copy the old rows in `[C, C')` into the existing v2 partitions with
    `INSERT ... ON CONFLICT (id, created_at) DO NOTHING`, in throttled batches.
-4. Verify that v2 now equals the baseline plus the old rows, then deploy
+4. Verify that v2 now equals the baseline plus the old rows, wait until every
+   serving replica has replayed past the last copy insert, then deploy
    `B = month(C)`, which drops the `NOT EXISTS` branch.
 
 These partitions also hold live originals, so they are never detached or
 dropped. To undo step 3, delete from v2 only the rows whose
 `(id, created_at)` exists in the old tables in `[C, C')`, while the
-`NOT EXISTS` readers are still deployed.
+`NOT EXISTS` readers are deployed. After step 4 that means redeploying them
+first and waiting until no release with `B` alone is serving.
 
 ### Loading a month
 
@@ -746,23 +762,27 @@ by the same role that owns the v2 parent:
 
 ### Mapping old rows
 
-The copy applies the same mapping as the old branch of the request-source
-helper:
+The copy applies the same owner and dimension mapping as the old branch of the
+request-source helper, and, for values that helper does not read, the live
+writer's rules:
 
 - **Owners.** `kilo_user_id` resolves to `user_numeric_id`. Anonymous ids and
   users missing from `kilocode_users` become null, as in `usage_hourly`.
   Where an anonymous row has no `http_ip_id`, the copy fills it from the
-  `anon:{ip}` id. `organization_id` resolves to `organization_numeric_id`, and
+  `anon:{ip}` id, normalized with the writer's `clientIpLiteral` (bare public
+  IP literal, no brackets, port or scope; anything else records no address). `organization_id` resolves to `organization_numeric_id`, and
   it must never become null: before loading a month, count rows whose
   organization no longer resolves (see [open questions](#open-questions)).
 - **Lookups.** Model, provider and project text resolve to `usage_model`,
   `usage_provider` and `usage_project`, capped at 256 characters as in the
-  rollup. Session ids resolve to `usage_session`. Missing values are inserted
-  before each batch, in a fixed order.
+  rollup. `session_id` and `parent_session_id` resolve to `usage_session` as the
+  Enkrypt writer resolves them: an empty string becomes null. Missing values are
+  inserted before each batch, in a fixed order.
 - **Timestamps.** `created_at` always comes from the usage row. Metadata
   `created_at` can be null (sales demo rows) and is not used. The writer sets
-  both to the same value, but the rollup source joins metadata only inside the
-  slice window, so before loading, count per month the metadata rows whose
+  both to the same value, but the rollup source joins metadata only inside a
+  window (the slice for `usage_hourly`, the whole hour for
+  `auto_routing_usage_hourly`), so before loading, count per month the metadata rows whose
   `created_at` is null or differs from the usage row. Those rows are the only
   ones where a v2 rebuild of an hour could differ from an old-table rebuild.
 - **Ids.** Copied ids are kept unchanged. Older ones predate UUIDv7, so no reader may
@@ -788,6 +808,10 @@ side:
 - sums of `cost` and each token column
 - an order-independent checksum, such as the sum of
   `hashtextextended(id::text || created_at::text, 0)`
+- per-column checksums over the resolved values of every lookup-id column
+  (sessions, `http_ip_id` and the other metadata lookups), joining v2's ids back
+  to their dictionaries; the rollup rebuilds below cannot catch these, because
+  neither builder groups by them
 - per-owner sums for a sample of users and organizations
 
 **After attaching, before `B` is lowered past the month:**
@@ -809,7 +833,8 @@ Split months are verified against their baseline instead (see
 This applies to months loaded as standalone tables. Split months are never
 detached.
 
-- **`B` not yet lowered past the month.** No reader sees it in v2. Detach it
+- **`B` not yet lowered past the month.** No shared-module reader sees it in
+  v2. Direct consumers of v2 may, so coordinate with them. Detach it
   with `DETACH PARTITION CONCURRENTLY` and drop it.
 - **`B` already lowered past the month.** Deploy a higher `B` first, wait until
   no instance with the lower `B` is serving, then detach and drop it.
@@ -839,6 +864,8 @@ copy of them until the copy finishes.
 - **Creation.**
   - `C` is set only in Phase 3, so Phase 1 and the cron create nothing below a
     floor, the planned first v2 month, kept in the same shared module as `C`.
+    The cron starts at the later of the floor and the current month and
+    creates that month and the two after it.
     The Phase 1 migration creates the floor month and the two after it, with
     hand-written partition DDL as in migration `0437`, since Drizzle cannot
     express partitions.
@@ -905,7 +932,7 @@ Every step follows `packages/db/AGENTS.md`.
 | History copy: build indexes on the loaded table | `SHARE` on the unattached table only | One burst of WAL per index | Plain `CREATE INDEX`, one index at a time, wait for replay to catch up between builds. |
 | History copy: `CHECK` and `ATTACH PARTITION` | `ACCESS EXCLUSIVE` on the loaded table, `SHARE UPDATE EXCLUSIVE` on the parent | Negligible: the matching `CHECK` skips the validation scan, and the matching indexes are adopted | Own transaction with `SET LOCAL lock_timeout` and bounded retry. |
 | History copy: split months after a rollback | Row locks on new rows in live partitions | Proportional to the copied rows | `INSERT ... ON CONFLICT DO NOTHING` in throttled batches with the same lag checks. |
-| History copy rollback | `DETACH PARTITION CONCURRENTLY`: `SHARE UPDATE EXCLUSIVE` on the parent | Negligible | Run outside a transaction block; retry after an interrupted detach with `DETACH ... FINALIZE`. |
+| History copy rollback | `DETACH PARTITION CONCURRENTLY`: `SHARE UPDATE EXCLUSIVE` on the parent while it waits, then a brief `ACCESS EXCLUSIVE` in its final phase, which waits for open readers of the parent and blocks v2 writes meanwhile | Negligible | Run outside a transaction block, at low traffic, with a bounded wait; retry after an interrupted detach with `DETACH ... FINALIZE`. |
 
 ## Phased rollout
 
@@ -979,18 +1006,20 @@ Wait until `C + W`. The steps run in this order, each as its own PR:
    `sales-demo.ts`), so their demo rows stay in the old tables. That is
    acceptable: the history copy carries them like any other row, and the
    rollup builders exclude them as they do today.
-2. **First-usage flag.** The flag is set only by personal writes, so
-   organization usage written to the old tables after the Phase 2 backfill is
-   not reflected in it. The probe keeps its old-table branch until here; rerun
-   the backfill from the old tables now that they no longer change, then remove
-   that branch. After Phase 5, v2 holds the full history and the probe needs no
-   second table.
-3. **Freeze.** A migration adds a statement-level trigger on both old tables
+2. **Freeze.** A migration adds a statement-level trigger on both old tables
    that raises on `INSERT`, `UPDATE`, `DELETE` and `TRUNCATE`, each in its own
    transaction with `SET LOCAL lock_timeout` and bounded retries. Revoking
    privileges alone does not freeze them yet: until STS Stage 2, runtime
-   connections act as the owner role (`services/sts/sql/harden-runtime-db-roles.sql`),
-   and Stage 2's grants must then exclude the archived tables.
+   connections act as the owner role
+   (`services/sts/sql/harden-runtime-db-roles.sql`). Stage 2 grants and then
+   verifies `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every table, so both
+   loops need an exception for the archived tables, which keep `SELECT` until
+   Phase 5d because readers still read them.
+3. **First-usage flag.** The flag is set only by personal writes, so
+   organization usage written to the old tables after the Phase 2 backfill is
+   not reflected in it. The probe keeps its old-table branch until here; rerun
+   the backfill from the now frozen old tables, then remove that branch. After
+   Phase 5, v2 holds the full history and the probe needs no second table.
 4. **Old pre-check.** At `C + 2W`, remove the old-table pre-check branch from
    the writer.
 5. **Docs.** Update `packages/db/AGENTS.md` and the schema comments: the old

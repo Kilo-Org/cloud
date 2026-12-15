@@ -237,11 +237,9 @@ export async function sendUpstreamAttempt({
   const encrypted = hasEncryptedReasoning(request);
   let probe =
     encrypted || hasFailoverRoute || tracksNotices
-      ? readAdmissionError(request, result.response, signal, encrypted)
+      ? readAdmissionError(request, result.response, signal, encrypted ? 'retry' : undefined)
       : undefined;
   if (encrypted && (await probe)?.code === INVALID_ENCRYPTED_CONTENT) {
-    // This is a history error, never a signal to switch credentials.
-    probe = undefined;
     const durationBudgetMs = Math.floor(upstreamDurationBudgetMs - (performance.now() - startedAt));
     if (!signal?.aborted && durationBudgetMs >= MIN_RETRY_BUDGET_MS) {
       const removed = stripEncryptedReasoning(request);
@@ -257,8 +255,15 @@ export async function sendUpstreamAttempt({
       result = await upstreamRequest({ ...upstream, durationBudgetMs });
       // The first attempt was dialled even if the retry never opened a connection.
       if (result.type === 'error') return { type: 'error', response: result.response };
-      if (hasFailoverRoute || tracksNotices)
-        probe = readAdmissionError(request, result.response, signal);
+      probe =
+        hasFailoverRoute || tracksNotices
+          ? readAdmissionError(
+              request,
+              result.response,
+              signal,
+              tracksNotices ? 'notice' : undefined
+            )
+          : undefined;
     }
   }
   const refusal = hasFailoverRoute ? await probe : undefined;
@@ -307,7 +312,8 @@ export async function sendUpstreamAttempt({
   return {
     type: 'success',
     response: result.response,
-    ...(refusal && { streamErrorCode: refusal.code }),
+    // A history rejection preserves the connection notice but never authorizes a credential switch.
+    ...(refusal && refusal.code !== INVALID_ENCRYPTED_CONTENT && { streamErrorCode: refusal.code }),
     ...(onUsageLimit && { onUsageLimit }),
     toolsAvailable: getToolsAvailable(request),
     toolsUsed: getToolsUsed(request),

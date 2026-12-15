@@ -28,10 +28,14 @@ function isRawRejection(raw: string): boolean {
   }
 }
 
-const previousRejection = z.strictObject({
-  code: z.literal(400),
+const previousError = z.strictObject({
+  code: z.number(),
   provider_name: z.string(),
   message: z.string(),
+  raw: z.string().optional(),
+});
+const previousRejection = previousError.extend({
+  code: z.literal(400),
   raw: z.string().refine(isRawRejection),
 });
 const routerMetadata = z.strictObject({
@@ -39,7 +43,7 @@ const routerMetadata = z.strictObject({
   error_type: z.literal('invalid_request').optional(),
   is_byok: z.boolean().optional(),
   raw: z.string().optional(),
-  previous_errors: z.array(previousRejection).optional(),
+  previous_errors: z.array(previousError).optional(),
 });
 const routerRejection = z
   .strictObject({
@@ -51,10 +55,10 @@ const routerRejection = z
     }),
   })
   .refine(({ message, metadata }) => {
-    const code = metadata.provider_error_code ?? metadata.provider_code;
-    if (code === INVALID_ENCRYPTED_CONTENT) return true;
+    const codes = [metadata.provider_error_code, metadata.provider_code];
+    if (codes.includes(INVALID_ENCRYPTED_CONTENT)) return true;
     return (
-      code === 'validation_error' &&
+      codes.includes('validation_error') &&
       (bedrockMessage.safeParse(message).success || (metadata.raw && isRawRejection(metadata.raw)))
     );
   });

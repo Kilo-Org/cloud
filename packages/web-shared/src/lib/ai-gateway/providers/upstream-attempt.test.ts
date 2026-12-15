@@ -310,23 +310,27 @@ describe('encrypted reasoning recovery', () => {
   }
 
   it('retries on the same route after processing comments, preserving summaries and the shared deadline', async () => {
-    const body = new ReadableStream({
-      async start(controller) {
-        controller.enqueue(new TextEncoder().encode(': OPENROUTER PROCESSING\n\n'));
-        await new Promise(resolve => setTimeout(resolve, 300));
-        controller.enqueue(new TextEncoder().encode(frame));
-        controller.close();
-      },
-    });
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
     const success = stream('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n');
-    const result = await attempt(stream(body), success);
-    if (result.type !== 'success') throw new Error('Expected retry response');
-    expect(result.response).toBe(success);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    try {
+      const pending = attempt(stream(readable), success);
+      await writer.write(new TextEncoder().encode(': OPENROUTER PROCESSING\n\n'));
+      await jest.advanceTimersByTimeAsync(19_999);
+      await writer.write(new TextEncoder().encode(frame));
+      await writer.close();
+      const result = await pending;
+      if (result.type !== 'success') throw new Error('Expected retry response');
+      expect(result.response).toBe(success);
+    } finally {
+      jest.useRealTimers();
+    }
     expect(applyProviderSpecificLogic).toHaveBeenCalledTimes(1);
     expect(upstreamRequest).toHaveBeenCalledTimes(2);
     const [[first], [retry]] = jest.mocked(upstreamRequest).mock.calls;
     expect(retry.provider).toBe(first.provider);
-    expect(retry.durationBudgetMs).toBeLessThan(upstreamDurationBudgetMs);
+    expect(retry.durationBudgetMs).toBe(upstreamDurationBudgetMs - 19_999);
     expect(retry.request.body).toEqual({
       model,
       stream: true,
@@ -400,8 +404,25 @@ describe('encrypted reasoning recovery', () => {
     };
   }
 
+  const earlierFailure = { code: 503, message: 'Unavailable', provider_name: 'Other', raw: '' };
+  const afterFallback = wrappedError(nativeError);
+  afterFallback.error.metadata.previous_errors.unshift(earlierFailure);
+  const mixedLookup = wrappedError(nativeError, 404);
+  mixedLookup.error.metadata.previous_errors.unshift(earlierFailure);
+
   it.each([
     ['provider_error_code', wrappedError(nativeError)],
+    ['a rejection following an unrelated provider failure', afterFallback],
+    [
+      'a specific provider_code alongside a generic provider_error_code',
+      {
+        error: {
+          code: 400,
+          message: 'Provider returned error',
+          metadata: { provider_code: nativeError.code, provider_error_code: 'validation_error' },
+        },
+      },
+    ],
     ['Bedrock validation diagnostic', wrappedError(bedrockError)],
     ['previous rejection masked by a lookup failure', wrappedError(nativeError, 404)],
   ] as const)('repairs image history after %s', async (_, body) => {
@@ -415,12 +436,14 @@ describe('encrypted reasoning recovery', () => {
     const success = stream('data: [DONE]\n\n');
     const result = await attempt(jsonResponse(body.error.code, body), success, { request });
     if (result.type !== 'success') throw new Error('Expected retry response');
+    expect(upstreamRequest).toHaveBeenCalledTimes(2);
     expect(result.response).toBe(success);
     expect(request.body.messages[0]).toEqual({ role: 'user', content: [image] });
     expect(request.body.messages[1]).not.toHaveProperty('reasoning_details');
   });
 
   it.each([
+    mixedLookup,
     wrappedError({ ...bedrockError, message: 'invalid input' }),
     wrappedError({ ...bedrockError, message: 'invalid input' }, 404),
     {
@@ -450,6 +473,7 @@ describe('encrypted reasoning recovery', () => {
     expect(upstreamRequest).toHaveBeenCalledTimes(1);
     expect(await response.json()).toEqual(wrappedError(nativeError));
   });
+  const compact = { type: 'compaction' as const, encrypted_content: 'preserve', id: 'compact' };
   const prompt = { role: 'user', content: 'private input' } as const;
   const tool = {
     type: 'function_call',
@@ -465,6 +489,7 @@ describe('encrypted reasoning recovery', () => {
         model: 'custom/alias',
         stream: true,
         input: [
+          compact,
           prompt,
           { type: 'reasoning', id: 'rs_test', encrypted_content: 'opaque', summary: [] },
           tool,
@@ -517,7 +542,7 @@ describe('encrypted reasoning recovery', () => {
         if (result.type !== 'success') throw new Error('Expected retry response');
         expect(result.response).toBe(success);
         expect(jest.mocked(upstreamRequest).mock.calls[1][0].request.body).toMatchObject({
-          input: [prompt, tool, output],
+          input: [compact, prompt, tool, output],
         });
         expect(log).toHaveBeenCalledTimes(1);
         expect(log).toHaveBeenCalledWith(expect.stringContaining('Stripped'), {
@@ -551,8 +576,7 @@ describe('encrypted reasoning recovery', () => {
     expect(request.body.messages).toEqual([{ role: 'assistant', content: 'kept' }, prompt]);
   });
 
-  it('never drops compaction items or retries a request without encrypted reasoning', async () => {
-    const compact = { type: 'compaction' as const, encrypted_content: 'preserve', id: 'compact' };
+  it('does not retry for a compaction item without encrypted reasoning', async () => {
     const request = {
       kind: 'responses',
       body: { model, input: [compact, prompt] },
@@ -854,11 +878,24 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   });
 
-  async function send(response: Response, stream = false, hasFailoverRoute = stream) {
+  async function send(
+    response: Response,
+    {
+      stream = false,
+      hasFailoverRoute = stream,
+      budget = upstreamDurationBudgetMs,
+      input = [],
+    }: {
+      stream?: boolean;
+      hasFailoverRoute?: boolean;
+      budget?: number;
+      input?: Extract<GatewayRequest, { kind: 'responses' }>['body']['input'];
+    } = {}
+  ) {
     jest.mocked(upstreamRequest).mockResolvedValue({ type: 'success', response } as never);
     return sendUpstreamAttempt({
       dataRegion: null,
-      upstreamDurationBudgetMs,
+      upstreamDurationBudgetMs: budget,
       hasFailoverRoute,
       providerContext: {
         provider: {
@@ -869,7 +906,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
         userByok: null,
       } as never,
       requestedModel: 'openai/gpt-6.1-sol',
-      request: { kind: 'responses', body: { model: 'gpt-6.1-sol', stream } } as never,
+      request: { kind: 'responses', body: { model: 'gpt-6.1-sol', stream, input } },
       fraudHeaders: {} as never,
       userId: owner.kiloUserId as string,
       organizationId: null,
@@ -979,11 +1016,44 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   });
 
+  it.each([
+    { budget: 500, calls: 1 },
+    { budget: upstreamDurationBudgetMs, calls: 2 },
+  ])(
+    'keeps the plan notice after an encrypted refusal with a $budget ms budget',
+    async ({ budget, calls }) => {
+      await send(usageLimitResponse());
+      jest.mocked(after).mockClear();
+      const body =
+        'data: {"type":"error","sequence_number":0,"code":"invalid_encrypted_content","message":"Rejected"}\n\n';
+      const refusal = () =>
+        new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+      jest
+        .mocked(upstreamRequest)
+        .mockClear()
+        .mockResolvedValueOnce({ type: 'success', response: refusal() });
+      const result = await send(refusal(), {
+        stream: true,
+        budget,
+        input: [{ type: 'reasoning', id: 'rs_test', encrypted_content: 'opaque', summary: [] }],
+      });
+      expect(upstreamRequest).toHaveBeenCalledTimes(calls);
+      expect(result).not.toHaveProperty('streamErrorCode');
+      if (result.type !== 'success') throw new Error('Expected a stream');
+      expect(await result.response.text()).toBe(body);
+      const task = jest.mocked(after).mock.calls[0]?.[0];
+      if (typeof task === 'function') await task();
+      await expect(readOpenAiChatGptUsageLimit(owner)).resolves.toMatchObject({
+        code: 'subscription_sharing_usage_limit_exceeded',
+      });
+    }
+  );
+
   it('updates the notice without holding back a final stream or authorizing a retry', async () => {
     jest.mocked(after).mockClear();
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     const response = new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
-    const result = await send(response, true, false);
+    const result = await send(response, { stream: true, hasFailoverRoute: false });
     expect(result).not.toHaveProperty('streamErrorCode');
     const original = response.text();
     const body =
@@ -1007,7 +1077,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
       `data: ${JSON.stringify({ type: 'error', error: { code, message: 'Rejected' } })}\n\n`;
     const result = await send(
       new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
-      true
+      { stream: true }
     );
     if (result.type !== 'success') throw new Error('Expected a stream');
     expect(await result.response.text()).toBe(body);
@@ -1024,7 +1094,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
       'event: error\ndata: {"type":"error","sequence_number":0,"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Rejected","resets_in_seconds":3600}}\n\n';
     const result = await send(
       new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
-      true
+      { stream: true }
     );
     expect(result).toMatchObject({
       type: 'success',

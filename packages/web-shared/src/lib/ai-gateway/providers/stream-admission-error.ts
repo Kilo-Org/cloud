@@ -241,10 +241,10 @@ export async function readAdmissionError(
   request: GatewayRequest,
   response: Response,
   signal?: AbortSignal,
-  checkEncryptedReasoning = false
+  encryptedReasoning?: 'retry' | 'notice'
 ): Promise<StreamAdmissionError | undefined> {
   if (
-    checkEncryptedReasoning &&
+    encryptedReasoning === 'retry' &&
     (response.status === 400 || response.status === 404) &&
     !signal?.aborted
   ) {
@@ -297,8 +297,7 @@ export async function readAdmissionError(
       const { done, value } = await reader.read();
       if (done) {
         if (stopped || pending || decoder.decode()) return undefined;
-        if (refusal?.code === INVALID_ENCRYPTED_CONTENT && !checkEncryptedReasoning)
-          return undefined;
+        if (refusal?.code === INVALID_ENCRYPTED_CONTENT && !encryptedReasoning) return undefined;
         return refusal ?? undefined;
       }
       size += value.byteLength;
@@ -313,7 +312,7 @@ export async function readAdmissionError(
           frame.split(/\r\n|\r|\n/).every(line => line.startsWith(':'))
         ) {
           // Don't hold back normal lifecycle events or slow streams for the longer window.
-          if (checkEncryptedReasoning && !extended && frame === ': OPENROUTER PROCESSING') {
+          if (encryptedReasoning === 'retry' && !extended && frame === ': OPENROUTER PROCESSING') {
             extended = true;
             clearTimeout(timer);
             timer = setTimeout(stop, ENCRYPTED_REASONING_PROBE_MS);
@@ -330,7 +329,7 @@ export async function readAdmissionError(
         if (refusal && index === 0) return undefined;
         const payload: unknown = JSON.parse(match[2]);
         if (
-          checkEncryptedReasoning &&
+          encryptedReasoning &&
           index === 0 &&
           (!match[1] || match[1] === 'error') &&
           isRecord(payload) &&
@@ -351,7 +350,7 @@ export async function readAdmissionError(
           };
         } else {
           if (refusal || match[1] || !isRecord(payload) || !payload.error) return undefined;
-          const rejection = checkEncryptedReasoning && encryptedReasoningError.safeParse(payload);
+          const rejection = encryptedReasoning && encryptedReasoningError.safeParse(payload);
           if (rejection && rejection.success) refusal = rejection.data.error;
           else {
             const { error } = chatError.parse(payload);

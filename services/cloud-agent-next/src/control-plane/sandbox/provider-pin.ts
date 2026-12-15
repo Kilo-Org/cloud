@@ -51,6 +51,7 @@ export type EnsureAllocationInput = {
   egressAllowlist?: string[];
   egressAudit?: boolean;
   isolatedReadOnlyRepository?: string;
+  includeStandardGitDomains?: boolean;
 };
 
 export type LegacyCutover = {
@@ -87,6 +88,7 @@ export function pinFromInput(
       sandboxKind: input.sandboxKind,
       egressMode: policy.data.egressMode,
       egressAudit: policy.data.egressAudit,
+      includeStandardGitDomains: input.includeStandardGitDomains,
     })
   ) {
     throw new ProviderCreationError('invalid_configuration');
@@ -133,6 +135,9 @@ export function pinFromInput(
             env: env,
             repositoryUrl,
             cloudAgentMcp,
+            ...(input.includeStandardGitDomains === undefined
+              ? {}
+              : { includeStandardGitDomains: input.includeStandardGitDomains }),
           }),
         }),
     ...(input.byoc ? { byoc: input.byoc } : {}),
@@ -140,6 +145,7 @@ export function pinFromInput(
     ...(isolatedRepository.data === undefined
       ? {}
       : { isolatedReadOnlyRepository: isolatedRepository.data }),
+    ...(input.includeStandardGitDomains === false ? { includeStandardGitDomains: false } : {}),
     // Only an EC2 stack proxy needs the list: it terminates TLS for these hosts in open mode too.
     ...(provider === 'aws-ec2' && networkSecrets.length > 0
       ? {
@@ -162,7 +168,10 @@ export async function readProviderPin(
   } catch {
     return null;
   }
-  if (!z.boolean().optional().safeParse(pin.egressAudit).success) {
+  if (
+    !z.boolean().optional().safeParse(pin.egressAudit).success ||
+    !z.boolean().optional().safeParse(pin.includeStandardGitDomains).success
+  ) {
     throw new ProviderCreationError('invalid_configuration');
   }
   if (pin.egressAllowlist !== undefined) {
@@ -197,6 +206,7 @@ export async function readProviderPin(
       sandboxKind: pin.sandboxKind,
       egressMode: request.egressMode,
       egressAudit: request.egressAudit,
+      includeStandardGitDomains: pin.includeStandardGitDomains,
     })
   ) {
     throw new ProviderCreationError('invalid_configuration');

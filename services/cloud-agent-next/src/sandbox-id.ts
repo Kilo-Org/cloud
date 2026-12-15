@@ -10,7 +10,7 @@ import {
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { providerUsesOutboundCredentialProxy } from './shared/sandbox-provider.js';
 import type { AgentSandboxProvider, SandboxId, Env } from './types.js';
-import { CODE_REVIEW_PLATFORM } from './session-identity.js';
+import { isUnattendedReadOnlyReviewOrigin } from './shared/review-origin.js';
 
 export const MANAGED_SCM_OUTBOUND_HANDLER = 'managedScm';
 
@@ -216,8 +216,8 @@ export function cloudflareSandboxSmallNativeReplacement(input: {
   billingOrigin?: string;
 }): SandboxAllocation | undefined {
   if (
-    input.billingOrigin === CODE_REVIEW_PLATFORM ||
-    input.createdOnPlatform === CODE_REVIEW_PLATFORM
+    isUnattendedReadOnlyReviewOrigin(input.billingOrigin) ||
+    isUnattendedReadOnlyReviewOrigin(input.createdOnPlatform)
   ) {
     return undefined;
   }
@@ -333,5 +333,8 @@ export async function generateSandboxId(
     if (prefix === undefined) throw new Error(RETIRED_SHARED_SANDBOX_MESSAGE);
     return hashToSandboxId(sessionId, prefix);
   }
-  return hashToSandboxId(sessionId, options.createdOnPlatform === 'code-review' ? 'crv' : 'ses');
+  return hashToSandboxId(
+    sessionId,
+    isUnattendedReadOnlyReviewOrigin(options.createdOnPlatform) ? 'crv' : 'ses'
+  );
 }

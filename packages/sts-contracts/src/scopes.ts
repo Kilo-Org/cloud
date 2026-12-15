@@ -1054,6 +1054,7 @@ export const STS_SCOPE_WORKLOADS = {
   [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope]: [
     'web',
     'kilo-code-review-worker',
+    'kilo-code-review-eval',
     'security-auto-analysis',
     'cloudflare-webhook-agent-ingest',
   ],

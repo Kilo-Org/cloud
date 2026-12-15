@@ -9,6 +9,10 @@ import {
   GH_API_INPUT_FLAG_TOKENS,
 } from '../shared/github-review-bash-rules.js';
 import { matchesKiloPermissionPattern } from '../shared/profile-permission-policy.js';
+import {
+  isCodeReviewReplayOrigin,
+  isUnattendedReadOnlyReviewOrigin,
+} from '../shared/review-origin.js';
 
 const DEFAULT_DENIED_COMMAND_PATTERNS = ['rm -rf', 'sudo rm', 'mkfs', 'dd if='];
 
@@ -863,6 +867,108 @@ const SECURITY_AGENT_SHELL_SYNTAX_DENIES = [
   '*{*,*}*',
 ];
 
+/**
+ * Code Review Eval replay runs inside a sealed snapshot with no forge or remote
+ * access. This default-deny policy admits only local read-only inspection: no
+ * network tools, no forge CLIs, no remote git transport and no file creation.
+ * The existing dangerous-option and output-redirect denials stay in force.
+ */
+const CODE_REVIEW_REPLAY_ALLOWED_COMMANDS = [
+  'ls',
+  'cat',
+  'pwd',
+  'echo',
+  'date',
+  'stat',
+  'file',
+  'head',
+  'tail',
+  'wc',
+  'nl',
+  'cut',
+  'tr',
+  'jq',
+  'cd',
+  'find',
+  'grep',
+  'rg',
+  'sort',
+  'uniq',
+];
+
+const CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS = ['diff', 'log', 'show', 'status', 'rev-parse'];
+
+const CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS = [
+  // `find`, `sort`, `uniq` and the git reads keep the live review option denials.
+  'sort -o *',
+  'sort * -o *',
+  'sort -o\t*',
+  'sort * -o\t*',
+  'sort -o?*',
+  'sort * -o?*',
+  'sort --output*',
+  'sort * --output*',
+  'sort --o*',
+  'sort * --o*',
+  'find *-exec*',
+  'find *-ok*',
+  'find *-delete*',
+  'find *-fprint*',
+  'find *-fls*',
+  'sort -o',
+  'sort -o*',
+  'sort -*o',
+  'sort --output',
+  'sort --output*',
+  'sort * -o',
+  'sort * -o*',
+  'sort * -*o',
+  'sort * --output',
+  'sort * --output*',
+  'sort *--compress-program*',
+  'sort *--co*',
+  'uniq * *',
+  'rg *--pre*',
+  'rg *--pre-glob*',
+  '* /proc/*',
+  '* /proc/*/environ*',
+  'gh',
+  'glab',
+  'bb',
+  'git fetch',
+  'git pull',
+  'git remote',
+  'git ls-remote',
+  'git clone',
+  'git submodule',
+  'git credential',
+  'git config',
+  'mkdir',
+  'touch',
+  'curl',
+  'wget',
+];
+
+const CODE_REVIEW_REPLAY_GIT_READ_DENIED_OPTION_PATTERNS = [
+  'git diff *--output*',
+  'git log *--output*',
+  'git show *--output*',
+  'git diff *--ext-diff*',
+  'git log *--ext-diff*',
+  'git show *--ext-diff*',
+  'git diff *--text*',
+  'git log *--text*',
+  'git show *--text*',
+  'git log *--all*',
+  '* /proc/*',
+  '* /proc/*/environ*',
+];
+
+const CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS = [
+  ...CODE_REVIEW_REPLAY_ALLOWED_COMMANDS,
+  ...CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS.map(subcommand => `git ${subcommand}`),
+].map(command => `${command} *>*`);
+
 const SECURITY_REMEDIATION_ALLOWED_COMMANDS = [
   'ls',
   'cat',
@@ -1326,7 +1432,29 @@ export function getCommandGuardPolicy(
     };
   }
 
-  if (createdOnPlatform === 'code-review') {
+  if (isCodeReviewReplayOrigin(createdOnPlatform)) {
+    return {
+      policyName: 'code-review-replay-read-only',
+      allowed: CODE_REVIEW_REPLAY_ALLOWED_COMMANDS,
+      denied: [
+        ...DEFAULT_DENIED_COMMAND_PATTERNS,
+        ...CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS,
+        'git',
+      ],
+      allowedAfterDenied: CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
+        `git ${subcommand}`,
+        `git ${subcommand} *`,
+      ]),
+      deniedAfterAllowedOverrides: [
+        ...CODE_REVIEW_REPLAY_GIT_READ_DENIED_OPTION_PATTERNS,
+        ...CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS,
+        ...CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS,
+      ],
+      defaultDeny: true,
+    };
+  }
+
+  if (isUnattendedReadOnlyReviewOrigin(createdOnPlatform)) {
     if (platform === 'bitbucket') {
       const exactAllowed = bitbucketReviewId
         ? bitbucketCodeReviewAllowedCommands(bitbucketReviewId)

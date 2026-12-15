@@ -53,7 +53,10 @@ import { WEBHOOK_WORKLOAD } from '../../internal-service-auth.js';
 import {
   CODE_REVIEW_PLATFORM,
   CODE_REVIEW_WORKLOAD,
+  isCodeReviewReplayOrigin,
   isTrustedCodeReviewAllocationOrigin,
+  isTrustedCodeReviewReplayOrigin,
+  isUnattendedReadOnlyReviewOrigin,
 } from '../../session-identity.js';
 
 type SessionPrepareHandlers = {
@@ -421,15 +424,21 @@ const prepareSessionHandler = internalApiProtectedProcedure
       // Worker's service token or its `code-review` bot grant admits it.
       if (
         request.runtime?.sandboxAllocation !== undefined &&
-        request.options?.createdOnPlatform === CODE_REVIEW_PLATFORM &&
-        !isTrustedCodeReviewAllocationOrigin({
-          ...(ctx.internalServiceWorkload === undefined
-            ? {}
-            : { internalServiceWorkload: ctx.internalServiceWorkload }),
-          ...(ctx.botWorkGrant === undefined
-            ? {}
-            : { botGrantPlatform: ctx.botWorkGrant.platform }),
-        })
+        isUnattendedReadOnlyReviewOrigin(request.options?.createdOnPlatform) &&
+        !(isCodeReviewReplayOrigin(request.options?.createdOnPlatform)
+          ? isTrustedCodeReviewReplayOrigin({
+              ...(ctx.internalServiceWorkload === undefined
+                ? {}
+                : { internalServiceWorkload: ctx.internalServiceWorkload }),
+            })
+          : isTrustedCodeReviewAllocationOrigin({
+              ...(ctx.internalServiceWorkload === undefined
+                ? {}
+                : { internalServiceWorkload: ctx.internalServiceWorkload }),
+              ...(ctx.botWorkGrant === undefined
+                ? {}
+                : { botGrantPlatform: ctx.botWorkGrant.platform }),
+            }))
       ) {
         throw new TRPCError({
           code: 'BAD_REQUEST',

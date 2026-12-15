@@ -178,6 +178,7 @@ describe('contracts', () => {
         workloads: [
           'web',
           'kilo-code-review-worker',
+          'kilo-code-review-eval',
           'security-auto-analysis',
           'cloudflare-webhook-agent-ingest',
         ],

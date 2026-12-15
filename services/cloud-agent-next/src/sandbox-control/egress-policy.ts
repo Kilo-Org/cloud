@@ -53,6 +53,12 @@ type AllowlistContext = {
   repositoryUrls?: readonly string[];
   networkSecretHosts?: readonly string[];
   cloudAgentMcp?: boolean;
+  /**
+   * Whether the standard forge hosts (`GIT_DOMAINS`) join every allowlist.
+   * Defaults to true. Code Review Eval replay passes false so the container
+   * reaches only the facade, session sync and its sealed snapshot host.
+   */
+  includeStandardGitDomains?: boolean;
 };
 
 function repositoryTargets(input: AllowlistContext): string[] {
@@ -88,14 +94,18 @@ function contextHosts(input: AllowlistContext): string[] {
   ];
 }
 
-function compileAllowlist(allowlist: readonly string[], targets: string[]): string[] {
+function compileAllowlist(
+  allowlist: readonly string[],
+  targets: string[],
+  includeStandardGitDomains = true
+): string[] {
   try {
     const urls = targets.map(value => new URL(value));
     if (urls.some(url => url.protocol !== 'https:' || url.port || url.username || url.password))
       throw new ProviderCreationError('invalid_configuration');
     return nativeEgressAllowlistSchema.parse([
       ...allowlist,
-      ...GIT_DOMAINS,
+      ...(includeStandardGitDomains ? GIT_DOMAINS : []),
       ...urls.map(url => url.hostname),
     ]);
   } catch {
@@ -119,7 +129,8 @@ export function buildNativeEgressAllowlist(
       CLOUD_AGENT_SESSION_SYNC_ORIGIN,
       ...(input.providerRoutingTargets ?? []),
       ...repositoryTargets(input),
-    ]
+    ],
+    input.includeStandardGitDomains !== false
   );
 }
 
@@ -128,7 +139,12 @@ type EgressPin = {
   egressAudit?: boolean;
   isolatedReadOnlyRepository?: string;
 };
-type EgressRequest = { egressMode?: EgressMode; egressAllowlist?: string[]; egressAudit?: boolean };
+type EgressRequest = {
+  egressMode?: EgressMode;
+  egressAllowlist?: string[];
+  egressAudit?: boolean;
+  includeStandardGitDomains?: boolean;
+};
 
 /**
  * Match the deployed baseline only for an immutable active pin. Never rewrite that pin or broaden its access.
@@ -164,7 +180,8 @@ export function matchesActiveEgressPolicy(
         CLOUD_AGENT_SESSION_SYNC_ORIGIN,
         ...Object.values(targets.targets),
         ...repositoryTargets(input),
-      ]
+      ],
+      (input.includeStandardGitDomains ?? input.request.includeStandardGitDomains) !== false
     );
     return JSON.stringify(previous) === JSON.stringify(stored);
   } catch {

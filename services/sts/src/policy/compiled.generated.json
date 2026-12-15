@@ -2970,7 +2970,6 @@
       "subject": "105242345012212103847"
     },
     "secrets": [
-      "KWF_GITHUB_PAT",
       "KWF_GPG_SIGNING_KEY",
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],

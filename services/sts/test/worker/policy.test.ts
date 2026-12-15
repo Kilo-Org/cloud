@@ -2589,7 +2589,7 @@ describe('the shipped KWF security workload policies', () => {
       '105242345012212103847',
       ['uts:bot-token.mint'],
       publisherGrants,
-      ['KWF_GITHUB_PAT', 'KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+      ['KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [
       'kwf-fixer-launcher',

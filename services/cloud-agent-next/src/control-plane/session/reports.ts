@@ -30,6 +30,7 @@ import {
   type ControlPlaneFailureClassification,
 } from '../../telemetry/control-plane-failure.js';
 import type { ReportAnchor } from '../../sandbox-session/report-outbox.js';
+import { storedDiagnosticText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 
 /**
@@ -159,7 +160,7 @@ function diagnosticForFailure(
   if (code === 'workspace_setup_failed') {
     errorMessageRedacted = facts.workspaceSubtype
       ? workspaceFailureMessage(facts.workspaceSubtype)
-      : 'Workspace setup failed';
+      : (storedDiagnosticText(message.reason) ?? 'Workspace setup failed');
   } else if (code === 'assistant_error') {
     errorMessageRedacted = assistantFailureMessage(facts.assistantReason ?? 'unknown');
   }

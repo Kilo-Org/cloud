@@ -90,10 +90,22 @@ describe('grantIssueFailure', () => {
     });
   });
 
-  it('leaves a denied GitHub reason on the generic workspace failure', () => {
+  it.each(['no_installation_found', 'repository_not_installed', 'integration_mismatch'] as const)(
+    'names GitHub %s as a repository-access denial',
+    reason => {
+      expect(
+        grantIssueFailure(new ScmCapabilityIssueError('github', reason), 'credential_grant_failed')
+      ).toEqual({
+        reason: 'github_repository_access_denied',
+        stage: 'credential_grant_failed',
+      });
+    }
+  );
+
+  it('keeps another GitHub broker refusal on the generic workspace failure', () => {
     expect(
       grantIssueFailure(
-        new ScmCapabilityIssueError('github', 'repository_not_installed'),
+        new ScmCapabilityIssueError('github', 'invalid_grant'),
         'credential_grant_failed'
       )
     ).toEqual({

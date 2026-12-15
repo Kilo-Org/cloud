@@ -271,6 +271,7 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'workspace_setup_failed',
   'credential_upgrade_required',
   'repository_access_failed',
+  'github_repository_access_denied',
   'github_installation_token_rejected',
   'github_ip_allow_list',
   'agent_unavailable',

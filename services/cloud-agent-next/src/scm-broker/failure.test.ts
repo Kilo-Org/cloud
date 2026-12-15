@@ -156,6 +156,25 @@ describe('SCM failures survive issuance and build authorization', () => {
     ).rejects.toMatchObject({ kind: 'denied' });
   });
 
+  it.each(['no_installation_found', 'repository_not_installed', 'integration_mismatch'] as const)(
+    'carries the GitHub %s lookup denial to the caller',
+    reason => {
+      expect(new ScmCapabilityIssueError('github', reason)).toMatchObject({
+        kind: 'denied',
+        githubCapabilityDenialReason: reason,
+      });
+    }
+  );
+
+  it('keeps an unnamed failure and another platform without a GitHub denial reason', () => {
+    expect(
+      new ScmCapabilityIssueError('github', 'rpc_error').githubCapabilityDenialReason
+    ).toBeUndefined();
+    expect(
+      new ScmCapabilityIssueError('gitlab', 'no_integration_found').githubCapabilityDenialReason
+    ).toBeUndefined();
+  });
+
   it.each(['github', 'gitlab', 'bitbucket'] as const)(
     'keeps %s transport and unknown failures retryable',
     platform => {

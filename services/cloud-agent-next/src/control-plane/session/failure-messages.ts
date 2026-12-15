@@ -26,6 +26,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   credential_upgrade_required: SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE,
   repository_access_failed:
     'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
+  github_repository_access_denied:
+    'The Kilo GitHub App cannot access this repository. Install or update the Kilo GitHub App on GitHub, then try again.',
   github_installation_token_rejected:
     'GitHub did not issue a repository credential. Try again shortly.',
   github_ip_allow_list:
@@ -100,6 +102,7 @@ export function isControlPlaneFailureReason(value: string): value is ControlPlan
 const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
   'byoc_aws_quota_exceeded',
   'byoc_aws_stack_outdated',
+  'github_repository_access_denied',
   'github_installation_token_rejected',
   'github_ip_allow_list',
   'disk_recovery_pending',
@@ -109,6 +112,23 @@ export function immediateFailureText(reason: string): string {
   return isControlPlaneFailureReason(reason) && IMMEDIATE_FAILURE_COPY.has(reason)
     ? CONTROL_REASON_MESSAGES[reason]
     : reason;
+}
+
+/**
+ * Reasons whose stored run diagnostic carries their actionable sentence instead
+ * of the generic workspace failure. Only a reason that names a confirmed cause
+ * belongs here; every other reason keeps its existing stored copy.
+ */
+const STORED_DIAGNOSTIC_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
+  'github_repository_access_denied',
+]);
+
+export function storedDiagnosticText(reason: string | null): string | undefined {
+  return reason !== null &&
+    isControlPlaneFailureReason(reason) &&
+    STORED_DIAGNOSTIC_COPY.has(reason)
+    ? CONTROL_REASON_MESSAGES[reason]
+    : undefined;
 }
 
 /**

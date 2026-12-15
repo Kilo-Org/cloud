@@ -255,6 +255,28 @@ describe('projectSettledMessageFailure', () => {
     });
   });
 
+  it('attributes a GitHub repository-access denial to the user and stores its sentence', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'github_repository_access_denied' }),
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      failureResponsibility: 'user',
+      failureReason: 'source_control_authentication',
+      diagnostic: {
+        errorMessageRedacted:
+          'The Kilo GitHub App cannot access this repository. Install or update the Kilo GitHub App on GitHub, then try again.',
+      },
+    });
+    // The route records the denial as a reason without a subtype, so the public
+    // subtype and the message facts stay as they are.
+    expect(report?.run.workspaceFailureSubtype).toBeUndefined();
+  });
+
   it('keeps the wrapper IP allow-list subtype path attributed to the user', () => {
     const report = buildControlPlaneMessageReport({
       cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',

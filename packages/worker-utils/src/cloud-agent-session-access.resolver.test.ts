@@ -352,7 +352,48 @@ describe('resolveHostedSessionAccess', () => {
         },
         noVerifierReader.readSessionSync
       )
-    ).resolves.toEqual({ status: 'denied', reason: 'conflict' });
+    ).resolves.toEqual({ status: 'denied', reason: 'unknown_lineage' });
+  });
+
+  it('denies an unscoped cloud-less record without a verifier and never falls back to legacy', async () => {
+    const fake = fakeDb(new Map());
+    const { readSessionSync } = readerReturning(
+      live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' })
+    );
+    await expect(
+      resolveHostedSessionAccess(
+        fake.db as never,
+        { kiloUserId: USER, kiloSessionId: CHILD },
+        readSessionSync
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'unknown_lineage' });
+    expect(fake.selected).not.toContain('cli_sessions_v2');
+  });
+
+  it('resolves a confirmed local CLI cloud-less record only when the verifier reports no hosted lineage', async () => {
+    const fake = fakeDb(new Map());
+    const { readSessionSync } = readerReturning(
+      live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' })
+    );
+    await expect(
+      resolveHostedSessionAccess(
+        fake.db as never,
+        { kiloUserId: USER, kiloSessionId: CHILD },
+        readSessionSync,
+        {
+          verifyHostedDescendantLineage: async () => ({ ok: true as const, lineage: null }),
+        }
+      )
+    ).resolves.toMatchObject({
+      status: 'resolved',
+      source: 'session_sync',
+      identity: {
+        kiloSessionId: CHILD,
+        cloudAgentSessionId: null,
+        cloudAgentSessionScopeId: null,
+        lineage: { kind: 'local_cli' },
+      },
+    });
   });
 
   it('denies a verified descendant when its root is deleted or retiring on scoped and unscoped reads', async () => {

@@ -286,9 +286,10 @@ export type HostedSessionRowQuery = {
 
 /**
  * The strict hosted-session row contract. Session Sync and the workspace manifest are
- * authoritative; a local CLI session answers `local_cli`, a deleted/retiring/wrong-tenant/
- * revoked/conflicting/unavailable result answers `denied`, and `cli_sessions_v2` is read only
- * after the shared truth table allows a confirmed historical fallback.
+ * authoritative; a confirmed local CLI session answers `local_cli`, a deleted/retiring/
+ * wrong-tenant/revoked/conflicting/unavailable or unverified cloud-less record answers `denied`,
+ * and `cli_sessions_v2` is read only after the shared truth table allows a confirmed historical
+ * fallback.
  */
 export type HostedSessionRowResolution =
   | {

@@ -292,11 +292,26 @@ describe('resolveHostedSessionRow', () => {
     });
   });
 
-  it('reports a local CLI session from its native Session Sync lineage', async () => {
+  it('denies a default lookup of an unverified cloud-less record without reading cli_sessions_v2', async () => {
     const fake = fakeDb(new Map());
     const resolution = await resolveHostedSessionRow(
       fake.db as never,
       { userId: USER, identity: { sessionId: KILO } },
+      readerReturning(live({ cloudAgentSessionId: null }, { kind: 'unknown' }))
+    );
+    expect(resolution).toEqual({ status: 'denied', reason: 'unknown_lineage' });
+    expect(fake.selected).not.toContain('cli_sessions_v2');
+  });
+
+  it('reports a confirmed local CLI session when the verifier reports no hosted lineage', async () => {
+    const fake = fakeDb(new Map());
+    const resolution = await resolveHostedSessionRow(
+      fake.db as never,
+      {
+        userId: USER,
+        identity: { sessionId: KILO },
+        verifyHostedDescendantLineage: async () => ({ ok: true, lineage: null }),
+      },
       readerReturning(live({ cloudAgentSessionId: null }, { kind: 'unknown' }))
     );
     expect(resolution).toEqual({ status: 'local_cli', sessionID: KILO });

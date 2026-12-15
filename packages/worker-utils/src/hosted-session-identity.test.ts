@@ -251,7 +251,7 @@ describe('classifySessionSyncIdentityResponse', () => {
     expect(org).toMatchObject({ kind: 'resolved', identity: { tenant: orgTenant } });
   });
 
-  it('maps a cloud-less summary as local CLI and does not infer descendant scope', () => {
+  it('keeps a cloud-less summary lineage unknown and does not infer local CLI or descendant scope', () => {
     expect(
       classifySessionSyncIdentityResponse({
         response: {
@@ -267,7 +267,7 @@ describe('classifySessionSyncIdentityResponse', () => {
         kiloSessionId: 'ses_child',
         cloudAgentSessionId: null,
         cloudAgentSessionScopeId: null,
-        lineage: { kind: 'local_cli' },
+        lineage: { kind: 'unknown' },
       },
     });
     expect(

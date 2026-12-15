@@ -36,6 +36,7 @@ export type HostedSessionLineage =
       rootKiloSessionId: string;
       rootCloudAgentSessionId: string;
     }
+  | { kind: 'unknown' }
   | { kind: 'local_cli' };
 
 /** Server-verified hosted root ancestry for a descendant/subagent session. */
@@ -120,6 +121,7 @@ export type LegacyFallbackDeniedReason =
   | 'revoked'
   | 'conflict'
   | 'unavailable'
+  | 'unknown_lineage'
   | 'unknown_without_historical_evidence';
 
 export type LegacyFallbackDecision =
@@ -259,7 +261,7 @@ export function classifySessionSyncIdentityResponse(input: {
         return { kind: 'conflict', reason: 'identifier_pair_mismatch' };
       }
       const resolvedLineage: HostedSessionLineage =
-        summary.cloudAgentSessionId !== null ? { kind: 'standalone' } : { kind: 'local_cli' };
+        summary.cloudAgentSessionId !== null ? { kind: 'standalone' } : { kind: 'unknown' };
       const cloudAgentSessionScopeId = summary.cloudAgentSessionId;
       return {
         kind: 'resolved',

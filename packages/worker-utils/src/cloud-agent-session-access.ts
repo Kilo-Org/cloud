@@ -756,11 +756,13 @@ async function readSessionSyncOutcome(
  * Order: committed delete ledger and live workspace manifest, then the retirement journal, then
  * the creator-scoped Session Sync identity index, then the shared legacy fallback decision. A
  * Session Sync failure or a denied outcome never falls back. Standalone roots answer from Session
- * Sync without a workspace row. A descendant requires server-verified hosted lineage from
- * `verifyHostedDescendantLineage`; the proof's root is validated as a live hosted chat in the
- * same creator and tenant, its committed delete and retirement state is checked, and a requested
- * upload scope must equal the verified root Cloud Agent id. Client-written session entity
- * parent fields are never used as proof. `legacyHistoricalEvidence` must come from an independent
+ * Sync without a workspace row. A cloud-less record has unknown lineage: without
+ * `verifyHostedDescendantLineage` it is denied as `unknown_lineage` and never falls back; a null
+ * proof confirms a local CLI session only for an unscoped read. A descendant proof's root is
+ * validated as a live hosted chat in the same creator and tenant, its committed delete and
+ * retirement state is checked, and a requested upload scope must equal the verified root Cloud
+ * Agent id. Client-written session entity parent fields are never used as proof.
+ * `legacyHistoricalEvidence` must come from an independent
  * durable record confirming a historical hosted row; a manifest-backed historical row with an
  * absent Session Sync summary may then use an exact-match legacy row, while an unavailable
  * Session Sync result still denies access.
@@ -932,9 +934,7 @@ export async function resolveHostedSessionAccess(
     if (identity.cloudAgentSessionId === null) {
       const verifyLineage = options.verifyHostedDescendantLineage;
       if (verifyLineage === undefined) {
-        if (query.expectedCloudAgentSessionScopeId !== undefined) {
-          return { status: 'denied', reason: 'conflict' };
-        }
+        return { status: 'denied', reason: 'unknown_lineage' };
       } else {
         let verified: Awaited<ReturnType<HostedDescendantLineageVerifier>>;
         try {
@@ -954,6 +954,11 @@ export async function resolveHostedSessionAccess(
           if (query.expectedCloudAgentSessionScopeId !== undefined) {
             return { status: 'denied', reason: 'conflict' };
           }
+          identity = {
+            ...identity,
+            cloudAgentSessionScopeId: null,
+            lineage: { kind: 'local_cli' },
+          };
         } else {
           const proof = verified.lineage;
           if (

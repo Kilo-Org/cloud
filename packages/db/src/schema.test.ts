@@ -332,6 +332,73 @@ it('migration 0370 keeps one busy-table lock per transaction', () => {
   expect(createTables).not.toContain('ALTER TABLE');
 });
 
+describe('migration 0479 stages owner foreign keys after the new-table transaction', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0479_custom_github_apps_schema.sql'),
+    'utf8'
+  );
+  const chunks = migration
+    .split('--> statement-breakpoint')
+    .map(chunk => chunk.replace(/^\s*--.*$/gm, '').trim())
+    .filter(Boolean);
+
+  it('keeps each busy-table foreign key in its own bounded lock transaction', () => {
+    const transactions: string[][] = [[]];
+    let open = true;
+    for (const chunk of chunks) {
+      if (chunk === 'COMMIT;') {
+        open = false;
+        continue;
+      }
+      if (chunk === 'BEGIN;') {
+        transactions.push([]);
+        open = true;
+        continue;
+      }
+      if (open) transactions.at(-1)!.push(chunk);
+      else transactions.push([chunk]);
+    }
+
+    const first = transactions[0]!;
+    expect(first.some(statement => statement.includes('CREATE TABLE "github_custom_apps"'))).toBe(
+      true
+    );
+    expect(first.some(statement => statement.includes('FOREIGN KEY'))).toBe(false);
+    expect(
+      first.some(
+        statement => statement.includes('kilocode_users') || statement.includes('organizations')
+      )
+    ).toBe(false);
+
+    const foreignKeys = transactions.filter(statements =>
+      statements.some(
+        statement =>
+          statement.includes('ALTER TABLE "github_custom_apps" ADD CONSTRAINT') &&
+          statement.includes('FOREIGN KEY')
+      )
+    );
+    expect(foreignKeys).toHaveLength(4);
+    for (const statements of foreignKeys) {
+      const alteredParents = ['kilocode_users', 'organizations'].filter(parent =>
+        statements.some(statement => statement.includes(`REFERENCES "public"."${parent}"`))
+      );
+      expect(alteredParents).toHaveLength(1);
+      const lockTimeout = statements.findIndex(statement =>
+        statement.startsWith('SET LOCAL lock_timeout')
+      );
+      const alter = statements.findIndex(statement =>
+        statement.includes('ALTER TABLE "github_custom_apps" ADD CONSTRAINT')
+      );
+      expect(lockTimeout).toBeGreaterThan(-1);
+      expect(lockTimeout).toBeLessThan(alter);
+      const block = statements[alter]!;
+      expect(block).toContain('pg_constraint');
+      expect(block).toContain('lock_not_available');
+      expect(block).toMatch(/END \$\$;$/);
+    }
+  });
+});
+
 describe('migration 0455 makes the webhook event bodies nullable', () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0455_webhook_events_v2_nullable_bodies.sql'),

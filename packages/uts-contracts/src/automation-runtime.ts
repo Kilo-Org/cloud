@@ -70,6 +70,7 @@ export const AutomationRepositorySchema = z.strictObject({
   platform: z.enum(['github', 'gitlab', 'bitbucket']),
   identity: z.string().min(1).max(1024),
   cloneUrl: z.url().optional(),
+  githubIntegrationId: z.uuid().optional(),
 });
 export type AutomationRepository = z.infer<typeof AutomationRepositorySchema>;
 

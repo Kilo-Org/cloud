@@ -22,7 +22,7 @@ import {
   GitHubAppInstallationNotFoundError,
   uninstallExclusiveGitHubInstallation,
 } from '@/lib/integrations/db/github-installations';
-import { ownerCondition } from '@/lib/integrations/db/predicates';
+import { builtInGitHubAppTypeCondition, ownerCondition } from '@/lib/integrations/db/predicates';
 import {
   deleteGitHubInstallation,
   fetchGitHubBranches,
@@ -31,6 +31,7 @@ import {
   isGitHubRateLimitError,
   toGitHubRateLimitError,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   GITHUB_LISTING_BUDGET_MESSAGE,
   GitHubListingBudgetExceededError,
@@ -130,7 +131,13 @@ export async function getInstallation(owner: Owner): Promise<PlatformIntegration
   const [integration] = await db
     .select()
     .from(platform_integrations)
-    .where(and(ownershipCondition, eq(platform_integrations.platform, 'github')))
+    .where(
+      and(
+        ownershipCondition,
+        eq(platform_integrations.platform, 'github'),
+        builtInGitHubAppTypeCondition()
+      )
+    )
     .orderBy(
       ...(owner.type === 'org'
         ? [
@@ -325,7 +332,13 @@ export async function listRepositories(
       repositoriesSyncedAt: integration.repositories_synced_at,
     })
   ) {
-    const appType = integration.github_app_type || 'standard';
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Custom GitHub Apps are not supported by this action',
+      });
+    }
     const installationId = integration.platform_installation_id;
     const repos = await readListingWithinBudget(() =>
       fetchGitHubRepositories(installationId, appType, integration.id, 'management')
@@ -413,7 +426,13 @@ export async function listBranches(
     });
   }
 
-  const appType = integration.github_app_type || 'standard';
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Custom GitHub Apps are not supported by this action',
+    });
+  }
   const installationId = integration.platform_installation_id;
   const branches = await readListingWithinBudget(() =>
     fetchGitHubBranches(installationId, repositoryFullName, appType, integration.id, purpose)

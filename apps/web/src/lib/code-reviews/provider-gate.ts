@@ -13,6 +13,7 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
 import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import { CodeReviewPlatformSchema } from './core/schemas';
@@ -45,6 +46,8 @@ export async function closeReviewProviderGate(
 
   if (platform === PLATFORM.GITHUB) {
     if (!review.check_run_id || !integration.platform_installation_id) return false;
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) return false;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
     await updateCheckRun(
       integration.platform_installation_id,
@@ -57,7 +60,7 @@ export async function closeReviewProviderGate(
         detailsUrl,
         output: { title: closure.checkTitle, summary: closure.summary },
       },
-      integration.github_app_type ?? 'standard'
+      appType
     );
     return true;
   }

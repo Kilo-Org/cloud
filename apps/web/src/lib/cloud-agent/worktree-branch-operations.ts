@@ -21,6 +21,7 @@ import {
   getIntegrationsByOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import { retargetGitHubPullRequestBase } from '@/lib/cloud-agent/github-branch-ops';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   getProviderBranchHead,
   listProviderRepositoryBranches,
@@ -160,8 +161,10 @@ async function resolveGitHubInstallation(
 ): Promise<{ installationId: string; integrationId: string; appType: 'standard' | 'lite' } | null> {
   if (expectedIntegrationId !== undefined) {
     const integration = await getGitHubIntegrationById(owner, expectedIntegrationId);
+    const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
     if (
       !integration ||
+      !appType ||
       !isPlatformIntegrationHealthy(integration) ||
       !integration.platform_installation_id
     ) {
@@ -170,7 +173,7 @@ async function resolveGitHubInstallation(
     return {
       installationId: integration.platform_installation_id,
       integrationId: integration.id,
-      appType: integration.github_app_type ?? 'standard',
+      appType,
     };
   }
   if (owner.type === 'org') {
@@ -183,16 +186,19 @@ async function resolveGitHubInstallation(
       integrations.find(row =>
         (row.repositories ?? []).some(repository => repository.full_name?.toLowerCase() === wanted)
       ) ?? integrations[0];
-    if (!integration.platform_installation_id) return null;
+    const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
+    if (!integration?.platform_installation_id || !appType) return null;
     return {
       installationId: integration.platform_installation_id,
       integrationId: integration.id,
-      appType: integration.github_app_type ?? 'standard',
+      appType,
     };
   }
   const integration = await getIntegrationForOwner(owner, PLATFORM.GITHUB);
+  const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
   if (
     !integration ||
+    !appType ||
     !isPlatformIntegrationHealthy(integration) ||
     !integration.platform_installation_id
   ) {
@@ -201,7 +207,7 @@ async function resolveGitHubInstallation(
   return {
     installationId: integration.platform_installation_id,
     integrationId: integration.id,
-    appType: integration.github_app_type ?? 'standard',
+    appType,
   };
 }
 

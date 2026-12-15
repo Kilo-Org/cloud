@@ -5,6 +5,11 @@ import {
   organizationWorkflowGitHubPreferenceSql,
 } from '@kilocode/db';
 import {
+  assertNever,
+  resolveBuiltInGitHubAppType,
+  type GitHubInstallationAppType,
+} from '@kilocode/db/schema-types';
+import {
   platform_integrations,
   organization_memberships,
   kilocode_users,
@@ -32,7 +37,7 @@ export type FindInstallationForRepositoryIdParams = {
 const InstallationLookupResultSchema = z.object({
   platform_installation_id: z.string(),
   platform_account_login: z.string().nullable(),
-  github_app_type: z.enum(['standard', 'lite']).nullable().optional(),
+  github_app_type: z.enum(['standard', 'lite', 'custom']).nullable().optional(),
   owned_by_organization_id: z.string().nullable(),
 });
 
@@ -176,9 +181,7 @@ function buildAuthorizedInstallationsQuery(
       platform_account_login: sql<
         string | null
       >`COALESCE(${github_app_installations.account_login}, ${platform_integrations.platform_account_login})`,
-      github_app_type: sql<
-        'standard' | 'lite' | null
-      >`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
+      github_app_type: sql<GitHubInstallationAppType | null>`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
       integration_status: platform_integrations.integration_status,
       owned_by_organization_id: platform_integrations.owned_by_organization_id,
       owned_by_user_id: platform_integrations.owned_by_user_id,
@@ -369,11 +372,13 @@ export class InstallationLookupService {
         return { success: false, reason: 'integration_mismatch' };
       }
 
+      const githubAppType = resolveBuiltInGitHubAppType(selected.data.github_app_type);
+      if (!githubAppType) return { success: false, reason: 'integration_mismatch' };
       return {
         success: true,
         installationId: selected.data.platform_installation_id,
         accountLogin: selected.data.platform_account_login ?? '',
-        githubAppType: selected.data.github_app_type ?? 'standard',
+        githubAppType,
       };
     }
 
@@ -395,11 +400,13 @@ export class InstallationLookupService {
       return { success: false, reason: 'ambiguous_installation' };
     }
 
+    const githubAppType = resolveBuiltInGitHubAppType(selected.github_app_type);
+    if (!githubAppType) return { success: false, reason: 'no_installation_found' };
     return {
       success: true,
       installationId: selected.platform_installation_id,
       accountLogin: selected.platform_account_login ?? '',
-      githubAppType: selected.github_app_type ?? 'standard',
+      githubAppType,
     };
   }
 
@@ -452,11 +459,13 @@ export class InstallationLookupService {
         Boolean(selected.data.repositories?.some(r => r.id === params.repositoryId)));
     if (!listed) return { success: false, reason: 'integration_mismatch' };
 
+    const githubAppType = resolveBuiltInGitHubAppType(selected.data.github_app_type);
+    if (!githubAppType) return { success: false, reason: 'integration_mismatch' };
     return {
       success: true,
       installationId: selected.data.platform_installation_id,
       accountLogin: selected.data.platform_account_login ?? '',
-      githubAppType: selected.data.github_app_type ?? 'standard',
+      githubAppType,
       permissions: selected.data.permissions,
     };
   }
@@ -477,14 +486,18 @@ export class InstallationLookupService {
     );
     return {
       success: true,
-      candidates: rows.map(row => {
+      candidates: rows.flatMap(row => {
         const parsed = InstallationRefreshCandidateSchema.parse(row);
-        return {
-          integrationId: parsed.id,
-          installationId: parsed.platform_installation_id,
-          accountLogin: parsed.platform_account_login,
-          githubAppType: parsed.github_app_type ?? 'standard',
-        };
+        const githubAppType = resolveBuiltInGitHubAppType(parsed.github_app_type);
+        if (!githubAppType) return [];
+        return [
+          {
+            integrationId: parsed.id,
+            installationId: parsed.platform_installation_id,
+            accountLogin: parsed.platform_account_login,
+            githubAppType,
+          },
+        ];
       }),
     };
   }
@@ -523,7 +536,7 @@ export class InstallationLookupService {
 
   async assertActiveAssociationForInstallation(
     installationId: string,
-    appType: 'standard' | 'lite',
+    appType: GitHubInstallationAppType,
     expectedIntegrationId?: string,
     allowAuthenticationRecovery = false
   ): Promise<void> {
@@ -531,13 +544,23 @@ export class InstallationLookupService {
       throw new GitHubInstallationAccessDeniedError();
     }
 
-    const appTypeCondition =
-      appType === 'standard'
-        ? or(
-            eq(platform_integrations.github_app_type, 'standard'),
-            isNull(platform_integrations.github_app_type)
-          )
-        : eq(platform_integrations.github_app_type, 'lite');
+    let appTypeCondition;
+    switch (appType) {
+      case 'standard':
+        appTypeCondition = or(
+          eq(platform_integrations.github_app_type, 'standard'),
+          isNull(platform_integrations.github_app_type)
+        );
+        break;
+      case 'lite':
+        appTypeCondition = eq(platform_integrations.github_app_type, 'lite');
+        break;
+      case 'custom':
+        appTypeCondition = eq(platform_integrations.github_app_type, 'custom');
+        break;
+      default:
+        return assertNever(appType, 'assertActiveAssociationForInstallation appType');
+    }
     const db = this.getDb();
     const rows = await db
       .select({ id: platform_integrations.id })
@@ -670,9 +693,7 @@ export class InstallationLookupService {
         installationId: sql<
           string | null
         >`COALESCE(${github_app_installations.installation_id}, ${platform_integrations.platform_installation_id})`,
-        githubAppType: sql<
-          'standard' | 'lite' | null
-        >`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
+        githubAppType: sql<GitHubInstallationAppType | null>`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
       })
       .from(platform_integrations)
       .leftJoin(
@@ -741,10 +762,12 @@ export class InstallationLookupService {
       .limit(1);
     const row = rows[0];
     if (!row?.installationId) return { success: false };
+    const githubAppType = resolveBuiltInGitHubAppType(row.githubAppType);
+    if (!githubAppType) return { success: false };
     return {
       success: true,
       installationId: row.installationId,
-      githubAppType: row.githubAppType ?? 'standard',
+      githubAppType,
     };
   }
 
@@ -768,11 +791,13 @@ export class InstallationLookupService {
         return { success: false, reason: 'integration_mismatch' };
       }
 
+      const githubAppType = resolveBuiltInGitHubAppType(selected.data.github_app_type);
+      if (!githubAppType) return { success: false, reason: 'integration_mismatch' };
       return {
         success: true,
         installationId: selected.data.platform_installation_id,
         accountLogin: selected.data.platform_account_login ?? '',
-        githubAppType: selected.data.github_app_type ?? 'standard',
+        githubAppType,
         repoName,
         permissions: selected.data.permissions,
         ownedByOrganizationId: selected.data.owned_by_organization_id,
@@ -806,11 +831,13 @@ export class InstallationLookupService {
       return { success: false, reason: 'repository_not_installed' };
     }
 
+    const githubAppType = resolveBuiltInGitHubAppType(selected.github_app_type);
+    if (!githubAppType) return { success: false, reason: 'no_installation_found' };
     return {
       success: true,
       installationId: selected.platform_installation_id,
       accountLogin: selected.platform_account_login ?? '',
-      githubAppType: selected.github_app_type ?? 'standard',
+      githubAppType,
       repoName,
       permissions: selected.permissions,
       ownedByOrganizationId: selected.owned_by_organization_id,
@@ -838,12 +865,14 @@ export class InstallationLookupService {
     if (!this.matchesStoredRepositoryAccess(selected.data, params.githubRepo)) {
       return { success: false, reason: 'repository_not_installed' };
     }
+    const githubAppType = resolveBuiltInGitHubAppType(selected.data.github_app_type);
+    if (!githubAppType) return { success: false, reason: 'integration_mismatch' };
 
     return {
       success: true,
       installationId: selected.data.platform_installation_id,
       accountLogin: selected.data.platform_account_login ?? '',
-      githubAppType: selected.data.github_app_type ?? 'standard',
+      githubAppType,
       selectedRepositories:
         selected.data.repository_access === 'all'
           ? null

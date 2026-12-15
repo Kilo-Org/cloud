@@ -3608,3 +3608,291 @@ describe('sandbox operation ledger schema', () => {
     ]);
   });
 });
+
+describe('github custom apps schema', () => {
+  it('enforces the custom app and association constraints', async () => {
+    const userId = `oauth/schema-custom-app-${crypto.randomUUID()}`;
+    const otherUserId = `oauth/schema-custom-app-other-${crypto.randomUUID()}`;
+    const organizationId = crypto.randomUUID();
+    const otherOrganizationId = crypto.randomUUID();
+    const appIdBase = 900_000_000 + Math.floor(Math.random() * 10_000_000);
+    const trustedAt = new Date().toISOString();
+    const encryptedKey = {
+      scheme: 'github_custom_app_private_key',
+      version: 1 as const,
+      keyId: 'key-1',
+      ciphertext: {
+        encryptedData: 'ciphertext',
+        encryptedDEK: 'dek',
+        algorithm: 'rsa-aes-256-gcm' as const,
+        version: 1 as const,
+      },
+    };
+    const customApp = (overrides: Partial<schema.NewGitHubCustomApp> = {}) => ({
+      owned_by_user_id: userId,
+      github_app_id: String(appIdBase),
+      app_slug: 'custom-app',
+      app_name: 'Custom App',
+      app_owner_account_id: '12345',
+      app_owner_account_login: 'owner',
+      app_owner_account_type: 'User' as const,
+      bot_login: 'custom-app[bot]',
+      private_key_encrypted: encryptedKey,
+      private_key_fingerprint: 'a'.repeat(64),
+      verified_at: trustedAt,
+      ...overrides,
+    });
+
+    try {
+      await schemaTestDb.db.insert(schema.kilocode_users).values(
+        [userId, otherUserId].map(id => ({
+          id,
+          google_user_email: `${id}@example.com`,
+          google_user_name: 'Custom app schema test',
+          google_user_image_url: '',
+          stripe_customer_id: `cus_${crypto.randomUUID()}`,
+        }))
+      );
+      await schemaTestDb.db.insert(schema.organizations).values([
+        { id: organizationId, name: 'Custom app schema org' },
+        { id: otherOrganizationId, name: 'Custom app schema other org' },
+      ]);
+
+      await expect(
+        schemaTestDb.db.insert(schema.github_custom_apps).values(customApp()).returning()
+      ).resolves.toHaveLength(1);
+
+      await expect(
+        schemaTestDb.db.insert(schema.github_custom_apps).values(customApp()).returning()
+      ).rejects.toMatchObject({
+        cause: { constraint: 'UQ_github_custom_apps_github_app_id' },
+      });
+
+      const invalidRows: Array<{
+        row: schema.NewGitHubCustomApp;
+        constraint: string;
+      }> = [
+        {
+          row: customApp({ owned_by_user_id: null, github_app_id: String(appIdBase + 1) }),
+          constraint: 'CHK_github_custom_apps_owner_xor',
+        },
+        {
+          row: customApp({
+            owned_by_organization_id: organizationId,
+            github_app_id: String(appIdBase + 2),
+          }),
+          constraint: 'CHK_github_custom_apps_owner_xor',
+        },
+        {
+          row: customApp({ github_app_id: '0' + String(appIdBase + 3) }),
+          constraint: 'CHK_github_custom_apps_github_app_id_canonical',
+        },
+        {
+          row: customApp({
+            github_app_id: String(appIdBase + 4),
+            private_key_encrypted: null,
+          }),
+          constraint: 'CHK_github_custom_apps_key_state',
+        },
+        {
+          row: customApp({
+            github_app_id: String(appIdBase + 5),
+            status: 'disabled',
+          }),
+          constraint: 'CHK_github_custom_apps_key_state',
+        },
+        {
+          row: customApp({
+            github_app_id: String(appIdBase + 6),
+            credential_version: 0,
+          }),
+          constraint: 'CHK_github_custom_apps_credential_version',
+        },
+        {
+          row: customApp({
+            github_app_id: String(appIdBase + 7),
+            bot_user_id: '0',
+          }),
+          constraint: 'CHK_github_custom_apps_bot_user_id_canonical',
+        },
+        {
+          row: customApp({
+            github_app_id: String(appIdBase + 8),
+            app_owner_account_type: 'Bot' as never,
+          }),
+          constraint: 'CHK_github_custom_apps_owner_type',
+        },
+      ];
+      for (const { row, constraint } of invalidRows) {
+        await expect(
+          schemaTestDb.db.insert(schema.github_custom_apps).values(row)
+        ).rejects.toMatchObject({ cause: { constraint } });
+      }
+
+      const [app] = await schemaTestDb.db
+        .insert(schema.github_custom_apps)
+        .values(
+          customApp({
+            github_app_id: String(appIdBase + 100),
+            owned_by_user_id: null,
+            owned_by_organization_id: organizationId,
+            created_by_user_id: userId,
+            updated_by_user_id: userId,
+          })
+        )
+        .returning();
+      if (!app) throw new Error('custom app fixture missing');
+
+      await expect(
+        schemaTestDb.db.insert(schema.github_app_installations).values({
+          github_app_type: 'custom',
+          installation_id: String(appIdBase + 1),
+          lifecycle_state: 'active',
+        })
+      ).rejects.toMatchObject({
+        cause: { constraint: 'CHK_github_app_installations_custom_app' },
+      });
+
+      const [customInstallation] = await schemaTestDb.db
+        .insert(schema.github_app_installations)
+        .values({
+          github_app_type: 'custom',
+          github_custom_app_id: app.id,
+          installation_id: String(appIdBase + 2),
+          lifecycle_state: 'active',
+        })
+        .returning();
+      if (!customInstallation) throw new Error('custom installation fixture missing');
+
+      await expect(
+        schemaTestDb.db.insert(schema.github_app_installations).values({
+          github_app_type: 'standard',
+          github_custom_app_id: app.id,
+          installation_id: String(appIdBase + 3),
+          lifecycle_state: 'active',
+        })
+      ).rejects.toMatchObject({
+        cause: { constraint: 'CHK_github_app_installations_custom_app' },
+      });
+
+      const customIntegration = (
+        ownerOrganizationId: string | null,
+        overrides: Partial<typeof schema.platform_integrations.$inferInsert> = {}
+      ): typeof schema.platform_integrations.$inferInsert => ({
+        owned_by_organization_id: ownerOrganizationId,
+        owned_by_user_id: ownerOrganizationId ? null : userId,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: String(appIdBase + 2),
+        github_app_type: 'custom',
+        github_connection_role: 'agent_only',
+        github_installation_id: customInstallation.id,
+        integration_status: 'active',
+        ...overrides,
+      });
+
+      await expect(
+        schemaTestDb.db
+          .insert(schema.platform_integrations)
+          .values(customIntegration(organizationId))
+      ).resolves.toBeDefined();
+
+      await expect(
+        schemaTestDb.db.insert(schema.platform_integrations).values(
+          customIntegration(otherOrganizationId, {
+            github_connection_role: 'workflow',
+          })
+        )
+      ).rejects.toMatchObject({
+        cause: { constraint: 'CHK_platform_integrations_custom_github_agent_only' },
+      });
+
+      await expect(
+        schemaTestDb.db.insert(schema.platform_integrations).values(
+          customIntegration(otherOrganizationId, {
+            github_connection_role: null,
+          })
+        )
+      ).rejects.toMatchObject({
+        cause: { constraint: 'CHK_platform_integrations_custom_github_agent_only' },
+      });
+
+      await expect(
+        schemaTestDb.db.insert(schema.platform_integrations).values(
+          customIntegration(otherOrganizationId, {
+            github_installation_id: null,
+            platform_installation_id: String(appIdBase + 5),
+          })
+        )
+      ).rejects.toMatchObject({
+        cause: { constraint: 'CHK_platform_integrations_custom_github_agent_only' },
+      });
+
+      await expect(
+        schemaTestDb.db.insert(schema.platform_integrations).values(
+          customIntegration(otherOrganizationId, {
+            github_app_type: 'unknown' as never,
+            github_connection_role: 'workflow',
+          })
+        )
+      ).rejects.toMatchObject({
+        cause: { constraint: 'CHK_platform_integrations_github_app_type' },
+      });
+
+      // A second active custom association for another owner cannot share the
+      // same installation.
+      await expect(
+        schemaTestDb.db.insert(schema.platform_integrations).values(customIntegration(null))
+      ).rejects.toMatchObject({
+        cause: { constraint: 'UQ_platform_integrations_custom_github_installation' },
+      });
+
+      await schemaTestDb.db
+        .update(schema.platform_integrations)
+        .set({ github_disconnected_at: new Date().toISOString() })
+        .where(eq(schema.platform_integrations.owned_by_organization_id, organizationId));
+
+      // A soft-disconnected row no longer holds the custom installation slot.
+      const [activeOtherOwner] = await schemaTestDb.db
+        .insert(schema.platform_integrations)
+        .values(customIntegration(otherOrganizationId))
+        .returning();
+      if (!activeOtherOwner) throw new Error('active custom integration fixture missing');
+
+      await expect(
+        schemaTestDb.db
+          .delete(schema.github_custom_apps)
+          .where(eq(schema.github_custom_apps.id, app.id))
+      ).rejects.toMatchObject({
+        cause: {
+          constraint: expect.stringContaining('github_app_installations_github_custom_app_id'),
+        },
+      });
+    } finally {
+      await schemaTestDb.db.execute(
+        sql`DELETE FROM platform_integrations
+          WHERE owned_by_user_id = ${userId}
+            OR owned_by_organization_id IN (${organizationId}::uuid, ${otherOrganizationId}::uuid)`
+      );
+      await schemaTestDb.db.execute(
+        sql`DELETE FROM github_app_installations
+          WHERE github_custom_app_id IN (
+            SELECT id FROM github_custom_apps
+            WHERE owned_by_user_id = ${userId}
+              OR owned_by_organization_id IN (${organizationId}::uuid, ${otherOrganizationId}::uuid)
+          )`
+      );
+      await schemaTestDb.db.execute(
+        sql`DELETE FROM github_custom_apps
+          WHERE owned_by_user_id = ${userId}
+            OR owned_by_organization_id IN (${organizationId}::uuid, ${otherOrganizationId}::uuid)`
+      );
+      await schemaTestDb.db
+        .delete(schema.kilocode_users)
+        .where(inArray(schema.kilocode_users.id, [userId, otherUserId]));
+      await schemaTestDb.db
+        .delete(schema.organizations)
+        .where(inArray(schema.organizations.id, [organizationId, otherOrganizationId]));
+    }
+  });
+});

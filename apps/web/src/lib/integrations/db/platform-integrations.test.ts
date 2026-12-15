@@ -5,6 +5,7 @@ import {
   kilocode_users,
   organizations,
   github_app_installations,
+  github_custom_apps,
   cloud_agent_code_review_attempts,
   cloud_agent_code_reviews,
 } from '@kilocode/db/schema';
@@ -211,6 +212,112 @@ describe('upsertPlatformIntegrationForOwner', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.platform_installation_id).toBe(INSTALLATION_ID);
   });
+
+  test.each([
+    ['custom first', true],
+    ['built-in first', false],
+  ])(
+    'ignores custom GitHub Apps in the organization slot check when %s',
+    async (_label, customFirst) => {
+      const owner: Owner = { type: 'org', id: orgId };
+      const suffix = String(970_000_000 + Math.floor(Math.random() * 1_000_000));
+      let customIntegrationId: string | undefined;
+      let customCanonicalId: string | undefined;
+      let customAppId: string | undefined;
+      const insertCustom = async () => {
+        const [app] = await db
+          .insert(github_custom_apps)
+          .values({
+            owned_by_organization_id: orgId,
+            github_app_id: suffix,
+            app_slug: 'custom-app',
+            app_name: 'Custom App',
+            app_owner_account_id: '12345',
+            app_owner_account_login: 'owner',
+            app_owner_account_type: 'Organization',
+            bot_login: 'custom-app[bot]',
+            private_key_encrypted: {
+              scheme: 'github_custom_app_private_key',
+              version: 1 as const,
+              keyId: 'key-1',
+              ciphertext: {
+                encryptedData: 'ciphertext',
+                encryptedDEK: 'dek',
+                algorithm: 'rsa-aes-256-gcm' as const,
+                version: 1 as const,
+              },
+            },
+            private_key_fingerprint: 'd'.repeat(64),
+            status: 'active',
+            verified_at: new Date().toISOString(),
+          })
+          .returning();
+        if (!app) throw new Error('custom app fixture missing');
+        customAppId = app.id;
+        const [canonical] = await db
+          .insert(github_app_installations)
+          .values({
+            github_app_type: 'custom',
+            github_custom_app_id: app.id,
+            installation_id: `${suffix}1`,
+            lifecycle_state: 'active',
+          })
+          .returning();
+        if (!canonical) throw new Error('custom canonical fixture missing');
+        customCanonicalId = canonical.id;
+        const [integration] = await db
+          .insert(platform_integrations)
+          .values({
+            owned_by_organization_id: orgId,
+            platform: 'github',
+            integration_type: 'app',
+            platform_installation_id: `${suffix}1`,
+            github_app_type: 'custom',
+            github_connection_role: 'agent_only',
+            github_installation_id: canonical.id,
+            integration_status: 'active',
+            repository_access: 'all',
+          })
+          .returning();
+        if (!integration) throw new Error('custom integration fixture missing');
+        customIntegrationId = integration.id;
+      };
+
+      try {
+        if (customFirst) {
+          await insertCustom();
+          await expect(
+            upsertPlatformIntegrationForOwner(owner, baseInstallData(`${INSTALLATION_ID}-builtin`))
+          ).resolves.toEqual({ ok: true });
+        } else {
+          await expect(
+            upsertPlatformIntegrationForOwner(owner, baseInstallData(INSTALLATION_ID))
+          ).resolves.toEqual({ ok: true });
+          await insertCustom();
+          await expect(
+            upsertPlatformIntegrationForOwner(owner, {
+              ...baseInstallData(INSTALLATION_ID),
+              platformAccountLogin: 'refreshed-owner',
+            })
+          ).resolves.toEqual({ ok: true });
+        }
+      } finally {
+        if (customIntegrationId) {
+          await db
+            .delete(platform_integrations)
+            .where(eq(platform_integrations.id, customIntegrationId));
+        }
+        if (customCanonicalId) {
+          await db
+            .delete(github_app_installations)
+            .where(eq(github_app_installations.id, customCanonicalId));
+        }
+        if (customAppId) {
+          await db.delete(github_custom_apps).where(eq(github_custom_apps.id, customAppId));
+        }
+      }
+    }
+  );
 
   test('reserves the slot for the app type the organization already holds', async () => {
     const owner: Owner = { type: 'org', id: orgId };

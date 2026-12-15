@@ -50,6 +50,7 @@ import { appendCodeReviewAnalyticsPromptAppendix } from '../analytics/contracts'
 import { getReviewAnalyticsEnabledFromConfig } from '../analytics/settings';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
@@ -330,7 +331,8 @@ async function finalizeActionRequiredGateCheck(
     return;
 
   const integration = await getIntegrationById(review.platform_integration_id);
-  if (!integration?.platform_installation_id) return;
+  const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
+  if (!integration?.platform_installation_id || !appType) return;
 
   const [repoOwner, repoName] = review.repo_full_name.split('/');
   const copy = getCodeReviewActionRequiredCopy(reason);
@@ -348,7 +350,7 @@ async function finalizeActionRequiredGateCheck(
         summary: copy.checkSummary,
       },
     },
-    integration.github_app_type ?? 'standard'
+    appType
   );
 }
 

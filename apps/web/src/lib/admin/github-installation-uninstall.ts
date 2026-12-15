@@ -8,6 +8,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { verifyAndDeleteGitHubOrganizationInstallation } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { GitHubAppInstallationProtectedError } from '@/lib/integrations/platforms/github/protected-installation';
 import { observeGitHubInstallationLifecycle } from '@/lib/integrations/db/github-installations';
 import {
@@ -137,11 +138,13 @@ async function lockRecord(tx: DrizzleTransaction, input: GitHubInstallationUnins
   ) {
     throw uninstallError();
   }
+  const appType = resolveBuiltInGitHubAppType(row.canonicalAppType ?? row.associationAppType);
+  if (!appType) throw uninstallError();
   const record: LocalRecord = {
     id: row.id,
     ownerType: row.userId ? 'user' : 'organization',
     ownerId: row.userId ?? row.organizationId ?? '',
-    appType: row.canonicalAppType ?? row.associationAppType ?? 'standard',
+    appType,
     installationId: row.canonicalInstallationId ?? row.associationInstallationId ?? '',
     accountId: row.canonicalAccountId ?? row.associationAccountId ?? '',
     canonicalId: row.canonicalId,

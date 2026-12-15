@@ -176,6 +176,7 @@ import {
   github_install_states,
   github_connection_attempts,
   github_app_installations,
+  github_custom_apps,
   provider_oauth_attempts,
   pending_auth_links,
   uts_auth_import_handoffs,
@@ -2545,6 +2546,18 @@ export async function anonymizeCloudUserData(
         isNotNull(platform_integrations.github_installation_id)
       )
     );
+  const userCustomAppCanonicalIds = await tx
+    .select({ id: github_app_installations.id })
+    .from(github_app_installations)
+    .where(
+      inArray(
+        github_app_installations.github_custom_app_id,
+        tx
+          .select({ id: github_custom_apps.id })
+          .from(github_custom_apps)
+          .where(eq(github_custom_apps.owned_by_user_id, userId))
+      )
+    );
   if (githubUserIds.length > 0) {
     await tx.execute(sql`
       DELETE FROM ${github_app_installations} canonical
@@ -2561,7 +2574,12 @@ export async function anonymizeCloudUserData(
   }
 
   await tx.delete(platform_integrations).where(eq(platform_integrations.owned_by_user_id, userId));
-  const removableCanonicalIds = personalCanonicalIds.flatMap(row => (row.id ? [row.id] : []));
+  const removableCanonicalIds = [
+    ...new Set([
+      ...personalCanonicalIds.flatMap(row => (row.id ? [row.id] : [])),
+      ...userCustomAppCanonicalIds.flatMap(row => (row.id ? [row.id] : [])),
+    ]),
+  ];
   if (removableCanonicalIds.length > 0) {
     await tx
       .delete(github_app_installations)
@@ -2577,6 +2595,15 @@ export async function anonymizeCloudUserData(
         )
       );
   }
+  await tx.delete(github_custom_apps).where(eq(github_custom_apps.owned_by_user_id, userId));
+  await tx
+    .update(github_custom_apps)
+    .set({ created_by_user_id: null })
+    .where(eq(github_custom_apps.created_by_user_id, userId));
+  await tx
+    .update(github_custom_apps)
+    .set({ updated_by_user_id: null })
+    .where(eq(github_custom_apps.updated_by_user_id, userId));
   await tx.execute(sql`
      UPDATE coding_plan_key_inventory
      SET status = 'revocation_pending',

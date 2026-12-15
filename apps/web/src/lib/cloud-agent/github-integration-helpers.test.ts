@@ -247,6 +247,40 @@ describe('github-integration-helpers', () => {
   });
 
   describe('fetchAllGitHubRepositoriesForOrganization', () => {
+    it('excludes custom GitHub Apps from delegated Code Review repository listings', async () => {
+      mockGetIntegrationsByOrganization.mockResolvedValue([
+        buildIntegration({
+          id: 'workflow-integration',
+          github_connection_role: 'workflow',
+          github_app_type: 'standard',
+          repositories: [{ id: 1, name: 'repo', full_name: 'org/repo', private: false }],
+        }),
+        buildIntegration({
+          id: 'custom-integration',
+          platform_installation_id: 'custom-installation',
+          github_connection_role: 'agent_only',
+          github_app_type: 'custom',
+          repositories: [{ id: 2, name: 'secret', full_name: 'org/secret', private: true }],
+        }),
+      ]);
+
+      const { fetchAllGitHubRepositoriesForOrganization } =
+        await import('./github-integration-helpers');
+      const result = await fetchAllGitHubRepositoriesForOrganization(
+        'org-123',
+        false,
+        'code_review'
+      );
+
+      expect(result.repositories).toEqual([
+        expect.objectContaining({
+          fullName: 'org/repo',
+          platformIntegrationId: 'workflow-integration',
+        }),
+      ]);
+      expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
+    });
+
     it('returns cached repositories for an active integration', async () => {
       mockGetIntegrationsByOrganization.mockResolvedValue([buildIntegration()]);
 

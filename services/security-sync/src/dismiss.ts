@@ -1,6 +1,7 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { isBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   github_app_installations,
   kilocode_users,
@@ -348,6 +349,7 @@ export async function processSecurityFindingDismissal(params: {
         .where(
           and(
             eq(platform_integrations.platform, 'github'),
+            sql`${platform_integrations.github_app_type} IS DISTINCT FROM 'custom'`,
             params.message.owner.organizationId
               ? organizationWorkflowGitHubConnectionSql()
               : eq(platform_integrations.github_connection_role, 'workflow'),
@@ -447,6 +449,17 @@ export async function processSecurityFindingDismissal(params: {
     }
 
     const installationId = integration.installationId;
+    const githubAppType = integration.githubAppType ?? 'standard';
+    if (!isBuiltInGitHubAppType(githubAppType)) {
+      return {
+        dismissed: false,
+        findingSource: finding.source,
+        commandStatus: 'failed',
+        resultCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        lastErrorRedacted:
+          'GitHub App installation is no longer active. Re-authorize GitHub App, then retry.',
+      };
+    }
     const writeback = await timedDismissalStage('github_writeback', stageContext, async () => {
       // A finding with an immutable repository ID is dismissed by that ID with a token restricted
       // to it, never by its stored name, which may now belong to another repository. Older rows
@@ -458,15 +471,11 @@ export async function processSecurityFindingDismissal(params: {
         token = repositoryId
           ? await params.gitTokenService.getRepositoryToken(
               installationId,
-              integration.githubAppType ?? 'standard',
+              githubAppType,
               integration.id,
               Number(repositoryId)
             )
-          : await params.gitTokenService.getToken(
-              installationId,
-              integration.githubAppType ?? 'standard',
-              integration.id
-            );
+          : await params.gitTokenService.getToken(installationId, githubAppType, integration.id);
       } catch (error) {
         if (error instanceof Error && error.name === 'GitHubInstallationAccessDeniedError') {
           return {

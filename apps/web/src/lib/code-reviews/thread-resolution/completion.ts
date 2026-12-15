@@ -18,7 +18,7 @@ import {
   getGitHubAppBotUserId,
   GitHubAppIdentityError,
 } from '@/lib/integrations/platforms/github/app-identity';
-import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   resolveReviewProviderIntegration,
   reviewOwnerScope,
@@ -131,7 +131,14 @@ async function resolveGitHubBatch(params: {
     return;
   }
 
-  const appType = (integration.github_app_type || 'standard') as GitHubAppType;
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) {
+    logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
+      ...logBase(review, attemptId),
+      reason: 'unsupported_app_type',
+    });
+    return;
+  }
   const repositoryId = Number(binding.providerRepositoryId);
   if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) {
     logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {

@@ -1,5 +1,6 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { isBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   platform_integrations,
   security_findings,
@@ -16,7 +17,7 @@ import {
   insertSecurityFindingAuditEvent,
   type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { getSecurityAgentConfigForOwner, type SecurityFindingRecord } from './db/queries.js';
 import { gitHubEgressFetchForOrganization } from './github-egress';
 import { gitTokenReadAuth } from './git-token-rpc-auth';
@@ -88,6 +89,7 @@ async function writeBackDependabotDismissal(params: {
       and(
         eq(platform_integrations.id, params.finding.platform_integration_id),
         eq(platform_integrations.platform, 'github'),
+        sql`${platform_integrations.github_app_type} IS DISTINCT FROM 'custom'`,
         owner.type === 'org'
           ? organizationWorkflowGitHubConnectionSql()
           : eq(platform_integrations.github_connection_role, 'workflow'),
@@ -102,12 +104,13 @@ async function writeBackDependabotDismissal(params: {
     .limit(1);
   const installationId = rows[0]?.installationId;
   if (!installationId) return;
+  const appType = rows[0]?.githubAppType ?? 'standard';
+  if (!isBuiltInGitHubAppType(appType)) return;
 
   try {
     // A finding with an immutable repository ID is written back by that ID with a token
     // restricted to it, never by its stored name, which may now belong to another repository.
     // Older rows without an ID keep the name and the installation token.
-    const appType = rows[0]?.githubAppType ?? 'standard';
     const repositoryId = params.finding.provider_repository_id;
     const integrationId = params.finding.platform_integration_id;
     const tokens = params.env.GIT_TOKEN_SERVICE;

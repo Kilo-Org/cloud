@@ -33,6 +33,7 @@ import * as githubAppsService from '@/lib/integrations/github-apps-service';
 import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { fetchGitHubBranchHead } from '@/lib/cloud-agent/github-branch-ops';
 import { isGitHubRateLimitError } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import {
   fetchGitLabBranchHead,
@@ -621,7 +622,8 @@ async function getGitHubBranchHead(
   }
 ): Promise<ProviderBranchHead> {
   const call = async (integration: GitHubIntegrationRow): Promise<ProviderBranchHead> => {
-    if (!integration.platform_installation_id) {
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!integration.platform_installation_id || !appType) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'The GitHub installation for this repository is incomplete. Reconnect GitHub.',
@@ -629,7 +631,7 @@ async function getGitHubBranchHead(
     }
     const head = await fetchGitHubBranchHead({
       installationId: integration.platform_installation_id,
-      appType: integration.github_app_type ?? 'standard',
+      appType,
       expectedIntegrationId: integration.id,
       repositoryFullName: input.repositoryFullName,
       branch: input.branch,

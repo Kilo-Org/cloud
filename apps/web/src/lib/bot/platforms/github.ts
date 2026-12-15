@@ -15,6 +15,7 @@ import {
 import type { BotPlatform } from '@/lib/bot/platforms/types';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { assertGitHubInstallationRuntimeAuthorized } from '@/lib/integrations/github/runtime-authorization';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import type { GitHubAdapter, GitHubRawMessage } from '@chat-adapter/github';
@@ -33,6 +34,12 @@ type GitHubRepositoryReference = {
   id: number | null;
   fullName: string | null;
 };
+
+function requireBuiltInGitHubAppType(integration: PlatformIntegration) {
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) throw new Error('Custom GitHub Apps are not supported by the GitHub bot');
+  return appType;
+}
 
 function parseGitHubRepositoryFullName(id: string | undefined): string | null {
   if (!id) return null;
@@ -282,7 +289,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
     async promptLinkAccount({ thread, identity, platformIntegration }) {
       await assertGitHubInstallationRuntimeAuthorized(
         identity.teamId,
-        platformIntegration.github_app_type ?? 'standard',
+        requireBuiltInGitHubAppType(platformIntegration),
         platformIntegration.id
       );
       const url = new URL(GITHUB_LINK_PATH, APP_URL);
@@ -306,7 +313,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
       if (!installationId) throw new Error('GitHub installation is unavailable for runtime use');
       await assertGitHubInstallationRuntimeAuthorized(
         installationId,
-        platformIntegration.github_app_type ?? 'standard',
+        requireBuiltInGitHubAppType(platformIntegration),
         platformIntegration.id
       );
       return await fn();
@@ -320,7 +327,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
 
       const tokenData = await generateGitHubInstallationToken(
         installationId,
-        platformIntegration.github_app_type ?? 'standard',
+        requireBuiltInGitHubAppType(platformIntegration),
         platformIntegration.id
       );
       const octokit = new Octokit({ auth: tokenData.token });
@@ -416,7 +423,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
       if (!installationId) throw new Error('GitHub installation is unavailable for runtime use');
       await assertGitHubInstallationRuntimeAuthorized(
         installationId,
-        platformIntegration.github_app_type ?? 'standard',
+        requireBuiltInGitHubAppType(platformIntegration),
         platformIntegration.id
       );
       await reactToTriggerMessage(thread, messageId, 'eyes');
@@ -424,7 +431,7 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
         if (outcome?.handedOff) return;
         await assertGitHubInstallationRuntimeAuthorized(
           installationId,
-          platformIntegration.github_app_type ?? 'standard',
+          requireBuiltInGitHubAppType(platformIntegration),
           platformIntegration.id
         );
         await reactToTriggerMessage(thread, messageId, 'thumbs_up');

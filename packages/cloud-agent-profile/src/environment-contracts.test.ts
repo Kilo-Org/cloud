@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MASKED_SECRET_VALUE } from './types';
 import {
   assertValidEnvironmentKey,
+  environmentRepositoryEntrySchema,
   isReservedEnvironmentKey,
   resolveEnvironmentIdentity,
   sameRepositoryIdentity,
@@ -12,6 +13,44 @@ import {
   validateEnvironmentSecrets,
   validateEnvironmentVarCount,
 } from './environment-contracts';
+
+describe('environment repository entry githubIntegrationId expansion', () => {
+  const integrationId = '00000000-0000-4000-8000-000000000001';
+
+  it('accepts an optional UUID on a github repository entry without requiring it', () => {
+    expect(
+      environmentRepositoryEntrySchema.parse({
+        platform: 'github',
+        repoFullName: 'acme/repo',
+        githubIntegrationId: integrationId,
+      })
+    ).toMatchObject({ platform: 'github', githubIntegrationId: integrationId });
+    expect(
+      environmentRepositoryEntrySchema.parse({
+        platform: 'github',
+        repoFullName: 'acme/repo',
+      })
+    ).not.toHaveProperty('githubIntegrationId');
+  });
+
+  it('rejects a non-UUID value and rejects the field on non-github entries', () => {
+    expect(
+      environmentRepositoryEntrySchema.safeParse({
+        platform: 'github',
+        repoFullName: 'acme/repo',
+        githubIntegrationId: 'not-a-uuid',
+      }).success
+    ).toBe(false);
+    expect(
+      environmentRepositoryEntrySchema.safeParse({
+        platform: 'gitlab',
+        repoFullName: 'acme/repo',
+        gitlabCloneUrl: 'https://gitlab.com/acme/repo.git',
+        githubIntegrationId: integrationId,
+      }).success
+    ).toBe(false);
+  });
+});
 
 describe('reserved environment keys', () => {
   it('rejects runtime-owned names and prefixes', () => {

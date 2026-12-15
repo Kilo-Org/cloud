@@ -29,6 +29,7 @@ import {
   security_audit_log,
 } from '@kilocode/db/schema';
 import {
+  isBuiltInGitHubAppType,
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
   type IntegrationPermissions,
@@ -756,6 +757,7 @@ function eligibleSecuritySyncIntegration(owner: SecurityReviewOwner) {
     integrationOwnerFilter(owner),
     eq(platform_integrations.platform, 'github'),
     connectionRoleFilter(owner),
+    sql`${platform_integrations.github_app_type} IS DISTINCT FROM 'custom'`,
     eq(platform_integrations.integration_type, 'app'),
     eq(platform_integrations.integration_status, 'active'),
     isNull(platform_integrations.suspended_at),
@@ -947,6 +949,8 @@ export async function getOwnerConfig(
     .where(analysisOwnerStateFilter(owner))
     .limit(1);
 
+  const githubAppType = integration.githubAppType ?? 'standard';
+  if (!isBuiltInGitHubAppType(githubAppType)) return null;
   return {
     owner,
     configId: agentConfig.id,
@@ -963,7 +967,7 @@ export async function getOwnerConfig(
     notificationPolicy,
     autoAnalysisEnabledAt: ownerStates[0]?.autoAnalysisEnabledAt ?? null,
     authInvalidAt: integration.authInvalidAt,
-    githubAppType: integration.githubAppType ?? 'standard',
+    githubAppType,
     missingSelectedRepoCount,
   };
 }

@@ -142,6 +142,7 @@ import {
   platform_access_token_credentials,
   platform_integrations,
   github_app_installations,
+  github_custom_apps,
   model_eval_ingestions,
   microdollar_usage,
   microdollar_usage_metadata,
@@ -534,6 +535,7 @@ describe('User', () => {
     await db.delete(platform_access_token_credentials);
     await db.delete(platform_integrations);
     await db.delete(github_app_installations);
+    await db.delete(github_custom_apps);
     await db.delete(byoc_connections);
     await db.delete(enkrypt_usage_v2);
     await db.delete(support_access_grant_events);
@@ -3829,6 +3831,129 @@ describe('User', () => {
       ).toEqual([{ user: other.id }]);
     });
 
+    it('deletes personal custom GitHub Apps and unreferenced custom canonical rows but keeps organization apps', async () => {
+      const user = await insertTestUser();
+      const organizationOwner = await insertTestUser();
+      const organization = await createTestOrganization(
+        'Custom GitHub Apps deletion organization',
+        organizationOwner.id,
+        0
+      );
+      const encryptedKey = {
+        scheme: 'github_custom_app_private_key',
+        version: 1 as const,
+        keyId: 'key-1',
+        ciphertext: {
+          encryptedData: 'ciphertext',
+          encryptedDEK: 'dek',
+          algorithm: 'rsa-aes-256-gcm' as const,
+          version: 1 as const,
+        },
+      };
+      const customApp = (
+        owned: { owned_by_user_id: string } | { owned_by_organization_id: string },
+        githubAppId: string
+      ): typeof github_custom_apps.$inferInsert => ({
+        ...owned,
+        github_app_id: githubAppId,
+        app_slug: 'custom-app',
+        app_name: 'Custom App',
+        app_owner_account_id: '12345',
+        app_owner_account_login: 'owner',
+        app_owner_account_type: 'User',
+        bot_login: 'custom-app[bot]',
+        private_key_encrypted: encryptedKey,
+        private_key_fingerprint: 'a'.repeat(64),
+        verified_at: new Date().toISOString(),
+        created_by_user_id: user.id,
+        updated_by_user_id: user.id,
+      });
+      const [userApp] = await db
+        .insert(github_custom_apps)
+        .values(customApp({ owned_by_user_id: user.id }, '9000101'))
+        .returning();
+      const [organizationApp] = await db
+        .insert(github_custom_apps)
+        .values(customApp({ owned_by_organization_id: organization.id }, '9000102'))
+        .returning();
+      if (!userApp || !organizationApp) throw new Error('custom app fixture missing');
+
+      const [orphanedCanonical] = await db
+        .insert(github_app_installations)
+        .values({
+          github_app_type: 'custom',
+          github_custom_app_id: userApp.id,
+          installation_id: '9000201',
+          lifecycle_state: 'active',
+        })
+        .returning();
+      const [linkedCanonical] = await db
+        .insert(github_app_installations)
+        .values({
+          github_app_type: 'custom',
+          github_custom_app_id: userApp.id,
+          installation_id: '9000202',
+          lifecycle_state: 'deleted',
+          deleted_at: new Date().toISOString(),
+        })
+        .returning();
+      const [organizationCanonical] = await db
+        .insert(github_app_installations)
+        .values({
+          github_app_type: 'custom',
+          github_custom_app_id: organizationApp.id,
+          installation_id: '9000203',
+          lifecycle_state: 'active',
+        })
+        .returning();
+      if (!orphanedCanonical || !linkedCanonical || !organizationCanonical) {
+        throw new Error('canonical fixture missing');
+      }
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: user.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: '9000202',
+        github_app_type: 'custom',
+        github_connection_role: 'agent_only',
+        github_installation_id: linkedCanonical.id,
+        integration_status: 'active',
+      });
+
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      await expect(
+        db
+          .select()
+          .from(platform_integrations)
+          .where(eq(platform_integrations.owned_by_user_id, user.id))
+      ).resolves.toHaveLength(0);
+      await expect(
+        db
+          .select()
+          .from(github_app_installations)
+          .where(
+            inArray(github_app_installations.id, [
+              orphanedCanonical.id,
+              linkedCanonical.id,
+              organizationCanonical.id,
+            ])
+          )
+      ).resolves.toMatchObject([{ id: organizationCanonical.id }]);
+      await expect(
+        db.select().from(github_custom_apps).where(eq(github_custom_apps.id, userApp.id))
+      ).resolves.toHaveLength(0);
+      const [retainedOrganizationApp] = await db
+        .select()
+        .from(github_custom_apps)
+        .where(eq(github_custom_apps.id, organizationApp.id));
+      expect(retainedOrganizationApp).toMatchObject({
+        status: 'active',
+        created_by_user_id: null,
+        updated_by_user_id: null,
+      });
+    });
+
     it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {
       const user = await insertTestUser();
       const other = await insertTestUser();
@@ -4416,8 +4541,8 @@ describe('User', () => {
         ciphertext: {
           encryptedData: 'encrypted-data',
           encryptedDEK: 'encrypted-dek',
-          algorithm: 'rsa-aes-256-gcm',
-          version: 1,
+          algorithm: 'rsa-aes-256-gcm' as const,
+          version: 1 as const,
         },
       } satisfies ByocCredentialEnvelope;
       const personalCredentialId = randomUUID();
@@ -8621,8 +8746,8 @@ describe('User', () => {
               API_KEY: {
                 encryptedData: 'ciphertext',
                 encryptedDEK: 'key',
-                algorithm: 'rsa-aes-256-gcm',
-                version: 1,
+                algorithm: 'rsa-aes-256-gcm' as const,
+                version: 1 as const,
               },
             },
           },

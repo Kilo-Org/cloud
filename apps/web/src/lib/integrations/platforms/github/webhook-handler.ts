@@ -41,6 +41,10 @@ import {
   releaseWebhookEvent,
   updateWebhookEvent,
 } from '@/lib/integrations/db/webhook-events';
+import {
+  resolveBuiltInGitHubAppType,
+  type GitHubInstallationAppType,
+} from '@kilocode/db/schema-types';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { GitHubAppType } from './app-selector';
 import { revokeStoredGitHubUserAuthorization } from './user-authorization';
@@ -85,19 +89,21 @@ async function isAvailableForDeferredGitHubDispatch(
   integration: {
     id: string;
     platform_installation_id: string | null;
-    github_app_type: GitHubAppType | null;
+    github_app_type: GitHubInstallationAppType | null;
   },
   purpose: GitHubRuntimePurpose = 'workflow',
   repositoryId?: number
 ): Promise<boolean> {
   if (!integration.platform_installation_id) return false;
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) return false;
   try {
     // Pass the exact selected association: installation-wide authorization
     // must never authorize deferred work that carries a different
     // association's identity.
     await assertGitHubInstallationRuntimeAuthorized(
       integration.platform_installation_id,
-      integration.github_app_type ?? 'standard',
+      appType,
       integration.id,
       purpose,
       repositoryId
@@ -662,7 +668,8 @@ async function processGitHubWebhook(
       return NextResponse.json({ message: 'Integration not found' }, { status: 404 });
     }
 
-    if (!isRoutableGitHubIntegration(integration)) {
+    const integrationAppType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!isRoutableGitHubIntegration(integration) || integrationAppType === null) {
       logExceptInTest(`Integration unavailable, skipping event${logSuffix}`);
       return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
     }
@@ -777,7 +784,7 @@ async function processGitHubWebhook(
             payload: parseResult.data,
             owner: upsertOwner,
             installationId: integration.platform_installation_id,
-            appType: integration.github_app_type ?? 'standard',
+            appType: integrationAppType,
           });
         });
       }

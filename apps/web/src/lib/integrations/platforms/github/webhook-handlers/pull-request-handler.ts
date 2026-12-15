@@ -37,7 +37,8 @@ import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/code-reviews/core';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
-import type { GitHubAppType } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import {
   addReactionToPR,
   createCheckRun,
@@ -189,7 +190,16 @@ export async function handlePullRequestCodeReview(
       );
     }
 
-    const appType = integration.github_app_type ?? 'standard';
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) {
+      logExceptInTest('Skipping Code Review webhook for a custom GitHub App integration', {
+        integration_id: integration.id,
+      });
+      return NextResponse.json(
+        { message: 'Code review does not support custom GitHub Apps' },
+        { status: 200 }
+      );
+    }
     const reviewScope = {
       owner,
       platform: 'github',
@@ -800,7 +810,8 @@ async function confirmIncomingHead(args: {
 }): Promise<IncomingHeadVerdict> {
   const [repoOwner, repoName] = args.repositoryFullName.split('/');
   const installationId = args.integration.platform_installation_id;
-  if (!repoOwner || !repoName || !installationId) return 'unknown';
+  const appType = resolveBuiltInGitHubAppType(args.integration.github_app_type);
+  if (!repoOwner || !repoName || !installationId || !appType) return 'unknown';
 
   try {
     const currentHead = await getPRHeadCommit(
@@ -808,13 +819,13 @@ async function confirmIncomingHead(args: {
       repoOwner,
       repoName,
       args.prNumber,
-      args.integration.github_app_type ?? 'standard'
+      appType
     );
     return currentHead.toLowerCase() === args.incomingHeadSha.toLowerCase() ? 'current' : 'stale';
   } catch (error) {
     logExceptInTest('github.review_webhook_head_unconfirmed', {
       event: 'github.review_webhook_head_unconfirmed',
-      app_type: args.integration.github_app_type ?? 'standard',
+      app_type: appType,
       provider_status: githubResponseStatus(error),
     });
     return 'unknown';

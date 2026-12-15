@@ -5,6 +5,7 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { createGitHubBotLinkState, rememberGitHubBotConsent } from '@/lib/bot/github-link-state';
 import { verifyGitHubLinkToken } from '@/lib/bot/github-link-token';
 import { getGitHubAppCredentials } from '@/lib/integrations/platforms/github/app-selector';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { getPlatformIntegrationById } from '@/lib/bot/platform-helpers';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -88,7 +89,10 @@ async function link(request: NextRequest) {
     );
   }
 
-  const appType = integration.github_app_type ?? 'standard';
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) {
+    return errorPage('Link Failed', 'Custom GitHub Apps do not support account linking.', 403);
+  }
   const credentials = await getGitHubAppCredentials(appType);
   const authorizeUrl = new URL(GITHUB_AUTHORIZE_URL);
   authorizeUrl.searchParams.set('client_id', credentials.clientId);

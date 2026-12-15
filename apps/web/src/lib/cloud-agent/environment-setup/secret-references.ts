@@ -11,6 +11,7 @@ import {
   fetchGitHubRootTextFileAtRef,
   generateGitHubInstallationToken,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 
 const MAX_REFERENCES = 10;
 const PLATFORM_GITHUB = 'github';
@@ -56,13 +57,14 @@ export async function verifySecretReferences(
   if (pairs.length === 0) return requests;
 
   const integration = await getIntegrationForOwner(integrationOwner(owner), PLATFORM_GITHUB);
-  if (!integration?.platform_installation_id) return requests;
+  const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
+  if (!integration?.platform_installation_id || !appType) return requests;
 
   let token: string;
   try {
     const installationToken = await generateGitHubInstallationToken(
       integration.platform_installation_id,
-      integration.github_app_type ?? 'standard',
+      appType,
       integration.id,
       'workflow'
     );

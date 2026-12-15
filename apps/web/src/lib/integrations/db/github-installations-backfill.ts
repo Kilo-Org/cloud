@@ -3,6 +3,7 @@ import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
 import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { lockGitHubInstallationIdentity, type DbTransaction } from './github-installations';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 
 const installationIdPattern = /^[1-9][0-9]*$/;
 
@@ -73,17 +74,12 @@ export async function backfillGitHubInstallations(
       result.skippedInvalid++;
       continue;
     }
-    if (
-      row.github_disconnected_at ||
-      row.suspended_at ||
-      row.auth_invalid_at ||
-      !['standard', 'lite', null].includes(row.github_app_type)
-    ) {
+    const appType = resolveBuiltInGitHubAppType(row.github_app_type);
+    if (row.github_disconnected_at || row.suspended_at || row.auth_invalid_at || !appType) {
       result.skipped++;
       result.skippedUnhealthy++;
       continue;
     }
-    const appType = row.github_app_type ?? 'standard';
     // One snapshot for the peer set, the link and the role claim, under the identity lock.
     // The wait is bounded like the other writers of this lock: a contended installation fails fast and the operator reruns the command.
     await db.transaction(async (tx: DbTransaction) => {

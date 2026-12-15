@@ -22,7 +22,7 @@
 import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
 import { fetchPullRequestByNumber } from '@/lib/integrations/platforms/github/adapter';
-import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -135,13 +135,15 @@ async function readGitHubHeadStatus(
 
   const installationId = Number(integration.platform_installation_id);
   if (!Number.isInteger(installationId) || installationId <= 0) return { status: 'unknown' };
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) return { status: 'unknown' };
 
   const pullRequest = await fetchPullRequestByNumber({
     installationId,
     owner: repoOwner,
     repo: repoName,
     number: review.pr_number,
-    appType: (integration.github_app_type ?? 'standard') as GitHubAppType,
+    appType,
     // A hung read must not stall the owner's batch; a timeout answers unknown.
     signal: AbortSignal.timeout(10_000),
   });

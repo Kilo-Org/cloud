@@ -14,6 +14,7 @@ jest.mock('@/lib/integrations/db/github-installations', () => ({
 }));
 import {
   github_app_installations,
+  github_custom_apps,
   kilocode_users,
   organizations,
   platform_integrations,
@@ -38,6 +39,7 @@ import type * as GitHubInstallationsModule from '@/lib/integrations/db/github-in
 import {
   getIntegrationForOrganization,
   getIntegrationForOwner,
+  getIntegrationsByOrganization,
   getPrimaryGitHubIntegrationForOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import {
@@ -96,6 +98,111 @@ describe('getInstallation', () => {
       await db.delete(organizations).where(eq(organizations.id, organization.id));
     }
   });
+
+  it.each([
+    ['Kilo then Custom', '2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z'],
+    ['Custom then Kilo', '2026-02-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'],
+  ])(
+    'excludes custom GitHub Apps from built-in status and Code Review listings when %s',
+    async (_label, builtInCreatedAt, customCreatedAt) => {
+      const [organization] = await db
+        .insert(organizations)
+        .values({ name: `GitHub custom isolation ${crypto.randomUUID()}` })
+        .returning();
+      const suffix = String(940_000_000 + Math.floor(Math.random() * 1_000_000));
+      const [customApp] = await db
+        .insert(github_custom_apps)
+        .values({
+          owned_by_organization_id: organization.id,
+          github_app_id: suffix,
+          app_slug: 'custom-app',
+          app_name: 'Custom App',
+          app_owner_account_id: '12345',
+          app_owner_account_login: 'owner',
+          app_owner_account_type: 'Organization',
+          bot_login: 'custom-app[bot]',
+          private_key_encrypted: {
+            scheme: 'github_custom_app_private_key',
+            version: 1 as const,
+            keyId: 'key-1',
+            ciphertext: {
+              encryptedData: 'ciphertext',
+              encryptedDEK: 'dek',
+              algorithm: 'rsa-aes-256-gcm' as const,
+              version: 1 as const,
+            },
+          },
+          private_key_fingerprint: 'c'.repeat(64),
+          status: 'active',
+          verified_at: new Date().toISOString(),
+        })
+        .returning();
+      if (!customApp) throw new Error('custom app fixture missing');
+      const [customCanonical] = await db
+        .insert(github_app_installations)
+        .values({
+          github_app_type: 'custom',
+          github_custom_app_id: customApp.id,
+          installation_id: `${suffix}1`,
+          lifecycle_state: 'active',
+        })
+        .returning();
+      if (!customCanonical) throw new Error('custom canonical fixture missing');
+      const [builtIn] = await db
+        .insert(platform_integrations)
+        .values({
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: `${suffix}2`,
+          github_app_type: 'standard',
+          github_connection_role: 'workflow',
+          integration_status: 'active',
+          repository_access: 'all',
+          created_at: builtInCreatedAt,
+        })
+        .returning();
+      const [custom] = await db
+        .insert(platform_integrations)
+        .values({
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: `${suffix}1`,
+          github_app_type: 'custom',
+          github_connection_role: 'agent_only',
+          github_installation_id: customCanonical.id,
+          integration_status: 'active',
+          repository_access: 'all',
+          created_at: customCreatedAt,
+        })
+        .returning();
+      if (!builtIn || !custom) throw new Error('integration fixtures missing');
+
+      try {
+        await expect(getInstallation({ type: 'org', id: organization.id })).resolves.toMatchObject({
+          id: builtIn.id,
+        });
+        await expect(
+          getIntegrationsByOrganization(organization.id, 'github', 'code_review')
+        ).resolves.toMatchObject([{ id: builtIn.id }]);
+        await expect(
+          getIntegrationsByOrganization(organization.id, 'github', 'workflow')
+        ).resolves.toMatchObject([{ id: builtIn.id }]);
+        const agent = await getIntegrationsByOrganization(organization.id, 'github', 'agent');
+        expect(agent.map(row => row.id).sort()).toEqual([builtIn.id, custom.id].sort());
+      } finally {
+        await db
+          .delete(platform_integrations)
+          .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+        await db
+          .delete(github_app_installations)
+          .where(eq(github_app_installations.id, customCanonical.id));
+        await db.delete(github_custom_apps).where(eq(github_custom_apps.id, customApp.id));
+        await db.delete(organizations).where(eq(organizations.id, organization.id));
+      }
+    }
+  );
 
   it('keeps the oldest healthy organization installation primary', async () => {
     const [organization] = await db

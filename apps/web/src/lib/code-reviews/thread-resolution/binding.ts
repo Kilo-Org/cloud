@@ -26,7 +26,7 @@ import {
   readGitLabThreadResolutionState,
   selectGitLabCandidates,
 } from '@/lib/provider-review/gitlab-thread-resolution';
-import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { GitHubAppIdentityError } from '@/lib/integrations/platforms/github/app-identity';
 import { THREAD_RESOLUTION_EVENTS } from './events';
 
@@ -139,7 +139,8 @@ export async function buildThreadResolutionBinding(
       if (!integration.platform_installation_id) {
         return logSkip(review, 'installation_missing');
       }
-      const appType = (integration.github_app_type || 'standard') as GitHubAppType;
+      const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+      if (!appType) return logSkip(review, 'unsupported_app_type');
       const repositoryId = Number(review.provider_repository_id);
       if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) {
         return logSkip(review, 'repository_id_invalid');

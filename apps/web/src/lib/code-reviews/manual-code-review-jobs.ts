@@ -27,6 +27,7 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
@@ -598,13 +599,13 @@ async function resolveConnectedGitHubSource(
   let egressError: GitHubEgressError | undefined;
   const errors: string[] = [];
   for (const integration of integrations) {
-    if (integration.github_app_type === 'lite') {
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) continue;
+    if (appType === 'lite') {
       sawReadOnlyIntegration = true;
       continue;
     }
     if (!integration.platform_installation_id || integration.suspended_at) continue;
-
-    const appType = integration.github_app_type ?? 'standard';
     let tokenData: Awaited<ReturnType<typeof generateGitHubInstallationToken>>;
     let egress: GitHubEgressFetch | null;
     try {

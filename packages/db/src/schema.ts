@@ -130,6 +130,7 @@ import {
   CodeReviewFindingCategory,
   CodeReviewFindingSecurityClass,
   EnkryptBenchmarkSchema,
+  type GitHubInstallationAppType,
 } from './schema-types';
 import type {
   AnthropicUserProfileDeletionReason,
@@ -5422,8 +5423,9 @@ export const platform_integrations = pgTable(
     suspended_by: text(),
 
     // GitHub App type (for GitHub platform only)
-    // 'standard' = full KiloConnect app, 'lite' = read-only KiloConnect-Lite app
-    github_app_type: text().$type<'standard' | 'lite'>().default('standard'),
+    // 'standard' = full KiloConnect app, 'lite' = read-only KiloConnect-Lite app,
+    // 'custom' = client-provided GitHub App (Cloud Agent only)
+    github_app_type: text().$type<GitHubInstallationAppType>().default('standard'),
     // Canonical installations are soft-deleted (lifecycle_state/deleted_at), never hard-deleted,
     // except by the account-anonymization path in `anonymizeCloudUserData`, which already guards
     // with a `NOT EXISTS` check against remaining associations before deleting. `restrict` makes
@@ -5474,6 +5476,14 @@ export const platform_integrations = pgTable(
         AND (${table.github_connection_role} <> 'agent_only' OR ${table.github_installation_id} IS NOT NULL)
       )`
     ),
+    check(
+      'CHK_platform_integrations_github_app_type',
+      sql`(${table.platform} <> 'github' OR ${table.github_app_type} IS NULL OR ${table.github_app_type} IN ('standard', 'lite', 'custom'))`
+    ),
+    check(
+      'CHK_platform_integrations_custom_github_agent_only',
+      sql`(${table.github_app_type} IS DISTINCT FROM 'custom' OR (${table.platform} = 'github' AND ${table.github_connection_role} IS NOT DISTINCT FROM 'agent_only' AND ${table.github_installation_id} IS NOT NULL))`
+    ),
     uniqueIndex('UQ_platform_integrations_github_workflow_canonical')
       .on(table.github_installation_id)
       .where(sql`${table.github_connection_role} = 'workflow'`)
@@ -5487,6 +5497,12 @@ export const platform_integrations = pgTable(
       .concurrently()
       .where(
         sql`${table.platform} = 'github' AND ${table.owned_by_user_id} IS NOT NULL AND ${table.github_installation_id} IS NOT NULL`
+      ),
+    uniqueIndex('UQ_platform_integrations_custom_github_installation')
+      .on(table.github_installation_id)
+      .concurrently()
+      .where(
+        sql`${table.platform} = 'github' AND ${table.github_app_type} = 'custom' AND ${table.github_disconnected_at} IS NULL`
       ),
     uniqueIndex('UQ_platform_integrations_github_org_pending_target')
       .on(
@@ -5553,11 +5569,88 @@ export const platform_integrations = pgTable(
 
 export type PlatformIntegration = typeof platform_integrations.$inferSelect;
 
+export type GitHubCustomAppPrivateKeyEnvelope = {
+  scheme: string;
+  version: 1;
+  keyId: string;
+  ciphertext: {
+    encryptedData: string;
+    encryptedDEK: string;
+    algorithm: 'rsa-aes-256-gcm';
+    version: 1;
+  };
+};
+
+export const github_custom_apps = pgTable(
+  'github_custom_apps',
+  {
+    id: idPrimaryKeyColumn,
+    owned_by_user_id: text().references(() => kilocode_users.id, { onDelete: 'restrict' }),
+    owned_by_organization_id: uuid().references(() => organizations.id, { onDelete: 'restrict' }),
+    github_app_id: text().notNull(),
+    app_slug: text().notNull(),
+    app_name: text().notNull(),
+    app_owner_account_id: text().notNull(),
+    app_owner_account_login: text().notNull(),
+    app_owner_account_type: text().$type<'Organization' | 'User'>().notNull(),
+    bot_user_id: text(),
+    bot_login: text().notNull(),
+    private_key_encrypted: jsonb().$type<GitHubCustomAppPrivateKeyEnvelope>(),
+    private_key_fingerprint: text().notNull(),
+    credential_version: integer().notNull().default(1),
+    status: text().$type<'active' | 'disabled'>().notNull().default('active'),
+    created_by_user_id: text().references(() => kilocode_users.id, { onDelete: 'set null' }),
+    updated_by_user_id: text().references(() => kilocode_users.id, { onDelete: 'set null' }),
+    verified_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    disabled_at: timestamp({ withTimezone: true, mode: 'string' }),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+  },
+  table => [
+    check(
+      'CHK_github_custom_apps_owner_xor',
+      sql`((${table.owned_by_user_id} IS NOT NULL) <> (${table.owned_by_organization_id} IS NOT NULL))`
+    ),
+    check('CHK_github_custom_apps_status', sql`${table.status} IN ('active', 'disabled')`),
+    check(
+      'CHK_github_custom_apps_github_app_id_canonical',
+      sql`${table.github_app_id} ~ '^[1-9][0-9]*$'`
+    ),
+    check(
+      'CHK_github_custom_apps_owner_type',
+      sql`${table.app_owner_account_type} IN ('Organization', 'User')`
+    ),
+    check(
+      'CHK_github_custom_apps_bot_user_id_canonical',
+      sql`${table.bot_user_id} IS NULL OR ${table.bot_user_id} ~ '^[1-9][0-9]*$'`
+    ),
+    check(
+      'CHK_github_custom_apps_key_state',
+      sql`((${table.status} = 'active' AND ${table.private_key_encrypted} IS NOT NULL) OR (${table.status} = 'disabled' AND ${table.private_key_encrypted} IS NULL))`
+    ),
+    check('CHK_github_custom_apps_credential_version', sql`${table.credential_version} >= 1`),
+    uniqueIndex('UQ_github_custom_apps_github_app_id').on(table.github_app_id),
+    index('IDX_github_custom_apps_org_status')
+      .on(table.owned_by_organization_id, table.status)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('IDX_github_custom_apps_user_status')
+      .on(table.owned_by_user_id, table.status)
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
+  ]
+);
+
+export type GitHubCustomApp = typeof github_custom_apps.$inferSelect;
+export type NewGitHubCustomApp = typeof github_custom_apps.$inferInsert;
+
 export const github_app_installations = pgTable(
   'github_app_installations',
   {
     id: idPrimaryKeyColumn,
-    github_app_type: text().$type<'standard' | 'lite'>().notNull(),
+    github_app_type: text().$type<GitHubInstallationAppType>().notNull(),
+    github_custom_app_id: uuid().references(() => github_custom_apps.id, { onDelete: 'restrict' }),
     installation_id: text().notNull(),
     account_id: text(),
     account_login: text(),
@@ -5590,9 +5683,17 @@ export const github_app_installations = pgTable(
       table.github_app_type,
       table.installation_id
     ),
+    index('IDX_github_app_installations_custom_app_id')
+      .on(table.github_custom_app_id)
+      .concurrently()
+      .where(sql`${table.github_custom_app_id} IS NOT NULL`),
     check(
       'github_app_installations_app_type_check',
-      sql`${table.github_app_type} IN ('standard', 'lite')`
+      sql`${table.github_app_type} IN ('standard', 'lite', 'custom')`
+    ),
+    check(
+      'CHK_github_app_installations_custom_app',
+      sql`((${table.github_app_type} = 'custom' AND ${table.github_custom_app_id} IS NOT NULL) OR (${table.github_app_type} IN ('standard', 'lite') AND ${table.github_custom_app_id} IS NULL))`
     ),
     check(
       'github_app_installations_installation_id_check',

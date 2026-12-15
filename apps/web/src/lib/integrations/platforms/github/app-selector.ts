@@ -1,12 +1,14 @@
+import type { BuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import { assertBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 /**
- * Type of GitHub App to use
+ * Type of built-in Kilo GitHub App to use
  * - 'standard': Full-featured KiloConnect app with read/write permissions
  * - 'lite': Read-only KiloConnect-Lite app
  */
-export type GitHubAppType = 'standard' | 'lite';
+export type GitHubAppType = BuiltInGitHubAppType;
 
 export type GitHubAppCredentials = {
   appId: string;
@@ -40,12 +42,14 @@ export async function getGitHubAppTypeForOrganization(
 
 /** The configured numeric app id; empty when the deployment has none. */
 export function getGitHubAppId(appType: GitHubAppType): string {
+  assertBuiltInGitHubAppType(appType);
   return (appType === 'lite' ? process.env.GITHUB_LITE_APP_ID : process.env.GITHUB_APP_ID) || '';
 }
 
 export async function getGitHubAppCredentials(
   appType: GitHubAppType
 ): Promise<GitHubAppCredentials> {
+  assertBuiltInGitHubAppType(appType);
   const lite = appType === 'lite';
   const [privateKey, clientSecret, webhookSecret] = await Promise.all([
     readServerSecret(lite ? 'GITHUB_LITE_APP_PRIVATE_KEY' : 'GITHUB_APP_PRIVATE_KEY'),
@@ -64,6 +68,7 @@ export async function getGitHubAppCredentials(
 }
 
 export function getGitHubAppWebhookSecret(appType: GitHubAppType): Promise<string> {
+  assertBuiltInGitHubAppType(appType);
   return readServerSecret(
     appType === 'lite' ? 'GITHUB_LITE_APP_WEBHOOK_SECRET' : 'GITHUB_APP_WEBHOOK_SECRET'
   );
@@ -77,6 +82,7 @@ export function getGitHubAppWebhookSecret(appType: GitHubAppType): Promise<strin
  * @returns The app name
  */
 export function getGitHubAppName(appType: GitHubAppType): string {
+  assertBuiltInGitHubAppType(appType);
   if (appType === 'lite') {
     return process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite';
   }

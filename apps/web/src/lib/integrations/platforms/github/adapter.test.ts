@@ -49,12 +49,15 @@ jest.mock('./app-selector', () => ({
 }));
 
 import {
+  deleteGitHubInstallation,
   exchangeGitHubOAuthCode,
   fetchGitHubBranches,
+  fetchGitHubInstallationDetails,
   fetchGitHubInstallationRequests,
   fetchGitHubRepositories,
   fetchOpenPullRequestByNumber,
   fetchPullRequestByNumber,
+  generateGitHubInstallationToken,
   getCollaboratorPermissionLevel,
   getInstallationSettingsUrl,
   GitHubCredentialRejectionError,
@@ -99,6 +102,27 @@ function abortAsWrappedRequestError(signal: AbortSignal): Promise<never> {
   else signal.addEventListener('abort', abort, { once: true });
   return promise;
 }
+
+describe('built-in adapter app type guard', () => {
+  it('rejects custom GitHub Apps explicitly before reading credentials or authorizing', async () => {
+    const custom = 'custom' as never;
+    await expect(generateGitHubInstallationToken('5001', custom)).rejects.toThrow(
+      /not a built-in Kilo GitHub App/
+    );
+    await expect(fetchGitHubInstallationDetails('5001', custom)).rejects.toThrow(
+      /not a built-in Kilo GitHub App/
+    );
+    await expect(fetchGitHubRepositories('5001', custom)).rejects.toThrow(
+      /not a built-in Kilo GitHub App/
+    );
+    await expect(fetchGitHubBranches('5001', 'kilo/repo', custom)).rejects.toThrow(
+      /not a built-in Kilo GitHub App/
+    );
+    await expect(deleteGitHubInstallation('5001', custom)).rejects.toThrow(
+      /not a built-in Kilo GitHub App/
+    );
+  });
+});
 
 describe('exchangeGitHubOAuthCode', () => {
   beforeEach(() => {

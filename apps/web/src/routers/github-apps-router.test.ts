@@ -819,6 +819,57 @@ describe('githubAppsRouter organization install capability', () => {
     expect(listed.installations).toHaveLength(1);
   });
 
+  it.each([
+    ['Kilo then Custom', false],
+    ['Custom then Kilo', true],
+  ])(
+    'excludes custom GitHub Apps from admission and primary selection when %s',
+    async (_label, customFirst) => {
+      mockEnsureOrganizationAccess.mockResolvedValue('owner');
+      process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = '';
+      const builtIn = organizationIntegration();
+      const custom = {
+        ...organizationIntegration(),
+        id: '00000000-0000-4000-8000-000000000099',
+        platform_installation_id: '98766',
+        github_app_type: 'custom',
+        github_connection_role: 'agent_only',
+      } as PlatformIntegration;
+      mockListIntegrations.mockResolvedValue(customFirst ? [custom, builtIn] : [builtIn, custom]);
+      const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+      const listed = await caller.listOrganizationInstallations({ organizationId });
+
+      expect(listed.canAdd).toBe(false);
+      expect(listed.installations).toHaveLength(2);
+      expect(listed.installations.find(i => i.id === builtIn.id)).toMatchObject({
+        isPrimary: true,
+      });
+      expect(listed.installations.find(i => i.id === custom.id)).toMatchObject({
+        isPrimary: false,
+      });
+    }
+  );
+
+  it('does not count custom GitHub Apps as an existing built-in installation for admission', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = '';
+    const custom = {
+      ...organizationIntegration(),
+      id: '00000000-0000-4000-8000-000000000099',
+      platform_installation_id: '98766',
+      github_app_type: 'custom',
+      github_connection_role: 'agent_only',
+    } as PlatformIntegration;
+    mockListIntegrations.mockResolvedValue([custom]);
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    const listed = await caller.listOrganizationInstallations({ organizationId });
+
+    expect(listed.canAdd).toBe(true);
+    expect(listed.installations[0]).toMatchObject({ id: custom.id, isPrimary: false });
+  });
+
   it('exposes local disconnect independently from upstream uninstall for an agent connection', async () => {
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
     mockListIntegrations.mockResolvedValue([

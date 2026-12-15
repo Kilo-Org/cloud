@@ -115,6 +115,7 @@ import {
   toGitHubRateLimitError,
 } from '@/lib/integrations/platforms/github/adapter';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
@@ -2832,7 +2833,8 @@ export const cliSessionsV2Router = createTRPCRouter({
         );
       }
 
-      if (!integration?.platform_installation_id) {
+      const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
+      if (!integration?.platform_installation_id || !appType) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'No GitHub integration configured for this session',
@@ -2848,7 +2850,6 @@ export const cliSessionsV2Router = createTRPCRouter({
           cause: { reason: 'malformed_installation' },
         });
       }
-      const appType = integration.github_app_type ?? 'standard';
       const refreshBudget = await claimPrRefresh({
         appType,
         installationId: String(installationId),

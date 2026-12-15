@@ -20,6 +20,7 @@ import {
   hasPRCommentWithMarker,
   updateCheckRun,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   createMRNote,
   hasMRNoteWithMarker,
@@ -82,8 +83,9 @@ export async function postCodeReviewBillingNotice(
 ): Promise<boolean> {
   if (review.platform === PLATFORM.GITHUB) {
     if (!integration.platform_installation_id) return false;
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) return false;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
-    const appType = integration.github_app_type ?? 'standard';
     const alreadyPosted = await hasPRCommentWithMarker(
       integration.platform_installation_id,
       repoOwner,
@@ -164,6 +166,8 @@ async function closeProviderGate(
 
   if (review.platform === PLATFORM.GITHUB) {
     if (!review.check_run_id || !integration.platform_installation_id) return;
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) return;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
     await updateCheckRun(
       integration.platform_installation_id,
@@ -179,7 +183,7 @@ async function closeProviderGate(
           summary: gate.summary,
         },
       },
-      integration.github_app_type ?? 'standard'
+      appType
     );
     return;
   }

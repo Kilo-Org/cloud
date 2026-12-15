@@ -30,6 +30,7 @@ import {
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { readCodeReviewContainerCost } from '@/lib/code-reviews/compute-billing';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
 import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
@@ -121,7 +122,8 @@ async function cancelPRGateCheck(review: CloudAgentCodeReview, actor: GitLabCred
   if (platform === PLATFORM.GITHUB && integration.platform_installation_id) {
     if (!review.check_run_id) return;
 
-    const appType = integration.github_app_type ?? 'standard';
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) return;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
     await updateCheckRun(
       integration.platform_installation_id,

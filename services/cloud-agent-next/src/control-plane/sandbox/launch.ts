@@ -351,13 +351,29 @@ export async function runCreate(
         retainedWorkspace && requiresSandboxV1(db)
           ? (await owners.stop.read()).retainedDisk
           : undefined;
-      const retainedAvailable =
-        retainedWorkspace &&
-        (await withTimeout(
-          retainedWorkspace.available(verifiedDisk?.providerRef),
-          remainingMs(createDeadline),
-          'Retained workspace lookup timed out'
-        ));
+      let retainedAvailable = false;
+      if (retainedWorkspace) {
+        try {
+          retainedAvailable = await withTimeout(
+            retainedWorkspace.available(verifiedDisk?.providerRef),
+            remainingMs(createDeadline),
+            'Retained workspace lookup timed out'
+          );
+        } catch (error) {
+          // The retry starts only after the failed attempt's teardown confirmed. While the
+          // teardown still owns the workspace record, fail with the previous failure instead of
+          // starting a create that can only report 'stopping'.
+          if (
+            state.createAttempt > 1 &&
+            error instanceof ProviderCreationError &&
+            error.code === 'stopping'
+          ) {
+            await owners.routes.failCreation(allocationId, false, 'sandbox_create_failed');
+            return;
+          }
+          throw error;
+        }
+      }
       if (verifiedDisk !== undefined && !retainedAvailable)
         throw new ProviderCreationError('stopping');
       if (retainedAvailable) {
@@ -812,20 +828,11 @@ export async function runCreate(
       // Only clean up a container the reducer still owns. If a `hello`
       // was accepted during a slow launch, the sandbox has an owner and must
       // not be destroyed here.
-      let cleanupConfirmed = true;
       if (createdRef !== null) {
         const latest = await owners.allocation.read();
         if (latest.kind === 'creating' && latest.allocationId === allocationId) {
-          cleanupConfirmed = (await owners.provider.stopRef(createdRef, allocationId)).confirmed;
+          await owners.provider.stopRef(createdRef, allocationId);
         }
-      }
-      // A retained-workspace provider keeps the failed attempt's workspace record until that
-      // teardown is confirmed, so it cannot create again while it runs: the retry would report
-      // the teardown as its own cause. Fail with this attempt's failure and leave the teardown to
-      // the stop ladder.
-      if (!cleanupConfirmed && owners.provider.adapter().retainedWorkspace !== undefined) {
-        await owners.routes.failCreation(allocationId, false, 'sandbox_create_failed');
-        return;
       }
       willRetrySnapshotCreate = await dispatchCreateFailed(
         platform,

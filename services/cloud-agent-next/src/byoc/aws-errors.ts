@@ -83,7 +83,6 @@ export function awsEc2RequestRejected(error: unknown): boolean {
   if (EC2_DEFINITIVE_REJECTION_CODES.has(error.code)) return true;
   if (error.status < 400 || error.status >= 500) return false;
   return (
-    error.status !== EC2_POST_RESPONSE_CHECK_STATUS &&
-    error.status !== EC2_PROXY_TIMEOUT_STATUS
+    error.status !== EC2_POST_RESPONSE_CHECK_STATUS && error.status !== EC2_PROXY_TIMEOUT_STATUS
   );
 }

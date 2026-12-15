@@ -19,6 +19,7 @@ import {
 import { createAwsEc2SnapshotCapture, type AwsEc2SnapshotOperation } from './aws-ec2-snapshot.js';
 import { ProviderStoppedError } from './provider.js';
 import { ProviderLifecycleError } from './provider-failure.js';
+import { logger } from '../logger.js';
 
 const config = awsEc2ByocConfigurationSchema.parse({
   region: 'us-east-1',
@@ -49,6 +50,7 @@ function fixture(
     tierSupported?: boolean;
     serialize?: <T>(run: () => Promise<T>) => Promise<T>;
     beforeGet?: () => Promise<void> | undefined;
+    beforePut?: (value: AwsEc2Workspace) => void;
   } = {}
 ) {
   const events: string[] = [];
@@ -161,6 +163,7 @@ function fixture(
         return workspace;
       },
       put: async (value: AwsEc2Workspace) => {
+        options.beforePut?.(value);
         workspace = structuredClone(value);
       },
       delete: async (ref: string) => {
@@ -309,6 +312,41 @@ describe('EC2 retained workspace lifecycle', () => {
     // The request may have created an instance, so the cleanup waits out the recovery window.
     expect(f.workspace().submittedAt).toBeDefined();
     expect(await f.controller.retireAllocation(firstAllocation)).toBe('pending');
+  });
+
+  it('logs when clearing the submission marker fails and rethrows the AWS rejection', async () => {
+    let failClear = false;
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      const f = fixture(undefined, {
+        beforePut: () => {
+          if (!failClear) return;
+          failClear = false;
+          throw new Error('storage unavailable');
+        },
+      });
+      const ref = await f.controller.reserve(firstAllocation);
+      f.ec2.runInstance.mockImplementationOnce(async () => {
+        failClear = true;
+        throw new AwsRequestError(503, 'InsufficientInstanceCapacity');
+      });
+      await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
+        status: 503,
+        code: 'InsufficientInstanceCapacity',
+      });
+      expect(f.workspace().submittedAt).toBeDefined();
+      expect(fields).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logTag: 'aws_ec2_submission_marker_clear_failed',
+          provider: 'aws-ec2',
+          sandboxId: 'sbx_test',
+          allocationId: firstAllocation,
+          errorName: 'Error',
+        })
+      );
+    } finally {
+      fields.mockRestore();
+    }
   });
 
   it('keeps the submission marker for a proxy 408 or a generic 5xx', async () => {

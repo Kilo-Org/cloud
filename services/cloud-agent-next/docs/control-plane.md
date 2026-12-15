@@ -486,10 +486,11 @@ credential hash and the current allocation. The DO applies `startup-failed` only
   error that exhausts the attempt budget (one create retry per attempt): both fail the preparing
   routes at once, the permanent one with its classified reason and the exhausted budget with
   `sandbox_create_failed`; the Sandbox DO creates a new allocation for the remaining cases. At the
-  deadline the route fails. A retained-workspace provider also fails the routes at once when the
-  failed attempt's teardown is not confirmed: its create cannot run while that teardown owns the
-  workspace record, so the retry would only report the teardown as its own cause. The lifetime of
-  the record is the provider's, and a clean AWS rejection ends it at once.
+  deadline the route fails. A retained-workspace provider checks the failed attempt's teardown
+  again at the retry point: the bounded create retry runs only when cleanup confirmed, and while
+  the teardown still owns the workspace record the routes fail with the first attempt's failure
+  instead of reporting the teardown as its own cause. The lifetime of the record is the provider's,
+  and a definitive AWS rejection ends it at once.
 - A create that fails while reading the runtime release from storage, before any provider call,
   retries at 10, 30, 90 and 210 s after the first such failure, and only for R2's transient
   internal-error code (`10001`). The window closes 4 min after that first failure and is persisted
@@ -1803,7 +1804,7 @@ The Kilo v2 wrapper replaces the native timers only for eligible workspace chats
 | Wakeup admission retries exhausted | Session DO | Send a message to continue | Wakeup failed; no message admitted |
 | Wakeup early capture failed or was fenced | Sandbox DO | Keep normal idle policy | Wakeup stays pending |
 | Transient provider create error | Sandbox DO | One retry after a 10 s pause, within the unchanged route deadline | A second create error fails queued promptly (`sandbox_create_failed`) |
-| Transient provider create error whose teardown is unconfirmed on a retained-workspace provider | Sandbox DO | The teardown finishes on the stop ladder; a new message starts a fresh attempt | Queued fail promptly (`sandbox_create_failed`); the first attempt's cause stays the logged one |
+| Transient provider create error whose teardown is pending on a retained-workspace provider | Sandbox DO | The retry point checks cleanup again; if it confirmed, the bounded create retry runs; if still pending, a new message starts a fresh attempt | Queued fail promptly (`sandbox_create_failed`) with the first attempt's cause when cleanup still owns the record |
 | AWS EC2 account quota rejected the create (`VolumeLimitExceeded` and the same quota family) | Provider adapter | Free resources or raise the quota in the customer's AWS account, then send a new message | Queued fail promptly (`byoc_aws_quota_exceeded`) |
 | Transient runtime-release storage read (`10001`) | `runtime-release-loader.ts` through Sandbox DO | Retry at 10, 30, 90 and 210 s inside a 4 min window, never past the route attempt deadline | A scheduled retry that runs after the burst ends completes the same queued turn; a spent ladder or an earlier window close fails it (`sandbox_create_failed`) |
 | Native billing meter or database unavailable | Sandbox DO | Retry within one minute; new message after service recovery | Queued fail (`billing_unavailable`) |

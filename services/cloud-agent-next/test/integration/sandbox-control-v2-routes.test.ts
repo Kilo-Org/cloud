@@ -25,10 +25,11 @@ import {
   writeRoute,
   type RouteContext,
 } from '../../src/control-plane/sandbox/routes.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
+import {
+  ProviderCreationError,
+  type ProviderAdapter,
+  type ProviderCreateIntent,
+  type StopResult,
 } from '../../src/sandbox-control/provider.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
@@ -95,6 +96,8 @@ function createFakeProvider(
     failLaunchErrors?: unknown[];
     /** Report a durable workspace record, so a create needs the failed attempt's teardown first. */
     retainedWorkspace?: boolean;
+    /** Override the retained-workspace availability check, to model a teardown in progress. */
+    retainedWorkspaceAvailable?: () => Promise<boolean>;
   } = {}
 ): FakeProvider {
   let remainingCreateFailures = options.failCreates ?? 0;
@@ -145,7 +148,7 @@ function createFakeProvider(
     ...(options.retainedWorkspace
       ? {
           retainedWorkspace: {
-            available: async () => false,
+            available: options.retainedWorkspaceAvailable ?? (async () => false),
             target: async () => undefined,
             destroy: async () => 'destroyed' as const,
           },
@@ -1738,29 +1741,96 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect((await readRouteRow(stub, SESSION))?.state).toBe('preparing');
   });
 
-  it('fails the first cause instead of retrying while the failed attempt still stops', async () => {
+  it('retries when the failed attempt teardown confirms by the retry point', async () => {
+    let availableCalls = 0;
     const provider = createFakeProvider({
       gateStop: true,
       retainedWorkspace: true,
-      failLaunchErrors: [new AwsRequestError(503, 'ServiceUnavailable')],
+      failLaunchErrors: [new AwsRequestError(503, 'InsufficientInstanceCapacity')],
+      retainedWorkspaceAvailable: async () => {
+        availableCalls += 1;
+        return false;
+      },
     });
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));
-    const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
 
-    // The failed attempt's cleanup is issued and does not confirm.
+    // Attempt 1 fails after EC2 created the VM; the first stop returns pending.
     await waitFor(() => expect(provider.stopGates).toHaveLength(1));
+    const firstAllocation = (await readState(stub)).allocationId;
     await releaseGate(stub, () => provider.stopGates[0]?.('retryable'));
-
-    await waitFor(() =>
-      expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
-        state: 'failed',
-        attemptId,
-        reason: 'sandbox_create_failed',
-      })
+    await waitFor(async () =>
+      expect((await readState(stub)).allocationId).not.toBe(firstAllocation)
     );
-    expect(provider.createCalls).toBe(1);
-    await releaseGate(stub, () => provider.stopGates.slice(1).forEach(gate => gate('terminal')));
+
+    // The retry point checks cleanup again; it confirmed, so the create retries and succeeds.
+    await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+    await waitFor(async () => {
+      await runAlarm(stub);
+      expect(provider.createCalls).toBe(2);
+    });
+    await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
+    expect(availableCalls).toBe(2);
+    expect(peer.routeUpdatesFor(SESSION)).not.toContainEqual(
+      expect.objectContaining({ state: 'failed' })
+    );
+  });
+
+  it('keeps the first failure when the failed attempt teardown is still pending at the retry point', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      let availableCalls = 0;
+      const provider = createFakeProvider({
+        gateStop: true,
+        retainedWorkspace: true,
+        failLaunchErrors: [new AwsRequestError(503, 'ServiceUnavailable')],
+        retainedWorkspaceAvailable: async () => {
+          availableCalls += 1;
+          if (availableCalls > 1) throw new ProviderCreationError('stopping');
+          return false;
+        },
+      });
+      const { stub, peer } = await setup(provider);
+      await stub.prepare(prepareInput(SESSION));
+      const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
+
+      // Attempt 1 fails after EC2 created the VM; the first stop starts termination and stays
+      // pending.
+      await waitFor(() => expect(provider.stopGates).toHaveLength(1));
+      const firstAllocation = (await readState(stub)).allocationId;
+      await releaseGate(stub, () => provider.stopGates[0]?.('retryable'));
+      await waitFor(async () =>
+        expect((await readState(stub)).allocationId).not.toBe(firstAllocation)
+      );
+
+      // At the retry point cleanup still owns the workspace record: no create starts and the
+      // route fails with the first attempt's failure.
+      await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+      await waitFor(async () => {
+        await runAlarm(stub);
+        expect((await readState(stub)).kind).toBe('stopped');
+      });
+      expect(provider.createCalls).toBe(1);
+      expect(availableCalls).toBe(2);
+      const createFailures = fields.mock.calls
+        .map(([record]) => record as Record<string, unknown>)
+        .filter(record => record.diagnosticEvent === 'create_failed');
+      expect(createFailures).toHaveLength(1);
+      expect(createFailures[0]).toMatchObject({
+        cause: 'AWS_request_failed__503__ServiceUnavailable_',
+      });
+      expect(JSON.stringify(createFailures)).not.toContain('Sandbox_is_stopping');
+      await waitFor(() =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'sandbox_create_failed',
+        })
+      );
+      expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
+    } finally {
+      fields.mockRestore();
+    }
   });
 
   const storageFailureCases: Array<{

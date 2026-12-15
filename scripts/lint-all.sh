@@ -17,10 +17,12 @@ set -euo pipefail
 # extension's gate there. On every other pull request that affects the
 # extension, its own workflow lints it with a stricter, type-aware config for
 # the same selection.
-#   trpc  apps/extension, which lints against the built tRPC types, and
-#         apps/mobile when every workspace is linted
-#   web   apps/web
-#   rest  every other workspace except apps/web, apps/extension and apps/mobile
+#   trpc     apps/extension, which lints against the built tRPC types, and
+#            apps/mobile when every workspace is linted
+#   web      apps/web
+#   packages every workspace not under services/ and not apps/web,
+#            apps/extension or apps/mobile
+#   services every lintable workspace under services/
 # Otherwise the groups leave out apps/mobile: the kilo-app CI lint job runs
 # the same oxlint command whenever the app is affected. A full lint still
 # covers it here, because the kilo-app CI job does not run this script.
@@ -30,7 +32,7 @@ PATH="node_modules/.bin:$PATH"
 
 group=""
 case "${1:-}" in
-  --group) group="${2:?--group needs trpc, web or rest}" ;;
+  --group) group="${2:?--group needs trpc, web, packages or services}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
@@ -49,7 +51,8 @@ in_group() {
     "") return 0 ;;
     trpc) [[ "$1" == apps/extension ]] || { [ "$full" = true ] && [[ "$1" == apps/mobile ]]; } ;;
     web) [[ "$1" == apps/web ]] ;;
-    rest) [[ "$1" != apps/web && "$1" != apps/mobile && "$1" != apps/extension ]] ;;
+    packages) [[ "$1" != apps/web && "$1" != apps/mobile && "$1" != apps/extension && "$1" != services/* ]] ;;
+    services) [[ "$1" == services/* ]] ;;
     *) echo "Unknown group: $group" >&2; exit 1 ;;
   esac
 }

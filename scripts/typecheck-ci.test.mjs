@@ -18,7 +18,13 @@ import { fileURLToPath } from 'node:url';
 
 import { load } from 'js-yaml';
 
-import { DEPENDENCY_INPUTS, packageTypecheckGroupsForRepository } from './affected-workspaces.mjs';
+import {
+  DEPENDENCY_INPUTS,
+  LINT_GROUPS,
+  lintGroupForWorkspace,
+  packageTypecheckGroupsForRepository,
+  selectGroups,
+} from './affected-workspaces.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -2928,6 +2934,42 @@ function scriptTargets(dir, script, verb) {
 }
 
 const typecheckedWorkspaces = (dir, script) => scriptTargets(dir, script, 'typecheck');
+
+test('the lint groups cover every workspace exactly once', () => {
+  const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
+  for (const { dir } of workspaces) {
+    const group = lintGroupForWorkspace(dir);
+    assert.ok(byGroup.has(group), `${dir} belongs to a lint group`);
+    byGroup.get(group).push(dir);
+  }
+  assert.deepEqual(
+    [...byGroup.values()].flat().sort(),
+    workspaces.map(({ dir }) => dir).sort(),
+    'the lint groups partition every workspace with no gap or overlap'
+  );
+  for (const group of LINT_GROUPS) {
+    assert.ok(byGroup.get(group).length > 0, `lint group ${group} covers at least one workspace`);
+  }
+  assert.deepEqual(
+    [...byGroup.get('services')].sort(),
+    workspaces
+      .map(({ dir }) => dir)
+      .filter(dir => dir.startsWith('services/'))
+      .sort(),
+    'the services group covers every workspace under services/'
+  );
+  assert.ok(
+    byGroup
+      .get('packages')
+      .every(
+        dir =>
+          !dir.startsWith('services/') &&
+          !['apps/web', 'apps/extension', 'apps/mobile'].includes(dir)
+      ),
+    'the packages group covers every remaining workspace'
+  );
+  assert.deepEqual(selectGroups({ full_checks: ['lint'] }).lint_groups, LINT_GROUPS);
+});
 
 test('no workspace typecheck starts another workspace typecheck', () => {
   const duplicates = [];

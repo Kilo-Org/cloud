@@ -784,7 +784,7 @@ const SSO_ON: FlatSettings = {
 };
 
 describe('sign-in page tiles', () => {
-  it('puts Anaconda, Google, GitHub and ChatGPT first (hiding Claude), and the rest under Other', async () => {
+  it('puts Anaconda, Google, GitHub, ChatGPT and Claude first, and the rest under Other', async () => {
     const html = await configuredPage(EVERY_PROVIDER);
     const [main, disclosure] = html.split('<details class="more-providers">');
     expect(tileLabels(main)).toEqual([
@@ -792,6 +792,7 @@ describe('sign-in page tiles', () => {
       'Continue with Google',
       'Continue with GitHub',
       'Continue with ChatGPT',
+      'Continue with Claude',
     ]);
     expect(tileLabels(disclosure.split('</details>')[0])).toEqual([
       'Continue with Apple',
@@ -799,10 +800,8 @@ describe('sign-in page tiles', () => {
       'Continue with Discord',
       'Continue with LinkedIn',
     ]);
-    expect(html).not.toContain('Continue with Claude');
-    expect(html).not.toContain('href="/signin/oauth/anthropic/start');
     // Each tile still starts its own provider flow, returning to the page's request.
-    for (const provider of ['anaconda', 'google', 'github', 'openai']) {
+    for (const provider of ['anaconda', 'google', 'github', 'openai', 'anthropic']) {
       expect(main).toContain(`href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`);
     }
     for (const provider of ['apple', 'gitlab', 'discord', 'linkedin']) {
@@ -866,8 +865,8 @@ describe('sign-in page tiles', () => {
       SIGNIN_WORKOS_API_KEY: 'sk_test',
     });
     const marks = html.match(/<svg\b[^>]*>/g) ?? [];
-    // The Kilo brand mark, eight visible providers (Claude hidden), the chevron, the SSO note, the email and the passkey.
-    expect(marks).toHaveLength(13);
+    // The Kilo brand mark, nine providers, the chevron, the SSO note, the email and the passkey.
+    expect(marks).toHaveLength(14);
     for (const mark of marks) expect(mark).toMatch(/ aria-hidden="true" focusable="false"/);
     // The page's style-src 'self' would block an inline style; the marks use attributes only.
     expect(html).not.toMatch(/\sstyle=/);

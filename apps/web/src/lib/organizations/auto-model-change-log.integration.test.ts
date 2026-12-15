@@ -11,7 +11,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
-import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
+import { logAutoModelChangesForAllOrgs as logChanges } from '@/lib/organizations/auto-model-change-log';
+import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
 import type {
@@ -51,6 +52,14 @@ function buildSnapshot(
     total_models: mapped.reduce((sum, p) => sum + p.models.length, 0),
     generated_at: '2026-01-01T00:00:00Z',
   };
+}
+
+function logAutoModelChangesForAllOrgs(
+  before: NormalizedOpenRouterResponse | null,
+  after: NormalizedOpenRouterResponse,
+  snapshotId?: number
+) {
+  return logChanges(computeSnapshotDiff(before, after), snapshotId);
 }
 
 async function fetchAutoChangeLogs(organizationId: string) {
@@ -1163,16 +1172,22 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
     expect(logs[0].message).toBe('Added models from provider z-ai: z-ai/glm-5.1');
   });
 
-  test('no previous snapshot row → previousSnapshot null → no audit logs emitted', async () => {
+  test('the first snapshot initializes the baseline without treating every model as new', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('First-run Wiring Org', owner.id, 0, {
       provider_allow_list: ['z-ai'],
+      disable_new_models: true,
+      model_deny_list: ['z-ai/glm-5:free'],
     });
 
     const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
     const result = await applySnapshotChangesAndAudit({ providers: newSnapshot });
 
     expect(result.previousSnapshot).toBeNull();
+    expect((await getOrganizationById(enterpriseOrg.id))?.settings).toMatchObject({
+      model_allow_list: ['z-ai/glm-5.1'],
+      model_deny_list: ['z-ai/glm-5:free'],
+    });
 
     const logs = await fetchAutoChangeLogs(enterpriseOrg.id);
     expect(logs).toHaveLength(0);

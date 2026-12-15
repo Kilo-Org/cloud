@@ -17,8 +17,7 @@ import {
   type ModelRestrictions,
 } from '@kilocode/web-shared/lib/model-allow.server';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
-import { computeSnapshotDiff, type SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
+import type { SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import {
   isSnapshotSuperseded,
   modelAccessListsAfterSync,
@@ -125,15 +124,7 @@ export function computeRelevantChangesForOrg(
   const removedFromCatalog: string[] = [];
   const removedFromAllowedProviders: string[] = [];
 
-  const affectedModelIds = new Set<string>();
-  for (const list of diff.addedByProvider.values()) {
-    for (const modelId of list) affectedModelIds.add(modelId);
-  }
-  for (const list of diff.removedByProvider.values()) {
-    for (const modelId of list) affectedModelIds.add(modelId);
-  }
-
-  for (const modelId of affectedModelIds) {
+  for (const modelId of diff.changedModelIds) {
     const oldProviders = diff.oldModelProvidersIndex.get(modelId);
     const newProviders = diff.newModelProvidersIndex.get(modelId);
 
@@ -405,7 +396,7 @@ async function disableAddedModelsAndLog(
   });
 }
 
-function reportOrganizationFailure(organizationId: string, err: unknown, message: string | null) {
+function reportOrganizationFailure(organizationId: string, err: unknown, message: string) {
   console.error(
     `[auto-model-change-log] failed to apply catalog change for org ${organizationId}`,
     err
@@ -419,8 +410,7 @@ function reportOrganizationFailure(organizationId: string, err: unknown, message
 const ORGANIZATION_PAGE_SIZE = 500;
 
 /**
- * Compute the diff between the previous and current OpenRouter snapshots and
- * write one audit log row per active enterprise organization with explicit
+ * Write one audit log row per active enterprise organization with explicit
  * model/provider restrictions whose effective model availability changed.
  * Attributed to `System` via null actor fields.
  *
@@ -430,7 +420,7 @@ const ORGANIZATION_PAGE_SIZE = 500;
  * follow the catalog change, in the same row-locked write as the audit row (see
  * `model-allow-list.ts`). They were never on its allow list, so if that write
  * fails they stay disabled. `snapshotId` is the `models_by_provider` row holding
- * `newSnapshot`, so a sync that finishes after a newer one does not undo its
+ * the new catalog, so a sync that finishes after a newer one does not undo its
  * lists. Every other list update is left to `reconcileModelAllowLists`, which the
  * sync runs after this.
  *
@@ -438,13 +428,10 @@ const ORGANIZATION_PAGE_SIZE = 500;
  * reported to Sentry and do not break the rest of the loop.
  */
 export async function logAutoModelChangesForAllOrgs(
-  oldSnapshot: NormalizedOpenRouterResponse | null,
-  newSnapshot: NormalizedOpenRouterResponse,
+  diff: SnapshotDiff,
   snapshotId?: number
 ): Promise<LogResult> {
-  const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
-
-  if (diff.addedByProvider.size === 0 && diff.removedByProvider.size === 0) {
+  if (diff.changedModelIds.size === 0) {
     return { orgCount: 0, logCount: 0 };
   }
 
@@ -477,25 +464,16 @@ export async function logAutoModelChangesForAllOrgs(
     orgCount += page.length;
 
     for (const organization of page) {
-      const relevantChanges = computeRelevantChangesForOrg(organization, diff);
-      const changes = relevantChangesIsEmpty(relevantChanges) ? null : relevantChanges;
-      const message = changes
-        ? buildAutoChangeMessage(changes, { addedModelsDisabled: false })
-        : null;
-      const disablesNewModels = organization.settings.disable_new_models === true;
-
-      if (changes && disablesNewModels && changes.addedByReasonProvider.size > 0) {
-        try {
+      const changes = computeRelevantChangesForOrg(organization, diff);
+      if (relevantChangesIsEmpty(changes)) continue;
+      const message = buildAutoChangeMessage(changes, { addedModelsDisabled: false });
+      try {
+        if (
+          organization.settings.disable_new_models === true &&
+          changes.addedByReasonProvider.size > 0
+        ) {
           await disableAddedModelsAndLog(organization.id, changes, sync);
-          logCount++;
-        } catch (err) {
-          reportOrganizationFailure(organization.id, err, message);
-        }
-        continue;
-      }
-
-      if (changes && message) {
-        try {
+        } else {
           await createAuditLog({
             action: 'organization.settings.auto_change',
             actor_id: null,
@@ -505,10 +483,10 @@ export async function logAutoModelChangesForAllOrgs(
             message,
             organization_id: organization.id,
           });
-          logCount++;
-        } catch (err) {
-          reportOrganizationFailure(organization.id, err, message);
         }
+        logCount++;
+      } catch (err) {
+        reportOrganizationFailure(organization.id, err, message);
       }
     }
   }

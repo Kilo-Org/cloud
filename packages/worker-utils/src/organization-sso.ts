@@ -11,6 +11,7 @@ import {
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
+  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
@@ -175,25 +176,27 @@ export async function admitsInteractiveOrganizationCredential(
   );
 }
 
+/** Whether a credential may act for the organization at all. */
+export type OrganizationCredentialAccess = 'not_member' | 'admitted' | 'sso_required';
+
 /** Whether an interactive credential may act for the organization at all. */
-export type InteractiveOrganizationAccess = 'not_member' | 'admitted' | 'sso_required';
+export type InteractiveOrganizationAccess = OrganizationCredentialAccess;
 
 /**
- * Whether an interactive credential that names `organizationId` may act for it: the account must
- * hold a direct membership or an inherited parent membership, and the organization's live SSO
- * policy must admit the credential. Membership and the target/parent SSO rows arrive in one
- * Postgres query; the membership answer refuses before any domain-authority read.
+ * Whether any UTS credential (interactive bearer or personal access token) that names
+ * `organizationId` may act for it: the account must hold a direct membership or an inherited
+ * parent membership, and the organization's live SSO policy must admit the credential's `SsoProof`.
+ * Membership and the target/parent SSO rows arrive in one Postgres query; the membership answer
+ * refuses before any domain-authority read.
  */
-export async function readInteractiveOrganizationAccess(
+export async function readOrganizationCredentialAccess(
   db: OrganizationSsoDb,
   params: {
     kiloUserId: string;
     organizationId: string;
-    amr: readonly string[] | undefined;
-    tokenOrganizationId?: string | null;
-    ssoOrganizationId?: string;
+    proof: SsoProof;
   }
-): Promise<InteractiveOrganizationAccess> {
+): Promise<OrganizationCredentialAccess> {
   const canonicalOrganizationId = params.organizationId.toLowerCase();
   const [row] = await db
     .select({
@@ -232,14 +235,30 @@ export async function readInteractiveOrganizationAccess(
     return 'not_member';
   }
   const policy = await effectivePolicyForRows(db, [organizationRow], canonicalOrganizationId);
-  return admitsSsoPolicy(
-    policy,
-    interactiveSsoProof({
+  return admitsSsoPolicy(policy, params.proof) ? 'admitted' : 'sso_required';
+}
+
+/**
+ * Whether an interactive credential that names `organizationId` may act for it. Delegates to
+ * {@link readOrganizationCredentialAccess} with {@link interactiveSsoProof}.
+ */
+export async function readInteractiveOrganizationAccess(
+  db: OrganizationSsoDb,
+  params: {
+    kiloUserId: string;
+    organizationId: string;
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+    ssoOrganizationId?: string;
+  }
+): Promise<InteractiveOrganizationAccess> {
+  return readOrganizationCredentialAccess(db, {
+    kiloUserId: params.kiloUserId,
+    organizationId: params.organizationId,
+    proof: interactiveSsoProof({
       amr: params.amr,
       tokenOrganizationId: params.tokenOrganizationId,
       workosOrganizationId: params.ssoOrganizationId,
-    })
-  )
-    ? 'admitted'
-    : 'sso_required';
+    }),
+  });
 }

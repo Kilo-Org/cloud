@@ -310,6 +310,83 @@
       }
     ]
   },
+  "ci-deploy-audit-relay.yaml": {
+    "workload": "ci-deploy-audit-relay",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-audit-relay.yml@refs/heads/main"
+      ],
+      "callerWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main"
+      ],
+      "events": [
+        "workflow_run",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "cloudflare-deploy",
+        "permissionSet": "cloud-audit-relay-deploy",
+        "permissionGroups": [
+          {
+            "id": "e086da7e2179491d91ee5f35b3ca210a",
+            "name": "Workers Scripts Write",
+            "scope": "account"
+          },
+          {
+            "id": "28f4b596e7d643029c524985477ae49a",
+            "name": "Workers Routes Write",
+            "scope": "zone"
+          },
+          {
+            "id": "c8fed203ed3043cba015a93ad1616f1f",
+            "name": "Zone Read",
+            "scope": "zone"
+          },
+          {
+            "id": "366f57075ffc42689627bcf8242a1b6d",
+            "name": "Queues Write",
+            "scope": "account"
+          },
+          {
+            "id": "bf7481a1826f439697cb59a20b22293e",
+            "name": "Workers R2 Storage Write",
+            "scope": "account"
+          }
+        ],
+        "zones": [
+          "9f7103cbcadbe93a052c120f231e8507"
+        ],
+        "intendedScripts": [
+          "audit-relay"
+        ],
+        "scriptTags": {
+          "audit-relay": "154c59e51d944e0bbd17e07a3eb5e334"
+        },
+        "intendedRoutes": [],
+        "ttlSeconds": 3600,
+        "maxActive": 1,
+        "maxPerHour": 12,
+        "maxPerRun": 2
+      }
+    ]
+  },
   "ci-deploy-bouncer.yaml": {
     "workload": "ci-deploy-bouncer",
     "environments": [
@@ -366,6 +443,91 @@
         "maxActive": 2,
         "maxPerHour": 12,
         "maxPerRun": 2
+      }
+    ]
+  },
+  "ci-deploy-cloud-agent-next.yaml": {
+    "workload": "ci-deploy-cloud-agent-next",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-cloud-agent-next.yml@refs/heads/main"
+      ],
+      "callerWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main"
+      ],
+      "events": [
+        "workflow_run",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "cloudflare-deploy",
+        "permissionSet": "cloud-cloud-agent-next-deploy",
+        "permissionGroups": [
+          {
+            "id": "e086da7e2179491d91ee5f35b3ca210a",
+            "name": "Workers Scripts Write",
+            "scope": "account"
+          },
+          {
+            "id": "bdbcd690c763475a985e8641dddc09f7",
+            "name": "Workers Containers Write",
+            "scope": "account"
+          },
+          {
+            "id": "28f4b596e7d643029c524985477ae49a",
+            "name": "Workers Routes Write",
+            "scope": "zone"
+          },
+          {
+            "id": "c8fed203ed3043cba015a93ad1616f1f",
+            "name": "Zone Read",
+            "scope": "zone"
+          },
+          {
+            "id": "366f57075ffc42689627bcf8242a1b6d",
+            "name": "Queues Write",
+            "scope": "account"
+          },
+          {
+            "id": "bf7481a1826f439697cb59a20b22293e",
+            "name": "Workers R2 Storage Write",
+            "scope": "account"
+          }
+        ],
+        "zones": [
+          "1417bcc629d528e478b1da6615ea3799",
+          "947a49e543b03ac79e48ac4d37159165"
+        ],
+        "intendedScripts": [
+          "cloud-agent-next"
+        ],
+        "scriptTags": {
+          "cloud-agent-next": "c9d11be997b14c28934f5ba5161bfa96"
+        },
+        "intendedRoutes": [
+          "*.cloud-agent.kiloapps.ai/*"
+        ],
+        "ttlSeconds": 3600,
+        "maxActive": 1,
+        "maxPerHour": 12,
+        "maxPerRun": 4
       }
     ]
   },
@@ -542,16 +704,13 @@
         ],
         "zones": [
           "9f7103cbcadbe93a052c120f231e8507",
-          "1417bcc629d528e478b1da6615ea3799",
           "3edc43fcb932d0f7678af035a2dc1faf",
           "947a49e543b03ac79e48ac4d37159165",
           "c37507f74abf24160449831e998a03cc"
         ],
         "intendedScripts": [
-          "audit-relay",
           "auto-routing",
           "auto-routing-benchmark",
-          "cloud-agent-next",
           "cloudflare-gmail-push",
           "cloudflare-scim-sync",
           "cloudflare-security-sync",
@@ -559,7 +718,6 @@
           "container-usage-meter",
           "event-service",
           "git-token-service",
-          "internal-read-proxy",
           "kilo-ai-attribution",
           "kilo-chat",
           "kilo-code-review-worker",
@@ -582,10 +740,8 @@
           "user-data-export"
         ],
         "scriptTags": {
-          "audit-relay": "154c59e51d944e0bbd17e07a3eb5e334",
           "auto-routing": "b1c7fc7e1dc64dbbbf775550bef6a86b",
           "auto-routing-benchmark": "0f8732bb28094ecd8b00b54b852c230a",
-          "cloud-agent-next": "c9d11be997b14c28934f5ba5161bfa96",
           "cloudflare-gmail-push": "502b983a765b4819ab604b52fd330c2e",
           "cloudflare-scim-sync": "1132f25eee5c4623809d1232b736323d",
           "cloudflare-security-sync": "db2f8664b27b4f9aa53b0a7720a20848",
@@ -593,7 +749,6 @@
           "container-usage-meter": "0d1e121a25154bffba58853f1bbf0fe7",
           "event-service": "d6285142e8ca400e9de7b4768de616dc",
           "git-token-service": "1d7d9dc2e643450588d4f449446cb6ee",
-          "internal-read-proxy": "cec5847b0e364a1389272729d561a5cf",
           "kilo-ai-attribution": "0d16175d7d81442f9502882ce4374f28",
           "kilo-chat": "e221ac48a3d84fe9a03a6ea432f3a0d3",
           "kilo-code-review-worker": "b7585ace2e1145db97e2f411241dc4ea",
@@ -618,7 +773,6 @@
         "intendedRoutes": [
           "ai-attribution.kiloapps.io/*",
           "ops.kiloapps.io/*",
-          "*.cloud-agent.kiloapps.ai/*",
           "*.kiloclaw.ai/*"
         ],
         "intendedRoutesByScript": {
@@ -628,9 +782,6 @@
           "kilo-ops": [
             "ops.kiloapps.io/*"
           ],
-          "cloud-agent-next": [
-            "*.cloud-agent.kiloapps.ai/*"
-          ],
           "kiloclaw": [
             "*.kiloclaw.ai/*"
           ]
@@ -638,7 +789,7 @@
         "ttlSeconds": 3600,
         "maxActive": 2,
         "maxPerHour": 12,
-        "maxPerRun": 40
+        "maxPerRun": 36
       }
     ]
   },
@@ -688,6 +839,78 @@
         "ttlSeconds": 900,
         "maxActive": 2,
         "maxPerHour": 12
+      }
+    ]
+  },
+  "ci-deploy-internal-read-proxy.yaml": {
+    "workload": "ci-deploy-internal-read-proxy",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-internal-read-proxy.yml@refs/heads/main"
+      ],
+      "callerWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main"
+      ],
+      "events": [
+        "workflow_run",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "cloudflare-deploy",
+        "permissionSet": "cloud-internal-read-proxy-deploy",
+        "permissionGroups": [
+          {
+            "id": "e086da7e2179491d91ee5f35b3ca210a",
+            "name": "Workers Scripts Write",
+            "scope": "account"
+          },
+          {
+            "id": "28f4b596e7d643029c524985477ae49a",
+            "name": "Workers Routes Write",
+            "scope": "zone"
+          },
+          {
+            "id": "c8fed203ed3043cba015a93ad1616f1f",
+            "name": "Zone Read",
+            "scope": "zone"
+          },
+          {
+            "id": "366f57075ffc42689627bcf8242a1b6d",
+            "name": "Queues Write",
+            "scope": "account"
+          }
+        ],
+        "zones": [
+          "9f7103cbcadbe93a052c120f231e8507"
+        ],
+        "intendedScripts": [
+          "internal-read-proxy"
+        ],
+        "scriptTags": {
+          "internal-read-proxy": "cec5847b0e364a1389272729d561a5cf"
+        },
+        "intendedRoutes": [],
+        "ttlSeconds": 3600,
+        "maxActive": 1,
+        "maxPerHour": 12,
+        "maxPerRun": 2
       }
     ]
   },
@@ -2231,6 +2454,8 @@
     },
     "secrets": [
       "NEXTAUTH_SECRET",
+      "CLOUD_AGENT_STREAM_TICKET_SECRET",
+      "CLOUD_AGENT_PREVIEW_SESSION_SECRET",
       "AGENT_ENV_VARS_PRIVATE_KEY",
       "R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID",
       "R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY",
@@ -2255,7 +2480,7 @@
       "github-egress-rest:cloud-agent-next",
       "uts:runtime-handle.issue",
       "uts:runtime-handle.verify",
-      "uts:sandbox-pats.lookup",
+      "uts:pats.lookup",
       "uts:preview-session.issue",
       "uts:preview-session.verify",
       "uts:token-exchange",
@@ -2273,9 +2498,7 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "INTERNAL_API_SECRET"
-    ],
+    "secrets": [],
     "scopes": [
       "kiloclaw:platform.status.read",
       "kiloclaw:platform.gateway-token.read",
@@ -2458,7 +2681,9 @@
       "IRP_SENTRY_READ_TOKEN",
       "IRP_R2_ACCESS_KEY_ID",
       "IRP_R2_SECRET_ACCESS_KEY",
-      "IRP_CF_AE_READ_TOKEN"
+      "IRP_CF_AE_READ_TOKEN",
+      "IRP_DO_RPC_HMAC_KEY",
+      "IRP_DO_RPC_HMAC_KEY_PREVIOUS"
     ],
     "scopes": [
       "web:internal-read-proxy.eligibility.read"
@@ -2551,9 +2776,7 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "INTERNAL_API_SECRET"
-    ],
+    "secrets": [],
     "scopes": [
       "kiloclaw:platform.lifecycle.write",
       "web:kiloclaw.billing-side-effects.write"
@@ -2567,11 +2790,23 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "INTERNAL_API_SECRET"
-    ],
+    "secrets": [],
     "scopes": [
       "kiloclaw:platform.inbound-email.deliver"
+    ]
+  },
+  "kiloclaw.yaml": {
+    "workload": "kiloclaw",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "worker-binding"
+    },
+    "secrets": [],
+    "scopes": [
+      "web:kiloclaw.instance-ready.write",
+      "web:kiloclaw.scheduled-actions.write"
     ]
   },
   "kilocode-landing.yaml": {
@@ -2932,7 +3167,8 @@
     ],
     "scopes": [
       "session-sync:hosted-lifecycle.write",
-      "session-sync:summaries.read"
+      "session-sync:summaries.read",
+      "session-sync:transcript.read"
     ]
   },
   "session-sync.yaml": {
@@ -2973,6 +3209,7 @@
     },
     "secrets": [
       "NEXTAUTH_SECRET",
+      "USER_DATA_EXPORT_DISPATCH_SECRET",
       "CLIENT_GEO_HASH_KEY",
       "R2_ACCESS_KEY_ID",
       "R2_SECRET_ACCESS_KEY"
@@ -3005,7 +3242,9 @@
       "UTS_MAILGUN_SENDING_KEY",
       "UTS_TURNSTILE_SECRET_KEY",
       "ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY",
-      "CLIENT_GEO_HASH_KEY"
+      "CLIENT_GEO_HASH_KEY",
+      "UTS_DO_RPC_HMAC_KEY",
+      "UTS_DO_RPC_HMAC_KEY_PREVIOUS"
     ],
     "environmentGrants": {
       "production": {
@@ -3174,6 +3413,7 @@
           "POSTGRES_REPLICA_EU_URL",
           "POSTGRES_REPLICA_EU_URL_2",
           "CLOUD_AGENT_DISPATCH_HEALTH_SECRET",
+          "CLOUD_AGENT_STREAM_TICKET_SECRET",
           "CODE_REVIEW_HEALTH_SECRET",
           "UPTIME_PROBE_SECRET",
           "ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL",
@@ -3258,6 +3498,7 @@
           "SUPABASE_SERVICE_ROLE_KEY",
           "TURNSTILE_SECRET_KEY",
           "UPSTASH_REDIS_REST_TOKEN",
+          "USER_DATA_EXPORT_DISPATCH_SECRET",
           "USER_DELETION_AUDIT_HMAC_KEY",
           "USER_DELETION_ENCRYPTION_KEY",
           "UTS_BROWSER_COHORT_KEY",

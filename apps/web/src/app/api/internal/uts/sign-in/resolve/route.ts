@@ -29,11 +29,13 @@ import {
   user_auth_provider as methods,
   uts_auth_import_handoffs,
   uts_mailbox_proof_corrections,
-  uts_web_authority_intents,
-  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
+  UTS_PROVIDER_CLIENT_HEADER,
+  UTS_PROVIDER_OBSERVED_AT_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInResolveRequestSchema,
   type UtsOAuthProvider,
@@ -73,6 +75,7 @@ import {
   WORKOS_PROOF_ISSUER,
   type UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import { hasPendingWebAuthorityEffectsSql } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
   advanceUserAuthorityVersion,
@@ -95,12 +98,12 @@ const mailboxUnverified = { outcome: 'mailbox_unverified' } as const;
  * the answer existed would parse it as invalid and answer a retry, so an older caller keeps the
  * refusal it knows.
  */
-const RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
-const MAILBOX_UNVERIFIED_CAPABILITY = 'mailbox_unverified';
+const RESOLVE_CAPABILITIES_HEADER = UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER;
+const MAILBOX_UNVERIFIED_CAPABILITY = UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED;
 /** The OAuth client UTS authenticated the provider sign-in with, for the proof it may record. */
-const PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
+const PROVIDER_CLIENT_HEADER = UTS_PROVIDER_CLIENT_HEADER;
 /** When UTS's provider exchange completed: the proof records that instant, not Web's lock time. */
-const PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
+const PROVIDER_OBSERVED_AT_HEADER = UTS_PROVIDER_OBSERVED_AT_HEADER;
 
 /**
  * The instant UTS's provider exchange completed, from its header. A value more than a minute ahead
@@ -156,19 +159,7 @@ async function mailboxWriteFence(
           WHERE ${uts_mailbox_proof_corrections.user_id} = ${accountId}
         )
       ) AS refused,
-      (
-        EXISTS (
-          SELECT 1 FROM ${uts_web_authority_intents}
-          WHERE ${uts_web_authority_intents.subject} = ${accountId}
-        )
-        OR EXISTS (
-          SELECT 1 FROM ${uts_web_authority_outbox}
-          WHERE ${uts_web_authority_outbox.stream} = 'user'
-            AND ${uts_web_authority_outbox.subject} = ${accountId}
-            AND ${uts_web_authority_outbox.kind} <> 'membership'
-            AND ${uts_web_authority_outbox.dead_reason} IS NULL
-        )
-      ) AS pending
+      ${hasPendingWebAuthorityEffectsSql(accountId)} AS pending
   `);
   const row = rows[0];
   if (row?.refused) return 'refused';
@@ -252,19 +243,7 @@ async function enrollMailbox(
         v.deleted AS auth_deleted,
         v.mailbox_unconfirmed AS auth_mailbox_unconfirmed,
         v.hold_required AS auth_hold_required,
-        (
-          EXISTS (
-            SELECT 1 FROM ${uts_web_authority_intents}
-            WHERE ${uts_web_authority_intents.subject} = ${id}
-          )
-          OR EXISTS (
-            SELECT 1 FROM ${uts_web_authority_outbox}
-            WHERE ${uts_web_authority_outbox.stream} = 'user'
-              AND ${uts_web_authority_outbox.subject} = ${id}
-              AND ${uts_web_authority_outbox.kind} <> 'membership'
-              AND ${uts_web_authority_outbox.dead_reason} IS NULL
-          )
-        ) AS pending_authority,
+        ${hasPendingWebAuthorityEffectsSql(id)} AS pending_authority,
         EXISTS (
           SELECT 1 FROM ${uts_mailbox_proof_corrections}
           WHERE ${uts_mailbox_proof_corrections.user_id} = ${id}
@@ -662,19 +641,7 @@ async function reconcileWorkosSignIn(
                 )`
               : sql`NULL::boolean`
           } AS auth_mailbox_unconfirmed,
-          (
-            EXISTS (
-              SELECT 1 FROM ${uts_web_authority_intents}
-              WHERE ${uts_web_authority_intents.subject} = ${locked.id}
-            )
-            OR EXISTS (
-              SELECT 1 FROM ${uts_web_authority_outbox}
-              WHERE ${uts_web_authority_outbox.stream} = 'user'
-                AND ${uts_web_authority_outbox.subject} = ${locked.id}
-                AND ${uts_web_authority_outbox.kind} <> 'membership'
-                AND ${uts_web_authority_outbox.dead_reason} IS NULL
-            )
-          ) AS pending_authority,
+          ${hasPendingWebAuthorityEffectsSql(locked.id)} AS pending_authority,
           EXISTS (
             SELECT 1 FROM ${uts_mailbox_proof_corrections}
             WHERE ${uts_mailbox_proof_corrections.user_id} = ${locked.id}

@@ -35,7 +35,7 @@ import { anonymousWriter } from './network';
  * The count is plain data in the isolate, like the PAT miss limit:
  * a caller spread over many isolates gets more, which the rows' short lives, the store's
  * per-writer cap on pending device codes and the pruning of unconsented clients
- * (`uts.maintain_third_party_client_rows`) bound.
+ * (the TypeScript third-party client row maintenance in `src/audit/outbox.ts`) bound.
  */
 const ALLOWANCES = {
   shared: 10,

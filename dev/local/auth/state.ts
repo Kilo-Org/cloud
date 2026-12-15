@@ -1,4 +1,10 @@
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+} from 'node:crypto';
 import {
   existsSync,
   linkSync,
@@ -153,7 +159,103 @@ export function resolveSharedSecret(
   return envValue ?? fileValue;
 }
 
-function localAppSecrets(): Record<string, string | undefined> {
+const GITHUB_APP_PLAIN_SECRETS = [
+  'GITHUB_APP_CLIENT_SECRET',
+  'GITHUB_APP_WEBHOOK_SECRET',
+  'GITHUB_LITE_APP_CLIENT_SECRET',
+  'GITHUB_LITE_APP_WEBHOOK_SECRET',
+] as const;
+
+const GITHUB_APP_KEY_SECRETS = ['GITHUB_APP_PRIVATE_KEY', 'GITHUB_LITE_APP_PRIVATE_KEY'] as const;
+
+const GITHUB_APP_IDENTITY_VARS = [
+  'GITHUB_APP_ID',
+  'GITHUB_APP_CLIENT_ID',
+  'GITHUB_APP_SLUG',
+  'GITHUB_APP_BOT_USER_ID',
+  'GITHUB_LITE_APP_ID',
+  'GITHUB_LITE_APP_CLIENT_ID',
+  'GITHUB_LITE_APP_SLUG',
+  'GITHUB_LITE_APP_BOT_USER_ID',
+] as const;
+
+function nonEmptyValue(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return value.trim() === '' ? undefined : value;
+}
+
+function normalizePemValue(value: string | undefined): string | undefined {
+  const text = nonEmptyValue(value);
+  return text === undefined ? undefined : text.replaceAll('\\n', '\n');
+}
+
+function toPkcs8Pem(name: string, pem: string): string {
+  try {
+    return createPrivateKey(pem).export({ format: 'pem', type: 'pkcs8' }).toString();
+  } catch {
+    throw new Error(
+      `${name} is not a valid PEM private key. Fix or clear it in the local env file.`
+    );
+  }
+}
+
+/**
+ * Resolves optional GitHub App secrets from local env files/process env for the local STS bundle.
+ * Empty values are treated as unset so the bundle falls back to synthetic keys. Private keys are
+ * normalized to PKCS#8 so both Node (`apps/web`) and Workers (`git-token-service`) accept them.
+ */
+export function resolveLocalGitHubAppSecrets(
+  fileVars: Record<string, string>,
+  env: Record<string, string | undefined>
+): Record<string, string | undefined> {
+  const result: Record<string, string | undefined> = {};
+  for (const name of GITHUB_APP_PLAIN_SECRETS) {
+    const fileValue = nonEmptyValue(fileVars[name]);
+    const envValue = nonEmptyValue(env[name]);
+    result[name] = resolveSharedSecret(
+      name,
+      fileValue === undefined ? {} : { [name]: fileValue },
+      envValue === undefined ? {} : { [name]: envValue }
+    );
+  }
+  for (const name of GITHUB_APP_KEY_SECRETS) {
+    const fileValue = normalizePemValue(fileVars[name]);
+    const envValue = normalizePemValue(env[name]);
+    const resolved = resolveSharedSecret(
+      name,
+      fileValue === undefined ? {} : { [name]: fileValue },
+      envValue === undefined ? {} : { [name]: envValue }
+    );
+    result[name] = resolved === undefined ? undefined : toPkcs8Pem(name, resolved);
+  }
+  return result;
+}
+
+/**
+ * Resolves optional non-secret GitHub App identity vars from local env files/process env so
+ * `git-token-service` (whose local profile does not load `.dev.vars`) receives the same app id,
+ * client id, slug, and bot user id as `apps/web`. Empty values are omitted so checked-in defaults
+ * stay intact when a personal dev app is not configured.
+ */
+export function resolveLocalGitHubAppIdentityVars(
+  fileVars: Record<string, string>,
+  env: Record<string, string | undefined>
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const name of GITHUB_APP_IDENTITY_VARS) {
+    const fileValue = nonEmptyValue(fileVars[name]);
+    const envValue = nonEmptyValue(env[name]);
+    const resolved = resolveSharedSecret(
+      name,
+      fileValue === undefined ? {} : { [name]: fileValue },
+      envValue === undefined ? {} : { [name]: envValue }
+    );
+    if (resolved !== undefined) result[name] = resolved;
+  }
+  return result;
+}
+
+function readLocalAppEnvFiles(): Record<string, string> {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const vars: Record<string, string> = {};
   for (const name of ['.env.local', '.env.development.local']) {
@@ -161,6 +263,18 @@ function localAppSecrets(): Record<string, string | undefined> {
     const file = existsSync(appFile) ? appFile : join(root, name);
     if (existsSync(file)) Object.assign(vars, parseEnv(readFileSync(file, 'utf8')));
   }
+  return vars;
+}
+
+export function localGitHubAppIdentityVars(
+  fileVars: Record<string, string> = readLocalAppEnvFiles(),
+  env: Record<string, string | undefined> = process.env
+): Record<string, string> {
+  return resolveLocalGitHubAppIdentityVars(fileVars, env);
+}
+
+function localAppSecrets(): Record<string, string | undefined> {
+  const vars = readLocalAppEnvFiles();
   const openRouterKey = process.env.OPENROUTER_API_KEY ?? vars.OPENROUTER_API_KEY;
   return {
     // Session Ingest verifies the Web and Worker legacy bearers with this shared secret, so its
@@ -176,6 +290,7 @@ function localAppSecrets(): Record<string, string | undefined> {
     ),
     OPENROUTER_API_KEY:
       openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
+    ...resolveLocalGitHubAppSecrets(vars, process.env),
   };
 }
 

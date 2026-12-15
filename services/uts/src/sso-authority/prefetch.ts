@@ -40,6 +40,8 @@ export type OrgBinding = {
   orgId: string | null;
   requireSsoAuthority?: boolean;
   ssoConnectionId?: string | null;
+  /** The account's primary email, where the binding read joined the account row. */
+  primaryEmail?: string | null;
 };
 
 /** Whether a grant's scope always carries the selected organization's WorkOS proof. */
@@ -61,8 +63,11 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
       accountId: authorizationCodes.accountId,
       orgId: authorizationCodes.orgId,
       scopes: authorizationCodes.scopes,
+      ssoConnectionId: authorizationCodes.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(authorizationCodes)
+    .innerJoin(accounts, eq(accounts.id, authorizationCodes.accountId))
     .where(eq(authorizationCodes.codeHash, bytes(codeHash)));
   return row === undefined
     ? null
@@ -70,6 +75,8 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
         accountId: row.accountId,
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+        ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 
@@ -259,8 +266,10 @@ export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBindi
       orgId: refreshGrants.orgId,
       scopes: refreshGrants.allowedScopes,
       ssoConnectionId: refreshGrants.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(refreshGrants)
+    .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
     .where(eq(refreshGrants.id, grantId));
   return row === undefined
     ? null
@@ -269,6 +278,7 @@ export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBindi
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 
@@ -282,8 +292,11 @@ export async function grantBindingByToken(
       accountId: refreshGrants.accountId,
       orgId: refreshGrants.orgId,
       scopes: refreshGrants.allowedScopes,
+      ssoConnectionId: refreshGrants.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(refreshGrants)
+    .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
     .where(sql`${refreshGrants.tokenHash} = ${bytes(tokenHash)}`);
   return row === undefined
     ? null
@@ -291,6 +304,8 @@ export async function grantBindingByToken(
         accountId: row.accountId,
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+        ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 
@@ -305,8 +320,10 @@ export async function thirdPartyFamilyBinding(
       orgId: thirdPartyGrantFamilies.orgId,
       scopes: thirdPartyGrantFamilies.scopes,
       ssoConnectionId: thirdPartyGrantFamilies.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(thirdPartyGrantFamilies)
+    .innerJoin(accounts, eq(accounts.id, thirdPartyGrantFamilies.accountId))
     .where(eq(thirdPartyGrantFamilies.id, familyId));
   return row === undefined
     ? null
@@ -315,6 +332,7 @@ export async function thirdPartyFamilyBinding(
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 
@@ -328,12 +346,15 @@ export async function thirdPartyBindingByToken(
       accountId: thirdPartyGrantFamilies.accountId,
       orgId: thirdPartyGrantFamilies.orgId,
       scopes: thirdPartyGrantFamilies.scopes,
+      ssoConnectionId: thirdPartyGrantFamilies.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(
       thirdPartyGrantFamilies,
       eq(thirdPartyGrantFamilies.id, thirdPartyRefreshTokens.familyId)
     )
+    .innerJoin(accounts, eq(accounts.id, thirdPartyGrantFamilies.accountId))
     .where(sql`${thirdPartyRefreshTokens.tokenHash} = ${bytes(tokenHash)}`);
   return row === undefined
     ? null
@@ -341,6 +362,8 @@ export async function thirdPartyBindingByToken(
         accountId: row.accountId,
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+        ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 
@@ -432,9 +455,11 @@ export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<O
       accountId: runtimeDelegations.accountId,
       orgId: runtimeDelegations.orgId,
       ssoConnectionId: refreshGrants.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(runtimeDelegations)
     .leftJoin(refreshGrants, eq(refreshGrants.id, runtimeDelegations.grantId))
+    .leftJoin(accounts, eq(accounts.id, runtimeDelegations.accountId))
     .where(eq(runtimeDelegations.id, id));
   return row ?? null;
 }
@@ -558,9 +583,17 @@ export async function deviceFamilyBinding(
       >`coalesce(${thirdPartyGrantFamilies.accountId}, ${deviceCodes.accountId})`,
       orgId: sql<string | null>`coalesce(${thirdPartyGrantFamilies.orgId}, ${deviceCodes.orgId})`,
       scopes: sql<string[]>`coalesce(${thirdPartyGrantFamilies.scopes}, ${deviceCodes.scopes})`,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${thirdPartyGrantFamilies.selectedSsoConnection}, ${deviceCodes.selectedSsoConnection})`,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(deviceCodes)
     .leftJoin(thirdPartyGrantFamilies, eq(thirdPartyGrantFamilies.id, deviceCodes.id))
+    .leftJoin(
+      accounts,
+      sql`${accounts.id} = coalesce(${thirdPartyGrantFamilies.accountId}, ${deviceCodes.accountId})`
+    )
     .where(
       and(
         eq(deviceCodes.deviceCodeHash, bytes(deviceCodeHash)),
@@ -574,6 +607,8 @@ export async function deviceFamilyBinding(
     accountId: row.accountId,
     orgId: row.orgId,
     requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+    ssoConnectionId: row.ssoConnectionId,
+    primaryEmail: row.primaryEmail,
   };
 }
 

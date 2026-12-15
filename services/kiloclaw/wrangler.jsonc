@@ -117,6 +117,15 @@
       "entrypoint": "KiloClawBillingService",
     },
     { "binding": "KILO_CHAT", "service": "kilo-chat", "entrypoint": "KiloChatService" },
+    // STS mints scoped tokens over the account-internal binding. `props.caller` is what STS
+    // authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // kiloclaw.yaml grants the two web kiloclaw scopes and no secrets.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "kiloclaw" },
+    },
   ],
   "triggers": {
     // 1-minute cadence sweep for the scheduled-action notice fan-out.
@@ -142,6 +151,9 @@
     "NF_IMAGE_PATH_TEMPLATE": "ghcr.io/kilo-org/kiloclaw:{tag}",
     "NF_IMAGE_CREDENTIALS_ID": "kiloclaw",
     "BACKEND_API_URL": "https://app.kilo.ai",
+    // Cutover: web internal calls mint scoped STS bearer tokens via the STS binding above
+    // (web dual-accept receivers for instance-ready and scheduled-action-side-effects are live).
+    "WEB_INTERNAL_AUTH": "sts",
     // Shared, non-per-instance origins. OpenClaw's origin check
     // (src/gateway/origin-check.ts) does exact string matching only —
     // wildcard host patterns like `https://*.kiloclaw.ai` would be stored

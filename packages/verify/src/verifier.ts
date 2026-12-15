@@ -45,8 +45,10 @@ import { BotKeyRecordSchema, type BotKeyConfig, type BotKeyRecord } from './bot-
 import {
   createCredentialResolver,
   createPatResolver,
+  patRecordScopes,
   type CredentialResolver,
   type PatConfig,
+  type PatLookup,
   type PatRecord,
   type PatRequest,
   type PatResolver,
@@ -140,6 +142,12 @@ export type VerifierConfig = {
   sts?: {
     /** Exact `iss` of STS tokens, such as `STS_ISSUERS.production`; `https:`, or `http:` on localhost. */
     issuer: string;
+    /**
+     * Further exact STS `iss` values accepted during the dedicated-zone cutover (at most two).
+     * The key set still comes from `jwks` alone (the primary issuer's set, which the same signer
+     * publishes); an entry equal to `issuer`, to the UTS issuer or to another entry throws.
+     */
+    additionalIssuers?: readonly string[];
     jwks: JwksSource;
     /** Defaults to `STS_SCOPE_REGISTRY`. */
     scopeRegistry?: StsScopeRegistry;
@@ -211,6 +219,8 @@ export type Route = {
 export type VerifyContext<RequireAddress extends boolean = true> = {
   /** The request's own `waitUntil`; background refreshes this request starts run under it. */
   waitUntil: WaitUntil;
+  /** Optional per-request PAT lookup override so a shared isolate verifier never shares mutable request bindings. */
+  patLookup?: PatLookup;
 } & (RequireAddress extends true
   ? { clientAddress: string | null }
   : { clientAddress?: string | null });
@@ -225,7 +235,14 @@ export type Caller =
       sessionId: string | null;
       actor: Actor | null;
     }
-  | { kind: 'pat'; subject: string; patId: string; org: string | null }
+  | {
+      kind: 'pat';
+      subject: string;
+      patId: string;
+      org: string | null;
+      scopes: readonly string[];
+      ssoOrg: string | null;
+    }
   | { kind: 'bot_key'; botKeyId: string; org: string };
 
 export type VerifySuccess =
@@ -336,16 +353,52 @@ const IssuerUrlSchema = z.url().refine(value => {
   );
 }, 'must be https, or http on localhost');
 
-const ConfigSchema = z.object({
-  audience: AudienceSchema,
-  environment: AcceptedEnvironmentSchema,
-  resourceMetadataUrl: z
-    .url()
-    .refine(url => !/["\\]/.test(url), 'must not contain quotes')
-    .optional(),
-  sts: z.object({ issuer: IssuerUrlSchema }).optional(),
-  uts: z.object({ issuer: IssuerUrlSchema }).optional(),
-});
+const ConfigSchema = z
+  .object({
+    audience: AudienceSchema,
+    environment: AcceptedEnvironmentSchema,
+    resourceMetadataUrl: z
+      .url()
+      .refine(url => !/["\\]/.test(url), 'must not contain quotes')
+      .optional(),
+    sts: z
+      .object({
+        issuer: IssuerUrlSchema,
+        additionalIssuers: z.array(IssuerUrlSchema).max(2).optional(),
+      })
+      .optional(),
+    uts: z.object({ issuer: IssuerUrlSchema }).optional(),
+  })
+  .superRefine((config, ctx) => {
+    const additional = config.sts?.additionalIssuers ?? [];
+    for (const issuer of additional) {
+      let url: URL | null = null;
+      try {
+        url = new URL(issuer);
+      } catch {
+        url = null;
+      }
+      if (url === null || url.origin !== issuer || url.hostname.endsWith('.')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['sts', 'additionalIssuers'],
+          message: 'an additional STS issuer must be a clean bare origin',
+        });
+      }
+    }
+    const seen = new Set<string>();
+    for (const issuer of additional) {
+      if (issuer === config.sts?.issuer || issuer === config.uts?.issuer || seen.has(issuer)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['sts', 'additionalIssuers'],
+          message:
+            'an additional STS issuer must differ from the STS and UTS issuers and repeat none',
+        });
+      }
+      seen.add(issuer);
+    }
+  });
 
 export { MAX_AUTHORIZATION_LENGTH } from './limits';
 
@@ -441,6 +494,8 @@ function claimsReason(error: z.ZodError): FailureReason {
 type StsIssuer = {
   kind: 'sts';
   issuer: string;
+  /** Every accepted STS `iss`: the primary plus any `additionalIssuers`. */
+  acceptedIssuers: ReadonlySet<string>;
   keySet: KeySetCache;
   scopeRegistry: StsScopeRegistry;
 };
@@ -448,6 +503,8 @@ type StsIssuer = {
 type UtsIssuer = {
   kind: 'uts';
   issuer: string;
+  /** The one accepted UTS `iss`. */
+  acceptedIssuers: ReadonlySet<string>;
   keySet: KeySetCache;
   scopeRegistry: UtsScopeRegistry;
   feed: RevocationFeed;
@@ -536,6 +593,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       : {
           kind: 'sts',
           issuer: config.sts.issuer,
+          acceptedIssuers: new Set([config.sts.issuer, ...(config.sts.additionalIssuers ?? [])]),
           keySet: stsKeySetFor(config.sts.jwks),
           scopeRegistry: config.sts.scopeRegistry ?? STS_SCOPE_REGISTRY,
         };
@@ -545,6 +603,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     return {
       kind: 'uts',
       issuer: config.uts.issuer,
+      acceptedIssuers: new Set([config.uts.issuer]),
       keySet: trust.keySet,
       scopeRegistry: config.uts.scopeRegistry,
       feed: trust.feed,
@@ -635,7 +694,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   function inspectSignedToken(
     source: SignedTokenSource,
     issuer: StsIssuer | UtsIssuer,
-    other: string | null
+    otherIssuers: ReadonlySet<string> | null
   ): { ok: true; kid: string; jws: DecodedJws } | VerifyFailure {
     const jws = source === null ? null : decodeJws(source);
     if (jws === null) return failures.invalidToken('malformed_token');
@@ -651,8 +710,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const payload = jws.payload;
     const iss =
       typeof payload === 'object' && payload !== null && 'iss' in payload ? payload.iss : undefined;
-    if (iss !== issuer.issuer) {
-      return failures.invalidToken(other !== null && iss === other ? 'issuer_per_route' : 'issuer');
+    if (typeof iss !== 'string' || !issuer.acceptedIssuers.has(iss)) {
+      return failures.invalidToken(
+        typeof iss === 'string' && otherIssuers !== null && otherIssuers.has(iss)
+          ? 'issuer_per_route'
+          : 'issuer'
+      );
     }
     // A feed key never verifies a token, and a UTS token key carries the token prefix.
     if (
@@ -716,7 +779,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     issuer: StsIssuer,
     scope: CallScope
   ): Promise<VerifyResult> {
-    const inspected = inspectSignedToken(source, issuer, uts?.issuer ?? null);
+    const inspected = inspectSignedToken(source, issuer, uts?.acceptedIssuers ?? null);
     if (!inspected.ok) return inspected;
     const signed = await verifyTokenSignature(inspected, issuer, scope);
     if (!signed.ok) return signed;
@@ -725,7 +788,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (!parsed.success) return failures.invalidToken(claimsReason(parsed.error));
     const claims = parsed.data;
     // Row 3 on the verified claims, and the environment this service runs in.
-    if (claims.iss !== issuer.issuer) return failures.invalidToken('issuer');
+    if (!issuer.acceptedIssuers.has(claims.iss)) return failures.invalidToken('issuer');
     if (claims.env !== environment) return failures.invalidToken('environment');
     const late = timeFailure(claims);
     if (late !== null) return late;
@@ -757,7 +820,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   ): Promise<VerifyResult> {
     // Offline rows 1, 3, 5 and 14 first: a bearer that cannot be a token of this route never
     // starts a cold bootstrap call, which would mint an STS token and read the feed objects.
-    const inspected = inspectSignedToken(source, issuer, sts?.issuer ?? null);
+    const inspected = inspectSignedToken(source, issuer, sts?.acceptedIssuers ?? null);
     if (!inspected.ok) return inspected;
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
@@ -768,7 +831,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (!parsed.success) return failures.invalidToken(claimsReason(parsed.error));
     const claims = parsed.data;
     // Row 3 on the verified claims, and the environment this service runs in.
-    if (claims.iss !== issuer.issuer) return failures.invalidToken('issuer');
+    if (!issuer.acceptedIssuers.has(claims.iss)) return failures.invalidToken('issuer');
     if (claims.env !== environment) return failures.invalidToken('environment');
     const late = timeFailure(claims);
     if (late !== null) return late;
@@ -867,18 +930,33 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       return failures.invalidToken(credential.kind === 'pat' ? 'pat_expired' : 'bot_key_expired');
     }
 
-    if (credential.record.audience !== audience)
-      return failures.insufficientScope('audience', route.scope);
-    const entry = issuer.scopeRegistry(audience, credential.record.scope);
-    if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
-    if (!entry.patEligible) {
-      return failures.insufficientScope(
-        credential.kind === 'pat' ? 'pat_not_eligible' : 'bot_key_not_eligible',
-        route.scope
-      );
+    let entry: UtsScopeEntry | null;
+    if (credential.kind === 'pat' && credential.record.scopes !== undefined) {
+      const prefix = `${audience}:`;
+      const audienceScopes = credential.record.scopes.filter((s: string) => s.startsWith(prefix));
+      if (audienceScopes.length === 0) {
+        return failures.insufficientScope('audience', route.scope);
+      }
+      if (!audienceScopes.includes(route.scope)) {
+        return failures.insufficientScope('scope_mismatch', route.scope);
+      }
+      entry = issuer.scopeRegistry(audience, route.scope);
+      if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
+      if (!entry.patEligible) return failures.insufficientScope('pat_not_eligible', route.scope);
+    } else {
+      if (credential.record.audience !== audience)
+        return failures.insufficientScope('audience', route.scope);
+      entry = issuer.scopeRegistry(audience, credential.record.scope);
+      if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
+      if (!entry.patEligible) {
+        return failures.insufficientScope(
+          credential.kind === 'pat' ? 'pat_not_eligible' : 'bot_key_not_eligible',
+          route.scope
+        );
+      }
+      if (credential.record.scope !== route.scope)
+        return failures.insufficientScope('scope_mismatch', route.scope);
     }
-    if (credential.record.scope !== route.scope)
-      return failures.insufficientScope('scope_mismatch', route.scope);
     if (!orgMatches(route, credential.record.org)) return failures.orgMismatch();
     // A PAT or bot key names no session, so a session-bound route or scope refuses it.
     if (route.requiresSession === true || entry.requiresSession) {
@@ -904,7 +982,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('pat_client_address_missing');
     }
-    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
+    const request: PatRequest = {
+      clientAddress,
+      waitUntil: ctx.waitUntil,
+      scope,
+      ...(ctx.patLookup === undefined ? {} : { lookup: ctx.patLookup }),
+    };
     // The hash and the shared-cache read run alongside the key-set and feed reads.
     const prepared = hashPat(parsed.pat).then(hash => ({
       hash,
@@ -941,7 +1024,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       credential: 'pat',
       issuerKind: 'uts',
       pat: record,
-      caller: { kind: 'pat', subject: record.subject, patId: record.patId, org: record.org },
+      caller: {
+        kind: 'pat',
+        subject: record.subject,
+        patId: record.patId,
+        org: record.org,
+        scopes: patRecordScopes(record),
+        ssoOrg: record.ssoOrg ?? null,
+      },
     };
   }
 
@@ -962,7 +1052,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('bot_key_client_address_missing');
     }
-    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
+    const request: PatRequest<BotKeyRecord> = { clientAddress, waitUntil: ctx.waitUntil, scope };
 
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const loadFailure = await loadUtsIssuer(issuer, scope);

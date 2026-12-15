@@ -31,8 +31,10 @@ export type DbFailure = {
 export type DbOperation =
   | 'session_retirement_read'
   | 'relay_retirement_fence'
+  | 'relay_lineage_read'
   | 'session_access_read'
   | 'personal_diff_provenance_read'
+  | 'kilo_user_pepper_read'
   | 'metadata_projection_write'
   | 'partial_metadata_flush_write';
 

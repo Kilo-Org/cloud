@@ -53,6 +53,8 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
   readInteractiveOrganizationAccess: (...args: unknown[]) =>
     mockReadInteractiveOrganizationAccess(...args),
+  readOrganizationCredentialAccess: (...args: unknown[]) =>
+    mockReadInteractiveOrganizationAccess(...args),
   findEffectiveOrganizationSsoStatus: jest.fn(),
 }));
 
@@ -132,7 +134,14 @@ describe('decideGatewayProfileUtsAccess', () => {
       ok: true,
       issuerKind: 'uts',
       credential: 'pat',
-      caller: { kind: 'pat', subject: USER_ID, org: null, patId: 'pat-1' },
+      caller: {
+        kind: 'pat',
+        subject: USER_ID,
+        org: null,
+        patId: 'pat-1',
+        scopes: ['kilo-gateway:profile.read'],
+        ssoOrg: null,
+      },
       pat: {
         patId: 'pat-1',
         subject: USER_ID,

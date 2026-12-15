@@ -14,6 +14,7 @@ import type { CiCaller } from '../ci-serve';
 import { callCiObject, githubAuditCaller, revokeThroughObject } from '../ci-serve';
 import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } from '../constants';
 import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
+import { mintDoCapability } from '../dos/capability-auth';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
@@ -100,14 +101,17 @@ export async function serveDeployToken(
     label: 'deploy-token',
     workload: caller.workload,
     call: async () =>
-      await getDeployTokenStub(env, config).mint({
-        environment: config.environment,
-        caller: auditCaller,
-        grant,
-        ...(script === undefined ? {} : { script }),
-        requestedAt,
-        policyIdentityDigest: identityDigest,
-      }),
+      await getDeployTokenStub(env, config).mint(
+        {
+          environment: config.environment,
+          caller: auditCaller,
+          grant,
+          ...(script === undefined ? {} : { script }),
+          requestedAt,
+          policyIdentityDigest: identityDigest,
+        },
+        await mintDoCapability(env, 'DeployTokenDO', 'mint', config.environment)
+      ),
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,
   });
   if (result === null) return UNAVAILABLE;
@@ -150,7 +154,10 @@ export async function serveDeployTokenRevoke(
   const result = await revokeThroughObject({
     getStub: options => getDeployTokenStub(env, config, options),
     revoke: async (stub): Promise<DeployTokenRevokeOutcome> =>
-      stub.revoke({ environment: config.environment, caller: auditCaller, tokenId }),
+      stub.revoke(
+        { environment: config.environment, caller: auditCaller, tokenId },
+        await mintDoCapability(env, 'DeployTokenDO', 'revoke', config.environment)
+      ),
     label: 'deploy-token',
     workload: caller.workload,
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,

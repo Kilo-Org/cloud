@@ -1,12 +1,11 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { z } from 'zod';
+import { brokerProofFromEnv } from '@kilocode/sts-contracts';
+import { callerOf } from '../callers';
 import { readConfig, type Env } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
 import { type TicketRedeemResult, redeemTicket } from './routes';
 import { ticketAccess } from './store';
-
-const CallerPropsSchema = z.strictObject({ caller: z.string().min(1) });
 
 /**
  * The named entrypoint a service that takes tickets binds, with its own deployed name as
@@ -29,13 +28,23 @@ export class TicketRedeemer extends WorkerEntrypoint<Env> {
     const config = readConfig(this.env);
     const binding = identityStoreBinding(this.env);
     if (binding.kind === 'unprovisioned') return { status: 'refused' };
-    const caller = CallerPropsSchema.safeParse(this.ctx.props).data?.caller ?? null;
+    const caller = callerOf(this.ctx.props);
     return await redeemTicket(
       {
         config,
         tickets: ticketAccess(binding.connectionString, this.ctx, {
-          orgs: stsOrgsDirectory(this.env.STS, config, this.ctx),
-          sso: stsSsoAuthority(this.env.STS, config, this.ctx),
+          orgs: stsOrgsDirectory(
+            this.env.STS,
+            config,
+            this.ctx,
+            brokerProofFromEnv(this.env, 'uts', config.environment)
+          ),
+          sso: stsSsoAuthority(
+            this.env.STS,
+            config,
+            this.ctx,
+            brokerProofFromEnv(this.env, 'uts', config.environment)
+          ),
         }),
       },
       caller,

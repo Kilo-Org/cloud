@@ -1,6 +1,22 @@
 import { describe, expect, it } from 'vitest';
 
-import { cloudAgentSyncUploadSession } from './cloud-agent-session-sync';
+import {
+  cloudAgentSyncUploadSession,
+  decodeSessionTranscriptClaims,
+  encodeSessionTranscriptClaims,
+} from './cloud-agent-session-sync';
+
+describe('session transcript claims header', () => {
+  it('returns null for an oversized or empty header', () => {
+    expect(decodeSessionTranscriptClaims('a'.repeat(4097))).toBeNull();
+    expect(decodeSessionTranscriptClaims('')).toBeNull();
+  });
+
+  it('round-trips a well-formed claims value', () => {
+    const value = { sub: 'user-1', sessionID: 'ses_1', env: 'production', iat: 1, exp: 61 };
+    expect(decodeSessionTranscriptClaims(encodeSessionTranscriptClaims(value))).toEqual(value);
+  });
+});
 
 describe('Cloud Agent sync upload routes', () => {
   it.each([

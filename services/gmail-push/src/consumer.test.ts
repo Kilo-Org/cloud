@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleQueue } from './consumer';
-import { resetStsReadMarkerForTest, STS_SOURCE_READ_EVENT } from './secrets';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const TEST_USER = 'user123';
@@ -658,11 +657,13 @@ describe('handleQueue', () => {
 
   describe('in production', () => {
     /**
-     * Production's `WORKER_ENV` on `env`, a broker answering `served` (or refusing the name), and
-     * a legacy binding that must stay unread. The removed source switch and comparison flag are
-     * left set towards the Secrets Store and on, to show neither is read any more.
+     * Production's `WORKER_ENV` on `env`, a broker whose bundle refuses `INTERNAL_API_SECRET`
+     * (any secret read rejects, so a delivered call proves the sender minted), a minter that
+     * issues or denies, and a legacy binding that must stay unread. The leftover sender switch
+     * points at the shared secret, to show production ignores it. A fresh binding per env keeps
+     * the token client's per-binding cache from leaking between cases.
      */
-    function useSts(env: AppEnv, served: string | null) {
+    function useSts(env: AppEnv, answer: 'issue' | 'deny' | 'unavailable' = 'issue') {
       const getBundle = vi.fn(async () => ({
         status: 'ok' as const,
         workload: 'cloudflare-gmail-push',
@@ -670,33 +671,49 @@ describe('handleQueue', () => {
         etag: '"0123456789abcdef"',
         stale: false,
         fetchedAt: '2026-11-28T00:00:00.000Z',
-        secrets: served === null ? {} : { INTERNAL_API_SECRET: { value: served, version: 1 } },
-        missing: served === null ? ['INTERNAL_API_SECRET'] : [],
+        secrets: {},
+        missing: ['INTERNAL_API_SECRET'],
       }));
+      const mintTokens = vi.fn(
+        async (request: { tokens: Array<{ audience: string; scope: string }> }) =>
+          answer === 'unavailable'
+            ? { status: 'unavailable' as const, retryAfterSeconds: 5 }
+            : {
+                status: 'ok' as const,
+                tokens: request.tokens.map(({ audience, scope }) =>
+                  answer === 'issue'
+                    ? {
+                        status: 'issued' as const,
+                        audience,
+                        scope,
+                        token: `minted-${scope}`,
+                        jti: 'jti-gmail-push',
+                        expiresAt: Math.floor(Date.now() / 1000) + 300,
+                      }
+                    : {
+                        status: 'denied' as const,
+                        audience,
+                        scope,
+                        reason: 'scope_not_allowed' as const,
+                      }
+                ),
+              }
+      );
       const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
       Object.assign(env, {
         WORKER_ENV: 'production',
-        SECRETS_SOURCE: 'secrets-store',
-        SECRETS_COMPARE_ENABLED: 'true',
-        STS: { getBundle },
+        KILOCLAW_PLATFORM_AUTH: 'legacy',
+        STS: { getBundle, mintTokens },
         INTERNAL_API_SECRET: { get: legacyGet },
       });
-      return { getBundle, legacyGet };
+      return { getBundle, mintTokens, legacyGet };
     }
-
-    function markerLines(log: { mock: { calls: unknown[][] } }) {
-      return log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT);
-    }
-
-    beforeEach(() => {
-      resetStsReadMarkerForTest();
-    });
 
     afterEach(() => {
       vi.restoreAllMocks();
     });
 
-    it('sends the bundle key on every KiloClaw call and acks the delivered message', async () => {
+    it('sends a per-route STS bearer on every KiloClaw call and acks the delivered message', async () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const kiloclawFetch = mockKiloclawResponses(
         {
@@ -708,7 +725,7 @@ describe('handleQueue', () => {
         'gw-token-xyz'
       );
       const { env, queueSend } = createMockEnv(kiloclawFetch);
-      const sts = useSts(env, 'bundle-internal-secret');
+      const sts = useSts(env);
       globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
       const msg = createMockMessage({
         userId: TEST_USER,
@@ -725,51 +742,114 @@ describe('handleQueue', () => {
         '/api/platform/gateway-token',
         '/api/platform/gmail-history-id',
       ]);
+      // Each route carries a bearer minted for its own scope, never the shared secret.
+      expect(calls.map(([req]) => req.headers.get('authorization'))).toEqual([
+        'Bearer minted-kiloclaw:platform.status.read',
+        'Bearer minted-kiloclaw:platform.gateway-token.read',
+        'Bearer minted-kiloclaw:platform.gmail-history.write',
+      ]);
       for (const [req] of calls) {
-        expect(req.headers.get('x-internal-api-key')).toBe('bundle-internal-secret');
+        expect(req.headers.get('x-internal-api-key')).toBeNull();
       }
       expect(globalThis.fetch).toHaveBeenCalledOnce();
       expect(msg.ack).toHaveBeenCalledOnce();
       expect(msg.retry).not.toHaveBeenCalled();
       expect(queueSend).not.toHaveBeenCalled();
-      expect(sts.getBundle).toHaveBeenCalledOnce();
+      expect(sts.getBundle).not.toHaveBeenCalled();
       expect(sts.legacyGet).not.toHaveBeenCalled();
-      // The production marker, and no background comparison despite the leftover flag.
-      expect(markerLines(log)).toEqual([[STS_SOURCE_READ_EVENT, { source: 'sts' }]]);
-      expect(ctx.waitUntil).not.toHaveBeenCalled();
-      expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-internal-secret');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('minted-kiloclaw');
     });
 
-    it('keeps the backoff retry without a legacy read when the broker refuses', async () => {
-      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    it.each([
+      ['deny', 'token_denied'],
+      ['unavailable', 'token_unavailable'],
+    ] as const)(
+      'keeps the bounded backoff retry, logs the reason and takes no legacy read when STS %s gives no token',
+      async (answer, reason) => {
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const kiloclawFetch = vi.fn();
+        const { env, queueSend } = createMockEnv(kiloclawFetch);
+        const sts = useSts(env, answer);
+        globalThis.fetch = vi.fn();
+        const msg = createMockMessage({
+          userId: TEST_USER,
+          pubSubBody: TEST_PUBSUB_BODY,
+          messageId: TEST_MESSAGE_ID,
+        });
+
+        await handleQueue(createBatch([msg]), env);
+
+        expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+          { delaySeconds: 60 }
+        );
+        expect(error).toHaveBeenCalledWith(expect.stringContaining(reason));
+        expect(msg.ack).toHaveBeenCalledOnce();
+        expect(msg.retry).not.toHaveBeenCalled();
+        expect(sts.getBundle).not.toHaveBeenCalled();
+        expect(sts.legacyGet).not.toHaveBeenCalled();
+        expect(kiloclawFetch).not.toHaveBeenCalled();
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+      }
+    );
+
+    it('logs the credential reason and keeps the delivered message acked when reporting historyId is denied', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const kiloclawFetch = vi.fn();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const kiloclawFetch = mockKiloclawResponses(
+        {
+          flyAppName: 'test-app',
+          flyMachineId: 'machine-abc',
+          status: 'running',
+          gmailNotificationsEnabled: true,
+        },
+        'gw-token-xyz'
+      );
       const { env, queueSend } = createMockEnv(kiloclawFetch);
-      const sts = useSts(env, null);
-      globalThis.fetch = vi.fn();
+      const sts = useSts(env);
+      sts.mintTokens.mockImplementation(
+        async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+          status: 'ok' as const,
+          tokens: request.tokens.map(({ audience, scope }) =>
+            scope.includes('gmail-history')
+              ? {
+                  status: 'denied' as const,
+                  audience,
+                  scope,
+                  reason: 'scope_not_allowed' as const,
+                }
+              : {
+                  status: 'issued' as const,
+                  audience,
+                  scope,
+                  token: `minted-${scope}`,
+                  jti: 'jti-gmail-push',
+                  expiresAt: Math.floor(Date.now() / 1000) + 300,
+                }
+          ),
+        })
+      );
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
       const msg = createMockMessage({
         userId: TEST_USER,
-        pubSubBody: TEST_PUBSUB_BODY,
+        pubSubBody: TEST_PUBSUB_BODY_WITH_HISTORY,
         messageId: TEST_MESSAGE_ID,
       });
+      const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
 
-      await handleQueue(createBatch([msg]), env);
+      await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
 
-      expect(queueSend).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
-        { delaySeconds: 60 }
-      );
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('token_denied'));
       expect(msg.ack).toHaveBeenCalledOnce();
       expect(msg.retry).not.toHaveBeenCalled();
-      expect(sts.getBundle).toHaveBeenCalledOnce();
+      expect(queueSend).not.toHaveBeenCalled();
       expect(sts.legacyGet).not.toHaveBeenCalled();
-      expect(kiloclawFetch).not.toHaveBeenCalled();
-      expect(globalThis.fetch).not.toHaveBeenCalled();
-      expect(markerLines(log)).toEqual([]);
     });
 
     it.each([403, 500])(
-      'keeps the backoff retry when the status lookup answers %i to the bundle key',
+      'keeps the backoff retry when the status lookup answers %i to the STS bearer',
       async status => {
         vi.spyOn(console, 'log').mockImplementation(() => undefined);
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -777,7 +857,7 @@ describe('handleQueue', () => {
           Promise.resolve(new Response('refused', { status }))
         );
         const { env, queueSend } = createMockEnv(kiloclawFetch);
-        const sts = useSts(env, 'bundle-internal-secret');
+        const sts = useSts(env);
         globalThis.fetch = vi.fn();
         const msg = createMockMessage({
           userId: TEST_USER,
@@ -789,9 +869,10 @@ describe('handleQueue', () => {
         await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
 
         expect(kiloclawFetch).toHaveBeenCalledOnce();
-        expect(kiloclawFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBe(
-          'bundle-internal-secret'
+        expect(kiloclawFetch.mock.calls[0][0].headers.get('authorization')).toBe(
+          'Bearer minted-kiloclaw:platform.status.read'
         );
+        expect(kiloclawFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
         expect(queueSend).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
           { delaySeconds: 60 }
@@ -800,7 +881,6 @@ describe('handleQueue', () => {
         expect(msg.retry).not.toHaveBeenCalled();
         expect(sts.legacyGet).not.toHaveBeenCalled();
         expect(globalThis.fetch).not.toHaveBeenCalled();
-        expect(ctx.waitUntil).not.toHaveBeenCalled();
       }
     );
 
@@ -810,7 +890,7 @@ describe('handleQueue', () => {
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const kiloclawFetch = vi.fn();
         const { env, queueSend } = createMockEnv(kiloclawFetch);
-        const sts = useSts(env, 'bundle-internal-secret');
+        const sts = useSts(env);
         Object.assign(env, { WORKER_ENV: environment });
         globalThis.fetch = vi.fn();
         const msg = createMockMessage({

@@ -17,6 +17,15 @@ export const UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS = 90;
 /** Design 5.3: 1 year at most. */
 export const UTS_CREDENTIAL_MAX_LIFETIME_DAYS = 365;
 
+/** Live credentials one account (PATs) or one organization (bot keys) may hold at once. */
+export const UTS_CREDENTIAL_LIVE_LIMIT = 100;
+/** Credentials one account or organization may create within an hour. */
+export const UTS_CREDENTIAL_CREATES_PER_HOUR = 20;
+
+/** How long a flagged bot key works before it stops, unless an org admin keeps it (design 5.8). */
+export const UTS_BOT_KEY_FLAGGED_GRACE_HOURS = 168;
+export const UTS_BOT_KEY_FLAGGED_GRACE_DAYS = UTS_BOT_KEY_FLAGGED_GRACE_HOURS / 24;
+
 /** A credential name: 1 to 100 characters, no control characters. */
 const CredentialNameSchema = z
   .string()
@@ -29,21 +38,58 @@ const CredentialNameSchema = z
 const LifetimeDaysSchema = z.number().int().min(1).max(UTS_CREDENTIAL_MAX_LIFETIME_DAYS);
 const TimeSchema = z.iso.datetime({ offset: true });
 
-export const CreatePatRequestSchema = z.strictObject({
+const CreatePatBaseFields = {
   name: CredentialNameSchema,
-  scope: UtsScopeSchema,
   /** Days until expiry; 90 when absent. */
   expires_in_days: LifetimeDaysSchema.optional(),
   /** The organization the PAT is bound to, when it acts inside one. */
   org: z.uuid().optional(),
-});
+};
+
+/**
+ * Create-PAT request: accepts either legacy single `scope` or multi-scope `scopes` (1–16 unique
+ * PAT-eligible scopes). Context (`org`) is immutable once minted.
+ *
+ * Kept as a refined `strictObject` (not a `z.union`) so `.shape.name` remains directly accessible
+ * to form validators such as `AccountCredentialsCard`.
+ */
+export const CreatePatRequestSchema = z
+  .strictObject({
+    ...CreatePatBaseFields,
+    scope: UtsScopeSchema.optional(),
+    scopes: z.array(UtsScopeSchema).min(1).max(16).optional(),
+  })
+  .refine(
+    data => (data.scope !== undefined) !== (data.scopes !== undefined),
+    'provide exactly one of scope or scopes'
+  );
+export type CreatePatRequest = z.infer<typeof CreatePatRequestSchema>;
+
+/** Deduplicated, canonically sorted (ascending byte order) non-empty scope list from a parsed `CreatePatRequest`. */
+export function requestedPatScopes(request: CreatePatRequest): readonly [string, ...string[]] {
+  const raw =
+    request.scopes !== undefined
+      ? request.scopes
+      : request.scope !== undefined
+        ? [request.scope]
+        : [];
+  const [first, ...rest] = [...new Set(raw)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (first === undefined) {
+    throw new Error('CreatePatRequest requires at least one scope');
+  }
+  return [first, ...rest];
+}
 
 const PatFieldsSchema = z.strictObject({
   id: z.uuid(),
   name: z.string().min(1),
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
+  /** All scopes held by this PAT when minted as a multi-scope credential; absent on legacy single-scope answers. */
+  scopes: z.array(UtsScopeSchema).min(1).optional(),
   org: z.uuid().nullable(),
+  /** WorkOS organization ID verified when this PAT was minted under SSO; absent on legacy answers. */
+  sso_org: z.string().min(1).nullable().optional(),
   /** The last four characters of the PAT, for display. */
   last_four: z.string().length(4),
   created_at: TimeSchema,
@@ -135,15 +181,36 @@ const UnavailableLookupSchema = z.strictObject({
 
 export const PatLookupRequestSchema = HashLookupRequestSchema;
 
-/** What UTS holds for a live PAT: one audience and one scope; `expiresAt` in seconds. */
-export const UtsPatRecordSchema = z.strictObject({
-  patId: z.string().min(1),
-  subject: z.string().min(1),
-  audience: UtsAudienceSchema,
-  scope: UtsScopeSchema,
-  org: z.string().min(1).nullable(),
-  expiresAt: z.number().int().nonnegative(),
-});
+/**
+ * What UTS holds for a live PAT (`expiresAt` in seconds). `scopes` and `ssoOrg` are optional so
+ * deployed readers accept both legacy single-scope answers and expanded multi-scope / SSO-proven
+ * answers during expand-and-contract rollouts.
+ */
+export const UtsPatRecordSchema = z
+  .strictObject({
+    patId: z.string().min(1),
+    subject: z.string().min(1),
+    audience: UtsAudienceSchema,
+    scope: UtsScopeSchema,
+    scopes: z.array(UtsScopeSchema).min(1).optional(),
+    org: z.string().min(1).nullable(),
+    ssoOrg: z.string().min(1).nullable().optional(),
+    expiresAt: z.number().int().nonnegative(),
+  })
+  .refine(
+    record =>
+      record.scope.startsWith(`${record.audience}:`) &&
+      (record.scopes === undefined || record.scopes.includes(record.scope)),
+    { message: 'PAT scope must match audience and be included in scopes when scopes is present' }
+  );
+
+/** Effective scopes of a PAT record, normalizing legacy single-scope records into an array. */
+export function utsPatRecordScopes(record: {
+  readonly scope: string;
+  readonly scopes?: readonly string[];
+}): readonly string[] {
+  return record.scopes ?? [record.scope];
+}
 
 export const UtsPatLookupResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('found'), record: UtsPatRecordSchema }),
@@ -159,13 +226,6 @@ export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
  * the HTTPS client passes into its fetch, its body read and its credential wait.
  */
 export type PatLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };
-
-/**
- * HTTPS lookup for the `/v1` Sandbox API PATs (design 2.1). A credential resolves only when its
- * audience is `cloud-agent-next` and its scope is one of the three sandbox capabilities, so the
- * Cloud Agent workload never resolves an inference PAT and the gateway never calls this route.
- */
-export const UTS_SANDBOX_PAT_LOOKUP_PATH = '/internal/sandbox-pats/lookup';
 
 /**
  * HTTPS lookup for org bot keys (design 5.3, 7): the same hash-only shape as the PAT lookup, for a

@@ -30,7 +30,7 @@ function verifier(environment: 'production' | 'development' = 'production') {
   return new IdentityVerifier({
     policies: policyIndex.all(),
     environment,
-    audience: AUDIENCE,
+    audiences: [AUDIENCE],
     fetch: providerFetch([vercel]).fetch,
   });
 }

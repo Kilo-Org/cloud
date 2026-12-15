@@ -98,8 +98,11 @@ jest.mock('@/lib/cloud-agent-next/websocket-manager', () => ({
 }));
 
 jest.mock('./fetch-stream-ticket', () => ({
-  fetchStreamTicket: (sessionId: string, organizationId?: string) =>
-    mockFetchStreamTicket(sessionId, organizationId),
+  fetchStreamTicket: (
+    sessionId: string,
+    organizationId?: string,
+    options?: { signal?: AbortSignal }
+  ) => mockFetchStreamTicket(sessionId, organizationId, options),
 }));
 
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
@@ -474,7 +477,9 @@ describe('CodeReviewStreamView', () => {
     const running = streamInfo({ organizationId: undefined });
     mockGetStreamInfo.mockResolvedValue(running);
     await renderView();
-    expect(mockFetchStreamTicket).toHaveBeenCalledWith(runtimeId, undefined);
+    expect(mockFetchStreamTicket).toHaveBeenCalledWith(runtimeId, undefined, {
+      signal: expect.any(AbortSignal),
+    });
     const live = socket();
     await settle(() => live.config.onEvent(textPart('Draft assessment.')));
     expect(text()).toContain('Draft assessment.');

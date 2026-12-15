@@ -1,3 +1,7 @@
+import {
+  STS_UTS_DELEGATION_RENEW,
+  STS_UTS_TOKEN_EXCHANGE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsScopeSchema } from './token';
 
@@ -11,7 +15,7 @@ import { UtsScopeSchema } from './token';
 export const UTS_ACCESS_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:access_token';
 
 /** The scope of the caller's STS token (audience `uts`); phase 2 owns the workload grant. */
-export const UTS_TOKEN_EXCHANGE_STS_SCOPE = 'uts:token-exchange';
+export const UTS_TOKEN_EXCHANGE_STS_SCOPE = STS_UTS_TOKEN_EXCHANGE.scope;
 
 /** The Kilo MCP broker workload, named by `act.sub` and `req` of its exchanged tokens. */
 export const UTS_TOKEN_EXCHANGE_ACTOR = 'kilo-mcp';
@@ -22,7 +26,7 @@ export const UTS_TOKEN_EXCHANGE_ACTOR = 'kilo-mcp';
  */
 export const UTS_TOKEN_EXCHANGE_TARGET_PARAM = 'target';
 export const UTS_RUNTIME_DELEGATION_ACTOR = 'cloud-agent-next';
-export const UTS_RUNTIME_DELEGATION_STS_SCOPE = 'uts:delegation-renew';
+export const UTS_RUNTIME_DELEGATION_STS_SCOPE = STS_UTS_DELEGATION_RENEW.scope;
 export const UTS_RUNTIME_DELEGATION_PATHS = {
   renew: '/internal/delegations/renew',
   revoke: '/internal/delegations/revoke',

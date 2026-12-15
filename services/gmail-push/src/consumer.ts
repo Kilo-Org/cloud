@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { readGmailPushSecret } from './secrets';
+import {
+  STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
+  STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
+  STS_KILOCLAW_PLATFORM_STATUS_READ,
+} from '@kilocode/sts-contracts';
+import { PlatformCredentialError, kiloclawPlatformCredential } from './platform-auth';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
@@ -25,7 +30,7 @@ async function reportHistoryId(
   userId: string,
   pubSubBody: string,
   env: AppEnv,
-  internalSecret: string
+  ctx?: ExecutionContext
 ): Promise<void> {
   try {
     const envelope = PubSubEnvelopeSchema.safeParse(JSON.parse(pubSubBody));
@@ -34,12 +39,17 @@ async function reportHistoryId(
     const decoded = GmailPubSubDataSchema.safeParse(JSON.parse(atob(envelope.data.message.data)));
     if (!decoded.success) return;
 
+    const credential = await kiloclawPlatformCredential(
+      env,
+      STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
+      ctx
+    );
     const res = await env.KILOCLAW.fetch(
       new Request('https://kiloclaw/api/platform/gmail-history-id', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': internalSecret,
+          [credential.header]: credential.value,
         },
         body: JSON.stringify({ userId, historyId: decoded.data.historyId }),
       })
@@ -47,8 +57,12 @@ async function reportHistoryId(
     if (!res.ok) {
       console.warn(`[gmail-push] Failed to record historyId for ${userId}: ${res.status}`);
     }
-  } catch {
-    console.warn(`[gmail-push] Failed to report historyId for user ${userId}`);
+  } catch (error) {
+    if (error instanceof PlatformCredentialError) {
+      console.warn(`[gmail-push] Failed to report historyId for user ${userId}: ${error.reason}`);
+    } else {
+      console.warn(`[gmail-push] Failed to report historyId for user ${userId}`);
+    }
   }
 }
 
@@ -101,12 +115,15 @@ async function processMessage(
   }
 
   try {
-    const internalSecret = await readGmailPushSecret(env, 'INTERNAL_API_SECRET', ctx);
-
     // Look up machine status via service binding
+    const statusCredential = await kiloclawPlatformCredential(
+      env,
+      STS_KILOCLAW_PLATFORM_STATUS_READ,
+      ctx
+    );
     const statusRes = await env.KILOCLAW.fetch(
       new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, {
-        headers: { 'x-internal-api-key': internalSecret },
+        headers: { [statusCredential.header]: statusCredential.value },
       })
     );
 
@@ -139,10 +156,15 @@ async function processMessage(
     }
 
     // Get gateway token
+    const tokenCredential = await kiloclawPlatformCredential(
+      env,
+      STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
+      ctx
+    );
     const tokenRes = await env.KILOCLAW.fetch(
       new Request(
         `https://kiloclaw/api/platform/gateway-token?userId=${encodeURIComponent(userId)}`,
-        { headers: { 'x-internal-api-key': internalSecret } }
+        { headers: { [tokenCredential.header]: tokenCredential.value } }
       )
     );
 
@@ -171,7 +193,7 @@ async function processMessage(
 
     if (controllerRes.ok) {
       message.ack();
-      await reportHistoryId(userId, pubSubBody, env, internalSecret);
+      await reportHistoryId(userId, pubSubBody, env, ctx);
       return;
     }
 
@@ -189,8 +211,14 @@ async function processMessage(
     console.error(`[gmail-push] Controller returned ${controllerRes.status} for user ${userId}`);
     await retryWithBackoff(env, msg, attempt);
     message.ack();
-  } catch {
-    console.error(`[gmail-push] Error delivering to user ${userId}`);
+  } catch (error) {
+    if (error instanceof PlatformCredentialError) {
+      console.error(`[gmail-push] Error delivering to user ${userId}: ${error.reason}`);
+    } else {
+      console.error(`[gmail-push] Error delivering to user ${userId}`);
+    }
+    // Keep the bounded backoff even for a denied or misconfigured credential: a grant or
+    // deployment fix within the retry window can still deliver the queued notification.
     await retryWithBackoff(env, msg, attempt);
     message.ack();
   }

@@ -576,6 +576,18 @@ function suiteFor(label: string, superUrl: string | undefined) {
         expect(() => runSetupSql(conn)).toThrow();
         await withClient(superDbUrl, async superAdmin => {
           await superAdmin.query('DROP FUNCTION pgsodium.get_key_by_name(text, text)');
+        });
+        // Fail-closed check 8: a write-capable `pgsodium` helper is not exempt merely because
+        // the session is read-only — `default_transaction_read_only` is USERSET and can be
+        // overridden on the primary database, so PUBLIC-callable `update_mask` must fail setup.
+        await withClient(superDbUrl, async superAdmin => {
+          await superAdmin.query(
+            'CREATE FUNCTION pgsodium.update_mask(oid, boolean) RETURNS boolean LANGUAGE sql SECURITY DEFINER AS $$ SELECT true $$'
+          );
+        });
+        expect(() => runSetupSql(conn)).toThrow();
+        await withClient(superDbUrl, async superAdmin => {
+          await superAdmin.query('DROP FUNCTION pgsodium.update_mask(oid, boolean)');
           await superAdmin.query('DROP FUNCTION pgsodium.get_key_by_name(text)');
           await superAdmin.query('DROP SCHEMA pgsodium');
         });

@@ -1,6 +1,11 @@
 export { ServiceTokenError } from './errors';
-export { createWorkerServiceTokens, workerServiceTokensFor } from './worker';
-export type { MintBinding } from './worker';
+export { brokerProofFromEnv, createWorkerServiceTokens, workerServiceTokensFor } from './worker';
+export type {
+  BrokerProofEnv,
+  BrokerProofOptions,
+  MintBinding,
+  WorkerServiceTokensOptions,
+} from './worker';
 export { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from './http';
 export type { IdentityTokenSource } from '@kilocode/sts-contracts';
 export { createServiceTokens } from './client';

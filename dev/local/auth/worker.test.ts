@@ -109,3 +109,27 @@ void test('local Git token service keeps both assertion arms on every broker rou
     'local Git token service must keep its UTS_FEED binding'
   );
 });
+
+void test('local Git token service forwards personal dev GitHub App identity vars from local env', () => {
+  const config = renderLocalWorker(
+    path.join(repoRoot, 'services/git-token-service'),
+    0,
+    'git-token-service',
+    {
+      fileVars: {
+        GITHUB_APP_ID: '9999999',
+        GITHUB_APP_CLIENT_ID: 'Iv23test',
+        GITHUB_APP_SLUG: 'my-dev-app',
+        GITHUB_APP_BOT_USER_ID: '123456789',
+        GITHUB_LITE_APP_ID: '',
+      },
+      env: {},
+    }
+  );
+
+  assert.equal(config.vars?.GITHUB_APP_ID, '9999999');
+  assert.equal(config.vars?.GITHUB_APP_CLIENT_ID, 'Iv23test');
+  assert.equal(config.vars?.GITHUB_APP_SLUG, 'my-dev-app');
+  assert.equal(config.vars?.GITHUB_APP_BOT_USER_ID, '123456789');
+  assert.equal(config.vars?.GITHUB_LITE_APP_ID, undefined);
+});

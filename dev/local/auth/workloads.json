@@ -47,6 +47,9 @@
   "kilo-code-review-worker": {
     "secrets": ["INTERNAL_API_SECRET"]
   },
+  "kiloclaw-billing": {
+    "secrets": ["INTERNAL_API_SECRET"]
+  },
   "o11y": {
     "secrets": ["O11Y_CF_AE_API_TOKEN"]
   },

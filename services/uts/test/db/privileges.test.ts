@@ -621,7 +621,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
       'end transactions with a chosen limit',
       `SELECT * FROM uts.end_long_transactions_after(interval '1 second')`,
     ],
-    ['call the PAT lookup', `SELECT * FROM uts.lookup_pat('\\x00')`],
+    ['call the PAT lookup', `SELECT * FROM uts.lookup_pat_v2('\\x00')`],
     ['read the migration record', 'SELECT * FROM uts_migrations.applied'],
     ['supply a gate pass creation time', 'INSERT INTO uts.gate_passes (passed_at) VALUES (now())'],
     ['delete a gate pass', 'DELETE FROM uts.gate_passes'],
@@ -791,7 +791,7 @@ describe.each(['uts_pat_a', 'uts_pat_b'] as const)('PAT login %s', login => {
     );
 
     const pat = await db.connect(login);
-    const patRows = await pat.query('SELECT account_id FROM uts.lookup_pat($1)', [patHash]);
+    const patRows = await pat.query('SELECT account_id FROM uts.lookup_pat_v2($1)', [patHash]);
     expect(patRows.rows).toEqual([{ account_id: accountId }]);
     const botRows = await pat.query('SELECT audience FROM uts.lookup_bot_key($1)', [botHash]);
     expect(botRows.rows).toEqual([{ audience: 'gateway' }]);
@@ -860,7 +860,7 @@ describe.each(['uts_reader_a', 'uts_reader_b'] as const)('reader login %s', logi
 
   it('cannot call the PAT lookup', async () => {
     const reader = await db.connect(login);
-    expect(await sqlStateOf(() => reader.query(`SELECT * FROM uts.lookup_pat('\\x00')`))).toBe(
+    expect(await sqlStateOf(() => reader.query(`SELECT * FROM uts.lookup_pat_v2('\\x00')`))).toBe(
       INSUFFICIENT_PRIVILEGE
     );
   });
@@ -961,7 +961,10 @@ describe('relation privileges', () => {
           'last_four',
           'audience',
           'scope',
+          'scopes',
           'org_id',
+          'sso_organization_id',
+          'sso_connection_id',
           'gate_pass_id',
           'expires_at',
         ],
@@ -1664,7 +1667,7 @@ describe('functions', () => {
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
-      { routine: 'lookup_pat', grantee: 'uts_pat' },
+      { routine: 'lookup_pat_v2', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
       { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },
     ]);
@@ -1754,6 +1757,7 @@ describe('functions', () => {
       'uts.guard_operator_audit_event()',
       'uts.guard_operator_key_revocation()',
       'uts.guard_passkey_counter_use()',
+      'uts.guard_pat_sso_provenance()',
       'uts.guard_pending_mailbox_version()',
       'uts.guard_play_decode_budget()',
       'uts.guard_preview_ticket_redemption()',
@@ -1788,7 +1792,7 @@ describe('functions', () => {
       'uts.lock_sandbox_session(text)',
       'uts.lock_subject(text)',
       'uts.lookup_bot_key(bytea)',
-      'uts.lookup_pat(bytea)',
+      'uts.lookup_pat_v2(bytea)',
       'uts.maintain_audit_partitions()',
       'uts.protect_blocked_client_metadata()',
       'uts.protect_consumed_authorization_code()',

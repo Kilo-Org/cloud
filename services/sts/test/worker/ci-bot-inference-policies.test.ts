@@ -157,7 +157,7 @@ beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
   const options = {
     policies: policyIndex.all(),
-    audience: STS_ISSUER,
+    audiences: [STS_ISSUER],
     fetch: providerFetch([github]).fetch,
   };
   production = new IdentityVerifier({ ...options, environment: 'production' });

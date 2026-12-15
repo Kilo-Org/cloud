@@ -119,6 +119,19 @@ describe('policy files', () => {
     expect(policies.get('production', 'ai-gateway-secure-proxy')).toBeNull();
   });
 
+  it('grants no bundle secrets to the KiloClaw sender Workers, which mint STS tokens only', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    for (const workload of [
+      'kiloclaw-billing',
+      'cloudflare-gmail-push',
+      'kiloclaw-inbound-email',
+    ]) {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      expect(policy.secrets, workload).toEqual([]);
+    }
+  });
+
   it('grants only the assigned bundle secrets to each KWF workload', () => {
     const policies = loadPolicies(shippedPolicySources());
     const slackOnly = ['KWF_SLACK_ALERT_WEBHOOK_URL'];
@@ -383,7 +396,7 @@ describe('lazy policy index', () => {
     const lazy = loadPolicyDocuments(poisoned, { lazy: true });
     const verifier = new IdentityVerifier({
       environment: 'production',
-      audience: 'https://sts.example',
+      audiences: ['https://sts.example'],
       fetch: async () => {
         throw new Error('must not fetch for an unknown issuer');
       },
@@ -430,6 +443,116 @@ describe('lazy policy index', () => {
         { lazy: true }
       )
     ).toThrow(/maps the sts script tag; only ci-deploy-sts may/);
+
+    // 2b. Non-dedicated workload claiming audit-relay under another tag, or its tag under
+    // another script name: both directions stay exclusive to ci-deploy-audit-relay.
+    const auditRelayDoc = documents['ci-deploy-audit-relay.yaml'];
+    expect(auditRelayDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-audit-relay.yaml': {
+            ...auditRelayDoc,
+            workload: 'rogue-audit-relay',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the audit-relay script tag; only ci-deploy-audit-relay may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...auditRelayDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': '154c59e51d944e0bbd17e07a3eb5e334' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-audit-relay/);
+
+    // 2c. Non-dedicated workload claiming internal-read-proxy under another tag, or its tag
+    // under another script name: both directions stay exclusive to
+    // ci-deploy-internal-read-proxy.
+    const internalReadProxyDoc = documents['ci-deploy-internal-read-proxy.yaml'];
+    expect(internalReadProxyDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-internal-read-proxy.yaml': {
+            ...internalReadProxyDoc,
+            workload: 'rogue-internal-read-proxy',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the internal-read-proxy script tag; only ci-deploy-internal-read-proxy may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...internalReadProxyDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': 'cec5847b0e364a1389272729d561a5cf' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-internal-read-proxy/);
+
+    // 2d. Non-dedicated workload claiming cloud-agent-next under another tag, or its tag
+    // under another script name: both directions stay exclusive to
+    // ci-deploy-cloud-agent-next.
+    const cloudAgentNextDoc = documents['ci-deploy-cloud-agent-next.yaml'];
+    expect(cloudAgentNextDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-cloud-agent-next.yaml': {
+            ...cloudAgentNextDoc,
+            workload: 'rogue-cloud-agent-next',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the cloud-agent-next script tag; only ci-deploy-cloud-agent-next may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...cloudAgentNextDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': 'c9d11be997b14c28934f5ba5161bfa96' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-cloud-agent-next/);
 
     // 3. Duplicate Cloudflare script tag across two policies
     const o11yDoc = documents['o11y.yaml'];

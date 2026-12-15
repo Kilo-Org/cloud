@@ -23,6 +23,7 @@ import {
   SCOPE,
   STS_ISSUER,
   STS_REGISTRY,
+  STS_SECONDARY_ISSUER,
   UTS_FEED_KID,
   UTS_ISSUER,
   UTS_TOKEN_KID,
@@ -67,6 +68,30 @@ async function verifyWith(issuer: Issuer): Promise<VerifyResult> {
 }
 
 const verify = () => verifyWith(h.sts);
+
+describe('secondary STS issuer key set', () => {
+  it('verifies a secondary-iss token from the primary key set with one fetch', async () => {
+    const dual = await harness({ stsAdditionalIssuers: [STS_SECONDARY_ISSUER] });
+    const result = await dual.verifier.verify(
+      bearer(await sign(dual.sts, stsClaims({ iss: STS_SECONDARY_ISSUER }))),
+      { issuer: 'sts', scope: SCOPE },
+      dual.ctx
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(dual.stsJwks.calls).toBe(1);
+  });
+
+  it('refuses a secondary-iss token whose kid is only in another set', async () => {
+    const dual = await harness({ stsAdditionalIssuers: [STS_SECONDARY_ISSUER] });
+    const stranger = await createIssuer(STS_SECONDARY_ISSUER);
+    const result = await dual.verifier.verify(
+      bearer(await sign(stranger, stsClaims({ iss: STS_SECONDARY_ISSUER }))),
+      { issuer: 'sts', scope: SCOPE },
+      dual.ctx
+    );
+    expect(result).toMatchObject({ ok: false, status: 401, reason: 'unknown_kid' });
+  });
+});
 
 describe('key-set lifetime', () => {
   // `waits`: whether the request waits for the fetch it starts (held open by a gate) or answers

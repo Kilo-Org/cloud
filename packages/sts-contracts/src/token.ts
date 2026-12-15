@@ -24,8 +24,25 @@ export const MAX_AUDIENCES_PER_MINT = 8;
 /** Path of the public key set under an issuer URL. */
 export const JWKS_PATH = '/.well-known/jwks.json';
 
+/** Path under an issuer origin that publishes its manager (Infisical JWT Auth) login key set. */
+export const MANAGER_AUTH_PATH = '/manager-auth';
+export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
+
+/** Infisical JWT Auth login endpoint, under a manager base URL. */
+export const MANAGER_LOGIN_PATH = '/api/v1/auth/jwt-auth/login';
+
+/** The fields of a manager JWT Auth login answer STS and UTS both read. */
+export const ManagerLoginResponseSchema = z.object({
+  accessToken: z.string().min(1),
+  expiresIn: z.number().int().positive(),
+});
+export type ManagerLoginResponse = z.infer<typeof ManagerLoginResponseSchema>;
+
 /** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
 export const STS_TOKEN_HTTP_PATH = '/v1/token';
+
+/** Issuer prefix of a Vercel team token: `https://oidc.vercel.com/<team slug>`. */
+export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
 
 /**
  * The issuer `sts-local` serves: the local block of `services/sts/wrangler.jsonc` runs the
@@ -48,6 +65,75 @@ export const STS_ISSUERS: Readonly<Record<StsEnvironment, string>> = {
 export function stsIssuerOf(environment: StsEnvironment, configured?: string): string | null {
   if (configured === undefined || configured === '') return STS_ISSUERS[environment];
   return configured === STS_ISSUERS[environment] ? configured : null;
+}
+
+const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
+  localhost: true,
+  '127.0.0.1': true,
+  '[::1]': true,
+};
+
+/**
+ * A clean issuer origin for `environment` — an `https:` origin, or a loopback `http:` origin in
+ * `development` only — with no path, query, fragment or userinfo beyond the origin (one trailing
+ * slash run is stripped). `null`: `value` is not such an origin.
+ */
+function cleanIssuerOrigin(environment: StsEnvironment, value: string): string | null {
+  const candidate = value.replace(/\/+$/, '');
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    return null;
+  }
+  const allowed =
+    url.protocol === 'https:' ||
+    (url.protocol === 'http:' &&
+      environment === 'development' &&
+      Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
+  if (!allowed || url.origin !== candidate || url.hostname.endsWith('.')) return null;
+  return candidate;
+}
+
+/**
+ * The cleaned `secondary` origin beside a deployment's actual `primary`, or `null` when either
+ * value is not a clean issuer origin for `environment` or the two repeat each other. Unlike
+ * `stsIssuerOf`, this never derives `primary` from the canonical `STS_ISSUERS` table: the caller
+ * passes the primary it actually serves or already derived, so after the cutover swap the old
+ * canonical origin is a valid secondary beside the new primary. Callers handle an unset or empty
+ * secondary themselves; this validates a non-empty value only.
+ */
+export function cleanOriginBeside(
+  environment: StsEnvironment,
+  primary: string,
+  secondary: string
+): string | null {
+  const cleanPrimary = cleanIssuerOrigin(environment, primary);
+  if (cleanPrimary === null) return null;
+  const candidate = cleanIssuerOrigin(environment, secondary);
+  if (candidate === null || candidate === cleanPrimary) return null;
+  return candidate;
+}
+
+/**
+ * The `iss` values a verifier accepts during the dedicated-zone cutover: the primary issuer of
+ * `stsIssuerOf`, plus an optional secondary origin while tokens minted under the new zone drain.
+ * `null`: the primary is misconfigured, or a non-empty `secondary` is not a clean origin beside
+ * it. An unset or empty `secondary` accepts the primary alone. The primary stays canonical:
+ * after the issuer moves, `STS_ISSUERS` must name the new origin in code before a verifier can
+ * derive it as primary (the cutover runbook in `services/sts/README.md`).
+ */
+export function acceptedStsIssuers(
+  environment: StsEnvironment,
+  configured?: string,
+  secondary?: string
+): readonly string[] | null {
+  const primary = stsIssuerOf(environment, configured);
+  if (primary === null) return null;
+  if (secondary === undefined || secondary === '') return [primary];
+  const candidate = cleanOriginBeside(environment, primary, secondary);
+  if (candidate === null) return null;
+  return [primary, candidate];
 }
 
 /** A service that accepts tokens: one audience per token, never a list. */

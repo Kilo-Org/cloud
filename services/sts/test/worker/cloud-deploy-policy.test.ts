@@ -21,6 +21,12 @@ const DEPLOY_O11Y = 'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads
 const DEPLOY_STS = 'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main';
 const DEPLOY_UTS = 'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main';
 const DEPLOY_UTS_FEED = 'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main';
+const DEPLOY_AUDIT_RELAY =
+  'Kilo-Org/cloud/.github/workflows/deploy-audit-relay.yml@refs/heads/main';
+const DEPLOY_INTERNAL_READ_PROXY =
+  'Kilo-Org/cloud/.github/workflows/deploy-internal-read-proxy.yml@refs/heads/main';
+const DEPLOY_CLOUD_AGENT_NEXT =
+  'Kilo-Org/cloud/.github/workflows/deploy-cloud-agent-next.yml@refs/heads/main';
 const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
 const KILOAPPS_ZONE = '9f7103cbcadbe93a052c120f231e8507';
 const SCRIPTS = 'e086da7e2179491d91ee5f35b3ca210a';
@@ -162,7 +168,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     expect(production).toMatchObject({
       maxActive: 2,
       maxPerHour: 12,
-      maxPerRun: 40,
+      maxPerRun: 36,
       ttlSeconds: 3600,
     });
   });
@@ -278,7 +284,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     }
   );
 
-  it('registers sts, uts and uts-feed dedicated identities, one script tag each', () => {
+  it('registers sts, uts, uts-feed, audit-relay, internal-read-proxy and cloud-agent-next dedicated identities, one script tag each', () => {
     // uts and uts-feed deploy from these policies today; ci-deploy-sts is staged for the Phase 2
     // cutover and already registered so the switch is a workflow-only follow-up.
     const dedicated = [
@@ -308,6 +314,36 @@ describe('Kilo-Org/cloud deploy policies', () => {
         permissionSet: 'cloud-uts-feed-deploy',
         queues: false,
       },
+      {
+        workload: 'ci-deploy-audit-relay',
+        workflow: DEPLOY_AUDIT_RELAY,
+        script: 'audit-relay',
+        tag: '154c59e51d944e0bbd17e07a3eb5e334',
+        permissionSet: 'cloud-audit-relay-deploy',
+        queues: true,
+        r2: true,
+      },
+      {
+        workload: 'ci-deploy-internal-read-proxy',
+        workflow: DEPLOY_INTERNAL_READ_PROXY,
+        script: 'internal-read-proxy',
+        tag: 'cec5847b0e364a1389272729d561a5cf',
+        permissionSet: 'cloud-internal-read-proxy-deploy',
+        queues: true,
+      },
+      {
+        workload: 'ci-deploy-cloud-agent-next',
+        workflow: DEPLOY_CLOUD_AGENT_NEXT,
+        script: 'cloud-agent-next',
+        tag: 'c9d11be997b14c28934f5ba5161bfa96',
+        permissionSet: 'cloud-cloud-agent-next-deploy',
+        queues: true,
+        r2: true,
+        containers: true,
+        zones: ['1417bcc629d528e478b1da6615ea3799', '947a49e543b03ac79e48ac4d37159165'],
+        intendedRoutes: ['*.cloud-agent.kiloapps.ai/*'],
+        maxPerRun: 4,
+      },
     ] as const;
     const callers = [
       'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
@@ -316,6 +352,11 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ];
     for (const entry of dedicated) {
       const { workload, workflow, script, tag, permissionSet, queues } = entry;
+      const r2 = 'r2' in entry ? entry.r2 : false;
+      const containers = 'containers' in entry ? entry.containers : false;
+      const zones = 'zones' in entry ? entry.zones : [KILOAPPS_ZONE];
+      const intendedRoutes = 'intendedRoutes' in entry ? entry.intendedRoutes : [];
+      const entryMaxPerRun = 'maxPerRun' in entry ? entry.maxPerRun : 2;
       const ttlSeconds = 'ttlSeconds' in entry ? entry.ttlSeconds : 3600;
       const maxActive = 'maxActive' in entry ? entry.maxActive : 1;
       const maxPerHour = 12;
@@ -330,34 +371,36 @@ describe('Kilo-Org/cloud deploy policies', () => {
       expect(grant).toMatchObject({
         grant: 'cloudflare-deploy',
         permissionSet,
-        zones: [KILOAPPS_ZONE],
+        zones,
         intendedScripts: [script],
-        intendedRoutes: [],
+        intendedRoutes,
         ttlSeconds,
         maxActive,
         maxPerHour,
-        maxPerRun: 2,
+        maxPerRun: entryMaxPerRun,
       });
       if (grant?.grant !== 'cloudflare-deploy') throw new Error(`${workload} deploy grant`);
       expect(grant.scriptTags).toEqual({ [script]: tag });
       // The policy maps no other Worker's tag, so a mint naming one cannot be scoped to it.
-      for (const other of ['sts', 'uts', 'uts-feed', 'o11y', 'audit-relay']) {
+      for (const other of [
+        'sts',
+        'uts',
+        'uts-feed',
+        'o11y',
+        'audit-relay',
+        'internal-read-proxy',
+        'cloud-agent-next',
+      ]) {
         if (other !== script) expect(grant.scriptTags?.[other]).toBeUndefined();
       }
-      expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual(
-        queues
-          ? [
-              ['Workers Scripts Write', 'account'],
-              ['Workers Routes Write', 'zone'],
-              ['Zone Read', 'zone'],
-              ['Queues Write', 'account'],
-            ]
-          : [
-              ['Workers Scripts Write', 'account'],
-              ['Workers Routes Write', 'zone'],
-              ['Zone Read', 'zone'],
-            ]
-      );
+      expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual([
+        ['Workers Scripts Write', 'account'],
+        ...(containers ? [['Workers Containers Write', 'account'] as const] : []),
+        ['Workers Routes Write', 'zone'],
+        ['Zone Read', 'zone'],
+        ...(queues ? [['Queues Write', 'account'] as const] : []),
+        ...(r2 ? [['Workers R2 Storage Write', 'account'] as const] : []),
+      ]);
       // The mint replaces the account-wide script group with the per-Worker group on this tag.
       const policies = deployTokenPolicies(ACCOUNT, grant, {
         scriptTags: [tag],
@@ -373,14 +416,189 @@ describe('Kilo-Org/cloud deploy policies', () => {
           },
         },
       });
-      expect(policies.some(item => JSON.stringify(item).includes(KILOAPPS_ZONE))).toBe(true);
+      expect(policies.some(item => JSON.stringify(item).includes(zones[0]))).toBe(true);
     }
   });
 
-  it('refuses the shared deploy identity a scoped token for sts, uts or uts-feed', () => {
+  it('pins the reserved script tags to their dedicated workloads and script names', () => {
+    expect(CLOUDFLARE_DEPLOY_PINS.reservedScriptTags).toEqual({
+      '1c85818c62ee49379f27b2592db9330a': { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+      b9f7077af4ae4addbe235d82385fe75f: { script: 'uts', ownerWorkload: 'ci-deploy-uts' },
+      '944c7e786101476f93d024c78517d17b': {
+        script: 'uts-feed',
+        ownerWorkload: 'ci-deploy-uts-feed',
+      },
+      '154c59e51d944e0bbd17e07a3eb5e334': {
+        script: 'audit-relay',
+        ownerWorkload: 'ci-deploy-audit-relay',
+      },
+      cec5847b0e364a1389272729d561a5cf: {
+        script: 'internal-read-proxy',
+        ownerWorkload: 'ci-deploy-internal-read-proxy',
+      },
+      c9d11be997b14c28934f5ba5161bfa96: {
+        script: 'cloud-agent-next',
+        ownerWorkload: 'ci-deploy-cloud-agent-next',
+      },
+    });
+    // The dedicated owners still load cleanly under those pins (policyIndex itself is built
+    // by the loader, so a reserved-tag refusal would have failed this file's import).
+    for (const workload of [
+      'ci-deploy-sts',
+      'ci-deploy-uts',
+      'ci-deploy-uts-feed',
+      'ci-deploy-audit-relay',
+      'ci-deploy-internal-read-proxy',
+      'ci-deploy-cloud-agent-next',
+    ]) {
+      const policy = policyIndex.get('production', workload);
+      if (policy === null) throw new Error(`no ${workload} policy`);
+      expect(policyFileProblems(policy).join('\n'), workload).not.toContain('reserved script tag');
+    }
+    // Empty reserved pins fail closed at load, not open.
+    const shared = policyIndex.get('production', 'ci-deploy-cloud');
+    if (shared === null) throw new Error('no ci-deploy-cloud policy');
+    expect(
+      policyFileProblems(shared, undefined, {
+        ...CLOUDFLARE_DEPLOY_PINS,
+        reservedScriptTags: {},
+      }).join('\n')
+    ).toContain('CLOUDFLARE_DEPLOY_PINS pins no reserved script tags');
+  });
+
+  it.each([
+    ['innocent-worker', '1c85818c62ee49379f27b2592db9330a', 'sts', 'ci-deploy-sts'],
+    ['sts', '1c85818c62ee49379f27b2592db9330a', 'sts', 'ci-deploy-sts'],
+    ['innocent-worker', 'b9f7077af4ae4addbe235d82385fe75f', 'uts', 'ci-deploy-uts'],
+    ['innocent-worker', '944c7e786101476f93d024c78517d17b', 'uts-feed', 'ci-deploy-uts-feed'],
+    ['innocent-worker', '154c59e51d944e0bbd17e07a3eb5e334', 'audit-relay', 'ci-deploy-audit-relay'],
+    [
+      'innocent-worker',
+      'cec5847b0e364a1389272729d561a5cf',
+      'internal-read-proxy',
+      'ci-deploy-internal-read-proxy',
+    ],
+    [
+      'innocent-worker',
+      'c9d11be997b14c28934f5ba5161bfa96',
+      'cloud-agent-next',
+      'ci-deploy-cloud-agent-next',
+    ],
+  ])(
+    'refuses a non-owner grant mapping %s to the reserved tag of %s at load',
+    (script, tag, reservedScript, owner) => {
+      const source = deployPolicy({
+        rest: `secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+    intendedScripts: [${script}]
+    scriptTags: { ${script}: '${tag}' }
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 40
+`,
+      });
+      expect(() => load(source)).toThrow(
+        `scriptTags maps ${script} to the script tag of ${reservedScript}, which is reserved for ${owner}`
+      );
+    }
+  );
+
+  it('refuses a non-owner grant mapping the audit-relay script name to another tag at load', () => {
+    const source = deployPolicy({
+      rest: `secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+    intendedScripts: [audit-relay]
+    scriptTags: { audit-relay: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 40
+`,
+    });
+    expect(() => load(source)).toThrow(
+      'workload ci-deploy-x maps the audit-relay script tag; only ci-deploy-audit-relay may'
+    );
+  });
+
+  it('refuses a non-owner grant mapping the internal-read-proxy script name to another tag at load', () => {
+    const source = deployPolicy({
+      rest: `secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+    intendedScripts: [internal-read-proxy]
+    scriptTags: { internal-read-proxy: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 40
+`,
+    });
+    expect(() => load(source)).toThrow(
+      'workload ci-deploy-x maps the internal-read-proxy script tag; only ci-deploy-internal-read-proxy may'
+    );
+  });
+
+  it('refuses a non-owner grant mapping the cloud-agent-next script name to another tag at load', () => {
+    const source = deployPolicy({
+      rest: `secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+    intendedScripts: [cloud-agent-next]
+    scriptTags: { cloud-agent-next: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 40
+`,
+    });
+    expect(() => load(source)).toThrow(
+      'workload ci-deploy-x maps the cloud-agent-next script tag; only ci-deploy-cloud-agent-next may'
+    );
+  });
+
+  it('refuses the owner workload mapping its reserved tag under a wrong script name at load', () => {
+    const owner = policyIndex.get('production', 'ci-deploy-sts');
+    if (owner === null) throw new Error('no ci-deploy-sts policy');
+    const grant = owner.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no ci-deploy-sts grant');
+    // Right workload, wrong name: ci-deploy-sts owns this tag only as `sts`.
+    const wrong = {
+      ...owner,
+      dynamic: [
+        {
+          ...grant,
+          intendedScripts: ['innocent-worker'],
+          scriptTags: { 'innocent-worker': '1c85818c62ee49379f27b2592db9330a' },
+        },
+      ],
+    };
+    expect(policyFileProblems(wrong).join('\n')).toContain(
+      'scriptTags maps innocent-worker to the script tag of sts, which is reserved for ci-deploy-sts'
+    );
+  });
+
+  it('refuses the shared deploy identity a scoped token for sts, uts, uts-feed, audit-relay, internal-read-proxy or cloud-agent-next', () => {
     const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (shared?.grant !== 'cloudflare-deploy') throw new Error('no shared deploy grant');
-    for (const script of ['sts', 'uts', 'uts-feed']) {
+    for (const script of [
+      'sts',
+      'uts',
+      'uts-feed',
+      'audit-relay',
+      'internal-read-proxy',
+      'cloud-agent-next',
+    ]) {
       expect(shared.intendedScripts).not.toContain(script);
       expect(Object.hasOwn(shared.scriptTags ?? {}, script)).toBe(false);
       expect(shared.scriptTags?.[script]).toBeUndefined();
@@ -403,6 +621,9 @@ describe('Kilo-Org/cloud deploy policies', () => {
       DEPLOY_STS,
       DEPLOY_UTS,
       DEPLOY_UTS_FEED,
+      DEPLOY_AUDIT_RELAY,
+      DEPLOY_INTERNAL_READ_PROXY,
+      DEPLOY_CLOUD_AGENT_NEXT,
       RUNTIME_PUBLISH,
     ]);
   });
@@ -599,9 +820,11 @@ dynamic:
       intendedRoutesByScript: {
         'kilo-ai-attribution': ['ai-attribution.kiloapps.io/*'],
         'kilo-ops': ['ops.kiloapps.io/*'],
-        'cloud-agent-next': ['*.cloud-agent.kiloapps.ai/*'],
         kiloclaw: ['*.kiloclaw.ai/*'],
       },
+    });
+    expect(policyIndex.get('production', 'ci-deploy-cloud-agent-next')?.dynamic[0]).toMatchObject({
+      intendedRoutes: ['*.cloud-agent.kiloapps.ai/*'],
     });
   });
 
@@ -669,7 +892,7 @@ describe('deploy-workers.yml caller pins', () => {
       const verifier = new IdentityVerifier({
         policies: policyIndex.all(),
         environment: stsEnvironment,
-        audience: STS_ISSUER,
+        audiences: [STS_ISSUER],
         fetch: providerFetch([github]).fetch,
       });
       for (const caller of callers) {

@@ -11,6 +11,9 @@ export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
 /** A bundle older than two refresh intervals is served marked stale, whatever its flag says. */
 export const STALE_AFTER_MS = 2 * REFRESH_INTERVAL_MS;
 
+/** A retained last-good value stops serving after this long; its name is served missing instead. */
+export const RETAINED_LAST_GOOD_MAX_MS = 24 * 60 * 60 * 1000;
+
 /**
  * A stored manager read this young fills an empty bundle object without a new read. One minute
  * above the cadence covers an alarm that runs a little late.
@@ -343,8 +346,21 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
  * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
  *   `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
  *   A policy declares tags, not this group, so only the mint adds it.
- * While `forbiddenGroupIds` or `allowedGroups` is empty the deploy-token object mints nothing
- * once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect before step 3.
+ * - `reservedScriptTags`: immutable script tags owned by one dedicated `ci-deploy-*` workload
+ *   each, keyed by tag. The loader refuses a grant that maps a reserved tag under any other
+ *   workload or script name, and the deploy-token object refuses (and the reaper withdraws)
+ * a mint that selects one outside its owner, so a policy or a direct stub call cannot deploy
+ * STS, UTS, UTS-Feed, audit-relay, internal-read-proxy or cloud-agent-next from another workload's scoped token.
+ * The object also refuses and withdraws an account-wide Workers Scripts Write grant (`scriptsWriteGroupId` with no
+ *   `scriptTags`, or with no tags selected) for every workload except the sole two
+ *   `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` exceptions below: `ci-deploy-o11y` (Cloudflare 10164 on
+ *   Pipelines bindings) and `ci-deploy-kilo-bench` (cross-repo deploy whose second Worker has
+ *   no script tag yet) remain account-wide until T6-A1/A2 tags their Workers, so their tokens
+ *   can still in principle replace a reserved Worker; reserved tags do not close that
+ *   accepted residual for those two workloads.
+ * While `forbiddenGroupIds`, `allowedGroups` or `reservedScriptTags` is empty the deploy-token
+ * object mints nothing once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect
+ * before step 3.
  */
 export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
@@ -352,7 +368,23 @@ export type CloudflareDeployPins = {
   allowedZones: Readonly<Record<StsEnvironment, readonly string[]>>;
   scriptsWriteGroupId: string;
   perWorkerScriptsGroup: { id: string; name: string };
+  reservedScriptTags: Readonly<
+    Record<string, { readonly script: string; readonly ownerWorkload: string }>
+  >;
 };
+
+/**
+ * The sole workloads that may hold account-wide Workers Scripts Write with no `scriptTags`
+ * (`allowsAccountWideScripts` in `policy/schema.ts` additionally pins each one's identity and
+ * `intendedScripts`): `ci-deploy-o11y` (Cloudflare 10164 on Pipelines bindings) and
+ * `ci-deploy-kilo-bench` (cross-repo deploy; only one of its Workers has a script tag). Remove
+ * each entry when T6-A1/A2 tags its Workers and its grant gains `scriptTags`. The deploy-token
+ * object checks this same list, so no other workload can mint or keep an account-wide token.
+ */
+export const ACCOUNT_WIDE_SCRIPTS_WORKLOADS: readonly string[] = [
+  'ci-deploy-o11y',
+  'ci-deploy-kilo-bench',
+];
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
 // `GET /user/tokens/permission_groups` and `GET /zones?name=kiloapps.io` in a Super
@@ -403,6 +435,28 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
   perWorkerScriptsGroup: {
     id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
     name: 'Individual Workers Editor',
+  },
+  // The immutable production script tags of the six dedicated deploy policies
+  // (`policy/ci-deploy-{sts,uts,uts-feed,audit-relay,internal-read-proxy,cloud-agent-next}.yaml`). No staging deploy policies exist.
+  reservedScriptTags: {
+    '1c85818c62ee49379f27b2592db9330a': { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+    b9f7077af4ae4addbe235d82385fe75f: { script: 'uts', ownerWorkload: 'ci-deploy-uts' },
+    '944c7e786101476f93d024c78517d17b': {
+      script: 'uts-feed',
+      ownerWorkload: 'ci-deploy-uts-feed',
+    },
+    '154c59e51d944e0bbd17e07a3eb5e334': {
+      script: 'audit-relay',
+      ownerWorkload: 'ci-deploy-audit-relay',
+    },
+    cec5847b0e364a1389272729d561a5cf: {
+      script: 'internal-read-proxy',
+      ownerWorkload: 'ci-deploy-internal-read-proxy',
+    },
+    c9d11be997b14c28934f5ba5161bfa96: {
+      script: 'cloud-agent-next',
+      ownerWorkload: 'ci-deploy-cloud-agent-next',
+    },
   },
 };
 

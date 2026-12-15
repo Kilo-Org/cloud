@@ -1,6 +1,8 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE as MOBILE_SCOPE,
+  KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
 } from '@kilocode/uts-contracts';
@@ -37,8 +39,10 @@ import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import { codeIssuanceAllowed, grantIssuanceAllowed } from './limits';
+import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
 import {
   consumeProof,
+  FIRST_PARTY_REFRESH_LIFETIMES,
   grantAuthority,
   roleAllowsScopes,
   selectTokenScopes,
@@ -52,7 +56,11 @@ import { createThirdPartyFamily, createThirdPartyRefresh } from './third-party-f
  * ticket statements read it. A reset stamps `revoked_before`, which refuses a credential approved
  * before it; a sign-in after the reset is newer than the stamp and passes.
  */
-async function subjectIsUnrevoked(tx: UtsDb, accountId: string, issued: SQL): Promise<boolean> {
+export async function subjectIsUnrevoked(
+  tx: UtsDb,
+  accountId: string,
+  issued: SQL
+): Promise<boolean> {
   const [row] = await tx
     .select({ id: accounts.id })
     .from(accounts)
@@ -93,7 +101,7 @@ export async function issueCode(
   }
   const mcp = scopes.includes(MCP_SCOPE);
   const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
-  const extension = client.clientId === 'kilo-extension' && orgId !== null;
+  const extension = client.clientId === KILO_EXTENSION_CLIENT_ID && orgId !== null;
   const cliOrg =
     orgId !== null && isCliOrgPermissionPolicy(client.clientId, orgId, scopes)
       ? selectedCliOrgAuthority(authority)
@@ -145,7 +153,7 @@ export async function issueCode(
     return { outcome: 'invalid_scope' };
   if (
     mobile &&
-    (client.clientId !== 'kilo-mobile' ||
+    (client.clientId !== KILO_MOBILE_CLIENT_ID ||
       !firstParty ||
       scopes.length !== 1 ||
       audiences.length !== 1 ||
@@ -276,7 +284,8 @@ async function consumeFreshCode(tx: UtsDb, key: SQL, grantId: string): Promise<b
 export async function exchangeCode(
   tx: UtsDb,
   input: ExchangeCodeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
@@ -414,6 +423,22 @@ export async function exchangeCode(
       .for('share');
     if (!liveSession) return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  // A personal code has no organization authority to re-check, so the stored proof the grant
+  // it creates will carry and the account's primary-email domain are checked here instead
+  // (src/grants/personal-sso.ts). The issuing session's own SSO provenance is not that proof:
+  // a foreign-SSO session may still approve a personal grant, exactly as it could before.
+  if (
+    code.orgId === null &&
+    !personalGrantSsoAllows(
+      personal,
+      {
+        connection: code.selectedSsoConnection,
+        organization: code.selectedSsoOrganization,
+      },
+      { flow: 'authorization_code', clientKind: binding.kind }
+    )
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   authorityForBoundRow(code.orgId, authority);
   if (
     binding.kind === 'third_party' &&
@@ -447,8 +472,7 @@ export async function exchangeCode(
         return { outcome: 'invalid_grant', feedEntries: [] };
       }
       const { clientClass, device } = binding;
-      const idleDays = clientClass === 'desktop' ? 30 : 60;
-      const maxDays = clientClass === 'desktop' ? 180 : 365;
+      const { idleDays, absoluteDays: maxDays } = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
       ssoOrganizationId =
         code.browserSessionId === null
           ? null

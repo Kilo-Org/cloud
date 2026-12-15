@@ -9,7 +9,6 @@ import {
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_PAT_LOOKUP,
   STS_UTS_BOT_KEY_LOOKUP,
-  STS_UTS_SANDBOX_PAT_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
@@ -97,6 +96,7 @@ const WEB_PRODUCTION_DYNAMIC = [
 const WEB_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
   'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
+  'CLOUD_AGENT_STREAM_TICKET_SECRET',
   'CODE_REVIEW_HEALTH_SECRET',
   'UPTIME_PROBE_SECRET',
   'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
@@ -181,6 +181,7 @@ const WEB_PRODUCTION_SECRETS = [
   'SUPABASE_SERVICE_ROLE_KEY',
   'TURNSTILE_SECRET_KEY',
   'UPSTASH_REDIS_REST_TOKEN',
+  'USER_DATA_EXPORT_DISPATCH_SECRET',
   'USER_DELETION_AUDIT_HMAC_KEY',
   'USER_DELETION_ENCRYPTION_KEY',
   'UTS_BROWSER_COHORT_KEY',
@@ -714,6 +715,55 @@ dynamic:
       renamed.snapshot('production')[0]?.dynamic
     );
     expect(await base.hash('production')).not.toBe(await renamed.hash('production'));
+  });
+
+  it('moves the policy hash for a limit or tag change, and not for grant list order', async () => {
+    const deploy = (extra: string, maxPerHour: number) => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
+${extra}    maxActive: 2
+    maxPerHour: ${maxPerHour}
+`;
+    const tagged = (tag: string) =>
+      "    intendedScripts: [web]\n    scriptTags: { web: '" + tag + "' }\n";
+    const base = loadPolicies({ 'ci-deploy-x.yaml': deploy(tagged('a'.repeat(32)), 12) });
+    const limited = loadPolicies({ 'ci-deploy-x.yaml': deploy(tagged('a'.repeat(32)), 11) });
+    const retagged = loadPolicies({ 'ci-deploy-x.yaml': deploy(tagged('b'.repeat(32)), 12) });
+    const scripts = loadPolicies({
+      'ci-deploy-x.yaml': deploy('    intendedScripts: [web, o11y]\n', 12),
+    });
+    const reordered = loadPolicies({
+      'ci-deploy-x.yaml': deploy('    intendedScripts: [o11y, web]\n', 12),
+    });
+    // Unlike the deployed-token coverage fingerprint (deploy-token.test.ts), the policy hash
+    // counts limits: a narrower limit is a policy change even at identical coverage.
+    expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
+      limited.snapshot('production')[0]?.dynamic
+    );
+    expect(await base.hash('production')).not.toBe(await limited.hash('production'));
+    expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
+      retagged.snapshot('production')[0]?.dynamic
+    );
+    expect(await base.hash('production')).not.toBe(await retagged.hash('production'));
+    // The snapshot sorts each list, so declaration order alone changes nothing.
+    expect(reordered.snapshot('production')[0]?.dynamic).toEqual(
+      scripts.snapshot('production')[0]?.dynamic
+    );
+    expect(await reordered.hash('production')).toBe(await scripts.hash('production'));
   });
 
   it('accepts permissionGroupsByScript narrowing the base groups, and moves the policy hash', async () => {
@@ -1991,24 +2041,23 @@ secrets: [APP_TWO_SECRET]
     expect(scopes.map(policy => policy.workload).sort()).toEqual(['ai-gateway', 'web']);
   });
 
-  it('grants PAT and org bot key lookups only to Gateway in production', () => {
-    for (const lookup of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
-      const granted = policyIndex
-        .forEnvironment('production')
-        .filter(policy => policy.scopes.includes(lookup.scope));
-      expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
-      expect(granted[0]?.audiences).toContain(lookup.audience);
-    }
-  });
-
-  it('grants the sandbox PAT lookup only to Cloud Agent in production, never to Gateway', () => {
-    const granted = policyIndex
+  it('grants unified PAT lookup to Gateway and Cloud Agent, and bot key lookup only to Gateway in production', () => {
+    const patGranted = policyIndex
       .forEnvironment('production')
-      .filter(policy => policy.scopes.includes(STS_UTS_SANDBOX_PAT_LOOKUP.scope));
-    expect(granted.map(policy => policy.workload)).toEqual(['cloud-agent-next']);
-    expect(
-      granted.every(policy => policy.audiences.includes(STS_UTS_SANDBOX_PAT_LOOKUP.audience))
-    ).toBe(true);
+      .filter(policy => policy.scopes.includes(STS_UTS_PAT_LOOKUP.scope));
+    expect(patGranted.map(policy => policy.workload).sort()).toEqual([
+      'ai-gateway',
+      'cloud-agent-next',
+    ]);
+    expect(patGranted.every(policy => policy.audiences.includes(STS_UTS_PAT_LOOKUP.audience))).toBe(
+      true
+    );
+
+    const botGranted = policyIndex
+      .forEnvironment('production')
+      .filter(policy => policy.scopes.includes(STS_UTS_BOT_KEY_LOOKUP.scope));
+    expect(botGranted.map(policy => policy.workload)).toEqual(['ai-gateway']);
+    expect(botGranted[0]?.audiences).toContain(STS_UTS_BOT_KEY_LOOKUP.audience);
   });
 });
 
@@ -2117,7 +2166,7 @@ const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> =
   'cloud-agent-next': [
     'uts:runtime-handle.issue',
     'uts:runtime-handle.verify',
-    'uts:sandbox-pats.lookup',
+    'uts:pats.lookup',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
   ],
@@ -2156,6 +2205,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'webhook-agent-ingest:execution.callback': ['cloud-agent-next'],
     'session-sync:hosted-lifecycle.write': ['cloud-agent-next', 'session-ingest'],
     'session-sync:summaries.read': ['cloud-agent-next', 'session-ingest', 'web'],
+    'session-sync:transcript.read': ['session-ingest'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
     'cloud-agent-next:session.prepare': [
       'cloudflare-webhook-agent-ingest',
@@ -2260,7 +2310,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts-feed:widget-revocations.read': 'UTS',
     [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
     [STS_UTS_BOT_KEY_LOOKUP.scope]: 'UTS Gateway org bot key lookup',
-    [STS_UTS_SANDBOX_PAT_LOOKUP.scope]: 'UTS sandbox PAT lookup',
     'uts:subjects.revoke': 'UTS',
     'uts:authority.sync': 'UTS',
     'uts:browser-sessions.end': 'UTS',
@@ -2325,6 +2374,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'kiloclaw:platform.inbound-email.deliver': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'kiloclaw:platform.lifecycle.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'web:kiloclaw.billing-side-effects.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'web:kiloclaw.instance-ready.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'web:kiloclaw.scheduled-actions.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
@@ -2734,7 +2785,6 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     'uts:runtime-handle.verify',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
-    'uts:sandbox-pats.lookup',
   ])('binds %s only to Cloud Agent in production', scope => {
     for (const environment of STS_ENVIRONMENTS) {
       const callers = policyIndex
@@ -2792,6 +2842,8 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect([...(production?.secrets ?? [])].sort()).toEqual([
       'IRP_AXIOM_QUERY_TOKEN',
       'IRP_CF_AE_READ_TOKEN',
+      'IRP_DO_RPC_HMAC_KEY',
+      'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
       'IRP_R2_ACCESS_KEY_ID',
       'IRP_R2_SECRET_ACCESS_KEY',
       'IRP_SENTRY_READ_TOKEN',

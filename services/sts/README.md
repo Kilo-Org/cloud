@@ -429,6 +429,60 @@ binding at any entrypoint other than `SecretsBroker` fails `test/repo/worker-con
 config outside `services/sts/` that binds one of those class names fails too (`SignerDO` is also
 the audit relay's own class name).
 
+The binding ban is a repository check, so it cannot stop a compromised same-account Worker that
+binds these objects directly at deploy time. Every public Durable Object RPC method therefore
+verifies a capability token (`src/dos/capability-auth.ts`): a base64url HMAC-SHA256, keyed by this
+Worker's own `STS_DO_CAPABILITY_KEY` secret, over the object class, the method, the object name
+and a 30-second bucket. STS's own call sites mint one token per call. The key is a plain Worker
+secret, never an Infisical bundle value, so no workload can read it. Provision it with
+`wrangler secret put STS_DO_CAPABILITY_KEY` (32+ random characters) per deployed block; until it
+exists, calls run the pre-rollout legacy path with or without a token. Once it exists it enforces
+by default: an absent or present-but-invalid token is refused before any state mutation, fetch or
+signing, and a key that is set but malformed refuses every call instead of silently disabling the
+check. `wrangler secret put` ships one atomic Worker version whose caller and object isolates all
+hold the key, so enforcement needs no soak; an operator who wants one anyway sets
+`STS_DO_CAPABILITY_MODE=dual-accept` first (an absent token then still runs and logs
+`sts.do_rpc.capability_legacy`), provisions the key, and removes the mode. To rotate: set
+`STS_DO_CAPABILITY_KEY_PREVIOUS` to the old key, replace `STS_DO_CAPABILITY_KEY`, and remove the
+previous key once every isolate mints under the new one.
+
+### Broker caller proofs
+
+A `SecretsBroker` binding's `props.caller` is deploy-level trust, so each broker RPC
+(`getBundle`, `mintTokens`, `secretCrudChallenge`) can carry a per-workload caller proof
+(`src/broker-auth.ts`, format in `@kilocode/sts-contracts`): a base64url HMAC-SHA256 over the
+method, the STS environment, the caller name and a 30-second bucket, sent as a trailing RPC
+argument an older STS ignores. The caller holds its key as its own Worker secret
+`STS_BROKER_CALLER_HMAC_KEY`; STS holds every workload's key in its own Worker secret
+`STS_BROKER_CALLER_HMAC_KEYS`, JSON `{"<workload>": "<key>" | ["<current>", "<previous>"]}`.
+Both are plain Worker secrets, never Infisical bundle values, and neither a proof nor a key is
+ever logged (`sts.broker.caller_verified`, `sts.broker.caller_legacy` and
+`sts.broker.caller_refused` carry only the event, caller, method and environment, plus the fixed
+`reason` enum on `sts.broker.caller_legacy`: `absent` or `unconfigured_with_token`).
+
+Rollout is zero-downtime in any order, and this code change alone provisions nothing:
+
+1. Deploy STS and the callers. With nothing configured every call runs the legacy path, and a
+   caller that already sends a proof still runs (`sts.broker.caller_legacy`,
+   `reason: unconfigured_with_token`), so either side can go first.
+2. Canary one workload (o11y is wired first): generate 32+ random characters, set it as that
+   workload's `STS_BROKER_CALLER_HMAC_KEY` and as its entry in STS's
+   `STS_BROKER_CALLER_HMAC_KEYS`. Its calls now verify (`sts.broker.caller_verified`); an
+   absent proof still runs under the default `dual-accept`, a present-but-invalid proof is
+   always refused (`identity_rejected`, audited, before any bundle, signer or ledger hop).
+3. Soak per workload with `STS_BROKER_CALLER_ENFORCE_WORKLOADS` (a comma list): a named
+   workload's absent proof is refused, others stay dual-accept. Naming a workload that has no
+   valid key in the map refuses it fail-closed, so add its key first.
+4. When every caller verifies, set `STS_BROKER_CALLER_AUTH_MODE=enforce`; remove the enforce
+   list. Roll back at any step by removing the mode or the workload from the list — never by
+   deleting a caller's key while it is enforced.
+
+To rotate one workload's key: set its map entry to `["<new>", "<old>"]`, replace the workload's
+`STS_BROKER_CALLER_HMAC_KEY` with the new key, wait until its isolates mint under the new key,
+then drop the old entry. A malformed top-level map or mode refuses every broker call
+(`sts.broker.caller_key_invalid`); one workload's malformed entry refuses only that workload,
+so a typo on a canary cannot knock out unrelated workloads.
+
 ## Configuration
 
 No secret is stored in this Worker's configuration. Everything is a plain var, validated with zod
@@ -438,6 +492,7 @@ at the start of each entry.
 |---|---|
 | `STS_ENVIRONMENT` | `production`, or `development` in the local block. Also the Durable Object name prefix. |
 | `STS_ISSUER` | Public base URL, `https://sts.kiloapps.io` in production. |
+| `STS_ISSUER_SECONDARY` | A second issuer origin whose `aud` provider tokens may carry during the dedicated-zone cutover ([runbook](#dedicated-sts-zone-cutover-runbook)). Empty: only `STS_ISSUER` is accepted (dormant). A non-empty value that is not a clean origin beside `STS_ISSUER` fails `readConfig`. |
 | `MANAGER_BASE_URL` | Infisical Cloud base URL, `https://eu.infisical.com`. |
 | `MANAGER_PROJECT_ID` | The Infisical project `kilo`. |
 | `MANAGER_ENVIRONMENT_SLUG` | `production` (`local` in the local block). |
@@ -723,7 +778,7 @@ Workloads with a policy, all over `worker-binding`:
 | `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; production reads the STS bundle only; the retained `INTERNAL_API_SECRET_PROD` and `BOT_TOKEN_MINT_SECRET` bindings are rollback copies and serve no read. The non-production legacy gateway arm reads `INTERNAL_API_SECRET` and the non-production legacy Web mint reads `BOT_TOKEN_MINT_SECRET` from their local STS bundle, and a shared-key rollback must restore and deploy the grants first |
 | `cloudflare-scim-sync` | production | `services/scim-sync/wrangler.jsonc`; production reads the STS bundle only |
 | `kiloclaw-billing` | production | `services/kiloclaw-billing/wrangler.jsonc`; reads the STS bundle only |
-| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; frozen on the wire: reads its provider credentials from its own deployed Worker secrets, and binds no STS |
+| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; binds STS `SecretsBroker` (`services/sts/policy/kiloclaw.yaml`, `secrets: []`) only to mint its web internal scopes; provider credentials still come from its own deployed Worker secrets |
 | `cloudflare-gmail-push` | production | `services/gmail-push/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
 | `kiloclaw-inbound-email` | production | `services/kiloclaw-inbound-email/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
 | `event-service` | production | `services/event-service/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
@@ -1896,8 +1951,11 @@ workflow; changing a credential selector does not affect them.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
-| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on the listed zones | 1 h, 2 runs, 12 runs/h, 40 per run |
+| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on the listed zones | 1 h, 2 runs, 12 runs/h, 36 per run |
 | `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
+| `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
+| `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
+| `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
@@ -1937,14 +1995,16 @@ workflow; changing a credential selector does not affect them.
   affected zone](https://developers.cloudflare.com/workers/authorization/#use-granular-permissions-with-wrangler)
   for `wrangler deploy` to change Routes or Custom Domains. Wrangler uses a separate API for
   Custom Domains, but that does not remove its zone permission requirement. Bouncer, o11y, STS,
-  UTS, and UTS Feed keep the grant on `kiloapps.io` alone until domain reconciliation runs
-  separately from code deploys. Other grants with Workers Routes Write must list zone patterns in
+  UTS, UTS Feed, Audit Relay, and Internal Read Proxy keep the grant on `kiloapps.io` alone until domain reconciliation runs
+  separately from code deploys. Cloud Agent Next keeps it on `kiloapps.ai` and `kilosessions.ai`, the zones of its
+  custom domains and its one zone route. Other grants with Workers Routes Write must list zone patterns in
   `intendedRoutes`. A direct dispatch of `deploy-workers.yml` off `main`, or a redeploy of a commit
   without `scripts/ci/`, needs the legacy `secret` source.
 - **cloud-agent-next's two tokens.** Its runtime preparation can wait up to 45 minutes for the
   runtime handoff, so it gets a token of its own (revoked right after it) and read-only R2
-  credentials, and the job mints its deploy token after the wait. Only the runtime publisher's
-  credentials can write.
+  credentials, and the job mints its deploy token after the wait. Both mints run under
+  `ci-deploy-cloud-agent-next` in sequence, so that policy holds one active token at a time.
+  Only the runtime publisher's credentials can write.
 - **The catalog index, for Igor.** The Vectorize upsert moved out of `catalog-merge` into
   `catalog-index-sts`, which runs after `catalog-merge` passed, so a failed upsert fails
   `catalog-index-sts`, not the required `catalog-merge` check. `catalog-index-sts` binds
@@ -2466,6 +2526,44 @@ unchecked.
 4. **If the page repeats anyway**, a repeat is not proof the earlier page failed to reach Slack:
    read that run's `Notify Slack` step and log first. Fix the webhook or the receipt chain only
    when they show no delivery.
+
+### Dedicated STS zone cutover (runbook)
+
+STS moves from `sts.kiloapps.io` on the shared `kiloapps.io` zone to a hostname on a
+single-purpose Cloudflare zone, so no other tenant of the shared zone can route, resolve or
+firewall-exempt traffic for the STS hostname. The code prep is dormant at merge:
+`STS_ISSUER_SECONDARY` is empty in every `wrangler.jsonc` block (`test/repo/issuer-defaults.test.ts`
+pins it), receivers accept only the primary issuer, and the deployment watch checks only the
+primary target. Each step keeps both issuers working while five-minute service tokens drain, so
+no step needs a maintenance window; rolling a step back is restoring its previous var values.
+
+1. **Provision the dedicated zone (no traffic moves).** Create the zone and its one hostname as a
+   Worker Custom Domain to the same `sts` Worker, with the hostname's DNS record proxied and no
+   other DNS record in the zone besides Cloudflare's own apex `NS`/`SOA` records. Set both
+   `vars.STS_WATCH_DEDICATED_HOSTNAME` and
+   `vars.STS_WATCH_DEDICATED_ZONE_ID` (exactly one set fails the watch on purpose) and confirm a
+   scheduled watch run passes: it now refuses an intercepting route in either zone, a stray DNS
+   record or an unproxied `A`/`AAAA`/`CNAME` record in the dedicated zone (the apex `NS`/`SOA`
+   records, which can never be proxied, are the one exception), and a WAF `skip`/`allow` rule there.
+2. **Dual-accept the new issuer (nothing mints under it yet).** Set `STS_ISSUER_SECONDARY` to the
+   new origin on STS, so a provider token addressed to either origin verifies, and on every
+   receiver (`STS_ISSUER_SECONDARY` for `@kilocode/worker-utils` receivers,
+   `sts.additionalIssuers` from `acceptedStsIssuers` elsewhere), so a service token naming either
+   `iss` verifies against the one published key set. Confirm the old origin still mints and
+   verifies end to end.
+3. **Move the issuer.** First merge the code change that updates `STS_ISSUERS.production` in
+   `@kilocode/sts-contracts` (and the `STS_ISSUER` defaults the repo pins against it) to the new
+   origin: a receiver derives its primary through `stsIssuerOf`, which accepts only that canonical
+   entry, so no var-only swap can move a receiver's primary. Deploy that code, point client and
+   provider audience configuration at the new origin, then swap the pair on STS and every
+   receiver: `STS_ISSUER` becomes the new origin and `STS_ISSUER_SECONDARY` becomes the old
+   origin. STS and the receivers validate the secondary as a clean origin beside the actual
+   primary (`cleanOriginBeside`), so the old origin stays a valid secondary after the swap. Wait
+   past the longest token lifetime plus skew
+   (service tokens live five minutes) so every token minted under the old `iss` has expired.
+4. **Retire the old hostname.** Clear `STS_ISSUER_SECONDARY` on STS and every receiver, then
+   remove the old Custom Domain and its DNS from the shared zone. Keep the two dedicated watch
+   vars set: the dedicated zone stays a watched target for as long as STS serves from it.
 
 ## Self-serve secret CRUD (Step 14)
 

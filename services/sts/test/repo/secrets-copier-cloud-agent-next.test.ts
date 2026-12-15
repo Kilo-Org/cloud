@@ -36,7 +36,7 @@ const CONFIG_PATH = 'services/cloud-agent-next/wrangler.jsonc';
  * (src/policy/schema.ts `bundleFolder`); every other name resolves from
  * `/workloads/cloud-agent-next`.
  */
-const SHARED_NAMES: readonly string[] = ['NEXTAUTH_SECRET'];
+const SHARED_NAMES: readonly string[] = ['NEXTAUTH_SECRET', 'CLOUD_AGENT_STREAM_TICKET_SECRET'];
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
@@ -51,6 +51,8 @@ const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|TEST)$/;
 /** The reader's own name unions: a name outside them is a type error here, not a runtime failure. */
 const NAMES: readonly CloudAgentNextSecretName[] = [
   'NEXTAUTH_SECRET',
+  'CLOUD_AGENT_STREAM_TICKET_SECRET',
+  'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
   'AGENT_ENV_VARS_PRIVATE_KEY',
   'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
@@ -84,6 +86,18 @@ const PUBLISHED_ROWS: readonly CopierRow[] = [
     storeSecretName: '—',
     stsLookup: '/shared/NEXTAUTH_SECRET',
     policyEntry: 'NEXTAUTH_SECRET',
+  },
+  {
+    oldBinding: 'CLOUD_AGENT_STREAM_TICKET_SECRET',
+    storeSecretName: '—',
+    stsLookup: '/shared/CLOUD_AGENT_STREAM_TICKET_SECRET',
+    policyEntry: 'CLOUD_AGENT_STREAM_TICKET_SECRET',
+  },
+  {
+    oldBinding: 'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/CLOUD_AGENT_PREVIEW_SESSION_SECRET',
+    policyEntry: 'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
   },
   {
     oldBinding: 'AGENT_ENV_VARS_PRIVATE_KEY',

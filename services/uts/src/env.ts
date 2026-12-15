@@ -21,6 +21,7 @@ import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
 import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
+import { DEFAULT_ROTATION_PERIOD_MS } from './rotation/config';
 
 const HostSchema = z
   .string()
@@ -60,6 +61,11 @@ const EnvVarsSchema = z
     /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
     UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
     UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
+    /**
+     * Personal grants whose primary-email domain requires SSO they do not prove:
+     * `observe` (the default) only logs the cohort, `enforce` refuses the grant.
+     */
+    UTS_PERSONAL_DOMAIN_SSO_MODE: z.enum(['observe', 'enforce']).optional(),
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
     UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE: z.enum(['on', 'off']).optional(),
     /** The one app user id production's account import and read admit; the same one Web pins. */
@@ -98,6 +104,12 @@ const EnvVarsSchema = z
       .pipe(z.array(z.string().min(1).max(255)).max(100))
       .optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
+    /**
+     * The DO RPC caller-auth rollout phase (src/dos/rpc-auth.ts): `dual-accept` (the default
+     * when absent) still serves tokenless legacy callers; `enforce` refuses them once Axiom
+     * confirms `legacy = 0`.
+     */
+    UTS_DO_RPC_AUTH_MODE: z.enum(['dual-accept', 'enforce']).optional(),
     /**
      * Emits the SSO sign-in's WorkOS organization as the `sso_org` access-token claim. Off unless
      * `on`, so a rollout never hands an older `@kilocode/verify` a claim it would refuse.
@@ -152,9 +164,6 @@ const EnvVarsSchema = z
     'only development names a Cloudflare API stand-in or a rotation period'
   );
 
-/** 30 days, the period of a deployed rotation, and of development unless it names its own. */
-const DEFAULT_ROTATION_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
-
 /** Design 3: at most 100 PAT lookups in flight per mint isolate. */
 export const MAX_PAT_LOOKUPS_IN_FLIGHT = 100;
 
@@ -179,6 +188,11 @@ export type UtsConfig = {
   environment: UtsEnvironment;
   endpoints: UtsEndpoints;
   jurisdiction: 'eu' | 'none';
+  /**
+   * The DO RPC caller-auth rollout phase (src/dos/rpc-auth.ts); `readConfig` always sets it,
+   * and an absent value on a hand-built config reads as `dual-accept`.
+   */
+  doRpcAuthMode?: 'dual-accept' | 'enforce';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
   /** Serves the native email sign-in; the start proves the app and caps its network (design 5.5). */
@@ -187,6 +201,8 @@ export type UtsConfig = {
   mcpOrgPendingInteractions?: true;
   /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
   mobileOrgPendingInteractions?: true;
+  /** Personal-grant domain-SSO handling; absent means `observe` (log only, never refuse). */
+  personalDomainSsoMode?: 'observe' | 'enforce';
   /** Admits mirror imports through the bulk writer; absent keeps the on-demand writer. */
   accountImportBulkReceiver?: true;
   /** Enforces the synced SSO domain policy at the account import boundary. */
@@ -243,6 +259,8 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
+  /** The DO RPC caller-auth rollout phase; absent means `dual-accept`. */
+  UTS_DO_RPC_AUTH_MODE?: string;
   /** `on` emits the `sso_org` access-token claim; absent or `off` keeps it out. */
   UTS_EMIT_SSO_ORG_CLAIM?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
@@ -253,8 +271,22 @@ export type Env = {
   UTS_THIRD_PARTY_CONSENT_ORG_PICKER?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
+  /** `observe` (default) logs personal domain-SSO mismatches only; `enforce` refuses them. */
+  UTS_PERSONAL_DOMAIN_SSO_MODE?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding> & Partial<SecretCrudChallengeBinding>;
+  /**
+   * This Worker's per-workload `SecretsBroker` caller HMAC key (caller `uts`), held as its own
+   * Worker secret. Absent until provisioned; broker calls then carry no caller proof.
+   */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
+  /**
+   * The DO RPC HMAC keys (`src/dos/rpc-auth.ts`) as plain Worker secrets. A valid direct value
+   * wins over the STS bundle and needs no bundle read; a malformed direct value fails closed.
+   * Absent until provisioned with `wrangler secret put`; the bundle then stays the source.
+   */
+  UTS_DO_RPC_HMAC_KEY?: string;
+  UTS_DO_RPC_HMAC_KEY_PREVIOUS?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
@@ -346,6 +378,7 @@ export function readConfig(env: Env): UtsConfig {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     jurisdiction: vars.DO_JURISDICTION,
+    doRpcAuthMode: vars.UTS_DO_RPC_AUTH_MODE ?? 'dual-accept',
     relyingParty: {
       rpId: vars.WEBAUTHN_RP_ID,
       origins: vars.WEBAUTHN_ORIGINS,
@@ -361,6 +394,7 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on'
       ? { mobileOrgPendingInteractions: true as const }
       : {}),
+    personalDomainSsoMode: vars.UTS_PERSONAL_DOMAIN_SSO_MODE ?? 'observe',
     ...(vars.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on'
       ? { accountImportBulkReceiver: true as const }
       : {}),

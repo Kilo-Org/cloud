@@ -3,14 +3,14 @@ import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
 import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
 import {
-  PREVIEW_SESSION_LIFETIME_SECONDS,
   mintPreviewSessionToken,
+  previewSessionExpirySeconds,
   validatePreviewEntryTicket,
   validatePreviewSessionToken,
   type PreviewClaims,
   type PreviewEntryClaims,
 } from '../auth.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   withPreviewTransport,
@@ -298,10 +298,10 @@ export async function handlePreviewOpen(
       label = previewLabel(target.data.targetId, target.data.port);
     }
   } else {
-    const validated = validatePreviewEntryTicket(
-      ticket,
-      await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
-    );
+    const validated = validatePreviewEntryTicket(ticket, [
+      await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_STREAM_TICKET_SECRET', ctx),
+      await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
+    ]);
     if (validated.success) {
       if (method === 'HEAD' && validated.claims.credential !== undefined)
         return entryResponse(405, 'Method not allowed');
@@ -359,8 +359,19 @@ async function handleEntry(
   } else {
     if (selected !== null) return entryResponse(401, 'Preview ticket is missing or invalid');
     const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-    const ticket = validatePreviewEntryTicket(rawTicket, secret);
-    if (!ticket.success || secret === null || !claimsMatchHost(ticket.claims, match)) {
+    const streamTicketSecret = await readOptionalCloudAgentNextSecret(
+      env,
+      'CLOUD_AGENT_STREAM_TICKET_SECRET',
+      ctx
+    );
+    const ticket = validatePreviewEntryTicket(rawTicket, [streamTicketSecret, secret]);
+    if (!ticket.success || !claimsMatchHost(ticket.claims, match)) {
+      return entryResponse(401, 'Preview ticket is missing or invalid');
+    }
+    const previewSessionSecret =
+      (await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx)) ??
+      secret;
+    if (!previewSessionSecret) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
     claims = ticket.claims;
@@ -386,7 +397,7 @@ async function handleEntry(
         return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
       }
     }
-    legacy = { secret, nonce: ticket.nonce, expiresAtMs: ticket.expiresAtMs };
+    legacy = { secret: previewSessionSecret, nonce: ticket.nonce, expiresAtMs: ticket.expiresAtMs };
   }
   try {
     await validateClaimsAccess(claims, env, deps);
@@ -428,17 +439,22 @@ async function handleEntry(
       logger.withFields({ error: errorMessage(error) }).warn('Preview ticket nonce consume failed');
       return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
     }
-    const { credential: _credential, ...cookieClaims } = claims;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const cookieExp = previewSessionExpirySeconds(claims, nowSeconds);
+    maxAge = cookieExp - nowSeconds;
+    if (maxAge <= 0) return entryResponse(401, 'Preview ticket is missing or invalid');
+    // Keep `credential` on the signed preview cookie so every subsequent proxied HTTP request and
+    // WebSocket upgrade revalidates parent PAT/token revocation, expiry, and live org SSO policy.
     sessionToken = mintPreviewSessionToken(
       {
-        ...cookieClaims,
+        ...claims,
         provider: coordinates.provider,
         logicalSandboxId: coordinates.logicalSandboxId,
         allocationRef: coordinates.allocationRef,
       },
-      legacy.secret
+      legacy.secret,
+      nowSeconds
     );
-    maxAge = PREVIEW_SESSION_LIFETIME_SECONDS;
   } else {
     if (rawTicket === null) return entryResponse(401, 'Preview ticket is missing or invalid');
     const result = await issueUtsPreviewSession(env, rawTicket, url.host, claims, coordinates, ctx);
@@ -612,11 +628,56 @@ async function handleProxy(
     if (websocket) parentSession = result.value.parentSession;
   } else {
     const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-    const session = validatePreviewSessionToken(credential, secret);
+    const previewSessionSecret = await readOptionalCloudAgentNextSecret(
+      env,
+      'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
+      ctx
+    );
+    const session = validatePreviewSessionToken(credential, [previewSessionSecret, secret]);
     if (!session.success || !claimsMatchHost(session.claims, match)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
     claims = session.claims;
+    expiresAtMs = session.expiresAt * 1000;
+    if (claims.allocationGeneration !== undefined && claims.credential === undefined) {
+      return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    }
+    if (claims.credential !== undefined) {
+      const boundExpiresAtMs = Math.min(session.expiresAt, claims.credential.exp) * 1000;
+      if (boundExpiresAtMs <= Date.now()) {
+        return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+      }
+      expiresAtMs = boundExpiresAtMs;
+      if (websocket && claims.credential.kind === 'access_token') {
+        parentSession = {
+          sub: claims.userId,
+          sid: claims.credential.sid,
+          issuedAt: claims.credential.issuedAt,
+          expiresAt: Math.min(session.expiresAt, claims.credential.exp),
+          kid: claims.credential.kid,
+        };
+      }
+      try {
+        if (
+          !(await revalidatePreviewCredential(
+            env,
+            {
+              userId: claims.userId,
+              orgId: claims.organizationId ?? null,
+            },
+            claims.credential,
+            ctx
+          ))
+        ) {
+          return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+        }
+      } catch (error) {
+        if (error instanceof V1Failure && error.status === 403) {
+          return fixed(403, 'Preview access denied');
+        }
+        return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
+      }
+    }
   }
 
   try {

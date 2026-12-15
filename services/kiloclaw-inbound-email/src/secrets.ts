@@ -9,8 +9,9 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding local development reads. `INTERNAL_API_SECRET`
- * resolves from `/shared`; services/sts/policy/kiloclaw-inbound-email.yaml grants it.
+ * environment suffix) mapped to the binding local development reads. Production pins
+ * platform calls to STS (`WORKER_ENV=production`), so `services/sts/policy/kiloclaw-inbound-email.yaml`
+ * grants no secrets; `INTERNAL_API_SECRET` stays only for the local development Secrets Store arm.
  */
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',

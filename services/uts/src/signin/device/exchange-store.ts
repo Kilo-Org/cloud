@@ -3,11 +3,10 @@ import {
   type UtsOrgRole,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { auditClientId } from '../../audit/write';
-import { subjectNotRevoked } from '../../bff/session-queries';
 import { IdentityStoreError, type UtsDb } from '../../db/client';
 import {
   accounts,
@@ -20,16 +19,26 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../../db/schema';
-import { deviceSessionSsoOrganization } from '../../grants/codes';
+import { deviceSessionSsoOrganization, subjectIsUnrevoked } from '../../grants/codes';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  type PersonalGrantSso,
+} from '../../grants/personal-sso';
 import { endGrant } from '../../grants/end';
 import { grantIssuanceAllowed } from '../../grants/limits';
-import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
+import {
+  consumeProof,
+  FIRST_PARTY_REFRESH_LIFETIMES,
+  grantAuthority,
+  selectTokenScopes,
+} from '../../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
 import { orgScopeRefusal } from '../../scopes/policy';
-import { lockSubjectShared } from '../../subjects/authority-locks';
+import { lockSubjectShared, tryLockSubjectShared } from '../../subjects/authority-locks';
 import {
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
@@ -53,22 +62,6 @@ const DeviceAuthoritySchema = z.object({
   authTime: z.string(),
   amr: z.array(z.string()).min(1),
 });
-
-async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
-  const { rows } = await tx.execute<{ locked: boolean }>(
-    sql`select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked`
-  );
-  return rows[0]?.locked === true;
-}
-
-/** Whether the subject still stands unrevoked as of `issued`, as `grants/codes.ts` asks it. */
-async function subjectIsUnrevoked(tx: UtsDb, accountId: string, issued: SQL): Promise<boolean> {
-  const [row] = await tx
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.id, accountId), subjectNotRevoked(tx, accounts.id, issued)));
-  return row !== undefined;
-}
 
 /**
  * The WorkOS organization the browser session behind the approving gate pass proved through SSO,
@@ -139,7 +132,8 @@ export class DeviceAuthorityPrefetchMissing extends Error {
 export async function exchangeDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<DeviceExchangeResult> {
   const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
@@ -227,7 +221,8 @@ export async function exchangeDeviceCode(
       stored.id,
       stored.accountId,
       retry,
-      authority
+      authority,
+      personal
     );
   }
   const { clientClass, device, grantId, proof } = firstParty;
@@ -309,6 +304,21 @@ export async function exchangeDeviceCode(
       : selectedOrgAuthorityIsCurrent(authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  // A personal device code has no organization authority to re-check, so its selected proof
+  // and the account's primary-email domain are checked here instead, before the code is
+  // consumed or any grant is inserted (src/grants/personal-sso.ts).
+  if (
+    orgId === null &&
+    !personalGrantSsoAllows(
+      personal,
+      {
+        connection: stored.selectedSsoConnection,
+        organization: stored.selectedSsoOrganization,
+      },
+      { flow: 'device_code', clientKind: 'first_party' }
+    )
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
@@ -340,9 +350,9 @@ export async function exchangeDeviceCode(
         ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
         ${ssoOrganizationId}) returning ${s.id}
     `);
-    const idle = clientClass === 'desktop' ? sql`interval '30 days'` : sql`interval '60 days'`;
-    const absolute =
-      clientClass === 'desktop' ? sql`interval '180 days'` : sql`interval '365 days'`;
+    const lifetimes = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
+    const idle = sql`make_interval(days => ${lifetimes.idleDays})`;
+    const absolute = sql`make_interval(days => ${lifetimes.absoluteDays})`;
     const {
       rows: [issued],
     } = await tx.execute<{ idle_expires_at: string }>(sql`
@@ -434,7 +444,8 @@ async function exchangeThirdPartyDeviceCode(
   id: string,
   accountId: string | null,
   reused: boolean,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
@@ -553,6 +564,18 @@ async function exchangeThirdPartyDeviceCode(
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
+  // A personal third-party family has no organization authority to re-check, so its stored
+  // proof and the account's primary-email domain are checked here instead, before the code
+  // is consumed or any refresh token is created (src/grants/personal-sso.ts).
+  if (
+    orgId === null &&
+    !personalGrantSsoAllows(
+      personal,
+      { connection: family.connection, organization: family.organization },
+      { flow: 'device_code', clientKind: 'third_party' }
+    )
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(family.scopes, input, role);

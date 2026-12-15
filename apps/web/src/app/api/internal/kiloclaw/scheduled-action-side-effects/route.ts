@@ -9,10 +9,11 @@
  * without API churn.
  *
  * URL: POST /api/internal/kiloclaw/scheduled-action-side-effects
- * Auth: X-Internal-Secret header.
+ * Auth: STS bearer (`web:kiloclaw.scheduled-actions.write`, workload `kiloclaw`) or the
+ * legacy X-Internal-Secret header (dual-accept, expand phase).
  */
 
-import { authorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -122,11 +123,15 @@ function versionChangeSection(body: Body): string {
 }
 
 export async function POST(req: NextRequest) {
-  const unauthorized = await authorizeInternalApiRequest(
+  // Dual-accept (expand phase): a scoped STS token from `kiloclaw`
+  // (`web:kiloclaw.scheduled-actions.write`, wrong workload 403, bad token 401, verifier
+  // unavailable 503) or the legacy shared secret.
+  const admitted = await authorizeInternalRouteRequest(
     req,
+    'kiloclaw_scheduled_action_side_effects',
     'kiloclaw_scheduled_action_side_effects'
   );
-  if (unauthorized) return unauthorized;
+  if (admitted instanceof NextResponse) return admitted;
 
   const rawBody: unknown = await req.json().catch(() => null);
   const parsed = BodySchema.safeParse(rawBody);

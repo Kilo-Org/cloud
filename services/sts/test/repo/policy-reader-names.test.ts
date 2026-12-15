@@ -84,6 +84,8 @@ const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'session-ingest': ['INTERNAL_API_SECRET'],
   'auto-routing': ['INTERNAL_API_SECRET'],
   'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
+  'cloudflare-gmail-push': ['INTERNAL_API_SECRET'],
+  'kiloclaw-inbound-email': ['INTERNAL_API_SECRET'],
   'user-data-export': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
   'auto-routing-benchmark': ['INTERNAL_API_SECRET'],

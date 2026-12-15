@@ -3,6 +3,7 @@ import { SignJWT, base64url, calculateJwkThumbprint, exportJWK, generateKeyPair 
 import { vi } from 'vitest';
 import {
   FEED_HEAD_TYPE,
+  FEED_SHARD_COUNT,
   createVerifier,
   type JwksSource,
   type KeySetAges,
@@ -24,6 +25,7 @@ export const SESSION_SCOPE = 'session-ingest:session.manage';
 /** Registered for UTS tokens, but no PAT may carry it. */
 export const NO_PAT_SCOPE = 'session-ingest:admin.read';
 export const STS_ISSUER = 'https://sts.test';
+export const STS_SECONDARY_ISSUER = 'https://sts-secondary.test';
 export const UTS_ISSUER = 'https://uts.test';
 export const RESOURCE_METADATA = 'https://session-ingest.test/.well-known/oauth-protected-resource';
 
@@ -236,16 +238,66 @@ export type FakeFeed = {
   headIssuedAt: number | null;
   header: Record<string, unknown>;
   tamperList: boolean;
+  /** Name the list per shard beside `list_hash` in each signed head. */
+  sharded: boolean;
+  /** Serve wrong bytes for every shard hash. */
+  tamperShard: boolean;
+  /** Real delay per `source.list` call, so a test can tell parallel fetches from sequential. */
+  listDelayMs: number;
   mode: SourceMode;
   gate: Gate | null;
   /** Head fetches. */
   calls: number;
   /** List fetches. */
   listsSent: number;
+  /** Every hash passed to `source.list`, in call order. */
+  listFetches: string[];
+  /** The shard hashes the latest signed head names, in shard order; empty until one is signed. */
+  shardHashes: string[];
+  /** The whole-list hash the latest signed head names. */
+  wholeHash: string;
   /** A signed head and its list bytes now, without counting a fetch (the bootstrap uses it). */
   current(): Promise<{ head: string; list: Uint8Array<ArrayBuffer> }>;
   source: RevocationFeedSource;
 };
+
+/** The shard of one id in the fake feed: a stable nibble of a simple hash. Test-local only. */
+function fakeShardIndex(value: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) % FEED_SHARD_COUNT;
+}
+
+/** `list` partitioned into `FEED_SHARD_COUNT` shard lists by `fakeShardIndex` of each id. */
+function shardOfList(list: RevocationList): RevocationList[] {
+  type MutableList = {
+    revokedBefore: Map<string, number>;
+    revokedSids: Set<string>;
+    revokedKids: Set<string>;
+    revokedPatIds: Set<string>;
+    blockedAccounts: Set<string>;
+  };
+  const shards: MutableList[] = Array.from({ length: FEED_SHARD_COUNT }, () => ({
+    revokedBefore: new Map<string, number>(),
+    revokedSids: new Set<string>(),
+    revokedKids: new Set<string>(),
+    revokedPatIds: new Set<string>(),
+    blockedAccounts: new Set<string>(),
+  }));
+  for (const [subject, seconds] of list.revokedBefore) {
+    shards[fakeShardIndex(subject)].revokedBefore.set(subject, seconds);
+  }
+  for (const sid of list.revokedSids) shards[fakeShardIndex(sid)].revokedSids.add(sid);
+  for (const kid of list.revokedKids) shards[fakeShardIndex(kid)].revokedKids.add(kid);
+  for (const patId of list.revokedPatIds) shards[fakeShardIndex(patId)].revokedPatIds.add(patId);
+  for (const account of list.blockedAccounts) {
+    shards[fakeShardIndex(account)].blockedAccounts.add(account);
+  }
+  return shards;
+}
 
 export function fakeFeed(signer: Issuer): FakeFeed {
   const served = new Map<string, Uint8Array<ArrayBuffer>>();
@@ -257,14 +309,32 @@ export function fakeFeed(signer: Issuer): FakeFeed {
     headIssuedAt: null,
     header: {},
     tamperList: false,
+    sharded: false,
+    tamperShard: false,
+    listDelayMs: 0,
     mode: 'ok',
     gate: null,
     calls: 0,
     listsSent: 0,
+    listFetches: [],
+    shardHashes: [],
+    wholeHash: '',
     async current() {
       const bytes = encodeList(fake.list);
       const hash = await listHash(bytes);
       served.set(hash, bytes);
+      fake.wholeHash = hash;
+      let shards: string[] | undefined;
+      if (fake.sharded) {
+        shards = [];
+        for (const shard of shardOfList(fake.list)) {
+          const shardBytes = encodeList(shard);
+          const shardHash = await listHash(shardBytes);
+          served.set(shardHash, shardBytes);
+          shards.push(shardHash);
+        }
+        fake.shardHashes = shards;
+      }
       const issuedAtMs = fake.headIssuedAt ?? Date.now() - fake.headAgeMs;
       const head = await signCompact(
         fake.signer.privateKey,
@@ -273,6 +343,7 @@ export function fakeFeed(signer: Issuer): FakeFeed {
           iat: Math.floor(issuedAtMs / 1000),
           list_hash: hash,
           ...(fake.rev === null ? {} : { rev: fake.rev }),
+          ...(shards === undefined ? {} : { shards }),
         }
       );
       return { head, list: bytes };
@@ -287,9 +358,15 @@ export function fakeFeed(signer: Issuer): FakeFeed {
       },
       async list(hash) {
         fake.listsSent++;
+        fake.listFetches.push(hash);
+        if (fake.listDelayMs > 0) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, fake.listDelayMs);
+          await promise;
+        }
         const bytes = served.get(hash);
         if (bytes === undefined) throw new Error('unknown list hash');
-        return fake.tamperList
+        return fake.tamperList || (fake.tamperShard && fake.shardHashes.includes(hash))
           ? encodeList({ ...emptyList(), revokedSids: new Set(['x']) })
           : bytes;
       },
@@ -358,6 +435,7 @@ export async function harness(
     botKeys?: BotKeyConfig;
     bootstrap?: boolean;
     environment?: AcceptedEnvironment;
+    stsAdditionalIssuers?: readonly string[];
   } = {}
 ): Promise<Harness> {
   noJitter();
@@ -373,7 +451,12 @@ export async function harness(
     audience: AUDIENCE,
     environment: options.environment ?? 'production',
     resourceMetadataUrl: RESOURCE_METADATA,
-    sts: { issuer: STS_ISSUER, jwks: stsJwks.source, scopeRegistry: STS_REGISTRY },
+    sts: {
+      issuer: STS_ISSUER,
+      additionalIssuers: options.stsAdditionalIssuers,
+      jwks: stsJwks.source,
+      scopeRegistry: STS_REGISTRY,
+    },
     uts: {
       issuer: UTS_ISSUER,
       jwks: utsJwks.source,

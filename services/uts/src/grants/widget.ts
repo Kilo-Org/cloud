@@ -10,6 +10,7 @@ import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
 import {
+  assertAuthorityFence,
   authorityForBoundRow,
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
@@ -19,13 +20,19 @@ import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoDecision,
+  type PersonalGrantSso,
+} from './personal-sso';
 import { consumeProof, readFirstPartyRefresh, roleAllowsScopes } from './refresh-queries';
 import type { HomeWidgetExchangeInput, HomeWidgetExchangeResult } from './store';
 
 export async function exchangeWidget(
   tx: UtsDb,
   input: HomeWidgetExchangeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<HomeWidgetExchangeResult> {
   const [located] = await tx
     .select({
@@ -45,6 +52,10 @@ export async function exchangeWidget(
   )
     return { outcome: 'invalid_grant' };
   await lockAccount(tx, located.accountId, 'key share');
+  // Fence whenever an organization answer is consumed: the parent grant's org, or — for a
+  // personal parent — the requested org the cross-org widget grant is bound to.
+  if ((located.orgId ?? input.orgId) !== null)
+    await assertAuthorityFence(tx, located.accountId, authority);
   const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, 'update');
   if (
     !parent ||
@@ -95,6 +106,29 @@ export async function exchangeWidget(
   // blocked, or a blocked account without a prepared hold, stays terminal.
   if (parent.accountHeld) return { outcome: 'temporarily_unavailable' };
   if (!parent.accountActive) return { outcome: 'invalid_grant' };
+  // A personal parent has no organization authority of its own to re-check, so its stored SSO
+  // proof is checked here instead (src/grants/personal-sso.ts). The full decision (original
+  // connection AND primary-email domain) runs on EVERY use, including a widget exchange that
+  // names an organization: an open requested organization must not receive an org-bound widget
+  // grant past a domain-SSO mandate the parent does not prove. A dead original connection is
+  // terminal; a domain-SSO refusal naming an organization answers `org_denied` (the same
+  // non-terminal refusal an SSO-required requested organization gets above). Same rule as the
+  // first-party silent-org refresh (which maps it to `interaction_required`).
+  if (parent.orgId === null) {
+    const proof = {
+      connection: parent.selectedSsoConnection,
+      organization: parent.selectedSsoOrganization,
+    };
+    const decision = personalGrantSsoDecision(personal, proof, {
+      flow: 'home_widget',
+      clientKind: 'first_party',
+    });
+    if (!decision.ok) {
+      if (decision.reason === 'domain_sso' && requestedOrg !== null)
+        return { outcome: 'org_denied' };
+      return { outcome: 'invalid_grant' };
+    }
+  }
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   authorityForBoundRow(parent.orgId ?? requestedOrg, authority);
   if (

@@ -1,4 +1,5 @@
 import { getToolUiResourceUri } from '@modelcontextprotocol/ext-apps/app-bridge';
+import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { Data } from 'effect';
 
 import type { RemoteMcpTool } from './client.js';
@@ -82,8 +83,17 @@ const wordsOf: Readonly<Record<RemoteMcpFailure, string>> = {
  * itself already carries its own words, and they are more use than anything
  * this file could write about it.
  */
-const explain = (error: RemoteMcpError): string =>
-  error.kind === 'protocol' && typeof error.cause === 'string' ? error.cause : wordsOf[error.kind];
+const explain = (error: RemoteMcpError): string => {
+  if (error.kind === 'protocol') {
+    if (typeof error.cause === 'string' && error.cause.length > 0) {
+      return error.cause;
+    }
+    if (error.cause instanceof McpError && error.cause.message.length > 0) {
+      return error.cause.message;
+    }
+  }
+  return wordsOf[error.kind];
+};
 
 /**
  * Whether a server id or a tool name may be part of a tool name.

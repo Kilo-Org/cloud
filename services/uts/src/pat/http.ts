@@ -1,8 +1,4 @@
-import {
-  STS_UTS_BOT_KEY_LOOKUP,
-  STS_UTS_PAT_LOOKUP,
-  STS_UTS_SANDBOX_PAT_LOOKUP,
-} from '@kilocode/sts-contracts';
+import { STS_UTS_BOT_KEY_LOOKUP, STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -55,16 +51,16 @@ type LookupDeps = {
   callers: ServiceTokenVerifier;
   /** The one STS scope a caller's service token must carry. */
   scope: string;
-  /** The one workload whose service token this route admits. */
-  workload: string;
   /**
-   * The audience and scope(s) the lookup statement filters on. A credential outside this target is
-   * `not_found`, so a route never resolves another route's credential.
+   * Maps each admitted STS caller workload to the scope target its lookups may resolve. A workload
+   * absent from this map is refused with 403; a credential carrying no scope in that target answers
+   * `not_found`.
    */
-  target: PatLookupTarget;
+  targetsByWorkload: Readonly<Record<string, PatLookupTarget>>;
   /**
-   * A local run reaches its own UTS over plain loopback HTTP. Only the bot-key and sandbox PAT
-   * lookups set it, and only in development; a deployed route keeps the HTTPS-only boundary.
+   * A local run reaches its own UTS over plain loopback HTTP. The bot-key, unified PAT, and
+   * legacy sandbox PAT lookup routes set it in development only; a deployed route keeps the
+   * HTTPS-only boundary.
    */
   allowLocalDevelopment?: boolean;
   /** Schedules the display-only `last_used_at` touch; it must not delay or fail the answer. */
@@ -99,9 +95,12 @@ async function serve(
     case 'unavailable':
       return lookupResponse(caller);
   }
+  const target = Object.hasOwn(deps.targetsByWorkload, caller.workload)
+    ? deps.targetsByWorkload[caller.workload]
+    : undefined;
   if (
     (deps.environment === 'development' && deps.allowLocalDevelopment !== true) ||
-    caller.workload !== deps.workload
+    target === undefined
   ) {
     return jsonResponse({ error: 'access_denied' }, 403);
   }
@@ -110,7 +109,7 @@ async function serve(
   signal.throwIfAborted();
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
 
-  const result = await deps.lookup(body.data.hash, deps.target);
+  const result = await deps.lookup(body.data.hash, target);
   if (result.status === 'found') {
     if (!result.live) return lookupResponse({ status: 'not_found' });
     // A request past its deadline answers 503 from the race above; it must not record a use.
@@ -200,8 +199,7 @@ async function patLookup(
   deps: PatLookupRoute,
   route: {
     scope: string;
-    workload: string;
-    target: PatLookupTarget;
+    targetsByWorkload: Readonly<Record<string, PatLookupTarget>>;
     allowLocalDevelopment: boolean;
   }
 ): Promise<Response> {
@@ -209,8 +207,7 @@ async function patLookup(
     environment: deps.environment,
     callers: deps.callers,
     scope: route.scope,
-    workload: route.workload,
-    target: route.target,
+    targetsByWorkload: route.targetsByWorkload,
     ...(route.allowLocalDevelopment ? { allowLocalDevelopment: true } : {}),
     ...(deps.touch === undefined ? {} : { touch: deps.touch }),
     lookup: async (hash, target) => {
@@ -227,31 +224,25 @@ async function patLookup(
   });
 }
 
-/** The PAT lookup route: STS `ai-gateway` only, one inference target. */
+/**
+ * Unified PAT lookup route (`POST /internal/pats/lookup`): STS-authenticated, scoping the lookup
+ * target strictly by the verified caller workload so every PAT-accepting service shares one route
+ * without resolving another service's scopes.
+ */
+export const UNIFIED_PAT_LOOKUP_TARGETS: Readonly<Record<string, PatLookupTarget>> = {
+  'ai-gateway': INFERENCE_TARGET,
+  [SANDBOX_V1_WORKLOAD]: SANDBOX_V1_PAT_TARGET,
+};
+
 export async function handlePatLookup(request: Request, deps: PatLookupRoute): Promise<Response> {
   return await patLookup(request, deps, {
     scope: STS_UTS_PAT_LOOKUP.scope,
-    workload: 'ai-gateway',
-    target: INFERENCE_TARGET,
-    allowLocalDevelopment: false,
-  });
-}
-
-/** The `/v1` Sandbox API PAT lookup: the Cloud Agent workload, and only the sandbox scopes. */
-export async function handleSandboxPatLookup(
-  request: Request,
-  deps: PatLookupRoute
-): Promise<Response> {
-  return await patLookup(request, deps, {
-    scope: STS_UTS_SANDBOX_PAT_LOOKUP.scope,
-    workload: SANDBOX_V1_WORKLOAD,
-    target: SANDBOX_V1_PAT_TARGET,
-    // A local Worker reaches its own UTS over loopback HTTP; a deployed route stays HTTPS-only.
+    targetsByWorkload: UNIFIED_PAT_LOOKUP_TARGETS,
     allowLocalDevelopment: deps.environment === 'development',
   });
 }
 
-/** The org bot key lookup route: the same caller and target rules as the PAT lookup. */
+/** The org bot key lookup route: STS `ai-gateway` only, one inference target. */
 export async function handleBotKeyLookup(
   request: Request,
   deps: {
@@ -265,8 +256,7 @@ export async function handleBotKeyLookup(
     environment: deps.environment,
     callers: deps.callers,
     scope: STS_UTS_BOT_KEY_LOOKUP.scope,
-    workload: 'ai-gateway',
-    target: INFERENCE_TARGET,
+    targetsByWorkload: { 'ai-gateway': INFERENCE_TARGET },
     allowLocalDevelopment: deps.environment === 'development',
     ...(deps.touch === undefined ? {} : { touch: deps.touch }),
     lookup: async (hash, target) => {

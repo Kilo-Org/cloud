@@ -86,6 +86,8 @@ const PER_WORKER_NAME = 'Individual Workers Editor';
 /** Queues Write's pinned id (constants.ts); the pure per-script narrowing test grants it. */
 const QUEUES_GROUP = '366f57075ffc42689627bcf8242a1b6d';
 const SCRIPT_TAG = '3'.repeat(32);
+/** A tag no synthetic grant maps, reserved in TEST_PINS for a dedicated owner workload. */
+const RESERVED_SCRIPT_TAG = '8'.repeat(32);
 const OTHER_SCRIPT_TAG = '4'.repeat(32);
 const PAIRED_TAG = '5'.repeat(32);
 const OTHER_PAIRED_TAG = '6'.repeat(32);
@@ -110,6 +112,9 @@ const TEST_PINS: CloudflareDeployPins = {
   allowedZones: { development: [ZONE_ID, ...MORE_ZONES], production: [ZONE_ID] },
   scriptsWriteGroupId: SCRIPTS_GROUP,
   perWorkerScriptsGroup: { id: PER_WORKER_GROUP, name: PER_WORKER_NAME },
+  reservedScriptTags: {
+    [RESERVED_SCRIPT_TAG]: { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+  },
 };
 
 const GROUP_NAMES: Record<string, string> = {
@@ -1240,6 +1245,124 @@ describe('mint', () => {
     expect(cloudflare.calls).toEqual([]);
   });
 
+  it('refuses a direct mint of a reserved script tag outside its owner, and mints for the owner', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const grant = authority.policies.get('development', 'ci-deploy-scripted')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const request = {
+      environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        'ci-deploy-scripted'
+      ),
+      caller: {
+        workload: 'ci-deploy-scripted',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+      },
+      grant,
+      script: 'bouncer',
+      requestedAt: Date.now(),
+    } as const;
+    // The scripted grant maps SCRIPT_TAG to bouncer; reserving that tag for sts's dedicated
+    // workload must refuse this mint before any manager or Cloudflare call, past the loader.
+    DeployTokenDO.cloudflareDeployPins = {
+      ...TEST_PINS,
+      reservedScriptTags: {
+        [SCRIPT_TAG]: { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+      },
+    };
+    try {
+      expect(await getDeployTokenStub(env, config).mint(request)).toEqual({
+        status: 'refused',
+        reason: 'script_not_allowed',
+      });
+      expect(cloudflare.calls).toEqual([]);
+      expect(cloudflare.manager.reads).toEqual([]);
+      // The owner workload under a wrong script name is refused too: this workload owns the
+      // tag only as `sts`, never as the `bouncer` this mint names.
+      DeployTokenDO.cloudflareDeployPins = {
+        ...TEST_PINS,
+        reservedScriptTags: {
+          [SCRIPT_TAG]: { script: 'sts', ownerWorkload: 'ci-deploy-scripted' },
+        },
+      };
+      expect(await getDeployTokenStub(env, config).mint(request)).toEqual({
+        status: 'refused',
+        reason: 'script_not_allowed',
+      });
+      expect(cloudflare.calls).toEqual([]);
+      expect(cloudflare.manager.reads).toEqual([]);
+      // The same tag reserved for this workload under this script name mints cleanly.
+      DeployTokenDO.cloudflareDeployPins = {
+        ...TEST_PINS,
+        reservedScriptTags: {
+          [SCRIPT_TAG]: { script: 'bouncer', ownerWorkload: 'ci-deploy-scripted' },
+        },
+      };
+      expect(await getDeployTokenStub(env, config).mint(request)).toMatchObject({
+        status: 'minted',
+      });
+      expect(cloudflare.creates()).toHaveLength(1);
+    } finally {
+      DeployTokenDO.cloudflareDeployPins = TEST_PINS;
+    }
+  });
+
+  it('refuses a non-allowlisted account-wide Scripts Write mint with no scriptTags, and still mints for an allowlisted workload', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The loader refuses this grant (`Workers Scripts Write requires scriptTags`); the object
+    // must fail closed on it too, past a stale or direct compiled grant, because with no tags
+    // selected `deployTokenPolicies` mints that group on resource `*` — every reserved Worker.
+    const accountWide: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      permissionGroups: [
+        ...bouncerGrant().permissionGroups,
+        { id: SCRIPTS_GROUP, name: 'Workers Scripts Write', scope: 'account' },
+      ],
+    };
+    expect(accountWide.scriptTags).toBeUndefined();
+    DeployTokenDO.policyIndexOverride = grantIndex(accountWide);
+    try {
+      expect(
+        await getDeployTokenStub(env, config).mint({
+          environment: 'development',
+          caller: { ...CALLER },
+          grant: accountWide,
+          requestedAt: Date.now(),
+        })
+      ).toEqual({ status: 'refused', reason: 'script_not_allowed' });
+      expect(cloudflare.calls).toEqual([]);
+      expect(cloudflare.manager.reads).toEqual([]);
+      // The sole `allowsAccountWideScripts` exceptions keep minting account-wide: the same
+      // grant under an allowlisted workload name is not a reserved-tag violation.
+      const bouncer = authority.policies.get('development', 'ci-deploy-bouncer');
+      if (bouncer === null) throw new Error('no bouncer policy');
+      DeployTokenDO.policyIndexOverride = {
+        ...authority.policies,
+        get: (environment, workload) =>
+          workload === 'ci-deploy-o11y' && environment === 'development'
+            ? { ...bouncer, workload: 'ci-deploy-o11y', dynamic: [accountWide] }
+            : authority.policies.get(environment, workload),
+      };
+      expect(
+        await getDeployTokenStub(env, config).mint({
+          environment: 'development',
+          caller: { ...CALLER, workload: 'ci-deploy-o11y' },
+          grant: accountWide,
+          requestedAt: Date.now(),
+        })
+      ).toMatchObject({ status: 'minted' });
+      expect(cloudflare.creates()).toHaveLength(1);
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+  });
+
   it('refuses a workload with no compiled deploy grant, never falling back to the request grant', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1694,6 +1817,7 @@ describe('mint', () => {
   it.each<[string, CloudflareDeployPins]>([
     ['the forbidden-id pin is empty', { ...TEST_PINS, forbiddenGroupIds: [] }],
     ['the allowed-group pin is empty', { ...TEST_PINS, allowedGroups: [] }],
+    ['the reserved-script-tag pin is empty', { ...TEST_PINS, reservedScriptTags: {} }],
   ])('refuses every mint while CF_DEPLOY_ACCOUNT_ID is set and %s', async (_name, pins) => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -2446,6 +2570,77 @@ describe('reaper', () => {
     expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(two));
   });
 
+  it('fingerprints compiled coverage by privilege fields only, stably under reordering', () => {
+    const base = bouncerGrant();
+    const source = deployGrantCoverageSource(base);
+    const firstGroup = base.permissionGroups[0];
+    if (firstGroup === undefined) throw new Error('no permission group');
+    const variants: CloudflareDeployGrant[] = [
+      // Each privilege-carrying field moves the fingerprint on its own.
+      {
+        ...base,
+        permissionGroups: base.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, id: 'f'.repeat(32) } : group
+        ),
+      },
+      {
+        ...base,
+        permissionGroups: base.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, scope: group.scope === 'account' ? 'zone' : 'account' } : group
+        ),
+      },
+      {
+        ...base,
+        permissionGroups: base.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, name: `${group.name} (narrowed)` } : group
+        ),
+      },
+      { ...base, zones: base.zones.length === 0 ? ['0'.repeat(32)] : base.zones.slice(1) },
+      {
+        ...base,
+        intendedScripts: [...base.intendedScripts, 'extra-worker'],
+      },
+      { ...base, intendedRoutes: [...base.intendedRoutes, 'example.com/*'] },
+      {
+        ...base,
+        scriptTags: { ...(base.scriptTags ?? {}), web: 'a'.repeat(32) },
+      },
+      {
+        ...base,
+        intendedRoutesByScript: {
+          ...(base.intendedRoutesByScript ?? {}),
+          web: ['example.com/*'],
+        },
+      },
+      { ...base, allowAllScripts: true },
+    ];
+    for (const variant of variants) {
+      expect(deployGrantCoverageSource(variant)).not.toBe(source);
+    }
+    // Limits, lifetime and the permission-set name carry no privilege a minted token holds,
+    // so none of them moves the coverage fingerprint (the policy hash still moves; see
+    // policy.test.ts).
+    expect(
+      deployGrantCoverageSource({
+        ...base,
+        permissionSet: 'renamed-set',
+        ttlSeconds: base.ttlSeconds + 60,
+        maxActive: base.maxActive + 1,
+        maxPerHour: base.maxPerHour + 1,
+      })
+    ).toBe(source);
+    // Declaration order is not coverage: reversed lists fingerprint identically.
+    expect(
+      deployGrantCoverageSource({
+        ...base,
+        permissionGroups: [...base.permissionGroups].reverse(),
+        zones: [...base.zones].reverse(),
+        intendedScripts: [...base.intendedScripts].reverse(),
+        intendedRoutes: [...base.intendedRoutes].reverse(),
+      })
+    ).toBe(source);
+  });
+
   it('omits a base group a script does not list in permissionGroupsByScript, and keeps base otherwise', () => {
     const grant: CloudflareDeployGrant = {
       ...bouncerGrant(),
@@ -2621,6 +2816,53 @@ describe('reaper', () => {
       event => event.type === 'ai.kilo.sts.deploy_token.revoked'
     );
     expect(revoked.map(event => event.data.attributes.cause)).toContain('grant_withdrawn');
+  });
+
+  it('withdraws a live token on the next alarm when its tag is then reserved for another workload', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const grant = authority.policies.get('development', 'ci-deploy-scripted')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const minted = await getDeployTokenStub(env, config).mint({
+      environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        'ci-deploy-scripted'
+      ),
+      caller: {
+        workload: 'ci-deploy-scripted',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+      },
+      grant,
+      script: 'bouncer',
+      requestedAt: Date.now(),
+    });
+    if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+    // Unchanged pins: nothing is owed.
+    await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    expect(cloudflare.tokens.has(minted.tokenId)).toBe(true);
+    // Pin change only: the grant and its mint fingerprint are untouched, but the tag this
+    // token was scoped to is now reserved for sts's dedicated workload. The reaper must
+    // withdraw the live token instead of leaving it to run to expiry.
+    DeployTokenDO.cloudflareDeployPins = {
+      ...TEST_PINS,
+      reservedScriptTags: {
+        [SCRIPT_TAG]: { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+      },
+    };
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.cloudflareDeployPins = TEST_PINS;
+    }
+    expect(cloudflare.tokens.has(minted.tokenId)).toBe(false);
+    const revoked = (await tokenEvents()).filter(
+      event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+    );
+    expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
   });
 
   it('keeps retrying an expired token Cloudflare will not delete, at most a bounded number per alarm', async () => {
@@ -3258,6 +3500,154 @@ describe('window check', () => {
     expect(
       (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes.routeId)
     ).toEqual(['route-crossed']);
+  });
+
+  it('audits taking over another service’s or a scriptless route to an intended pair, but not an intended pair-to-pair move or a new intended route', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-own', pattern: 'bouncer.example.invalid/*', script: 'bouncer' },
+      { id: 'route-other', pattern: 'www.example.invalid/*', script: 'site-worker' },
+      { id: 'route-off', pattern: 'off.example.invalid/*' },
+    ]);
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(
+      (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes.routeId)
+    ).toEqual(['route-off', 'route-other']);
+
+    // The next deploy points two routes it does not own at intended (script, pattern) pairs,
+    // moves its own route between two intended pairs, and adds a new intended route.
+    const second = issued((await mint()).result);
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-own', pattern: 'watch.example.invalid/*', script: 'bouncer-watch' },
+      { id: 'route-other', pattern: 'bouncer.example.invalid/*', script: 'bouncer' },
+      { id: 'route-off', pattern: 'watch.example.invalid/*', script: 'bouncer-watch' },
+      { id: 'route-new', pattern: 'bouncer.example.invalid/*', script: 'bouncer' },
+    ]);
+    expect((await revoke(second.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const flagged = (await deployTokenEvents('unexpected_route')).map(
+      event => event.data.attributes
+    );
+    expect(flagged.slice(2)).toEqual([
+      expect.objectContaining({
+        routeId: 'route-off',
+        pattern: 'watch.example.invalid/*',
+        script: 'bouncer-watch',
+        tokenIds: [second.tokenId],
+      }),
+      expect.objectContaining({
+        routeId: 'route-other',
+        pattern: 'bouncer.example.invalid/*',
+        script: 'bouncer',
+        previousScript: 'site-worker',
+        tokenIds: [second.tokenId],
+      }),
+    ]);
+  });
+
+  it('audits crossing two live tokens’ grants to update a route to an intended pair', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-alpha', pattern: 'alpha.example.invalid/*', script: 'alpha' },
+      { id: 'route-beta', pattern: 'beta.example.invalid/*', script: 'beta' },
+    ]);
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+
+    const grant = bouncerGrant();
+    const stub = getDeployTokenStub(env, config);
+    const tokenIds = await runInDurableObject(stub, async instance => {
+      const ids: string[] = [];
+      for (const name of ['alpha', 'beta']) {
+        const tweaked = {
+          ...grant,
+          intendedScripts: [name],
+          intendedRoutes: [`${name}.example.invalid/*`],
+          intendedRoutesByScript: { [name]: [`${name}.example.invalid/*`] },
+        };
+        DeployTokenDO.policyIndexOverride = grantIndex(tweaked);
+        const minted = await instance.mint({
+          environment: 'development',
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            'development',
+            CALLER.workload
+          ),
+          caller: CALLER,
+          grant: tweaked,
+          requestedAt: Date.now(),
+        });
+        if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+        ids.push(minted.tokenId);
+      }
+      DeployTokenDO.policyIndexOverride = authority.policies;
+      return ids;
+    });
+    // Alpha intends the new pair and beta the prior one, but no single token intends both.
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-alpha', pattern: 'alpha.example.invalid/*', script: 'alpha' },
+      { id: 'route-beta', pattern: 'alpha.example.invalid/*', script: 'alpha' },
+    ]);
+    await runInDurableObject(stub, async instance => {
+      for (const tokenId of tokenIds) {
+        await instance.revoke({ environment: 'development', caller: CALLER, tokenId });
+      }
+    });
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const flagged = (await deployTokenEvents('unexpected_route')).map(
+      event => event.data.attributes
+    );
+    expect(flagged.slice(2)).toEqual([
+      expect.objectContaining({
+        routeId: 'route-beta',
+        pattern: 'alpha.example.invalid/*',
+        script: 'alpha',
+        previousScript: 'beta',
+      }),
+    ]);
+  });
+
+  it('audits clearing a route’s script to null while changing its pattern, but not at the same pattern', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-own', pattern: 'bouncer.example.invalid/*', script: 'bouncer' },
+      { id: 'route-watch', pattern: 'watch.example.invalid/*', script: 'bouncer-watch' },
+    ]);
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_route')).toEqual([]);
+
+    const second = issued((await mint()).result);
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-own', pattern: 'www.example.invalid/*' },
+      // Clearing script at the same pattern is a legitimate teardown of the token's own route.
+      { id: 'route-watch', pattern: 'watch.example.invalid/*' },
+    ]);
+    expect((await revoke(second.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(
+      (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes)
+    ).toEqual([
+      expect.objectContaining({
+        routeId: 'route-own',
+        pattern: 'www.example.invalid/*',
+        previousScript: 'bouncer',
+        tokenIds: [second.tokenId],
+      }),
+    ]);
   });
 
   it('writes a bounded number of route rows per check, and fails a check on a zone with too many routes', async () => {

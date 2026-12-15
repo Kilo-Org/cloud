@@ -137,6 +137,9 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('codingPlans.adminInsights')).toBe(true);
       expect(isDenylistedPath('test.echo')).toBe(true);
       expect(isDenylistedPath('slack.devRemoveDbRowOnly')).toBe(true);
+      expect(isDenylistedPath('codeIndexing.getManifest')).toBe(true);
+      expect(isDenylistedPath('codeIndexing.getProjectFiles')).toBe(true);
+      expect(isDenylistedPath('codeIndexing.search')).toBe(true);
       expect(isDenylistedPath('user.getProfile')).toBe(false);
       expect(isDenylistedPath('slack.testConnection')).toBe(false);
       // `debug` is published and carries the guard marker, so it is not internal.

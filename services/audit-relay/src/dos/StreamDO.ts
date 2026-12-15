@@ -3,6 +3,7 @@ import { AUDIT_BATCH_MAX_COMPRESSED_BYTES, decodeAuditBatch } from '@kilocode/st
 import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
+import { auditStreamNs } from '../env';
 import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
@@ -730,7 +731,7 @@ export class StreamDO extends DurableObject<Env> {
 
   /** This object is the namespace's stable id for `stream`; no network. */
   private ownsStream(stream: string): boolean {
-    return this.ctx.id.equals(this.env.AUDIT_STREAM.idFromName(stream));
+    return this.ctx.id.equals(auditStreamNs(this.env).idFromName(stream));
   }
 
   /** Moves the one alarm earlier when `due` is sooner; never delays an earlier wake. */
@@ -768,8 +769,8 @@ export function backoffMs(attempts: number): number {
 }
 
 export function getStreamDOStub(
-  env: Pick<Env, 'AUDIT_STREAM'>,
+  env: Pick<Env, 'AUDIT_STREAM' | 'AUDIT_DO_JURISDICTION'>,
   stream: string
 ): DurableObjectStub<StreamDO> {
-  return env.AUDIT_STREAM.getByName(stream);
+  return auditStreamNs(env).getByName(stream);
 }

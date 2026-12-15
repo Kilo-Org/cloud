@@ -1,3 +1,4 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   feedOfFeedKid,
   signerOfTokenKid,
@@ -24,6 +25,14 @@ import {
   type KeyCopyOptions,
 } from './account/bearer';
 import { callerOf } from './callers';
+import {
+  UTS_FEED_DO_CLASS,
+  UTS_SIGNER_DO_CLASS,
+  doRpcAuthParam,
+  feedRpcIdentity,
+  mintDoRpcAuth,
+  signerRpcIdentity,
+} from './dos/rpc-auth';
 import type { PublicKeysResult } from './dos/UtsSignerDO';
 import { getFeedStub, getKeySetShardStub, getSignerStub, KEY_SET_SHARD_COUNT } from './dos/stubs';
 import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from './env';
@@ -218,7 +227,10 @@ type ObjectEntry =
   | { status: 'misconfigured' | 'unavailable' };
 
 type ObjectAnswer = PromiseSettledResult<
-  { status: 'ok'; keys: UtsPublicJwk[] } | { status: 'misconfigured'; reason: string }
+  | { status: 'ok'; keys: UtsPublicJwk[] }
+  | { status: 'misconfigured'; reason: string }
+  | { status: 'refused'; reason: 'unauthorized' }
+  | { status: 'unavailable' }
 >;
 
 /** The entry of an object without an answer: its held keys while under 24 hours old. */
@@ -259,11 +271,17 @@ function combineObjects(
         event: `uts.signer_keys.${kind}_failed`,
         error: String(answer.reason),
       };
-    } else if (answer.value.status === 'misconfigured') {
+    } else if (answer.value.status === 'misconfigured' || answer.value.status === 'refused') {
       failure = {
         status: 'misconfigured',
         event: `uts.signer_keys.${kind}_misconfigured`,
         error: answer.value.reason,
+      };
+    } else if (answer.value.status === 'unavailable') {
+      failure = {
+        status: 'unavailable',
+        event: `uts.signer_keys.${kind}_failed`,
+        error: 'unavailable',
       };
     } else {
       const best =
@@ -396,24 +414,41 @@ export async function signerKeysAnswer(
 export async function readSignerObjects(
   env: Env,
   config: UtsConfig,
-  startedAt: number
+  startedAt: number,
+  ctx?: SecretsExecutionContext
 ): Promise<SignerAnswers> {
   const deadlineAt = startedAt + SIGNER_READ_DEADLINE_MS;
   const retry = stubRetryForDeadline(deadlineAt);
   const [signers, feeds] = await Promise.all([
     Promise.allSettled(
-      Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) =>
-        withCallScope({ deadlineAt }, () =>
-          plainRpcResult(getSignerStub(env, config, signer, { retry }).publicKeys())
-        )
-      )
+      Array.from({ length: UTS_SIGNER_COUNT }, async (_, signer) => {
+        const auth = doRpcAuthParam(
+          await mintDoRpcAuth(env, config, ctx, {
+            class: UTS_SIGNER_DO_CLASS,
+            method: 'publicKeys',
+            object: signerRpcIdentity(config, signer),
+          })
+        );
+        if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
+        return await withCallScope({ deadlineAt }, () =>
+          plainRpcResult(getSignerStub(env, config, signer, { retry }).publicKeys(auth))
+        );
+      })
     ),
     Promise.allSettled(
-      Array.from({ length: UTS_FEED_COUNT }, (_, feed) =>
-        withCallScope({ deadlineAt }, () =>
-          plainRpcResult(getFeedStub(env, config, feed, { retry }).publicKeys())
-        )
-      )
+      Array.from({ length: UTS_FEED_COUNT }, async (_, feed) => {
+        const auth = doRpcAuthParam(
+          await mintDoRpcAuth(env, config, ctx, {
+            class: UTS_FEED_DO_CLASS,
+            method: 'publicKeys',
+            object: feedRpcIdentity(config, feed),
+          })
+        );
+        if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
+        return await withCallScope({ deadlineAt }, () =>
+          plainRpcResult(getFeedStub(env, config, feed, { retry }).publicKeys(auth))
+        );
+      })
     ),
   ]);
   return { signers, feeds };

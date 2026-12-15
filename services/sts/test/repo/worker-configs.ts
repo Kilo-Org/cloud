@@ -886,8 +886,8 @@ function stsBindingProblems(
   const policy = workerBindingPolicies.get(caller);
   const served = STS_DEPLOYMENTS.get(binding.service);
   if (localCloudAgent) {
-    if (!localWorkloads['cloud-agent-next']?.scopes.includes('uts:sandbox-pats.lookup')) {
-      problems.push(`${where}: the local policy must allow sandbox PAT lookup`);
+    if (!localWorkloads['cloud-agent-next']?.scopes.includes('uts:pats.lookup')) {
+      problems.push(`${where}: the local policy must allow unified PAT lookup`);
     }
   } else if (policy === undefined) {
     problems.push(`${block.where}: caller ${caller} has no worker-binding policy`);

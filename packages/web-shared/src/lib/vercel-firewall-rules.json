@@ -1,0 +1,200 @@
+{
+  "projects": {
+    "kilocode-app": {
+      "rules": [
+        {
+          "id": "passkey-authentication-options",
+          "name": "passkey-authentication-options",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 50,
+          "window": 600,
+          "minLimit": 50,
+          "maxWindow": 600
+        },
+        {
+          "id": "passkey-authentication-verify",
+          "name": "passkey-authentication-verify",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 50,
+          "window": 600,
+          "minLimit": 50,
+          "maxWindow": 600
+        },
+        {
+          "id": "passkey-registration-options",
+          "name": "passkey-registration-options",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 50,
+          "window": 600,
+          "minLimit": 50,
+          "maxWindow": 600
+        },
+        {
+          "id": "admin-step-up-options",
+          "name": "admin-step-up-options",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 10,
+          "window": 60,
+          "minLimit": 10,
+          "maxWindow": 60
+        },
+        {
+          "id": "admin-step-up-verify",
+          "name": "admin-step-up-verify",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 10,
+          "window": 60,
+          "minLimit": 10,
+          "maxWindow": 60
+        },
+        {
+          "id": "device-auth-deny",
+          "name": "device-auth-deny",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 60,
+          "window": 60,
+          "minLimit": 60,
+          "maxWindow": 60
+        },
+        {
+          "id": "pages-member-search-searcher",
+          "name": "pages-member-search-searcher",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 60,
+          "window": 60,
+          "minLimit": 60,
+          "maxWindow": 60
+        },
+        {
+          "id": "pages-member-search-deployment",
+          "name": "pages-member-search-deployment",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 600,
+          "window": 60,
+          "minLimit": 600,
+          "maxWindow": 60
+        },
+        {
+          "id": "data-export-download-code",
+          "name": "data-export-download-code",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 5,
+          "window": 3600,
+          "minLimit": 5,
+          "maxWindow": 3600
+        },
+        {
+          "id": "magic-link-email",
+          "name": "Magic Links v3",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 10,
+          "window": 3600,
+          "minLimit": 10,
+          "maxWindow": 3600
+        },
+        {
+          "id": "sign-in-code-email-ip",
+          "name": "sign-in-code-email-ip",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 30,
+          "window": 3600,
+          "minLimit": 30,
+          "maxWindow": 3600
+        },
+        {
+          "id": "native-admission-challenge",
+          "name": "native-admission-challenge",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 60,
+          "window": 600,
+          "minLimit": 60,
+          "maxWindow": 600
+        },
+        {
+          "id": "native-token-address",
+          "name": "native-token-address",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 60,
+          "window": 600,
+          "minLimit": 60,
+          "maxWindow": 600
+        },
+        {
+          "id": "native-token-user",
+          "name": "native-token-user",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 20,
+          "window": 600,
+          "minLimit": 20,
+          "maxWindow": 600
+        }
+      ]
+    },
+    "kilocode-ai-gateway": {
+      "rules": [
+        {
+          "id": "gateway-inference",
+          "name": "Rate limit per account",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "exemptKeyPrefixes": ["gateway-inference:bot-internal-kwf-"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 600,
+          "window": 60,
+          "minLimit": 600,
+          "maxWindow": 60
+        },
+        {
+          "id": "free-model-inference",
+          "name": "Free model rate limit (anonymous)",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 100,
+          "window": 3600,
+          "minLimit": 100,
+          "maxWindow": 3600
+        },
+        {
+          "id": "free-model-inference-user",
+          "name": "Free model rate limit (authenticated)",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 300,
+          "window": 3600,
+          "minLimit": 300,
+          "maxWindow": 3600
+        }
+      ]
+    }
+  }
+}

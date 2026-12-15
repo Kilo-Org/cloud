@@ -43,7 +43,7 @@ vi.mock('@kilocode/db/client', async importOriginal => ({
   getWorkerDb: vi.fn(),
 }));
 vi.mock('@kilocode/worker-utils/organization-sso', () => ({
-  readInteractiveOrganizationAccess: mocks.access,
+  readOrganizationCredentialAccess: mocks.access,
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -186,21 +186,23 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it.each(['UTS', 'personal PAT', 'organization PAT'] as const)(
+it.each(['UTS', 'organization PAT'] as const)(
   'checks current organization membership and SSO for %s',
   async kind => {
     const bearer =
       kind === 'UTS'
         ? await interactive(ORG_ID)
-        : (await personalAccessToken({ org: kind === 'organization PAT' ? ORG_ID : null })).token;
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
     const admitted = await admit(bearer, ORG_ID);
     expect(admitted).toMatchObject({ principal: { userId: USER, orgId: ORG_ID } });
     expect(await admitted?.revalidate()).toBe(true);
     expect(mocks.access).toHaveBeenCalledWith(undefined, {
       kiloUserId: USER,
       organizationId: ORG_ID,
-      amr: kind === 'UTS' ? ['sso'] : undefined,
-      ...(kind === 'UTS' ? { tokenOrganizationId: ORG_ID } : {}),
+      proof:
+        kind === 'UTS'
+          ? { kind: 'interactive', amr: ['sso'], tokenOrganizationId: ORG_ID }
+          : { kind: 'pat', tokenOrganizationId: ORG_ID, workosOrganizationId: 'workos-own' },
     });
     mocks.access.mockResolvedValue('not_member');
     expect(await admitted?.revalidate()).toBe(false);
@@ -219,10 +221,21 @@ it.each(['UTS', 'personal PAT', 'organization PAT'] as const)(
   }
 );
 
-it('refuses an SSO session signed through another organization', async () => {
-  mocks.access.mockImplementation(async (_db, params: { ssoOrganizationId?: string }) => {
-    return params.ssoOrganizationId === 'workos-own' ? 'admitted' : 'sso_required';
+it('refuses a personal PAT when an organization header is sent', async () => {
+  const { token } = await personalAccessToken({ org: null });
+  await expect(admit(token, ORG_ID)).rejects.toMatchObject({
+    status: 403,
+    code: 'org_mismatch',
   });
+  expect(mocks.access).not.toHaveBeenCalled();
+});
+
+it('refuses an SSO session signed through another organization', async () => {
+  mocks.access.mockImplementation(
+    async (_db, params: { proof?: { workosOrganizationId?: string } }) => {
+      return params.proof?.workosOrganizationId === 'workos-own' ? 'admitted' : 'sso_required';
+    }
+  );
   const mint = (ssoOrg: string) =>
     fixture.mint({
       sub: USER,
@@ -237,23 +250,25 @@ it('refuses an SSO session signed through another organization', async () => {
     status: 403,
     code: 'sso_required',
   });
-  expect(mocks.access).toHaveBeenCalledWith(
-    undefined,
-    expect.objectContaining({
-      kiloUserId: USER,
-      organizationId: ORG_ID,
+  expect(mocks.access).toHaveBeenCalledWith(undefined, {
+    kiloUserId: USER,
+    organizationId: ORG_ID,
+    proof: {
+      kind: 'interactive',
       amr: ['sso'],
       tokenOrganizationId: ORG_ID,
-      ssoOrganizationId: 'workos-foreign',
-    })
-  );
+      workosOrganizationId: 'workos-foreign',
+    },
+  });
 
   const admitted = await admit(await mint('workos-own'), ORG_ID);
   expect(admitted).toMatchObject({ principal: { userId: USER, orgId: ORG_ID } });
   expect(await admitted?.revalidate()).toBe(true);
   expect(mocks.access).toHaveBeenLastCalledWith(
     undefined,
-    expect.objectContaining({ ssoOrganizationId: 'workos-own' })
+    expect.objectContaining({
+      proof: expect.objectContaining({ workosOrganizationId: 'workos-own' }),
+    })
   );
 });
 
@@ -505,7 +520,7 @@ it('replays a settled chat turn without re-running the balance or compute gates'
 });
 
 it('matches the HTTP request and response contract in OpenAPI', async () => {
-  const { token } = await personalAccessToken();
+  const { token } = await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' });
   const { control } = installWorkspace();
   const doc = (await (await http(token, 'GET', '/v1/openapi.json')).json()) as {
     paths: Record<

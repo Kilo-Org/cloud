@@ -1,3 +1,4 @@
+import { UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, notExists, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
@@ -170,7 +171,8 @@ export async function readPats(
     .select({
       pats: sql<unknown>`coalesce((select jsonb_agg(jsonb_build_object(
       'id', ${pats.id}, 'name', ${pats.name}, 'audience', ${pats.audience},
-      'scope', ${pats.scope}, 'org', ${pats.orgId}, 'last_four', ${pats.lastFour},
+      'scope', ${pats.scope}, 'scopes', coalesce(${pats.scopes}, ARRAY[${pats.scope}::text]), 'org', ${pats.orgId},
+      'sso_org', ${pats.ssoOrganizationId}, 'last_four', ${pats.lastFour},
       'created_at', ${pats.createdAt}, 'expires_at', ${pats.expiresAt}, 'last_used_at', ${pats.lastUsedAt}
     ) order by ${pats.createdAt} desc) from ${pats}
     where ${pats.accountId} = ${input.accountId} and ${pats.status} = 'active'
@@ -227,7 +229,10 @@ export async function readBotKeys(
     gt(keys.expiresAt, now),
     or(
       inArray(keys.status, ['active', 'kept']),
-      and(eq(keys.status, 'flagged'), gt(keys.flaggedAt, sql`now() - interval '168 hours'`))
+      and(
+        eq(keys.status, 'flagged'),
+        gt(keys.flaggedAt, sql`now() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`)
+      )
     )
   );
   const { rows } = await db.execute<{
@@ -238,7 +243,7 @@ export async function readBotKeys(
         'scope', ${keys.scope}, 'last_four', ${keys.lastFour}, 'created_by', ${keys.createdBy},
         'created_at', ${keys.createdAt}, 'expires_at', ${keys.expiresAt}, 'status', ${keys.status},
         'flagged_at', ${keys.flaggedAt}, 'stops_at', case when ${keys.status} = 'flagged'
-          then ${keys.flaggedAt} + interval '168 hours' end, 'kept_by', ${keys.keptBy}, 'kept_at', ${keys.keptAt}
+          then ${keys.flaggedAt} + make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS}) end, 'kept_by', ${keys.keptBy}, 'kept_at', ${keys.keptAt}
       )) || jsonb_build_object('last_used_at', ${keys.lastUsedAt}) order by ${keys.createdAt} desc)
       from ${keys} where ${live}), '[]'::jsonb) as keys`);
   return { outcome: 'listed', keys: rows[0].keys };

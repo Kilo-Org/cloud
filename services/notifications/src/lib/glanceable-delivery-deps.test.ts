@@ -1,5 +1,5 @@
 import { DrizzleQueryError } from 'drizzle-orm';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as ApnsLiveActivityModule from './apns-live-activity';
 import { sendLiveActivityApns } from './apns-live-activity';
@@ -531,5 +531,80 @@ describe('glanceableDeliveryDeps empty sends skip credential reads', () => {
     await deps.sendExpoPush?.([]);
 
     expect(expoGet).not.toHaveBeenCalled();
+  });
+});
+
+describe('glanceableDeliveryDeps discarded response bodies', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** A body this read will not use: one chunk, never closed, and it records its cancel. */
+  function unreadBody(cancelled: string[], label: string) {
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('discarded'));
+      },
+      cancel() {
+        cancelled.push(label);
+      },
+    });
+  }
+
+  function snapshotEnv() {
+    return fakeEnv({
+      WORKER_ENV: 'development',
+      KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
+      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'legacy',
+      INTERNAL_API_SECRET: { get: vi.fn(async () => 'internal-fixture') },
+    }).env;
+  }
+
+  it('cancels the body of a non-2xx answer and keeps the failed read', async () => {
+    const cancelled: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(unreadBody(cancelled, 'non-2xx'), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          })
+      )
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const deps = glanceableDeliveryDeps(snapshotEnv(), { waitUntil: vi.fn() });
+
+    try {
+      expect(await deps.buildSnapshot('user-1', null)).toBeNull();
+      expect(cancelled).toEqual(['non-2xx']);
+      expect(warn).toHaveBeenCalledWith('Glanceable snapshot route failed', { status: 503 });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('cancels the body of a non-JSON answer and keeps the failed read', async () => {
+    const cancelled: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(unreadBody(cancelled, 'non-JSON'), {
+            status: 200,
+            headers: { 'content-type': 'text/plain' },
+          })
+      )
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const deps = glanceableDeliveryDeps(snapshotEnv(), { waitUntil: vi.fn() });
+
+    try {
+      expect(await deps.buildSnapshot('user-1', null)).toBeNull();
+      expect(cancelled).toEqual(['non-JSON']);
+      expect(warn).toHaveBeenCalledWith('Glanceable snapshot route returned a non-JSON response');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

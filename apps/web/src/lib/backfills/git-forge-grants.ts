@@ -27,11 +27,13 @@ import {
 } from '@kilocode/db/schema';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  GITHUB_USER_TOKEN_SCOPE,
+  GITLAB_CREDENTIALS_READ_SCOPE,
   deriveMigratedGitForgeGrantId,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import {
-  GITLAB_CREDENTIALS_READ_SCOPE,
   GITLAB_FORGE_GRANT_METADATA_KEY,
   readGitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
@@ -49,8 +51,6 @@ import {
   revokeMigratedGitForgeGrant,
   type GitForgeGrantCreation,
 } from '@/lib/integrations/platforms/git-forge-grants';
-import { GITHUB_USER_TOKEN_SCOPE } from '@/lib/integrations/platforms/github/forge-grant';
-import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
 import { BITBUCKET_WORKSPACE_DISCONNECTING_KEY } from '@/lib/integrations/platforms/bitbucket/metadata';
 import {
   lockBitbucketEnrollmentUser,

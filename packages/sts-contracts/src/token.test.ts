@@ -53,6 +53,7 @@ import {
   STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_SESSION_SYNC_SUMMARIES_READ,
+  STS_SESSION_SYNC_TRANSCRIPT_READ,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
   STS_USER_DATA_EXPORT_DISPATCH,
@@ -94,6 +95,8 @@ import {
   MintRequestSchema,
   MintResultSchema,
   STS_ISSUERS,
+  acceptedStsIssuers,
+  cleanOriginBeside,
   stsIssuerOf,
   ScopeSchema,
   ServiceTokenClaimsSchema,
@@ -275,6 +278,8 @@ describe('STS scope registry', () => {
           'web:pages-auth.organization-members.read',
           'web:internal-read-proxy.eligibility.read',
           'web:kiloclaw.billing-side-effects.write',
+          'web:kiloclaw.instance-ready.write',
+          'web:kiloclaw.scheduled-actions.write',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -315,7 +320,6 @@ describe('STS scope registry', () => {
           'uts:preview-session.verify',
           'uts:pats.lookup',
           'uts:bot-keys.lookup',
-          'uts:sandbox-pats.lookup',
           'uts:selected-organization-grants.current',
           'uts:signup-ja4.write',
         ],
@@ -399,6 +403,7 @@ describe('STS scope registry', () => {
           'session-sync:internal.call',
           'session-sync:hosted-lifecycle.write',
           'session-sync:summaries.read',
+          'session-sync:transcript.read',
         ],
       },
       notifications: {
@@ -635,6 +640,7 @@ describe('STS scope registry', () => {
       STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
     ],
     ['session-sync:summaries.read', 'session-sync', STS_SESSION_SYNC_SUMMARIES_READ],
+    ['session-sync:transcript.read', 'session-sync', STS_SESSION_SYNC_TRANSCRIPT_READ],
     ['notifications:internal.call', 'notifications', STS_NOTIFICATIONS_INTERNAL_CALL],
     ['notifications:low-balance.dispatch', 'notifications', STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH],
     ['kilo-chat:messages.post-as-user', 'kilo-chat', STS_KILO_CHAT_MESSAGES_POST_AS_USER],
@@ -870,5 +876,71 @@ describe('issuers', () => {
 
   it('reject the removed staging environment', () => {
     expect(StsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+
+  it('accepts the primary alone when no secondary issuer is configured', () => {
+    expect(acceptedStsIssuers('production')).toEqual(['https://sts.kiloapps.io']);
+    expect(acceptedStsIssuers('production', undefined, '')).toEqual(['https://sts.kiloapps.io']);
+    expect(acceptedStsIssuers('development', '')).toEqual(['http://localhost:8825']);
+  });
+
+  it('accepts a clean secondary origin beside the primary, stripping its trailing slash', () => {
+    expect(acceptedStsIssuers('production', undefined, 'https://sts.kilo.example')).toEqual([
+      'https://sts.kiloapps.io',
+      'https://sts.kilo.example',
+    ]);
+    expect(acceptedStsIssuers('production', undefined, 'https://sts.kilo.example/')).toEqual([
+      'https://sts.kiloapps.io',
+      'https://sts.kilo.example',
+    ]);
+    expect(acceptedStsIssuers('development', undefined, 'http://127.0.0.1:8826')).toEqual([
+      'http://localhost:8825',
+      'http://127.0.0.1:8826',
+    ]);
+  });
+
+  it('accepts the old canonical origin as secondary beside a swapped new primary (Step 3)', () => {
+    expect(
+      cleanOriginBeside('production', 'https://sts.kilo-sts.net', 'https://sts.kiloapps.io')
+    ).toBe('https://sts.kiloapps.io');
+    expect(
+      cleanOriginBeside('production', 'https://sts.kilo-sts.net/', 'https://sts.kiloapps.io/')
+    ).toBe('https://sts.kiloapps.io');
+    expect(
+      cleanOriginBeside('production', 'https://sts.kilo-sts.net', 'https://sts.kilo-sts.net')
+    ).toBeNull();
+    expect(
+      cleanOriginBeside('production', 'https://sts.kilo-sts.net/token', 'https://sts.kiloapps.io')
+    ).toBeNull();
+    expect(
+      cleanOriginBeside('production', 'http://sts.kilo-sts.net', 'https://sts.kiloapps.io')
+    ).toBeNull();
+  });
+
+  it.each([
+    ['an invalid primary', 'production', 'http://localhost:8825', 'https://sts.kilo.example'],
+    ['a secondary equal to the primary', 'production', undefined, 'https://sts.kiloapps.io'],
+    ['a secondary equal after stripping', 'production', undefined, 'https://sts.kiloapps.io/'],
+    ['a secondary with a path', 'production', undefined, 'https://sts.kilo.example/token'],
+    ['a secondary with a query', 'production', undefined, 'https://sts.kilo.example?x=1'],
+    ['a secondary with a fragment', 'production', undefined, 'https://sts.kilo.example#x'],
+    ['a secondary with userinfo', 'production', undefined, 'https://user@sts.kilo.example'],
+    ['a secondary with a trailing-dot host', 'production', undefined, 'https://sts.kilo.example.'],
+    [
+      'the primary with a trailing-dot host as secondary',
+      'production',
+      undefined,
+      'https://sts.kiloapps.io.',
+    ],
+    ['an http secondary on a public host', 'development', undefined, 'http://sts.example.test'],
+    [
+      'a loopback http secondary outside development',
+      'production',
+      undefined,
+      'http://localhost:8826',
+    ],
+    ['a non-URL secondary', 'production', undefined, 'sts.kilo.example'],
+  ] as const)('refuses %s', (_name, environment, configured, secondary) => {
+    expect(acceptedStsIssuers(environment, configured, secondary)).toBeNull();
   });
 });

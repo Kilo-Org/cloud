@@ -6,6 +6,7 @@ declare global {
   interface Env {
     STS: Service & BundleBinding;
     O11Y_ENVIRONMENT?: 'local';
+    STS_BROKER_CALLER_HMAC_KEY?: string;
   }
 }
 

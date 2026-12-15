@@ -10,10 +10,10 @@
  */
 
 import type { User } from '@kilocode/db/schema';
+import { INTERNAL_BOT_ORGANIZATION_ROLES } from '@kilocode/uts-contracts';
 import { INTERNAL_BOT_USER_ID_PREFIX } from './types';
 
 /** Organization roles an internal bot may act under. */
-export const INTERNAL_BOT_ORGANIZATION_ROLES = ['owner', 'member'] as const;
 export type InternalBotOrganizationRole = (typeof INTERNAL_BOT_ORGANIZATION_ROLES)[number];
 
 /** The first eligibility rule an account row fails, or null when it passes. */
@@ -55,5 +55,5 @@ export function isEligibleInternalBotAccount(
 }
 
 export function isInternalBotOrganizationRole(role: string): role is InternalBotOrganizationRole {
-  return (INTERNAL_BOT_ORGANIZATION_ROLES as readonly string[]).includes(role);
+  return INTERNAL_BOT_ORGANIZATION_ROLES.some(allowed => allowed === role);
 }

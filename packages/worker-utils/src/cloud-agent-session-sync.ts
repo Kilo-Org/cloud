@@ -13,6 +13,46 @@ export const SESSION_TRANSCRIPT_TOKEN_ISSUER = 'kilo-web';
  * snapshot at 45 s to leave room for clock skew and transit.
  */
 export const SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS = 60;
+
+/**
+ * The header that carries the transcript claims beside an STS `Bearer` token, base64url JSON of
+ * `SessionTranscriptClaims`. The STS token proves the `session-ingest` workload and the
+ * `session-sync:transcript.read` scope; this header proves nothing on its own, so Session Sync
+ * bounds-checks it exactly as it bounds-checks the legacy credential's payload.
+ */
+export const SESSION_TRANSCRIPT_CLAIMS_HEADER = 'x-kilo-session-transcript-claims';
+
+export type SessionTranscriptClaims = {
+  sub: string;
+  sessionID: string;
+  organizationID?: string;
+  env: string;
+  iat: number;
+  exp: number;
+};
+
+/** The claims header value for one transcript read; the receiver re-validates every field. */
+export function encodeSessionTranscriptClaims(claims: SessionTranscriptClaims): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(claims));
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+/** The untrusted claims header value as unknown JSON, or null when it is not base64url JSON. */
+export function decodeSessionTranscriptClaims(value: string): unknown {
+  if (value.length === 0 || value.length > 4096) return null;
+  try {
+    const base64 = value.replaceAll('-', '+').replaceAll('_', '/');
+    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+    ) as unknown;
+  } catch {
+    return null;
+  }
+}
 export const RUNTIME_PROXY_ORIGIN_HEADER = 'x-kilo-runtime-proxy-origin';
 
 export const SESSION_SYNC_LIVE_AUDIENCE = 'session-sync-live';

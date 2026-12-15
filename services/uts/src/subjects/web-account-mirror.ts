@@ -26,6 +26,7 @@ import {
   type FeedEntry,
 } from '../revocation/entries';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../revocation/store';
+import { absentAccountLacksReplacement, absentAccountSsoReplacementNeeded } from './account-import';
 import { recordImportReceipts } from './account-import-receipts';
 import { lockSsoDomain, lockSubject } from './authority-locks';
 import type { OrgAuthority } from '../sso-authority/ports';
@@ -155,6 +156,31 @@ export type MirrorAuthority = {
   connection: OrgAuthority | null;
   unmirrored: UnmirroredWorkos;
 };
+
+/**
+ * Carries the WebAuthn counters of retained passkeys forward without ever lowering one: the
+ * replay path and the new-snapshot path share this update, and only this update.
+ */
+async function advancePasskeyCounters(
+  tx: UtsDb,
+  subject: string,
+  rpId: string,
+  rows: readonly { id: string; name: string; signCount: string }[]
+): Promise<void> {
+  if (rows.length === 0) return;
+  await tx.execute(sql`
+    UPDATE ${k} AS passkey
+    SET name = incoming.name,
+      sign_count = greatest(passkey.sign_count, incoming.sign_count)
+    FROM unnest(${sql.param(rows.map(row => row.id))}::uuid[],
+      ${sql.param(rows.map(row => row.name))}::text[],
+      ${sql.param(rows.map(row => row.signCount))}::bigint[])
+      AS incoming (id, name, sign_count)
+    WHERE passkey.id = incoming.id
+      AND passkey.account_id = ${subject}
+      AND passkey.rp_id = ${rpId}
+  `);
+}
 
 async function lockMirrorAuthority(tx: UtsDb, subject: string, request: LiveSnapshot) {
   const domain = mailboxDomain(request.primary_email);
@@ -474,16 +500,9 @@ export async function reconcileWebAccount(
   if (!account) {
     // An absent account has no state to compare a fence with, so the snapshot must still carry the
     // strength a removed credential proved: the same absent-account check as the import statement.
-    if (
-      fences.length !== 0 &&
-      ((identities.length === 0 && passkeys.length === 0) ||
-        (passkeys.length === 0 && fences.some(fence => fence.legacyClass === 'passkey')))
-    )
+    if (absentAccountLacksReplacement(fences, identities.length, passkeys.length))
       return refuse('credential_recovery_required');
-    if (
-      fences.some(fence => fence.legacyClass === 'sso') &&
-      (passkeys.length === 0 || ssoRequired)
-    ) {
+    if (absentAccountSsoReplacementNeeded(fences, passkeys.length, ssoRequired)) {
       // Earlier SSO validation already guaranteed every WorkOS identity matches
       // `sso.workos_connection_id` and `authority.connection.kind === 'ok'`.
       const qualified = identities.filter(identity => {
@@ -631,19 +650,7 @@ export async function reconcileWebAccount(
         ? []
         : [{ id: row.id, name: desired.name, signCount: desired.signCount }];
     });
-    if (replayKeys.length !== 0)
-      await tx.execute(sql`
-        UPDATE ${k} AS passkey
-        SET name = incoming.name,
-          sign_count = greatest(passkey.sign_count, incoming.sign_count)
-        FROM unnest(${sql.param(replayKeys.map(row => row.id))}::uuid[],
-          ${sql.param(replayKeys.map(row => row.name))}::text[],
-          ${sql.param(replayKeys.map(row => row.signCount))}::bigint[])
-          AS incoming (id, name, sign_count)
-        WHERE passkey.id = incoming.id
-          AND passkey.account_id = ${subject}
-          AND passkey.rp_id = ${rpId}
-      `);
+    await advancePasskeyCounters(tx, subject, rpId, replayKeys);
     const feedEntries =
       account.status === 'active'
         ? replayFeedEntries.filter(entry => entry.kind !== 'blocked_account')
@@ -748,19 +755,7 @@ export async function reconcileWebAccount(
   }
   // One statement carries every retained passkey: the row, its subject and its RP stay the
   // guards, and the live counter never moves backwards.
-  if (retainedKeys.length !== 0)
-    await tx.execute(sql`
-    UPDATE ${k} AS passkey
-    SET name = incoming.name,
-      sign_count = greatest(passkey.sign_count, incoming.sign_count)
-    FROM unnest(${sql.param(retainedKeys.map(row => row.id))}::uuid[],
-      ${sql.param(retainedKeys.map(row => row.name))}::text[],
-      ${sql.param(retainedKeys.map(row => row.signCount))}::bigint[])
-      AS incoming (id, name, sign_count)
-    WHERE passkey.id = incoming.id
-      AND passkey.account_id = ${subject}
-      AND passkey.rp_id = ${rpId}
-  `);
+  await advancePasskeyCounters(tx, subject, rpId, retainedKeys);
   if (wantedMethods.size !== 0)
     await tx.execute(sql`
     INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, workos_connection_id,

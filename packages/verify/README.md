@@ -73,7 +73,7 @@ choose; pass `null` when the header is absent, and the library refuses any PAT w
 | `config.audience` | This service; the one `aud` it accepts |
 | `config.environment` | The one `env` claim it accepts, from either issuer: `production`, or `development` in a local run |
 | `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge; optional, and a verifier without one names no document |
-| `config.sts` | `{ issuer, jwks, scopeRegistry? }`; the registry defaults to `STS_SCOPE_REGISTRY` |
+| `config.sts` | `{ issuer, additionalIssuers?, jwks, scopeRegistry? }`; the registry defaults to `STS_SCOPE_REGISTRY`. `additionalIssuers` (at most two) names further exact STS `iss` values accepted during the dedicated-zone cutover; the key set still comes from `jwks` alone. An entry equal to `issuer`, to the UTS issuer or to another entry throws at `createVerifier` |
 | `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat? }` (ports below) |
 | `input` | A `Request`, its `Authorization` value, or `null`. A value over `MAX_AUTHORIZATION_LENGTH` (8,192) characters is refused with 401 `invalid_token` before it is parsed |
 | `route` | `{ issuer: 'sts' \| 'uts', scope, org?, requiresSession? }`: exactly one issuer and one scope. With `org`, the credential must name exactly that org; a credential without one is refused (UTS only) |
@@ -193,7 +193,7 @@ Code is in `src/verifier.ts` unless named; tests are table-driven, one `describe
 |---|---|---|---|
 | 1 Algorithm | `EdDSA` only, header names a `kid`; no `crit` or `b64` | `inspectSignedToken`, `jws.ts` | `rows.test.ts` row 1 |
 | 2 Signature | The JWKS key for that `kid`, Ed25519 only, over the bytes received (decoded once) | `verifyTokenSignature`, `jws.ts`, `jwks.ts` `importKeySet` | row 2; `jwks.test.ts` key-set validation |
-| 3 Issuer | Exact `iss`, checked again on the verified claims; key only from that issuer's set; no feed key; `env` equals `config.environment` | `inspectSignedToken`, `verifyTokenSignature`, the shared `KeySetCache` per issuer, kid prefixes | row 3; environment |
+| 3 Issuer | Exact `iss` (the primary, or one of `sts.additionalIssuers` for STS), checked again on the verified claims; key only from that issuer's set; no feed key; `env` equals `config.environment` | `inspectSignedToken`, `verifyTokenSignature`, the shared `KeySetCache` per issuer, kid prefixes | row 3; environment |
 | 4 Audience | One string equal to this service; an array is refused | `AccessTokenClaimsSchema` (`sts-contracts`), `verifyStsToken`, `verifyUtsToken`, `verifyPat` | row 4; PAT record checks |
 | 5 Type | `typ` is `at+jwt` | `inspectSignedToken` | row 5 |
 | 6 Time | `exp` after `iat` and after any `nbf`; then `exp`, `iat`, `nbf` with 60 s skew | `timeFailure` | row 6 |

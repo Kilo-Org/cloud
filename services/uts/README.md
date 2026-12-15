@@ -169,8 +169,8 @@ issued path). After the commit the Worker writes them to both feed objects in pa
 `/revoke`, the account API's revokes and the `/internal/` routes answer 503 when neither confirms
 (the revocation stands, and the backfill adds it); the reuse paths answer as before. A retried
 `/revoke` or account API revoke finds the credential revoked and gets its feed entry back while
-the entry lives (`uts.live_feed_entries`, `uts.live_feed_entries_of_refresh_token`, migration
-0019), so it answers success only once a feed object confirmed the entry. A failed publish logs
+the entry lives (`liveFeedEntries` in `src/revocation/store.ts`), so it answers success only
+once a feed object confirmed the entry. A failed publish logs
 kinds and counts, never ids.
 
 The two feed objects (`src/feed/UtsFeedDO.ts`) are named `<environment>:feed:<0|1>`, in the `eu`
@@ -354,14 +354,14 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 
 ## OAuth endpoints
 
-| Endpoint | Behaviour | SQL |
+| Endpoint | Behaviour | TypeScript owner |
 |---|---|---|
-| `GET /authorize` | Code with PKCE `S256`; `resource` is `urn:kilo:service:<audience>`; a first-party client binds the code to `dpop_jkt`; `state` and `iss` (RFC 9207) go back; a bad client or redirect URI is shown, never redirected; sign-in and consent come from the `AuthorizationHandoff` hook | `uts.issue_authorization_code` |
-| `POST /token` `authorization_code` | First party: DPoP proof, device session and `kilo_rt_` grant (desktop 30 days idle, 180 days total; mobile 60 and 365). Third party: grant family and its first rotating token. A first-party retry of the same request while the code's 60-second lifetime lasts gets the same grant and the same refresh token (below); any other second use of a code, a third-party one included, revokes the grant | `uts.exchange_authorization_code` |
-| `POST /token` `refresh_token` | First party: DPoP proof matched to the grant key; last use moves at most once per hour. Third party: rotation with no grace; any later use of a replaced token revokes the family and writes a feed entry, until the family's 90-day end | `uts.refresh_first_party`, `uts.refresh_third_party` |
-| `POST /token` token exchange, refresh-token subject | The home-widget exchange (below): `kilo-mobile` exchanges its grant, with a DPoP proof of its key, for a widget grant that holds only `kilo-api:home-widget.use` | `uts.exchange_home_widget_grant` |
-| `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 200 like an unknown token and writes a denied row (at most one per grant per minute); an access token is `unsupported_token_type` | `uts.revoke_refresh_token` |
-| `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `uts.introspect_refresh_token` (no audit row) |
+| `GET /authorize` | Code with PKCE `S256`; `resource` is `urn:kilo:service:<audience>`; a first-party client binds the code to `dpop_jkt`; `state` and `iss` (RFC 9207) go back; a bad client or redirect URI is shown, never redirected; sign-in and consent come from the `AuthorizationHandoff` hook | `issueCode` (`src/grants/codes.ts`) |
+| `POST /token` `authorization_code` | First party: DPoP proof, device session and `kilo_rt_` grant (desktop 30 days idle, 180 days total; mobile 60 and 365). Third party: grant family and its first rotating token. A first-party retry of the same request while the code's 60-second lifetime lasts gets the same grant and the same refresh token (below); any other second use of a code, a third-party one included, revokes the grant | `exchangeCode` (`src/grants/codes.ts`) |
+| `POST /token` `refresh_token` | First party: DPoP proof matched to the grant key; last use moves at most once per hour. Third party: rotation with no grace; any later use of a replaced token revokes the family and writes a feed entry, until the family's 90-day end | `refreshFirstParty` (`src/grants/first-party-refresh.ts`), `refreshThirdParty` (`src/grants/third-party-refresh.ts`) |
+| `POST /token` token exchange, refresh-token subject | The home-widget exchange (below): `kilo-mobile` exchanges its grant, with a DPoP proof of its key, for a widget grant that holds only `kilo-api:home-widget.use` | `exchangeHomeWidget` (`src/grants/store.ts`, `src/grants/widget.ts`) |
+| `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 200 like an unknown token and writes a denied row (at most one per grant per minute); an access token is `unsupported_token_type` | `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
+| `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `introspectRefresh` (`src/grants/first-party-refresh.ts`) (no audit row) |
 
 A registered public first-party client may authorize up to 48 of its registered scopes through
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
@@ -413,13 +413,14 @@ of its code revokes the family (OAuth 2.1 section 4.1.2); a third-party client t
 response authorizes again, and its consent stands, so it sees no consent screen. A consumed code
 with another client, redirect URI, verifier or key, or after its lifetime, still revokes the
 grant. The audit row of a mint lists the `jti` of each token the call is about to sign, and each
-token's lifetime in the same order (`tokenLifetimeSeconds`, `uts.token_lifetimes`): after a
+token's lifetime in the same order (`tokenLifetimeSeconds`): after a
 failed signing no token carries those ids, and the retry's row (`token.issued`, `rotation`
 `code_retry`) lists the ids of the tokens it signs.
 
 A blocked third-party client (`uts.third_party_clients.status`) gets nothing more: the code
 exchange, the refresh read and the introspection read each check the client's status, so the
-status change alone stops it at once. `uts.maintain_oauth_rows()` then revokes the client's live
+status change alone stops it at once. The TypeScript row maintenance (`maintainOAuthRows` in
+`src/grants/maintenance.ts`, run by the minute cron) then revokes the client's live
 families, at most 5,000 per call, each with its feed entry (`revoke_reason` `client_blocked`), so
 its live access tokens stop at the verifiers within one cron cycle plus feed propagation (they
 expire within 10 minutes anyway). The block itself stays one short statement whatever the client's
@@ -484,11 +485,11 @@ signature over `SHA-256(authenticatorData || clientDataHash)`, its App ID hash, 
 the stored one. Play Integrity: `requestHash`, the package (request and app), a verdict under 5
 minutes old, `PLAY_RECOGNIZED`, an accepted signing certificate and `MEETS_DEVICE_INTEGRITY`.
 
-**Statements and calls per mobile sign-in.** `uts.claim_code_attestation` checks the code against
+**Statements and calls per mobile sign-in.** `claimCodeAttestation` (`src/attest/statements.ts`) checks the code against
 the request (client, redirect URI, PKCE challenge, DPoP key, lifetime) before any verification, so
 a request without a valid code reaches no verifier and no Google call; it claims the code for one
 verification at a time (taken over after 15 seconds), and returns the stored key for an assertion.
-`uts.settle_code_attestation` stores a new key, moves an assertion's counter only upward, refuses
+`settleCodeAttestation` (`src/attest/statements.ts`) stores a new key, moves an assertion's counter only upward, refuses
 (one `token.denied` audit row with the reason, and the code is dead), drops the claim for a key
 stored already, or releases the claim after a retryable failure; a settle of a claim another
 request took over changes nothing. Within an isolate a second request for a code in verification
@@ -504,8 +505,10 @@ an attested exchange 2, development without config 2 (exempt, exchange); for And
 beyond the signer call; no queue message; one audit row per refusal. After a Google 429 each
 isolate answers 503 without calling Google for the `Retry-After` (60 seconds without one, at most
 5 minutes). The config is parsed once per isolate. Refresh is unchanged. App Attest keys stay
-until 400 days after their last use (`uts.maintain_attestation_rows()`, minute cron); a code's
-attestation goes with its code.
+until 400 days after their last use (minute cron); a code's
+attestation goes with its code. The minute cron's TypeScript attestation row maintenance
+(`maintainAttestationRows` in `src/attest/statements.ts`, run from `src/audit/outbox.ts`)
+deletes them.
 
 Deliberate deferrals (decision Q86): the Play licensing verdict is not checked, and the App
 Attest receipt is not stored or sent to Apple's fraud-metric service.
@@ -543,8 +546,8 @@ every mobile scope, and the extension's keychain item is readable by a second pr
 | Organization | `org` optional: an org-bound app grant names its own organization or none; a personal app grant may name any organization with an active membership whose SSO requirement the session's sign-in meets (design 5.8). The organization becomes every widget token's `org` claim; without one the widget is personal. Each widget refresh rechecks it |
 | Lifetime | The widget grant expires at the app grant's idle expiry at the time of the exchange, so it never outlives the app's sign-in. The app exchanges again when it opens (after its own refresh, which moves its idle expiry) and `refresh_token_expires_in` is under 7 days, or when the widget's organization changes. It does not exchange again while its last exchange already answered under 7 days: then the app grant itself ends within 7 days (its one-year maximum), every new widget grant would end with it, and a repeat buys nothing until a new sign-in replaces the app grant |
 | One per app grant | A new exchange revokes the previous widget grant (`replaced`, with its feed entry); at most 10 exchanges per app grant per hour, then 429 `slow_down` with `Retry-After` |
-| Revocation | `/revoke` with the widget's refresh token ends only the widget. Anything that ends the app grant (sign-out, device revoke, reuse detection, member removal, subject operations) ends the widget in the same statement (`uts.end_grant`), each grant with its own feed entry, and writes the widget's own `grant.revoked` audit row (system actor, the app grant's reason, under the environment the widget grant recorded at its exchange); the device session ends with its last grant. A device revoke that names the app grant also names its widget grants and answers every entry its statement wrote, and a `/revoke` retry of a revoked app grant republishes its widget's entry, so each call publishes the widget's entry before it succeeds. A member removal revokes an org widget of a personal app grant with the member's other org-bound grants |
-| Not allowed | A widget grant mints no ticket (`uts.issue_ticket` answers `invalid_grant`), cannot be exchanged again, and records no device sign-in or new-device notice |
+| Revocation | `/revoke` with the widget's refresh token ends only the widget. Anything that ends the app grant (sign-out, device revoke, reuse detection, member removal, subject operations) ends the widget in the same transaction (`endGrant` in `src/grants/end.ts`), each grant with its own feed entry, and writes the widget's own `grant.revoked` audit row (system actor, the app grant's reason, under the environment the widget grant recorded at its exchange); the device session ends with its last grant. A device revoke that names the app grant also names its widget grants and answers every entry its transaction wrote, and a `/revoke` retry of a revoked app grant republishes its widget's entry, so each call publishes the widget's entry before it succeeds. A member removal revokes an org widget of a personal app grant with the member's other org-bound grants |
+| Not allowed | A widget grant mints no ticket (`issueTicket` in `src/tickets/issue.ts` answers `invalid_grant`), cannot be exchanged again, and records no device sign-in or new-device notice |
 | Availability | The exchange is always offered; it takes no switch |
 
 **Wire contract.** `POST /token`, form-encoded, `DPoP` header: `grant_type`
@@ -574,7 +577,7 @@ feed publish (two feed-object calls, only when a grant was replaced) and one sig
 when the app opens and its widget grant is under 7 days from expiry, so about once per 53 days
 per device. A widget refresh is the ordinary refresh: one statement and one signer call per
 widget run with an expired token, at most one per 10 minutes per device, inside the "mint or
-refresh a user token" budget (design 3). The cascade in `uts.end_grant` adds one probe of
+refresh a user token" budget (design 3). The cascade in `endGrant` (`src/grants/end.ts`) adds one probe of
 `refresh_grants_live_widget_key` per first-party grant revoke.
 
 ## Third-party clients, consent and the broker exchange
@@ -606,9 +609,9 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   minute per network per isolate, its own window, `src/signin/limits.ts`). Past either limit
   `/authorize` answers `429 temporarily_unavailable` with `Retry-After`, and a cached client costs
   nothing. The minute cron deletes an active client that
-  no consent names one day after its cache time ended (`uts.maintain_third_party_client_rows`,
-  migration 0021). Only `uts.save_third_party_client` and `uts.extend_third_party_client` write a
-  client; the app login has no DML on the table. A Worker cannot see the address a name resolves
+  no consent names one day after its cache time ended (the TypeScript third-party client row
+  maintenance, `maintainThirdPartyClients` in `src/grants/maintenance.ts`). Only the TypeScript
+  third-party client store (`src/third-party/store.ts`) writes a client. A Worker cannot see the address a name resolves
   to, so a public name that resolves to a private address relies on Workers not reaching private
   networks.
 - **Errors before consent**: a third-party client listed its own redirect URIs, so every
@@ -620,7 +623,7 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   covers the scopes approves at once. Otherwise the page shows the client name, the metadata URL,
   the redirect, the organization and one tick box per consent line (`consentText` in
   `UTS_SCOPE_REGISTRY`). Its form posts the authorization URL back from this origin.
-  `uts.grant_third_party_consent` writes the consumed tier B pass, the consent, the
+  `grantConsent` (`src/third-party/consent-store.ts`) writes the consumed tier B pass, the consent, the
   `third_party_client_approved` notice and the audit row in one statement. A sign-in older than 10
   minutes needs the passkey step-up, which the page runs before it submits. A request whose
   redirect is not HTTPS (loopback or private-use scheme) never completes on a plain GET, even
@@ -637,7 +640,7 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   consent for this app preselects its organization if the user still belongs to it. Requests that
   require proof for a specific organization stay bound to that organization.
 - **Apps page** (`GET`/`POST /signin/apps`): it lists the account's consents, and a same-origin
-  form POST withdraws one. `uts.withdraw_third_party_consent` revokes the consent and ends each
+  form POST withdraws one. `withdrawConsent` (`src/third-party/consent-store.ts`) revokes the consent and ends each
   live family with a `third_party_family` feed entry. It never writes `revoked_before`. The page
   publishes the entries before it answers, and a page answered 202 means only the backfill will
   add them.
@@ -658,7 +661,7 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   left. It carries `act: { sub: "kilo-mcp" }`, `req`, the subject's `sid` and `client_id`, and its
   `org` only when present.
 
-  Cost per request: one statement (`uts.exchange_delegated_token`: grant or family, consent,
+  Cost per request: one transaction (`exchangeDelegated` in `src/token/delegated-store.ts`: grant or family, consent,
   subject and `kid` revocations, `token.exchanged` audit row), then one `signMany` call. The
   limits are attempt budgets, not success budgets. Each isolate allows 600 attempts a minute per
   caller workload, counted once the STS token is verified, and 60 per subject `sid`, counted once
@@ -926,8 +929,10 @@ blocked account fails at once, with no feed lookup.
 
 **The profile API key and released clients (decision D54).** The released CLI, extension and mobile
 app send one profile API key to the gateway for inference, and to the kilo-api (reads and writes)
-and Session Ingest. A UTS PAT holds one audience and one scope, so the PAT the profile page creates
-serves gateway inference only (a product choice; other PAT-eligible scopes exist). Released clients
+and Session Ingest. A UTS PAT is an immutable credential with one or more PAT-eligible scopes and
+one immutable context (`personal` or an organization, carrying verified WorkOS SSO provenance when
+minted for an SSO-required organization), resolved by every workload through the single
+STS-authenticated `POST /internal/pats/lookup` route. Released clients
 keep their legacy profile key for kilo-api and Session Ingest calls until the phase 5 client
 releases; no compatibility credential exists. The criterion 4 measure counts legacy profile-key
 issuance as a released-app path, labelled separately from UTS-issued credentials.
@@ -943,12 +948,12 @@ development entry only):
   minted (before signing; only a registry change after the grant can reach this).
 - **Organization:** a scope that needs the `org` claim is refused at `/authorize` without an
   organization, before a code is stored. A scope limited to listed membership roles
-  (`subjects.roles`) is refused inside the code and mint statements when the caller's role in the
-  bound organization is another (migration 0005, `uts.scope_org_roles` mirrors the registry and a
-  DB test holds them equal): the code statement and the exchange answer `invalid_scope` with no
+  (`subjects.roles`) is refused by the TypeScript code and mint checks when the caller's role in the
+  bound organization is another (`roleAllowsScopes` in `src/grants/refresh-queries.ts` and
+  `orgScopeRefusal` in `src/scopes/policy.ts` mirror the registry): the code store and the exchange answer `invalid_scope` with no
   code, session, grant or audit row (the exchange leaves the code unused), a first-party refresh
   answers `invalid_scope` without touching the grant or writing a row, and a third-party refresh,
-  which reads no role, refuses every such scope. Each refresh reads the role again. The statements
+  which reads no role, refuses every such scope. Each refresh reads the role again. The stores
   also return the role, and `/token` checks both again before signing.
 
 Resource indicators (RFC 8707) are exact strings: `urn:kilo:service:<audience>`, or an origin of
@@ -969,36 +974,37 @@ and validation reads, for the CLI and the mobile app, 10 minutes, no step-up, no
 organization claim, no actor. A PAT or an org bot key may carry it. The gateway checks the
 organization a request names against the subject itself.
 
-| Route | Scope | Behaviour | SQL |
+| Route | Scope | Behaviour | TypeScript owner |
 |---|---|---|---|
-| `POST /account/pats` | `uts:pats.manage` | Tier B gate (a sign-in within 10 minutes, or a passkey step-up of the same session); the scope must be registered and PAT-eligible; 90 days unless `expires_in_days` (1 to 365) says otherwise; at most 100 live PATs per account, and at most 20 created per account in any hour (429 with `Retry-After`); the PAT appears once in the answer. A gate refusal answers 401 with the RFC 9470 challenge (`insufficient_user_authentication`, `max_age="600"`) | `uts.create_pat` |
-| `GET /account/pats` | `uts:pats.manage` | The live PATs, newest first, with the last four characters | `uts.list_pats` |
-| `DELETE /account/pats/<id>` | `uts:pats.manage` | Revokes; writes a 15-minute feed entry; 204 also when already revoked, once a feed object took the entry | `uts.revoke_pat` |
-| `POST /account/orgs/<org>/bot-keys` | `uts:bot-keys.manage` | An owner or admin of the organization; tier B gate; at most 100 live keys per organization (a key flagged within 7 days counts), and at most 20 created per organization in any hour (429) | `uts.create_bot_key` |
-| `GET /account/orgs/<org>/bot-keys` | `uts:bot-keys.manage` | The live keys; a flagged key shows when it stops | `uts.list_bot_keys` |
-| `DELETE /account/orgs/<org>/bot-keys/<id>` | `uts:bot-keys.manage` | Revokes; 15-minute feed entry | `uts.revoke_bot_key` |
-| `POST /account/orgs/<org>/bot-keys/<id>/keep` | `uts:bot-keys.manage` | Keeps a flagged key before its 7-day cutoff; tier B gate, since keeping restores long-lived access | `uts.keep_bot_key` |
+| `POST /account/pats` | `uts:pats.manage` | Tier B gate (a sign-in within 10 minutes, or a passkey step-up of the same session); the scope must be registered and PAT-eligible; 90 days unless `expires_in_days` (1 to 365) says otherwise; at most 100 live PATs per account, and at most 20 created per account in any hour (429 with `Retry-After`); the PAT appears once in the answer. A gate refusal answers 401 with the RFC 9470 challenge (`insufficient_user_authentication`, `max_age="600"`) | `createPat` (`src/account/credential-writes.ts`) |
+| `GET /account/pats` | `uts:pats.manage` | The live PATs, newest first, with the last four characters | `listPats` (`src/account/store.ts`) |
+| `DELETE /account/pats/<id>` | `uts:pats.manage` | Revokes; writes a 15-minute feed entry; 204 also when already revoked, once a feed object took the entry | `revokePat` (`src/account/credential-writes.ts`) |
+| `POST /account/orgs/<org>/bot-keys` | `uts:bot-keys.manage` | An owner or admin of the organization; tier B gate; at most 100 live keys per organization (a key flagged within 7 days counts), and at most 20 created per organization in any hour (429) | `createBotKey` (`src/account/credential-writes.ts`) |
+| `GET /account/orgs/<org>/bot-keys` | `uts:bot-keys.manage` | The live keys; a flagged key shows when it stops | `listBotKeys` (`src/account/store.ts`) |
+| `DELETE /account/orgs/<org>/bot-keys/<id>` | `uts:bot-keys.manage` | Revokes; 15-minute feed entry | `revokeBotKey` (`src/account/credential-writes.ts`) |
+| `POST /account/orgs/<org>/bot-keys/<id>/keep` | `uts:bot-keys.manage` | Keeps a flagged key before its 7-day cutoff; tier B gate, since keeping restores long-lived access | `keepBotKey` (`src/account/credential-writes.ts`) |
 
 - The CLI and the web BFF `kilo-web` hold `uts:pats.manage` and `uts:bot-keys.manage` (design
-  5.5). A `kilo-web` token names its browser session in `sid`: `uts.account_session` (migration
-  0025) finds a live browser session of the token's subject that holds a BFF handle, or a CLI
+  5.5). A `kilo-web` token names its browser session in `sid`: `accountSession`
+  (`src/account/credential-reads.ts`) finds a live browser session of the token's subject that holds a BFF handle, or a CLI
   grant and its device session, and refuses a session of any other account. The token's `sub` and
   `sid` come from the same session row at the mint, so the BFF manages the credentials of its
   signed-in user only. A create's tier B gate, and a keep's, runs on that session, and the consumed
   pass names it. A session the legacy bridge created holds no UTS sign-in cookie, so its sign-in
   time (the web app's claim) never counts as a recent sign-in; only a passkey step-up of that
-  session could pass. `uts.open_tier_a_gate_pass` answers `invalid_session` for a browser session,
-  which uses `uts.open_browser_tier_a_gate_pass`. In the account audit rows `grantId` is the
+  session could pass. The grant-session gate (`openTierA` in `src/signin/gates-store.ts`) answers `invalid_session` for a browser session,
+  which uses `openBrowserTierAGatePass` in the same file. In the account audit rows `grantId` is the
   token's `sid`, and the create and keep rows and their refusals name the client (`clientId`).
 - A create writes the credential, its gate pass (consumed by that one row), the owner's in-app
   notice and the audit row in one statement. The push and email notice goes through the
   `CredentialNotices` port after the statement; slice 3.8 (security notices) implements the port,
   and until then only the in-app notice is written.
-- A create that names an organization, and a keep, lock the caller's membership row `FOR SHARE`
-  (`uts.lock_org_role`), so a concurrent `uts.remove_org_member` waits and then revokes or flags
-  the new credential, or the create waits for the removal and is refused. The 100-credential caps
-  hold under concurrent creates: the account's row lock orders PAT creates, a transaction advisory
-  lock per organization orders bot key creates.
+- A create that names an organization, and a keep, recheck the caller's organization authority
+  before writing, inside the create's transaction. Web's live directory owns membership and its
+  version; UTS holds no membership row or lock, and consumes membership removals as events
+  (`membership-removed`, below) that revoke or flag the member's credentials when they arrive.
+  The 100-credential caps hold under concurrent creates: the account's row lock orders PAT
+  creates, a transaction advisory lock per organization orders bot key creates.
 - The PAT and org bot key lookups record `last_used_at`, display metadata, at most once an hour
   after the answer in `waitUntil` (migration 0038 exempts that one-column update on active rows
   from the lifecycle trigger; 0039 grants the column on `org_bot_keys`). The lookup carries no
@@ -1006,7 +1012,8 @@ organization a request names against the subject itself.
 - PATs and bot keys are `kilo_pat_` or `kilo_bot_` plus 32 random bytes in base64url plus a
   6-character CRC-32 checksum (`src/pat/format.ts`, the format `@kilocode/verify` parses). The
   identity store keeps the SHA-256 and the last four characters; audit rows name a credential by
-  its id and `uts.credential_reference` of the hash, never by its value, its hash or its name.
+  its id and a short reference derived from its hash (`patRef`/`botKeyRef` in
+  `src/account/credential-writes.ts`), never by its value, its hash or its name.
 - A refused gate writes at most one `ai.kilo.uts.gate.refused` row per grant, or per browser
   session, per minute.
 - `POST /internal/authority/membership-removed` (scope `uts:authority.sync`, workload `web`)
@@ -1016,20 +1023,21 @@ organization a request names against the subject itself.
   entries; credentials of other organizations and personal ones stay. `removed` and `demoted`
   both flag the bot keys the member created in that organization (they stop 7 days later unless
   an admin keeps them), and each account in `notify` UTS holds, other than the member, gets one
-  `bot_key_flagged` notice. UTS keeps no membership state, so nothing is version-compared. A
+  `bot_key_flagged` notice. Web's live directory owns membership and its version; UTS keeps no
+  membership state and is only the removal-event consumer here, so nothing is version-compared. A
   repeat answers `already_applied`, the same `operation_id` with another body answers `400`, and
   an account UTS does not hold answers `no_subject`.
-- `uts.open_tier_a_gate_pass` opens a tier A pass for the sign-in method and email actions: a
+- `openTierA` (`src/signin/gates-store.ts`) opens a tier A pass for the sign-in method and email actions: a
   sign-in within 10 minutes with the account's strongest method, the emailed code (and the code to
   the new address for an email change, which must be another address), and no method added in the
   last 24 hours for a removal or an email change. Each tier A code row records whether it went to
   the primary address (`current`) or the new one (`new`), and each code counts only in its own
   role. The service that sends a `current` code, and the caller of the gate, hash the account's
   primary address itself, never an address from the request.
-- `uts.open_browser_tier_a_gate_pass` (migration 0020) opens the same tier A pass for the browser
+- `openBrowserTierAGatePass` (`src/signin/gates-store.ts`) opens the same tier A pass for the browser
   session a cookie names, with the same checks on that session's sign-in; passkey registration and
   an in-session method link consume a pass of their own browser session, which
-  `uts.open_tier_a_gate_pass` (a grant's device session) cannot open. No route opens a pass or
+  `openTierA` (a grant's device session) cannot open. No route opens a pass or
   sends a tier A code yet: both wait for the account pages and the mail sender.
 - `/internal/pats/lookup` is the lookup port of `@kilocode/verify` for verifiers: the
   lowercase-hex SHA-256 in, `found`, `not_found`, `rate_limited` or `unavailable` out
@@ -1078,7 +1086,7 @@ organization a request names against the subject itself.
   `/account/devices/{list,revoke}` (`@kilocode/uts-contracts` `browser-sessions.ts`). `list`
   answers the caller's active root device grants (at most 100) with their client, label,
   platform, organization and sign-in times; `token` takes an optional `org` (design 5.8):
-  `uts.mint_web_session_token` checks the live browser handle, organization SSO policy, and the
+  `mintBrowserToken` (`src/token/browser-store.ts`) checks the live browser handle, organization SSO policy, and the
   scope's role restrictions. The Web BFF can send `inherited_membership` for an organization
   resource scope after checking effective membership and the parent-inclusive SSO policy live.
   The token names the child organization, and the issuance audit records the inherited source.
@@ -1158,24 +1166,24 @@ way, before it asks for a challenge when the browser has already answered. The p
 `connect-src` names `https://<WEBAUTHN_RP_ID>/.well-known/webauthn`, the URL the browser fetches
 for the related-origin check.
 
-| Route | Behaviour | SQL |
+| Route | Behaviour | TypeScript owner |
 |---|---|---|
-| `GET /signin/oauth/<provider>/start` | Stores the flow (`state` hash, binder hash, return path) and redirects to the provider; `intent=link&gate_pass=<id>` adds the method to the signed-in account instead | `uts.start_sign_in_flow` |
-| `GET /signin/oauth/<provider>/callback` (`POST` for Apple, `form_post`) | Exchanges the code, checks the identity, then consumes the flow and signs in or links | `uts.complete_provider_sign_in` |
-| `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | `uts.start_sign_in_flow` |
-| `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `uts.complete_provider_sign_in` |
-| `POST /signin/email/start` | While the environment offers SSO and the form has no `route=email`, the domain lookup runs first (counted in its own lookup window): an address whose domain has one active SSO connection whose org requires SSO starts SSO as `POST /signin/sso/start` does, with no Turnstile check (it sends nothing); an org that enforces SSO only optionally gets a choice page (the organization, or this email route with `route=email`, so an email-only account or a down identity provider keeps a way in); an `off` policy (the sync keeps the connection and domain) gets the email; a failed lookup answers 503 with `Retry-After` when it can be retried, otherwise 500. Any other address, with Mailgun: a form without a Turnstile token gets the check step, a page with the widget that posts the address again with `route=email` and counts no write; then the Turnstile token is checked (a refused token shows the check step again, 400), then the recipient rule; then the email is stored (link hash, keyed code hash) and sent through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
-| `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `uts.verify_email_code` |
+| `GET /signin/oauth/<provider>/start` | Stores the flow (`state` hash, binder hash, return path) and redirects to the provider; `intent=link&gate_pass=<id>` adds the method to the signed-in account instead | `startFlow` (`src/signin/providers/flow-store.ts`) |
+| `GET /signin/oauth/<provider>/callback` (`POST` for Apple, `form_post`) | Exchanges the code, checks the identity, then consumes the flow and signs in or links | `completeFlow` (`src/signin/providers/flow-store.ts`) |
+| `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | `startFlow` (`src/signin/providers/flow-store.ts`) |
+| `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `completeFlow` (`src/signin/providers/flow-store.ts`) |
+| `POST /signin/email/start` | While the environment offers SSO and the form has no `route=email`, the domain lookup runs first (counted in its own lookup window): an address whose domain has one active SSO connection whose org requires SSO starts SSO as `POST /signin/sso/start` does, with no Turnstile check (it sends nothing); an org that enforces SSO only optionally gets a choice page (the organization, or this email route with `route=email`, so an email-only account or a down identity provider keeps a way in); an `off` policy (the sync keeps the connection and domain) gets the email; a failed lookup answers 503 with `Retry-After` when it can be retried, otherwise 500. Any other address, with Mailgun: a form without a Turnstile token gets the check step, a page with the widget that posts the address again with `route=email` and counts no write; then the Turnstile token is checked (a refused token shows the check step again, 400), then the recipient rule; then the email is stored (link hash, keyed code hash) and sent through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `startEmail` (`src/signin/email/store.ts`) |
+| `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `verifyEmailCode` (`src/signin/email/store.ts`) |
 | `GET /signin/email/link` | The emailed link's landing page; the token is in the fragment (`#t=`), which the browser never sends. Its script posts the token with `step=review`, or says the link is incomplete when the fragment is missing. A link pasted into a tab already on this path changes only the fragment and loads nothing, so the script does the same on `hashchange`. A link with `?token=` (the form before the fragment) is answered "This link has expired. Request a new link." without the token. A mail scanner changes nothing | none |
 | `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
-| `POST /signin/email/link` `step=confirm` | Signs in with the link, once | `uts.complete_email_link` |
-| `GET /device` | `verification_uri_complete` is `/device#user_code=XXXX-XXXX`: the script keeps the code in the tab's `sessionStorage` (10 minutes) and fills the entry field from it, before and after a sign-in, so each tab keeps its own code. `?flow=<32 hex>` names a continuation: a `__Host-uts_device_<id>` cookie (10 minutes, `HttpOnly`, `Secure`, `SameSite=Lax`) whose code this response hands to the tab, and ends; the script drops the id from the address bar only once the code is handed over, so a reload after a 503 still finds it, and on a page without the handoff it leaves no query but one well-formed id (a 503 that came before the query link's 303 keeps no `user_code`). A link of the query form (`?user_code=`, issued before the fragment form) gets a 303 that starts a continuation only when `Sec-Fetch-Site` is `none` or `same-origin`, else a 303 to the empty `/device`. A provider, SSO or email sign-in whose stored return path is of that query form finishes with a continuation instead. A live session that is a stale SSO sign-in with no passkey and no fresh step-up starts its domain SSO at once, for a top-level navigation with complete Fetch Metadata only, bound in the flow's stored return path to that session and account, so the callback refuses if the session was signed out, revoked or replaced; the callback returns here with the code still linked for a provider or email sign-in, while an automatic renewal clears the stored code so the user retypes it once on the fresh session, and a failed start keeps the continuation | `uts.read_browser_session`, `uts.start_sign_in_flow` |
-| `POST /device` | Looks up the code (and counts a wrong one). The approval page shows the signed-in account's primary email, offers **Not you? Sign out**, and clears the tab's stored code on its `device-approval`, `device-retry` and `device-message` pages. An automatic SSO renewal clears it on its `continue` page too, so the user retypes the code once on the fresh session; an `unavailable` failure page keeps the code for a retry. A stale SSO session with no passkey starts its domain SSO instead of the no-passkey notice, when the domain has one, bound in the flow to that session and account; the notice stays for a passkey removed or a sign-in aged out after the page rendered | `uts.read_device_code`, `uts.start_sign_in_flow` |
-| `POST /device/decision` | Approves or denies the device sign-in only if the same browser session is still signed in | `uts.decide_device_code` |
-| `POST /device/sign-out` | Ends the issuer session shown on the approval page if it is still current. Returns to `/device` so the user can re-enter the code | `uts.end_issuer_browser_session` |
-| `POST /signin/native/challenge` | The mobile app's one-time challenge. Apple and Google store the same sign-in flow the web sign-in starts and answer `challenge_id`, `challenge` and the ID-token `nonce`; the passkey answers the WebAuthn options. `kilo-mobile` only, in the anonymous-write windows | `uts.start_sign_in_flow`, or the passkey challenge statement |
-| `POST /signin/native/email/start` | Sends the sign-in email (link and six-digit code) to the app; an address whose organization requires SSO answers `sso_required` | `uts.start_email` |
-| `POST /signin/native/token` | Verifies the ID token, email code or passkey assertion with the pages' own checks, consumes the challenge once, starts the same session, then issues one authorization code bound to the request's PKCE challenge, redirect URI and DPoP key | `uts.complete_provider_sign_in`, `uts.verify_email_code`, `uts.complete_passkey_sign_in` |
+| `POST /signin/email/link` `step=confirm` | Signs in with the link, once | `completeEmailLink` (`src/signin/email/store.ts`) |
+| `GET /device` | `verification_uri_complete` is `/device#user_code=XXXX-XXXX`: the script keeps the code in the tab's `sessionStorage` (10 minutes) and fills the entry field from it, before and after a sign-in, so each tab keeps its own code. `?flow=<32 hex>` names a continuation: a `__Host-uts_device_<id>` cookie (10 minutes, `HttpOnly`, `Secure`, `SameSite=Lax`) whose code this response hands to the tab, and ends; the script drops the id from the address bar only once the code is handed over, so a reload after a 503 still finds it, and on a page without the handoff it leaves no query but one well-formed id (a 503 that came before the query link's 303 keeps no `user_code`). A link of the query form (`?user_code=`, issued before the fragment form) gets a 303 that starts a continuation only when `Sec-Fetch-Site` is `none` or `same-origin`, else a 303 to the empty `/device`. A provider, SSO or email sign-in whose stored return path is of that query form finishes with a continuation instead. A live session that is a stale SSO sign-in with no passkey and no fresh step-up starts its domain SSO at once, for a top-level navigation with complete Fetch Metadata only, bound in the flow's stored return path to that session and account, so the callback refuses if the session was signed out, revoked or replaced; the callback returns here with the code still linked for a provider or email sign-in, while an automatic renewal clears the stored code so the user retypes it once on the fresh session, and a failed start keeps the continuation | `readDeviceEntrySession` (`src/signin/device/store.ts`), `startFlow` (`src/signin/providers/flow-store.ts`) |
+| `POST /device` | Looks up the code (and counts a wrong one). The approval page shows the signed-in account's primary email, offers **Not you? Sign out**, and clears the tab's stored code on its `device-approval`, `device-retry` and `device-message` pages. An automatic SSO renewal clears it on its `continue` page too, so the user retypes the code once on the fresh session; an `unavailable` failure page keeps the code for a retry. A stale SSO session with no passkey starts its domain SSO instead of the no-passkey notice, when the domain has one, bound in the flow to that session and account; the notice stays for a passkey removed or a sign-in aged out after the page rendered | `readDeviceCode` (`src/signin/device/store.ts`), `startFlow` (`src/signin/providers/flow-store.ts`) |
+| `POST /device/decision` | Approves or denies the device sign-in only if the same browser session is still signed in | `decideDeviceCode` (`src/signin/device/store.ts`) |
+| `POST /device/sign-out` | Ends the issuer session shown on the approval page if it is still current. Returns to `/device` so the user can re-enter the code | `endIssuerBrowserSession` (`src/bff/session-end.ts`) |
+| `POST /signin/native/challenge` | The mobile app's one-time challenge. Apple and Google store the same sign-in flow the web sign-in starts and answer `challenge_id`, `challenge` and the ID-token `nonce`; the passkey answers the WebAuthn options. `kilo-mobile` only, in the anonymous-write windows | `startFlow` (`src/signin/providers/flow-store.ts`), or the passkey challenge store |
+| `POST /signin/native/email/start` | Sends the sign-in email (link and six-digit code) to the app; an address whose organization requires SSO answers `sso_required` | `startEmail` (`src/signin/email/store.ts`) |
+| `POST /signin/native/token` | Verifies the ID token, email code or passkey assertion with the pages' own checks, consumes the challenge once, starts the same session, then issues one authorization code bound to the request's PKCE challenge, redirect URI and DPoP key | `completeFlow` (`src/signin/providers/flow-store.ts`), `verifyEmailCode` (`src/signin/email/store.ts`), `signInWithMethod` (`src/signin/identity-settlement.ts`) |
 | `GET /signin/assets/signin.js` | The pages' one script. Pages load it as `?v=<hash of the script>`; that version is cached as immutable for a year, any other `v` is answered with `no-store` | none |
 
 Native sign-in (`src/signin/native/`) serves `kilo-mobile` without a system browser and without a
@@ -1280,8 +1288,9 @@ so a callback's code never reaches the invocation logs, and the callback page se
 ### Accounts and linking (design 5.2)
 
 - A known method signs in to its account. A blocked account, or an account whose address is in a
-  verified domain of an org that requires SSO (for any method but SSO, passkeys included: 0009
-  redefines `uts.complete_passkey_sign_in()`), is refused.
+  verified domain of an org that requires SSO (for any method but SSO, passkeys included;
+  migration 0009 historically redefined `uts.complete_passkey_sign_in()`, whose settlement now
+  lives in `src/signin/identity-settlement.ts`), is refused.
 - An email sign-in code or link can sign in to the one account that holds the address as its
   primary email. A provider's profile email never links a new method to an existing account.
   To add a provider, sign in with an existing method and then link it from account settings.
@@ -1363,11 +1372,11 @@ mail setting they answer 500 and log `uts.signin.misconfigured` with the names.
 
 Cost per email start with Mailgun: while the environment offers SSO, one SSO-domain lookup
 statement (none with `route=email`); then one siteverify call and, once it passed, one
-`uts.start_email_sign_in` statement and one Mailgun `POST /v3/<domain>/messages`; no audit row and
+`startEmail` (`src/signin/email/store.ts`) transaction and one Mailgun `POST /v3/<domain>/messages`; no audit row and
 no queue message (an unauthenticated write names no account). An SSO domain costs the lookup and
 then the SSO start. A form without a token costs only the lookup. A refusal by the recipient rule
 costs the siteverify call only; a refused address form or the anonymous-write limit makes no
-network call and no statement. A code entry is still one `uts.verify_email_code` statement; the
+network call and no statement. A code entry is still one `verifyEmailCode` (`src/signin/email/store.ts`) transaction; the
 network count adds one primary-key probe, and one upsert on a wrong code. Neither route is on a
 section 3 hot path.
 
@@ -1391,9 +1400,10 @@ Open items before deploy:
   bound the rest. The code emails themselves have no total cap, because anyone could then spend
   the owner's emails and lock the owner out; a link already sent keeps working past the link-only
   cap. A code entry without a code hash raises 22004 (migration 0022).
-- The minute cron calls `uts.maintain_provider_sign_in_rows()` beside
-  `uts.maintain_sign_in_rows()` (`src/audit/maintenance.ts`), so flow, email and network-count
-  rows do not grow without bound.
+- The minute cron calls the TypeScript provider sign-in row maintenance
+  (`maintainProviderSignInRows` in `src/signin/providers/maintenance.ts`, via
+  `src/audit/maintenance.ts`) beside the sign-in row maintenance (`maintainSignInRows` in
+  `src/bff/session-maintenance.ts`), so flow, email and network-count rows do not grow without bound.
 
 ### Configuration
 
@@ -1470,12 +1480,15 @@ after the deploy ("Production sign-in providers") prove the provider side.
 
 Design 5.13 and 8.4; migration `0010_notices.sql`, code in `src/notices/`.
 
-**Sign-in recording.** Every new session records a sign-in in the statement that creates it, by an
-`AFTER INSERT` trigger: on `uts.refresh_grants` for a device sign-in (the device is the grant's
-DPoP key, the network comes from its device session) and on `uts.browser_sessions` for a browser
+**Sign-in recording.** Every new session records a sign-in in the transaction that creates it,
+through the TypeScript notice writers in `src/notices/sign-in.ts`: `recordBrowserSignIn`, called
+from the browser sign-in settlement (`src/signin/identity-settlement.ts`), for a browser session
 (the device is `device_key_hash`, which the web BFF sets from the browser's per-install key; NULL
-counts as a new device every time). The trigger upserts `uts.known_devices` and
-`uts.known_networks` and writes `uts.sign_ins`, which keeps the newest 50 sign-ins per account. A
+counts as a new device every time), and `recordDeviceSignIn`, called from the first-party code
+exchange (`src/grants/codes.ts`) and the device exchange (`src/signin/device/exchange-store.ts`),
+for a device sign-in (the device is the grant's DPoP key, the network comes from its device
+session). The writers upsert `uts.known_devices` and
+`uts.known_networks` and write `uts.sign_ins`, which keeps the newest 50 sign-ins per account. A
 network is `as<number>` when the autonomous system is known, else the /24 (IPv4) or /48 (IPv6)
 prefix; a row unseen for 90 days counts as new again. The `new_device_network` notice fires only
 when both the device and the network are new: a new address in a known autonomous system, or a
@@ -1484,11 +1497,16 @@ concurrent sign-ins from one new device and network fire one notice. A sign-in w
 data fires nothing. The account's first sign-in sets the baseline and fires nothing; an account
 has a baseline once it has a known network, a recorded sign-in or another live session, and
 migration 0010 fills `known_devices` and `known_networks` from the live grants and sessions that
-exist when it runs, so an account that predates it is not treated as new.
+exist when it runs, so an account that predates it is not treated as new. Each issuer recognizes
+prior contexts only from its own history: UTS records the sign-ins above, and Web keeps its own
+history marker and notice interval for its sign-ins (`recordSignInContext` in the web app's
+`src/lib/auth/sign-in-context.ts`), so during the migration neither ledger describes every
+sign-in, and a device or network new to one issuer can be known to the other. Account-wide
+history would be a separate feature; the notice copy, cadence and ledgers here are unchanged.
 
 **Notices.** A `uts.notices` row is the in-app notice, which the security page always shows. Its
 producer writes it in the statement of the change (the PAT and bot key statements, the sign-in
-trigger, later the method, email, device, CI policy, consent and revoke statements). `details`
+recording writers, later the method, email, device, CI policy, consent and revoke statements). `details`
 holds the fields the text reads (`deviceKind`, `country`, `city`, `credential`, `method`, `change`,
 `actor`, `flaggedKeys`), never a link or an email address. A trigger stores the account's primary
 email in `recipient_email` when the row is written; an email change puts the replaced address in
@@ -1523,7 +1541,7 @@ same dark theme. A block takes text and escapes it; only the sign-in email uses 
 **Delivery.** One delivery round is three steps, each its own statement or call, and the
 identity-store connection is not held while a provider answers:
 
-1. Claim (`uts.claim_notice`, `uts.claim_credential_notice`, `uts.claim_due_notices`): `pending`
+1. Claim (`claimNotice`, `claimCredentialNotice` and `claimDueNotices` in `src/notices/store.ts` and `src/notices/dispatch.ts`): `pending`
    to `sending` with a new claim id; rows another statement holds are skipped, so one round runs
    once. A claim older than 5 minutes (its Worker stopped) can be claimed again before the third
    round. A pending notice written more than 24 hours ago is never claimed. The credential claim
@@ -1535,7 +1553,7 @@ identity-store connection is not held while a provider answers:
    never retried, and email still goes out. A push call that throws is retried like a timeout
    (also logged as `uts.notice.push_refused`): a binding throws for a network or deploy fault as
    well as for a refusal, so a push-only notice is not given up after one fault.
-3. Finish (`uts.finish_notice`) with the round's attempts, one `uts.notice_attempts` row each. The
+3. Finish (`finishNotice` in `src/notices/store.ts`) with the round's attempts, one `uts.notice_attempts` row each. The
    notice is `pending` again (1 minute after round 1, 5 after round 2) while a planned channel only
    failed retryably, else `delivered` when a channel sent it, else `failed`. A finish under a claim
    that is no longer current changes nothing (`stale_claim`).
@@ -1547,7 +1565,7 @@ attempt sent them, else failed), without sending them. The account API's `Creden
 wrote and delivers it at once; `sweepNotices` delivers every other due notice and the retries:
 it claims 20 at a time, oldest first, and claims again while a claim comes back full, at most 5
 times and never 30 seconds after the pass began (up to 100 a minute), so a burst drains instead of
-waiting past the 24-hour limit. Then it runs one retention step (`uts.maintain_notice_rows`, at most 500
+waiting past the 24-hour limit. Then it runs one retention step (`maintainNoticeRows` in `src/notices/store.ts`, at most 500
 rows of each kind): known devices and networks unseen for 90 days, and finished notices with
 their attempts 400 days after they were written.
 
@@ -1653,16 +1671,19 @@ Outcomes: `200 applied | already_applied | no_subject`; `409 retry_later` (with 
 `401`/`403` for the token; `503 temporarily_unavailable` with `Retry-After`. The outbox retries
 only `503`, `retry_later` and network errors.
 
-**Source versions and tombstones.** Each kind of authority has its own high-water mark:
-`uts.accounts.status_version` for block and unblock, `email_version` for the primary email, and
-each membership row's `event_version`. A block, unblock, email sync or membership change older
-than its own mark is superseded (`already_applied`, nothing changes); revocations and session ends
-neither read nor raise a mark. An operation for a subject UTS does not hold answers `no_subject`
-and writes a tombstone. `uts.import_account` reads them first: a deletion refuses the import for
-good, a block imports the account blocked (unless a later unblock), a revoke sets
-`revoked_before`, and an import older than any tombstone is `stale`. `uts.subject_revoked_since`
-reads the account's `revoked_before` too, so a legacy session issued before a revocation stays
-refused after the 70-minute feed row expired.
+**Source versions and tombstones.** Account authority has its own high-water marks in UTS:
+`uts.accounts.status_version` for block and unblock, and `email_version` for the primary email.
+Membership is not one of them: Web's live directory owns membership and its version, UTS holds
+no membership row, and a membership change reaches UTS only as a removal event (above), applied
+once by `operation_id`. A block, unblock or email sync older than its own mark is superseded
+(`already_applied`, nothing changes); revocations and session ends neither read nor raise a
+mark. An operation for a subject UTS does not hold answers `no_subject` and writes a tombstone.
+The TypeScript import (`importAccountRows` in `src/subjects/account-import.ts`) reads them first: a
+deletion refuses the import for good, a block imports the account blocked (unless a later
+unblock), a revoke sets `revoked_before`, and an import older than any tombstone is `stale`. The
+subject-revoked check (`subjectRevoked` in `src/exchange/bot-runtime.ts`) reads the account's
+`revoked_before` too, so a legacy session issued before a revocation stays refused after the
+70-minute feed row expired.
 
 **Import** (`AccountImportRequestSchema`): the app user id (never `uts_`), the primary email, the
 status, the verified provider identities with their link times, the SSO tie
@@ -2162,8 +2183,8 @@ its Hyperdrive configs, and those configs run with caching disabled.
 | Role | Logins | Hyperdrive config | Privileges |
 |---|---|---|---|
 | `uts_owner` | none | none | Owns the objects; the admin login acts as it during migrations. Holds the privileges of every UTS login (no SET), so `uts.end_long_transactions()` can end their sessions |
-| `uts_app` | `uts_app_a`, `uts_app_b` | Primary: mint, sign-in, refresh, revoke, account API, audit relay | DML on the ungated credential tables; on gated rows (CI trust policies, third-party consents) SELECT, DELETE and UPDATE of lifecycle columns only; PATs, org bot keys and gate passes SELECT only, written only through the account functions (migration 0005); codes, grants, device sessions, third-party families and tokens, revocations and DPoP proof `jti`s only through the OAuth functions, and passkeys, browser sessions, step-ups, device codes, tickets, WebAuthn challenges, sign-in methods, email codes and wrong user-code counts only through the sign-in functions (migration 0008), keeping SELECT on them; notices SELECT only, written by the statement of a change and moved only by the notice functions (migration 0020); INSERT on chosen audit columns and SELECT on audit rows; SELECT on relay watermarks, which it moves only through `uts.advance_audit_watermark()`; `uts.maintain_audit_partitions()`, `uts.maintain_oauth_rows()`, `uts.maintain_sign_in_rows()`, `uts.maintain_provider_sign_in_rows()` and `uts.end_long_transactions()` |
-| `uts_pat` | `uts_pat_a`, `uts_pat_b` | PAT lookups | `uts.lookup_pat(bytea)` and `uts.lookup_bot_key(bytea)` only |
+| `uts_app` | `uts_app_a`, `uts_app_b` | Primary: mint, sign-in, refresh, revoke, account API, audit relay | The TypeScript account, grant, sign-in and notice stores run their transactions under this role. See the grants in the Drizzle journal and the checks in `test/db/privileges.test.ts` for table and column access. The relay advances its watermark via `advance` in `src/audit/outbox.ts`. The minute cron runs `src/audit/maintenance.ts` and `uts.end_long_transactions()`. |
+| `uts_pat` | `uts_pat_a`, `uts_pat_b` | PAT lookups | `uts.lookup_pat_v2(bytea)` and `uts.lookup_bot_key(bytea)` only |
 | `uts_reader` | `uts_reader_a`, `uts_reader_b` | Replica: account views | SELECT on the `uts_read` views; read-only transactions by default |
 
 Each group has two logins. UTS rotates the password of the idle login and then switches each
@@ -2361,18 +2382,17 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   holds a constant `gate_pass_action` column, a foreign key on (pass, account, action) and a unique
   pass id. A pass is never swept while a credential refers to it: those foreign keys refuse the
   delete, and an org bot key lets go of its pass only once it is flagged, kept or revoked.
-- No login role writes a gate pass or a gated row. A tier B gate is decided inside the statement
-  that writes the credential: `uts.write_gated_pat` and `uts.write_gated_bot_key` compute the
-  checks the caller's session meets now (`uts.tier_b_checks`: a sign-in or a passkey step-up of
-  that session within 10 minutes), then write the pass already consumed and the credential that
-  names it in one statement. No statement takes a pass id from its caller, so an expired, used or
-  released pass can serve nothing. These write steps have no grant; the account API's SECURITY
-  DEFINER statements `uts.create_pat` and `uts.create_bot_key` (migration 0005) call them and
-  write the audit row and the notice in the same statement. They check the organization's SSO
-  rule before the write step, without a lock, so the write step takes the account row lock before
-  any membership lock. Only PATs and org bot keys have a write step here: the write paths for CI
-  trust policies, third-party consents and device approval arrive in later pull requests, and
-  until then none of these flows has a write path.
+- No login role writes a gate pass or a gated row. Historically (migrations 0005 and 0008), a tier
+  B gate was decided inside the statement that writes the credential: `uts.write_gated_pat` and
+  `uts.write_gated_bot_key` computed the checks the caller's session meets now
+  (`uts.tier_b_checks`: a sign-in or a passkey step-up of that session within 10 minutes), then
+  wrote the pass already consumed and the credential that names it in one statement. That
+  plpgsql surface is dropped; the TypeScript credential writes (`createPat` and `createBotKey`
+  in `src/account/credential-writes.ts`, with `tierBChecks` in `src/signin/gates-store.ts`) now
+  decide the gate and write the audit row and the notice in the same transaction. Only PATs and
+  org bot keys have a write step here: the write paths for CI trust policies, third-party
+  consents and device approval arrive in later pull requests, and until then none of these flows
+  has a write path.
 - A PAT bound to an organization, and every org bot key, needs an active membership (owner or
   admin for a bot key), which the account statements read from Web's live authority; the identity
   store keeps no membership row. An account holds at most 100 live PATs and an organization at
@@ -2478,8 +2498,8 @@ count stops at its longest delay so an idle shard writes nothing. A batch the qu
 failure is sent again under the same sequence numbers, and the audit relay service dedupes it
 against its archive, so a shard has no gap and no lost row.
 
-The watermark moves only through `uts.advance_audit_watermark()` (migration 0002, SECURITY
-DEFINER); the app login has no UPDATE on the watermarks. The function locks the shard's row and
+The watermark moves only through the relay's TypeScript `advance` step (`src/audit/outbox.ts`, run
+by `src/audit/relay.ts`); the app login has no UPDATE on the watermarks. The step locks the shard's row and
 accepts a move only from the current `last_seq`, forward, to a row of the shard below the oldest
 open transaction, and only when the sequence advances by exactly the count of the shard's rows it
 passes (1 to 500, one index range read). A login that moves a watermark without sending therefore
@@ -2599,13 +2619,14 @@ spread ages:
 
 ### OAuth row maintenance
 
-The app login cannot delete credential rows, so `uts.maintain_oauth_rows()` (SECURITY DEFINER)
-removes the rows no statement reads again and ends the families of blocked clients. Each call
-handles at most 5,000 rows of each kind and returns one `(kind, deleted)` row per kind. The minute
-cron calls it until every count is under 5,000 (at most 20 calls per run). `uts_app` holds EXECUTE
-on it; it takes no input and every step is time- or status-gated, so a caller can only do the same
-work sooner. A dedicated maintenance role needs its own login and Hyperdrive config, and is not
-provisioned yet. It handles:
+The app login cannot delete credential rows, so the TypeScript OAuth row maintenance
+(`maintainOAuthRows` in `src/grants/maintenance.ts`, run by the minute cron through
+`src/audit/maintenance.ts`) removes the rows no transaction reads again and ends the families
+of blocked clients. Each call handles at most 5,000 rows of each kind and returns one
+`(kind, deleted)` row per kind. The minute cron calls it until every count is under 5,000 (at
+most 20 calls per run). It takes no input and every step is time- or status-gated, so a caller
+can only do the same work sooner. A dedicated maintenance role needs its own login and
+Hyperdrive config, and is not provisioned yet. It handles:
 
 | Rows | When | Why that is safe |
 |---|---|---|
@@ -2623,9 +2644,10 @@ for 10k, 50k and 200k clients: 1,250, 6,250 and 25,000 per minute; in a steady s
 age out at the rate they arrive, at most the same per third-party family, so a cron that runs
 every minute makes 1 to 5 calls.
 
-`uts.maintain_sign_in_rows()` (migration 0008) does the same for the sign-in rows, on the same
-terms (5,000 per kind per call, no input, time-gated, `uts_app`), and the minute cron calls it
-beside `uts.maintain_oauth_rows()`, with `uts.maintain_provider_sign_in_rows()` (migration 0009):
+The TypeScript sign-in row maintenance (`maintainSignInRows` in `src/bff/session-maintenance.ts`) does the
+same for the sign-in rows, on the same terms (5,000 per kind per call, no input, time-gated),
+and the minute cron calls it beside the OAuth row maintenance, with the provider sign-in row
+maintenance (`maintainProviderSignInRows` in `src/signin/providers/maintenance.ts`):
 
 | Rows | When | Why that is safe |
 |---|---|---|
@@ -2664,9 +2686,9 @@ primary-key probes for the rows that hang off it (`test/db/index-probes.test.ts`
 
 | Read | Indexes |
 |---|---|
-| Mint and first-party refresh (`uts.read_refresh_grant`) | `refresh_grants_token_hash_key`, then `device_sessions_pkey`, `accounts_pkey` |
-| Third-party refresh (`uts.read_third_party_refresh_token`) | `third_party_refresh_tokens_token_hash_key`, then `third_party_grant_families_pkey`, `third_party_clients_pkey`, `third_party_consents_pkey`, `accounts_pkey` |
-| Replaced third-party token (`uts.read_rotated_third_party_token`), only when the hash is no current token | `third_party_rotated_tokens_pkey`, then `third_party_grant_families_pkey` |
+| Mint and first-party refresh (`readFirstPartyRefresh` in `src/grants/refresh-queries.ts`) | `refresh_grants_token_hash_key`, then `device_sessions_pkey`, `accounts_pkey` |
+| Third-party refresh (`readThirdPartyRefresh` in `src/grants/refresh-queries.ts`) | `third_party_refresh_tokens_token_hash_key`, then `third_party_grant_families_pkey`, `third_party_clients_pkey`, `third_party_consents_pkey`, `accounts_pkey` |
+| Replaced third-party token (the rotated-token read in `src/grants/refresh-queries.ts`), only when the hash is no current token | `third_party_rotated_tokens_pkey`, then `third_party_grant_families_pkey` |
 | PAT lookup (`uts.lookup_pat`) | `personal_access_tokens_token_hash_key`, then `accounts_pkey` |
 | Org bot key lookup (`uts.lookup_bot_key`) | `org_bot_keys_token_hash_key` |
 | Web session check | `browser_sessions_token_hash_key` |

@@ -10,7 +10,11 @@ import {
   resolveWorkloadSecrets,
   type FolderCopy,
 } from '../../src/bundle/resolve';
-import { BUNDLE_OBJECT_DEADLINE_MS, STALE_AFTER_MS } from '../../src/constants';
+import {
+  BUNDLE_OBJECT_DEADLINE_MS,
+  RETAINED_LAST_GOOD_MAX_MS,
+  STALE_AFTER_MS,
+} from '../../src/constants';
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
 import { BundleDO } from '../fixtures/worker';
@@ -1229,6 +1233,39 @@ describe('retained last-good stamping and stale marking', () => {
     expect(back.retainedSince).toEqual({});
   });
 
+  it('keeps a retained value at cap - 1ms and drops it, unstamped, at cap + 1ms', () => {
+    const first = acceptFolderRead(READ, PREVIOUS, 'prod', new Map(), ALIASES, 1_000);
+    expect(first.retainedSince).toEqual({ [KEY]: 1_000 });
+
+    const underCap = acceptFolderRead(
+      READ,
+      first.copy,
+      'prod',
+      new Map(),
+      ALIASES,
+      1_000 + RETAINED_LAST_GOOD_MAX_MS - 1,
+      first.retainedSince
+    );
+    expect(entryOf(underCap.copy)).toMatchObject({ value: 'old-value' });
+    expect(underCap.retainedSince).toEqual({ [KEY]: 1_000 });
+    expect(underCap.copy.refused).toEqual([{ path: PATH, name: 'FROM_SHARED', version: 7 }]);
+    expect(underCap.newlyRefused).toEqual([]);
+
+    const overCap = acceptFolderRead(
+      READ,
+      underCap.copy,
+      'prod',
+      new Map(),
+      ALIASES,
+      1_000 + RETAINED_LAST_GOOD_MAX_MS + 1,
+      underCap.retainedSince
+    );
+    expect(entryOf(overCap.copy)).toBeUndefined();
+    expect(overCap.retainedSince).toEqual({});
+    expect(overCap.copy.refused).toEqual([{ path: PATH, name: 'FROM_SHARED', version: 7 }]);
+    expect(overCap.newlyRefused).toEqual([]);
+  });
+
   it('seals bundle secrets with no retention key, so an older binary can open them', async () => {
     const bundle = await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } });
     const parsed = BundleSecretsSchema.parse(bundle.secrets);
@@ -1293,6 +1330,59 @@ describe('retained last-good stamping and stale marking', () => {
       expect(
         await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
       ).toMatchObject({ status: 'ok', stale: false });
+    });
+  });
+
+  it('serves a value retained past the 24h cap missing, stale, under a fresh etag', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle({
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 1 },
+        O11Y_CF_AE_API_TOKEN: { version: 2 },
+      });
+      expect(
+        await putBundle(object, bundle, {
+          O11Y_SLACK_WEBHOOK_PAGE: Date.now() - RETAINED_LAST_GOOD_MAX_MS - 1,
+        })
+      ).toMatchObject({ status: 'stored' });
+      const storedEtag = state.storage.sql
+        .exec<{ etag: string }>('SELECT etag FROM bundle')
+        .one().etag;
+      const result = await object.getBundle('o11y', 'development', {}, null, workerBindingDigest);
+      if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
+      expect(result.stale).toBe(true);
+      expect(result.etag).not.toBe(storedEtag);
+      expect(result.secrets).toEqual({
+        O11Y_CF_AE_API_TOKEN: { value: 'value-for-O11Y_CF_AE_API_TOKEN', version: 2 },
+      });
+      expect(result.secrets).not.toHaveProperty('O11Y_SLACK_WEBHOOK_PAGE');
+      expect(result.missing).toContain('O11Y_SLACK_WEBHOOK_PAGE');
+    });
+  });
+
+  it('serves unstale when the retained_since sidecar is malformed', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new BundleDO(state, env);
+      const bundle = await workloadBundle({
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 1 },
+      });
+      expect(
+        await putBundle(object, bundle, {
+          O11Y_SLACK_WEBHOOK_PAGE: Date.now() - RETAINED_LAST_GOOD_MAX_MS - 1,
+        })
+      ).toMatchObject({ status: 'stored' });
+      state.storage.kv.put('retained_since', { O11Y_SLACK_WEBHOOK_PAGE: 'not-a-stamp' });
+      expect(
+        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({
+        status: 'ok',
+        stale: false,
+        secrets: {
+          O11Y_SLACK_WEBHOOK_PAGE: { value: 'value-for-O11Y_SLACK_WEBHOOK_PAGE', version: 1 },
+        },
+      });
     });
   });
 });

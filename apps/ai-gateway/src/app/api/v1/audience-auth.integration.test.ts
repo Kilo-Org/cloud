@@ -843,7 +843,6 @@ describe('gateway models audience authentication', () => {
         await issuePat({ audience: KILO_API_AUDIENCE, scope: 'kilo-api:profile.read' }),
         403,
       ],
-      ['organization bound', await issuePat({ org: crypto.randomUUID() }), 403],
       ['expired', await issuePat({ expiresAt: Math.floor(Date.now() / 1000) - 1 }), 401],
       ['revoked in the feed', live, 401],
     ] as const;
@@ -857,6 +856,15 @@ describe('gateway models audience authentication', () => {
         subject: null,
       });
     }
+    // An organization-bound PAT passes bearer verification as a UTS PAT, then fails live
+    // organization membership in getGatewayUserFromAuth when the user is not a member.
+    const foreignOrgPat = await issuePat({ org: crypto.randomUUID() });
+    expect(await patDecision(foreignOrgPat.pat)).toMatchObject({
+      kind: 'uts',
+      status: 403,
+      cache: 'no-store',
+      subject: user.id,
+    });
 
     expect((await patDecision((await newFixturePat()).pat)).status).toBe(401);
 

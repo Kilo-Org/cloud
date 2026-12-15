@@ -56,7 +56,6 @@ const mockMintGitForgeToken = jest.fn();
 const mockFallbackEnabled = { value: true };
 const mockLogFallback = jest.fn();
 jest.mock('./forge-grant', () => ({
-  GITHUB_USER_TOKEN_SCOPE: 'git-token-service:github-user-authorizations.read',
   resolveGitHubForgeGrant: (...args: unknown[]) => mockResolveGrant(...args),
 }));
 

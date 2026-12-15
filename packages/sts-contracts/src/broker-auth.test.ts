@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BROKER_CALLER_BUCKET_MS,
+  BrokerCallerKeySchema,
+  BrokerCallerProofSchema,
+  brokerProofFromEnv,
+  mintBrokerCallerProof,
+  verifyBrokerCallerProof,
+} from './broker-auth';
+
+const KEY = 'broker-test-key-that-is-long-enough-0123456789';
+const PREVIOUS_KEY = 'broker-previous-key-that-is-long-enough-98765';
+const NOW = BROKER_CALLER_BUCKET_MS * 1000;
+
+function toBase64url(bytes: Uint8Array): string {
+  const binString = Array.from(bytes, byte => String.fromCodePoint(byte)).join('');
+  return btoa(binString).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+describe('broker caller proof', () => {
+  it('matches the known-answer canonical message', async () => {
+    const proof = await mintBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', NOW);
+    const cryptoKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(KEY),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const expected = new Uint8Array(
+      await crypto.subtle.sign(
+        'HMAC',
+        cryptoKey,
+        new TextEncoder().encode('v1\nSecretsBroker\ngetBundle\nproduction\no11y\n1000')
+      )
+    );
+    expect(proof).toBe(toBase64url(expected));
+    expect(BrokerCallerProofSchema.safeParse(proof).success).toBe(true);
+  });
+
+  it('verifies in the same and adjacent buckets, and refuses two buckets away', async () => {
+    const proof = await mintBrokerCallerProof(KEY, 'mintTokens', 'development', 'uts', NOW);
+    await expect(
+      verifyBrokerCallerProof(KEY, 'mintTokens', 'development', 'uts', proof, NOW)
+    ).resolves.toBe(true);
+    await expect(
+      verifyBrokerCallerProof(
+        KEY,
+        'mintTokens',
+        'development',
+        'uts',
+        proof,
+        NOW - BROKER_CALLER_BUCKET_MS
+      )
+    ).resolves.toBe(true);
+    await expect(
+      verifyBrokerCallerProof(
+        KEY,
+        'mintTokens',
+        'development',
+        'uts',
+        proof,
+        NOW + BROKER_CALLER_BUCKET_MS
+      )
+    ).resolves.toBe(true);
+    await expect(
+      verifyBrokerCallerProof(
+        KEY,
+        'mintTokens',
+        'development',
+        'uts',
+        proof,
+        NOW - 2 * BROKER_CALLER_BUCKET_MS
+      )
+    ).resolves.toBe(false);
+    await expect(
+      verifyBrokerCallerProof(
+        KEY,
+        'mintTokens',
+        'development',
+        'uts',
+        proof,
+        NOW + 2 * BROKER_CALLER_BUCKET_MS
+      )
+    ).resolves.toBe(false);
+  });
+
+  it('refuses a proof minted for another method, environment or caller', async () => {
+    const proof = await mintBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', NOW);
+    await expect(
+      verifyBrokerCallerProof(KEY, 'mintTokens', 'production', 'o11y', proof, NOW)
+    ).resolves.toBe(false);
+    await expect(
+      verifyBrokerCallerProof(KEY, 'getBundle', 'development', 'o11y', proof, NOW)
+    ).resolves.toBe(false);
+    await expect(
+      verifyBrokerCallerProof(KEY, 'getBundle', 'production', 'uts', proof, NOW)
+    ).resolves.toBe(false);
+  });
+
+  it('verifies under the previous key during a rotation', async () => {
+    const proof = await mintBrokerCallerProof(
+      PREVIOUS_KEY,
+      'secretCrudChallenge',
+      'production',
+      'uts',
+      NOW
+    );
+    await expect(
+      verifyBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'secretCrudChallenge',
+        'production',
+        'uts',
+        proof,
+        NOW
+      )
+    ).resolves.toBe(true);
+    await expect(
+      verifyBrokerCallerProof([KEY], 'secretCrudChallenge', 'production', 'uts', proof, NOW)
+    ).resolves.toBe(false);
+  });
+
+  it.each([undefined, null, 42, '', 'short', 'A'.repeat(43), `${'A'.repeat(42)}=`])(
+    'refuses malformed proof %s',
+    async presented => {
+      await expect(
+        verifyBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', presented, NOW)
+      ).resolves.toBe(false);
+    }
+  );
+
+  it('refuses a well-formed proof under the wrong key', async () => {
+    const proof = await mintBrokerCallerProof(
+      'attacker-held-key-that-is-long-enough-0123456',
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    await expect(
+      verifyBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', proof, NOW)
+    ).resolves.toBe(false);
+  });
+
+  it('throws when minting under a malformed key', async () => {
+    expect(BrokerCallerKeySchema.safeParse('too-short').success).toBe(false);
+    expect(BrokerCallerKeySchema.safeParse(`${'a'.repeat(40)} has space`).success).toBe(false);
+    await expect(
+      mintBrokerCallerProof('too-short', 'getBundle', 'production', 'o11y', NOW)
+    ).rejects.toThrow();
+  });
+});
+
+describe('brokerProofFromEnv', () => {
+  it('reads absent and empty as unprovisioned', () => {
+    expect(brokerProofFromEnv({}, 'o11y', 'production')).toBeUndefined();
+    expect(
+      brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: '' }, 'o11y', 'production')
+    ).toBeUndefined();
+  });
+
+  it('throws on a present-but-malformed key without naming it', () => {
+    expect(() =>
+      brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: 'short-secret' }, 'o11y', 'production')
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
+    expect(() =>
+      brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: 'short-secret' }, 'o11y', 'production')
+    ).not.toThrow(/short-secret/);
+  });
+
+  it('returns validated settings for a provisioned key', () => {
+    expect(brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: KEY }, 'o11y', 'production')).toEqual({
+      key: KEY,
+      caller: 'o11y',
+      environment: 'production',
+    });
+  });
+});

@@ -18,6 +18,7 @@ import * as utsLocalCredentials from '../uts-local-credentials.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './container-port-fetch.js';
 import * as utsSession from './uts-session.js';
 import * as sandboxAuth from '../v1/auth.js';
+import { V1Failure } from '../v1/errors.js';
 import {
   PREVIEW_ENTER_PATH,
   PREVIEW_TICKET_USED_TEXT,
@@ -319,6 +320,32 @@ describe('preview entry', () => {
       expect.objectContaining({ userId: 'user-1', cloudAgentSessionId: SESSION_ID })
     );
     expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to mint a preview cookie when the only session secret is an empty NEXTAUTH_SECRET', async () => {
+    const { deps, validateAccess } = fixture();
+    const streamSecret = 'fixture-stream-ticket-secret';
+    const ticket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        purpose: 'preview',
+        userId: 'user-1',
+        cloudAgentSessionId: SESSION_ID,
+        port: PORT,
+        nonce: 'nonce-empty-nextauth',
+      },
+      streamSecret,
+      { algorithm: 'HS256', expiresIn: 3600, audience: 'cloud-agent-preview' }
+    );
+    const emptyEnv = {
+      NEXTAUTH_SECRET: '',
+      CLOUD_AGENT_STREAM_TICKET_SECRET: streamSecret,
+      PREVIEW_HOST_SUFFIX: SUFFIX,
+    } as unknown as Env;
+    const response = await handlePreviewRequest(entryRequest(ticket), emptyEnv, deps);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(validateAccess).not.toHaveBeenCalled();
   });
 
   it('resolves a workspace target and binds the cookie to its allocation', async () => {
@@ -925,6 +952,115 @@ describe('sandbox v1 preview entry', () => {
       method: 'HEAD',
     });
     expect((await handlePreviewOpen(request, env)).status).toBe(405);
+  });
+
+  it('caps PAT preview cookie lifetime at parent expiry and revalidates parent revocation on subsequent requests and upgrades', async () => {
+    const shortPat = {
+      kind: 'pat' as const,
+      patId: 'pat-short-1',
+      exp: Math.floor(Date.now() / 1000) + 120,
+      ssoOrg: 'org_workos_acme',
+    };
+    const orgId = crypto.randomUUID();
+    const ticket = workspaceEntryTicket({
+      allocationGeneration: generation,
+      credential: shortPat,
+      organizationId: orgId,
+    });
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    try {
+      const entered = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}${PREVIEW_ENTER_PATH}?ticket=${ticket}`),
+        env,
+        deps
+      );
+      expect(entered.status).toBe(303);
+      const setCookie = entered.headers.get('set-cookie') ?? '';
+      const maxAgeMatch = /Max-Age=(\d+)/.exec(setCookie);
+      expect(Number(maxAgeMatch?.[1])).toBeGreaterThan(0);
+      expect(Number(maxAgeMatch?.[1])).toBeLessThanOrEqual(120);
+      const cookiePair = setCookie.split(';')[0] ?? '';
+
+      // Live PAT: subsequent proxied request succeeds and revalidates parent credential.
+      const liveRes = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+        env,
+        deps
+      );
+      expect(liveRes.status).toBe(200);
+      expect(proof).toHaveBeenLastCalledWith(env, { userId: 'user-1', orgId }, shortPat, undefined);
+
+      // Revoked PAT: subsequent HTTP request and WebSocket upgrade fail closed with 401.
+      proof.mockResolvedValue(false);
+      fetchUpstream.mockClear();
+      const revokedHttp = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+        env,
+        deps
+      );
+      expect(revokedHttp.status).toBe(401);
+      const revokedWs = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            cookie: cookiePair,
+            origin: WORKTREE_ORIGIN,
+            upgrade: 'websocket',
+            connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(revokedWs.status).toBe(401);
+
+      // Lost org SSO / membership denial: revalidatePreviewCredential throws V1Failure(403) -> 403.
+      proof.mockRejectedValueOnce(new V1Failure(403, 'sso_required', 'SSO required'));
+      const ssoDeniedHttp = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+        env,
+        deps
+      );
+      expect(ssoDeniedHttp.status).toBe(403);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('rejects pre-rollout v1 preview cookies carrying allocationGeneration without a parent credential', async () => {
+    const legacyV1Cookie = mintPreviewSessionToken(
+      {
+        userId: 'user-1',
+        worktreeId: WORKTREE_ID,
+        port: 5173,
+        allocationGeneration: generation,
+        ...FENCE,
+      },
+      SECRET
+    );
+    const cookiePair = `${PREVIEW_COOKIE_NAME}=${legacyV1Cookie}`;
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const httpRes = await handlePreviewRequest(
+      new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+      env,
+      deps
+    );
+    expect(httpRes.status).toBe(401);
+    const wsRes = await handlePreviewRequest(
+      new Request(`${WORKTREE_ORIGIN}/ws`, {
+        headers: {
+          cookie: cookiePair,
+          origin: WORKTREE_ORIGIN,
+          upgrade: 'websocket',
+          connection: 'Upgrade',
+        },
+      }),
+      env,
+      deps
+    );
+    expect(wsRes.status).toBe(401);
+    expect(fetchUpstream).not.toHaveBeenCalled();
   });
 });
 

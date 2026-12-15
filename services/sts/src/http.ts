@@ -55,6 +55,7 @@ import {
   serveDeployTokenRevoke,
 } from './deploy-tokens/serve';
 import { recordGithubAppTokenDenial, serveGithubAppToken } from './github-app-tokens/serve';
+import { mintDoCapability } from './dos/capability-auth';
 import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs';
 import { errorName } from './dos/common';
 import type { ManagerJwks } from './dos/SignerDO';
@@ -81,8 +82,10 @@ const decoder = new TextDecoder();
 /** Infisical posts `secrets.modified` for this environment here (README). */
 export const MANAGER_WEBHOOK_PATH = '/manager-webhook';
 
-/** The key set changes only when the signer key does, so an isolate serves it from memory. */
-const JWKS_CACHE_MS = 5 * 60 * 1000;
+/** The key set changes only when the signer key does, so an isolate serves it from memory this long. */
+const JWKS_CACHE_SECONDS = 300;
+const JWKS_CACHE_MS = JWKS_CACHE_SECONDS * 1000;
+const JWKS_CACHE_CONTROL = `public, max-age=${JWKS_CACHE_SECONDS}`;
 
 /**
  * Plain data only, never a promise: workerd ties a promise to the request that created it, so a
@@ -134,7 +137,7 @@ export function bundleResponse(result: BundleResult): Response {
 }
 
 function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVerifier {
-  const key = `${config.issuer}|${config.environment}`;
+  const key = `${config.issuer}|${config.environment}|${config.secondaryIssuer ?? ''}`;
   const cached = verifierCache;
   if (cached !== null && cached.key === key && cached.policies === policies) {
     return cached.instance;
@@ -142,7 +145,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
   const instance = new IdentityVerifier({
     policiesForIssuer: issuer => policies.byIssuer(issuer),
     environment: config.environment,
-    audience: config.issuer,
+    audiences: config.acceptedIssuers,
     fetch: (input, init) => fetch(input, init),
   });
   verifierCache = { key, policies, instance };
@@ -242,7 +245,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
     return cached !== null &&
       cached.environment === config.environment &&
       cached.expiresAt > Date.now()
-      ? jsonResponse(cached.jwks, 200, 'public, max-age=300')
+      ? jsonResponse(cached.jwks, 200, JWKS_CACHE_CONTROL)
       : null;
   };
   const hit = fresh();
@@ -264,13 +267,16 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
   keySetInFlight = marker;
   try {
     const outcome = await callWithDeadline(
-      async () => await getSignerStub(env, config).getJwks(),
+      async () =>
+        await getSignerStub(env, config).getJwks(
+          await mintDoCapability(env, 'SignerDO', 'getJwks', config.environment)
+        ),
       TOKEN_KEY_SET_DEADLINE_MS
     );
     if (outcome.status !== 'answered') return unavailableResponse();
     const jwks = outcome.value;
     jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
-    return jsonResponse(jwks, 200, 'public, max-age=300');
+    return jsonResponse(jwks, 200, JWKS_CACHE_CONTROL);
   } finally {
     if (keySetInFlight === marker) keySetInFlight = null;
   }
@@ -339,7 +345,10 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
     try {
       const outcome = await callWithDeadline(
         async (): Promise<TokenKeySetRead> =>
-          await getTokenKeySetStub(env, config).read(config.revokedTokenKids),
+          await getTokenKeySetStub(env, config).read(
+            config.revokedTokenKids,
+            await mintDoCapability(env, 'TokenKeySetDO', 'read', config.environment)
+          ),
         TOKEN_KEY_SET_DEADLINE_MS
       );
       if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
@@ -463,7 +472,12 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   signedSnapshotInFlight = marker;
   try {
     const result = await callWithDeadline(
-      () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
+      async () =>
+        await getTokenKeySetStub(env, config).signSnapshot(
+          keyVersion,
+          config.revokedTokenKids,
+          await mintDoCapability(env, 'TokenKeySetDO', 'signSnapshot', config.environment)
+        ),
       TOKEN_KEY_SET_DEADLINE_MS
     );
     if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
@@ -793,7 +807,10 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   let outcome: WebhookOutcome;
   try {
     outcome = await webhookGate(config).verify(body.text, signature, {
-      loadSecret: () => getRefresherStub(env, config).webhookSecret(),
+      loadSecret: async () =>
+        await getRefresherStub(env, config).webhookSecret(
+          await mintDoCapability(env, 'RefresherDO', 'webhookSecret', config.environment)
+        ),
       projectId: config.manager.projectId,
       environmentSlug: config.manager.environmentSlug,
     });
@@ -808,7 +825,9 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   }
   if (outcome.status === 'refresh') {
     try {
-      await getRefresherStub(env, config).requestWebhookRefresh();
+      await getRefresherStub(env, config).requestWebhookRefresh(
+        await mintDoCapability(env, 'RefresherDO', 'requestWebhookRefresh', config.environment)
+      );
     } catch (error) {
       console.warn('sts: manager webhook refresh request failed', {
         reason: errorName(error),

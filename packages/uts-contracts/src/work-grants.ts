@@ -1,18 +1,26 @@
+import {
+  STS_UTS_WORK_GRANT_DERIVE,
+  STS_UTS_WORK_GRANT_REVOKE,
+  STS_UTS_WORK_GRANT_RUNTIME,
+  STS_WEB_BOT_LINK_VALIDATE,
+  STS_WEB_SECURITY_ANALYSIS_PRINCIPAL_RESOLVE,
+  STS_WEB_WORK_GRANT_LINK_VALIDATE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 
 export const UTS_WORK_GRANT_TOKEN_TYPE = 'urn:kilocode:params:oauth:token-type:work-grant';
 export const UTS_WORK_GRANT_REVOKE_PATH = '/internal/work-grants/revoke';
-export const UTS_WORK_GRANT_REVOKE_SCOPE = 'uts:work-grant.revoke';
+export const UTS_WORK_GRANT_REVOKE_SCOPE = STS_UTS_WORK_GRANT_REVOKE.scope;
 export const UTS_WORK_GRANT_DERIVE_PATH = '/internal/work-grants/derive';
-export const UTS_WORK_GRANT_DERIVE_SCOPE = 'uts:work-grant.derive';
+export const UTS_WORK_GRANT_DERIVE_SCOPE = STS_UTS_WORK_GRANT_DERIVE.scope;
 export const UTS_WORK_GRANT_LINK_PATH = '/api/internal/work-grants/validate-link';
-export const UTS_WORK_GRANT_LINK_SCOPE = 'web:work-grant-link.validate';
+export const UTS_WORK_GRANT_LINK_SCOPE = STS_WEB_WORK_GRANT_LINK_VALIDATE.scope;
 export const UTS_BOT_RUNTIME_ISSUE_PATH = '/internal/work-grants/runtime';
-export const UTS_BOT_RUNTIME_ISSUE_SCOPE = 'uts:work-grant.runtime';
+export const UTS_BOT_RUNTIME_ISSUE_SCOPE = STS_UTS_WORK_GRANT_RUNTIME.scope;
 export const UTS_BOT_LINK_PATH = '/api/internal/work-grants/validate-bot-link';
-export const UTS_BOT_LINK_SCOPE = 'web:bot-link.validate';
+export const UTS_BOT_LINK_SCOPE = STS_WEB_BOT_LINK_VALIDATE.scope;
 export const UTS_SECURITY_PRINCIPAL_PATH = '/api/internal/security-analysis/resolve-principal';
-export const UTS_SECURITY_PRINCIPAL_SCOPE = 'web:security-analysis.principal.resolve';
+export const UTS_SECURITY_PRINCIPAL_SCOPE = STS_WEB_SECURITY_ANALYSIS_PRINCIPAL_RESOLVE.scope;
 
 /** The receiver compares the signed target with its own persisted resource identifier. */
 export const UtsWorkGrantTargetSchema = z

@@ -36,25 +36,24 @@ dynamic:
     # Only the zones of the committed production route and custom-domain configs.
     zones:
       - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io
-      - '1417bcc629d528e478b1da6615ea3799' # kiloapps.ai
       - '3edc43fcb932d0f7678af035a2dc1faf' # kiloclaw.ai
       - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
       - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
     # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
     # workflow and policy (ci-deploy-o11y.yaml) because its Pipelines bindings need the
-    # account-wide Workers Scripts Write group; sts, uts and uts-feed deploy through their own
-    # workflows and policies (ci-deploy-sts.yaml, ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml) so
+    # account-wide Workers Scripts Write group; sts, uts, uts-feed, audit-relay,
+    # internal-read-proxy and cloud-agent-next deploy through their own workflows and policies (ci-deploy-sts.yaml,
+    # ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml, ci-deploy-audit-relay.yaml,
+    # ci-deploy-internal-read-proxy.yaml, ci-deploy-cloud-agent-next.yaml) so
     # their tokens are scoped to one script tag and no job here can ask for them. STS rollback floor:
     # never pin sts to a version created before 2026-12-09T20:07:00Z (the first release that
     # bundled ci-deploy-sts.yaml); deploy-sts.yml enforces that floor on every pin.
     # scripts/deployment-workflows.test.mjs holds these names plus the dedicated policies' to the
     # services/*/wrangler.jsonc ones it discovers.
     intendedScripts:
-      - audit-relay
       - auto-routing
       - auto-routing-benchmark
-      - cloud-agent-next
       - cloudflare-gmail-push
       - cloudflare-scim-sync
       - cloudflare-security-sync
@@ -62,7 +61,6 @@ dynamic:
       - container-usage-meter
       - event-service
       - git-token-service
-      - internal-read-proxy
       - kilo-ai-attribution
       - kilo-chat
       - kilo-code-review-worker
@@ -90,10 +88,8 @@ dynamic:
     # account-wide Workers Scripts Write. A Worker missing here, or a name outside this mapping,
     # is refused rather than minted account-wide.
     scriptTags:
-      audit-relay: '154c59e51d944e0bbd17e07a3eb5e334'
       auto-routing: 'b1c7fc7e1dc64dbbbf775550bef6a86b'
       auto-routing-benchmark: '0f8732bb28094ecd8b00b54b852c230a'
-      cloud-agent-next: 'c9d11be997b14c28934f5ba5161bfa96'
       cloudflare-gmail-push: '502b983a765b4819ab604b52fd330c2e'
       cloudflare-scim-sync: '1132f25eee5c4623809d1232b736323d'
       cloudflare-security-sync: 'db2f8664b27b4f9aa53b0a7720a20848'
@@ -101,7 +97,6 @@ dynamic:
       container-usage-meter: '0d1e121a25154bffba58853f1bbf0fe7'
       event-service: 'd6285142e8ca400e9de7b4768de616dc'
       git-token-service: '1d7d9dc2e643450588d4f449446cb6ee'
-      internal-read-proxy: 'cec5847b0e364a1389272729d561a5cf'
       kilo-ai-attribution: '0d16175d7d81442f9502882ce4374f28'
       kilo-chat: 'e221ac48a3d84fe9a03a6ea432f3a0d3'
       kilo-code-review-worker: 'b7585ace2e1145db97e2f411241dc4ea'
@@ -125,19 +120,16 @@ dynamic:
     intendedRoutes:
       - 'ai-attribution.kiloapps.io/*'
       - 'ops.kiloapps.io/*'
-      - '*.cloud-agent.kiloapps.ai/*'
       - '*.kiloclaw.ai/*'
     intendedRoutesByScript:
       kilo-ai-attribution: ['ai-attribution.kiloapps.io/*']
       kilo-ops: ['ops.kiloapps.io/*']
-      cloud-agent-next: ['*.cloud-agent.kiloapps.ai/*']
       kiloclaw: ['*.kiloclaw.ai/*']
-    # 1 hour: all 12 mint sites revoke in an `if: always()` step, normally 2-30 s after the mint,
-    # but two paths legitimately hold this token longer. The cloud-agent-next runtime token polls
-    # up to 40 minutes for the exact-SHA handoff (TEMPORARY_CREDENTIAL_POLL_MS), and
-    # auto-routing-benchmark drains up to 20 minutes and rolls out up to 15. A shorter TTL would
-    # fail those deploys; a token whose revoke never ran expires within the hour.
+    # 1 hour: the mint sites revoke in an `if: always()` step, normally 2-30 s after the mint,
+    # but auto-routing-benchmark legitimately holds this token longer: it drains up to 20 minutes
+    # and rolls out up to 15. A shorter TTL would fail those deploys; a token whose revoke never
+    # ran expires within the hour.
     ttlSeconds: 3600
     maxActive: 2
     maxPerHour: 12
-    maxPerRun: 40
+    maxPerRun: 36

@@ -18,6 +18,7 @@ import {
   UTS_TOKEN_PATH,
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
+import { brokerProofFromEnv } from '@kilocode/sts-contracts';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
@@ -211,27 +212,39 @@ export function oauthService(
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return binding;
   const scopes = options.scopes;
-  const signer = options.signer ?? signerAccess(env, config);
+  const signer = options.signer ?? signerAccess(env, config, ctx);
   // The live organization authority and list, read from Web under this environment's STS scopes.
   // The hint paths take a memoized answer; the paths that show, confirm, start or complete a
   // WorkOS flow read `liveSso` so a change on Web's side is observed at once.
-  const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
+  const liveSso =
+    options.ssoAuthority ??
+    stsSsoAuthority(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment));
   // Every authorization decision reads this memo, so a failed read is the answer: no stale
   // authority serves a mint, refresh, exchange, ticket or consent.
   const sso = memoizeSsoAuthority(liveSso);
-  const freshOrgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
+  const freshOrgs =
+    options.orgsDirectory ??
+    stsOrgsDirectory(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment));
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
   const signInStore = signInAccess(binding.connectionString, ctx, sso, {
     freshSso: liveSso,
     freshOrgs,
+    personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
   });
   const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
     freshSso: liveSso,
     orgs: freshOrgs,
     ...(options.orgsDirectory === undefined
-      ? { signInOrgAdmission: stsSignInOrgAdmission(env.STS, config, ctx) }
+      ? {
+          signInOrgAdmission: stsSignInOrgAdmission(
+            env.STS,
+            config,
+            ctx,
+            brokerProofFromEnv(env, 'uts', config.environment)
+          ),
+        }
       : {}),
   });
 
@@ -242,12 +255,25 @@ export function oauthService(
     const read = await secrets();
     const settings = signInConfigFor(env, read, config);
     const geoHashKey = read.status === 'read' ? read.values.CLIENT_GEO_HASH_KEY : undefined;
-    const resolve = signInResolver(env.STS, config, ctx);
-    const create = signUpCreator(env.STS, config, ctx);
+    const resolve = signInResolver(
+      env.STS,
+      config,
+      ctx,
+      brokerProofFromEnv(env, 'uts', config.environment)
+    );
+    const create = signUpCreator(
+      env.STS,
+      config,
+      ctx,
+      brokerProofFromEnv(env, 'uts', config.environment)
+    );
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
-      secretCrudChallenge: secretCrudChallengeLookup(env.STS),
+      secretCrudChallenge: secretCrudChallengeLookup(
+        env.STS,
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
       methods: {
         config,
         settings,
@@ -329,7 +355,9 @@ export function oauthService(
     deps: {
       config,
       ports,
-      grants: grantsAccess(binding.connectionString, ctx, ports),
+      grants: grantsAccess(binding.connectionString, ctx, ports, {
+        personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+      }),
       refusals: {
         write: tokenRefusalAccess(binding.connectionString, ctx),
         background: work => ctx.waitUntil(work),
@@ -374,12 +402,24 @@ export function oauthService(
               get work() {
                 return {
                   store: workSources(binding.connectionString, ctx, ports),
-                  resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
-                  validateLink: workGrantLinkValidator(env.STS, config, ctx),
+                  resolvePrincipal: securityPrincipalResolver(
+                    env.STS,
+                    config,
+                    ctx,
+                    brokerProofFromEnv(env, 'uts', config.environment)
+                  ),
+                  validateLink: workGrantLinkValidator(
+                    env.STS,
+                    config,
+                    ctx,
+                    brokerProofFromEnv(env, 'uts', config.environment)
+                  ),
                 };
               },
               runtime: {
-                store: runtimeDelegations(binding.connectionString, ctx, ports),
+                store: runtimeDelegations(binding.connectionString, ctx, ports, {
+                  personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+                }),
                 pepper: (id: string) => delegationPepper(secrets, id),
                 publish,
               },

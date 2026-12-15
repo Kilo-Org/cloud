@@ -33,6 +33,7 @@ import {
   DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR,
   DB_MIGRATION_LEASE_MAX_FAILURES_PER_RUN,
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
+  DB_MIGRATION_LEASE_REVOKE_CHECK_MS,
   DB_MIGRATION_LEASE_ROW_RETENTION_MS,
   MINTING_FOLDER,
 } from '../constants';
@@ -92,12 +93,29 @@ const PENDING_DROP_KEY_PREFIX = 'db-migration-lease:pending-drop:';
 const PendingDropSchema = z.strictObject({
   result: z.enum(['dropped', 'gone']),
   caller: GithubHttpCallerSchema,
-  cause: z.enum(['caller', 'expired', 'late', 'audit_failed']),
+  cause: z.enum(['caller', 'expired', 'late', 'audit_failed', 'grant_withdrawn']),
   attempts: z.number().int().nonnegative(),
   retryAt: z.number().int(),
 });
 
 type PendingDrop = z.infer<typeof PendingDropSchema>;
+
+/**
+ * DO KV key holding the grant snapshot of a newly active lease, by row slot: the policy identity
+ * digest, TTL and (operator only) statement timeout the lease was issued under. The alarm compares
+ * the snapshot against the compiled policy so narrowing a grant revokes live leases early. Rows
+ * issued before snapshots existed hold none and are judged on policy, grant and target alone.
+ */
+const GRANT_SNAPSHOT_KEY_PREFIX = 'db-migration-lease:grant:';
+
+/** What an active lease was issued under, checked against the live grant on every alarm. */
+const GrantSnapshotSchema = z.strictObject({
+  policyIdentityDigest: z.string().length(43),
+  ttlSeconds: z.number().int().positive(),
+  statementTimeoutMs: z.number().int().positive().optional(),
+});
+
+type GrantSnapshot = z.infer<typeof GrantSnapshotSchema>;
 
 const HyperdriveBindingSchema = z.object({ connectionString: z.string().min(1) });
 
@@ -302,10 +320,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       return { status: 'refused', reason: 'grant_not_allowed' };
     }
 
+    if (bundledPolicy === null) return UNAVAILABLE;
+    const issuedPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
-      bundledPolicy === null ||
-      (input.policyIdentityDigest !== undefined &&
-        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+      input.policyIdentityDigest !== undefined &&
+      input.policyIdentityDigest !== issuedPolicyIdentityDigest
     ) {
       return UNAVAILABLE;
     }
@@ -354,7 +373,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         grant,
         input.ttlSeconds,
         input.statementTimeoutMs,
-        deadline
+        deadline,
+        issuedPolicyIdentityDigest
       );
     } finally {
       this.#creating.delete(slot);
@@ -432,9 +452,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    * Alarm loop:
    * 1. Retries confirmed drops whose audit row could not commit, so the row ends `dropped` with
    *    its audit rather than falling into `unconfirmed`.
-   * 2. Drops active leases whose `expiresAt <= now` and retries owed drops past `dropRetryAt`.
-   * 3. Marks drops older than `expiresAt + 24h` as `unconfirmed` and audits them.
-   * 4. Relays audit events to `AUDIT_QUEUE` and prunes rows past retention.
+   * 2. Marks active leases whose grant or identity the compiled policy withdrew or narrowed as
+   *    owed `grant_withdrawn` drops, due at once.
+   * 3. Drops active leases whose `expiresAt <= now` and retries owed drops past `dropRetryAt`.
+   * 4. Marks drops older than `expiresAt + 24h` as `unconfirmed` and audits them.
+   * 5. Relays audit events to `AUDIT_QUEUE` and prunes rows past retention.
    */
   override async alarm(): Promise<void> {
     const now = Date.now();
@@ -467,6 +489,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         )
       )
       .run();
+
+    await this.#markWithdrawnGrants(now);
 
     const owed = this.#db
       .select()
@@ -521,6 +545,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
               )
               .run();
             this.#clearRevoker(row.slot);
+            this.#clearGrantSnapshot(row.slot);
             continue;
           }
         } else {
@@ -569,7 +594,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     grant: DbMigrationLeaseGrant,
     ttlSeconds: number,
     statementTimeoutMs: number | undefined,
-    deadline: number
+    deadline: number,
+    issuedPolicyIdentityDigest: string
   ): Promise<DbMigrationLeaseIssueResult> {
     const resolved = await this.#resolveConnection(grant.target);
     if (resolved.status !== 'ok') {
@@ -724,6 +750,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       .set({ state: 'active', expiresAt })
       .where(eq(schema.dbMigrationLease.slot, slot))
       .run();
+    this.ctx.storage.kv.put(this.#grantSnapshotKey(slot), {
+      policyIdentityDigest: issuedPolicyIdentityDigest,
+      ttlSeconds,
+      ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
+    } satisfies GrantSnapshot);
 
     const connectionUrl = buildMigrationConnectionUrl(resolved.targetConfig, roleName, password);
     return {
@@ -940,6 +971,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (committed) {
       this.#clearRevoker(slot);
       this.#clearPendingDrop(slot);
+      this.#clearGrantSnapshot(slot);
       return 'done';
     }
     // The drop is confirmed but could not be recorded with its audit row: the row and the KV
@@ -1108,6 +1140,103 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     this.ctx.storage.kv.delete(this.#pendingDropKey(slot));
   }
 
+  /** The KV key holding the grant snapshot of this slot's lease. */
+  #grantSnapshotKey(slot: number): string {
+    return `${GRANT_SNAPSHOT_KEY_PREFIX}${slot}`;
+  }
+
+  /**
+   * The snapshot this slot was issued under: `null` for a row issued before snapshots existed
+   * (judged on policy, grant and target alone), or `'unreadable'` when a present entry no
+   * longer parses, which fails closed and revokes the lease.
+   */
+  #grantSnapshotFor(slot: number): GrantSnapshot | null | 'unreadable' {
+    const raw: unknown = this.ctx.storage.kv.get(this.#grantSnapshotKey(slot));
+    if (raw === undefined) return null;
+    const parsed = GrantSnapshotSchema.safeParse(raw);
+    if (!parsed.success) {
+      console.error('sts: db migration lease grant snapshot is unreadable; it revokes the lease', {
+        reason: errorName(parsed.error),
+      });
+      return 'unreadable';
+    }
+    return parsed.data;
+  }
+
+  #clearGrantSnapshot(slot: number): void {
+    this.ctx.storage.kv.delete(this.#grantSnapshotKey(slot));
+  }
+
+  /**
+   * Marks every active lease whose workload policy, grant, target, identity, TTL or (operator)
+   * statement-timeout ceiling the compiled policy no longer allows as owed for an immediate
+   * `grant_withdrawn` drop. Withdrawing or narrowing a grant stops new issues in `issue`; this
+   * closes the outstanding-lease window on the next alarm instead of at each lease's expiry.
+   */
+  async #markWithdrawnGrants(now: number): Promise<void> {
+    const rows = this.#db
+      .select({
+        slot: schema.dbMigrationLease.slot,
+        workload: schema.dbMigrationLease.workload,
+        target: schema.dbMigrationLease.target,
+      })
+      .from(schema.dbMigrationLease)
+      .where(
+        and(eq(schema.dbMigrationLease.state, 'active'), isNull(schema.dbMigrationLease.dropCause))
+      )
+      .all();
+    if (rows.length === 0) return;
+    const index =
+      (this.constructor as typeof DbMigrationLeaseDO).policyIndexOverride ?? policyIndex;
+    const live = new Map<
+      string,
+      {
+        grant: DbMigrationLeaseGrant | undefined;
+        identityDigest: string | undefined;
+      }
+    >();
+    for (const row of rows) {
+      let entry = live.get(row.workload);
+      if (entry === undefined) {
+        const policy = index.get(this.#config.environment, row.workload);
+        entry = {
+          grant: policy === null ? undefined : dbMigrationLeaseGrant(policy),
+          identityDigest: policy === null ? undefined : await policyIdentityDigest(policy),
+        };
+        live.set(row.workload, entry);
+      }
+      const snapshot = this.#grantSnapshotFor(row.slot);
+      const grant = entry.grant;
+      const withdrawn =
+        grant === undefined ||
+        grant.target !== row.target ||
+        snapshot === 'unreadable' ||
+        (snapshot !== null &&
+          (snapshot.policyIdentityDigest !== entry.identityDigest ||
+            snapshot.ttlSeconds > grant.ttlSeconds ||
+            (isDbOperatorLeaseTarget(row.target) &&
+              snapshot.statementTimeoutMs !== undefined &&
+              snapshot.statementTimeoutMs >
+                (grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS))));
+      if (!withdrawn) continue;
+      console.warn('sts: db migration lease owed for drop; its grant was withdrawn or narrowed', {
+        workload: row.workload,
+        target: row.target,
+      });
+      this.#db
+        .update(schema.dbMigrationLease)
+        .set({ dropCause: 'grant_withdrawn', dropRetryAt: now })
+        .where(
+          and(
+            eq(schema.dbMigrationLease.slot, row.slot),
+            eq(schema.dbMigrationLease.state, 'active'),
+            isNull(schema.dbMigrationLease.dropCause)
+          )
+        )
+        .run();
+    }
+  }
+
   /**
    * Gives up on a lease that still owes a drop past the cleanup window. The guarded `unconfirmed`
    * transition commits with its audit row; a caller revoke in this window joins the give-up
@@ -1168,6 +1297,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     );
     if (committed) {
       this.#clearRevoker(row.slot);
+      this.#clearGrantSnapshot(row.slot);
       return true;
     }
     const attempts = (this.#rowForSlot(row.slot)?.dropAttempts ?? 0) + 1;
@@ -1452,7 +1582,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         .delete(schema.dbMigrationLease)
         .where(inArray(schema.dbMigrationLease.slot, chunk))
         .run();
-      for (const slot of chunk) this.#clearRevoker(slot);
+      for (const slot of chunk) {
+        this.#clearRevoker(slot);
+        this.#clearGrantSnapshot(slot);
+      }
     }
   }
 
@@ -1472,6 +1605,20 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       .limit(1)
       .get();
     if (nextExpiry !== undefined) candidates.push(nextExpiry.expiresAt);
+
+    const hasActiveLease =
+      this.#db
+        .select({ slot: schema.dbMigrationLease.slot })
+        .from(schema.dbMigrationLease)
+        .where(
+          and(
+            eq(schema.dbMigrationLease.state, 'active'),
+            isNull(schema.dbMigrationLease.dropCause)
+          )
+        )
+        .limit(1)
+        .get() !== undefined;
+    if (hasActiveLease) candidates.push(now + DB_MIGRATION_LEASE_REVOKE_CHECK_MS);
 
     const nextRetry = this.#db
       .select({ dropRetryAt: schema.dbMigrationLease.dropRetryAt })

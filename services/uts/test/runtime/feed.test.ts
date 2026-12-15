@@ -387,10 +387,11 @@ describe('FeedReads call budget', () => {
   const headCall = (
     ctx: ExecutionContext,
     bundleMs: number,
-    call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>
+    call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>,
+    namespace = env.UTS_FEED_DO
   ) =>
     feedCall(
-      { ...env, STS: slowBundle(bundleMs) },
+      { ...env, STS: slowBundle(bundleMs), UTS_FEED_DO: namespace },
       config,
       ctx,
       { caller: 'uts-feed-local' },
@@ -426,13 +427,43 @@ describe('FeedReads call budget', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it('answers unavailable inside the feed Worker window when the object outlives its deadline', async () => {
+  it('returns a retried head after a 460 ms bundle mint', async () => {
+    const ctx = createExecutionContext();
+    const attempt = vi.fn(async () => head());
+    attempt.mockRejectedValueOnce(new Error('transient transport error'));
+    const namespace = new Proxy(env.UTS_FEED_DO, {
+      get(target, property) {
+        if (property !== 'getByName') return Reflect.get(target, property);
+        return (name: string, options?: DurableObjectNamespaceGetDurableObjectOptions) =>
+          new Proxy(target.getByName(name), {
+            get(stub, method) {
+              if (method !== 'head') return Reflect.get(stub, method);
+              return async () => {
+                try {
+                  return await attempt();
+                } catch (error) {
+                  if (options?.retry?.timeoutMs === undefined) throw error;
+                  return await attempt();
+                }
+              };
+            },
+          });
+      },
+    });
+    const answer = await headCall(ctx, 460, (stub, auth) => stub.head(undefined, auth), namespace);
+    expect(answer).toMatchObject({ status: 'ok', head: 'head' });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('answers unavailable when the object outlives its own deadline', async () => {
     const ctx = createExecutionContext();
     const startedAt = Date.now();
     const answer = await headCall(ctx, 400, () => new Promise<never>(() => undefined));
     const elapsed = Date.now() - startedAt;
     await waitOnExecutionContext(ctx);
     expect(answer).toEqual({ status: 'unavailable' });
-    expect(elapsed).toBeLessThan(1000);
+    expect(elapsed).toBeGreaterThanOrEqual(1_150);
+    expect(elapsed).toBeLessThan(1_500);
   });
 });

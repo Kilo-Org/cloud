@@ -17,8 +17,7 @@ import { getFeedStub } from '../dos/stubs';
 import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from '../env';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-/** Mint and object RPC share this deadline, just inside the feed Worker's 1 s window. */
-const FEED_CALL_BUDGET_MS = 950;
+const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };
 
@@ -46,17 +45,17 @@ export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedRead
   }
   const index = UtsFeedIndexSchema.safeParse(feed);
   if (!index.success) return { status: 'misconfigured' };
-  const deadlineAt = Date.now() + FEED_CALL_BUDGET_MS;
   try {
+    const auth = doRpcAuthParam(
+      await mintDoRpcAuth(env, config, ctx, {
+        class: UTS_FEED_DO_CLASS,
+        method,
+        object: feedRpcIdentity(config, index.data),
+      })
+    );
+    if (auth === 'unavailable') return { status: 'unavailable' };
+    const deadlineAt = Date.now() + FEED_OBJECT_CALL_DEADLINE_MS;
     return await withCallScope({ deadlineAt }, async () => {
-      const auth = doRpcAuthParam(
-        await mintDoRpcAuth(env, config, ctx, {
-          class: UTS_FEED_DO_CLASS,
-          method,
-          object: feedRpcIdentity(config, index.data),
-        })
-      );
-      if (auth === 'unavailable') return { status: 'unavailable' };
       const stub = getFeedStub(env, config, index.data, {
         retry: stubRetryForDeadline(deadlineAt),
       });

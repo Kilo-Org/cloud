@@ -321,7 +321,7 @@ test('retries transient HTTP 500 on Vercel token exchange and succeeds without l
   assert.equal(result.stdout, `::add-mask::${ACCESS_TOKEN}\n`);
   assert.equal(result.argv.trim().split('\n').length, 3);
   assert.match(result.stderr, /Vercel token exchange returned HTTP 500 \(attempt 1 of 3\); retrying/);
-  assertNoLeak(result);
+  assertNoLeak(result, [OIDC_TOKEN, MARKER]);
 });
 
 test('fails fast on deterministic 401 from Vercel token exchange without retrying', () => {

@@ -60,6 +60,7 @@ import { and, eq } from 'drizzle-orm';
 import type { SandboxLifecycleStatus } from '../../shared/sandbox-status.js';
 import type { PreparationAttempt } from '../../shared/protocol.js';
 import { getSessionAuxiliaryMetadata } from '../../session/session-auxiliary-metadata.js';
+import { isCodeReviewReplayOrigin } from '../../shared/review-origin.js';
 import { getBackgroundActivity } from './session-background.js';
 import { getAgentBoard } from './session-board.js';
 
@@ -73,6 +74,7 @@ function publicRepositoryFields(metadata: CloudAgentSessionState): {
 } {
   const repository = metadata.repository;
   if (!repository) return {};
+  const replay = isCodeReviewReplayOrigin(metadata.identity.createdOnPlatform);
   switch (repository.type) {
     case 'github':
       return {
@@ -83,16 +85,26 @@ function publicRepositoryFields(metadata: CloudAgentSessionState): {
           : { githubIntegrationId: repository.githubIntegrationId }),
       };
     case 'gitlab':
-      return { gitUrl: repository.url, platform: 'gitlab' };
+      return replay ? { platform: 'gitlab' } : { gitUrl: repository.url, platform: 'gitlab' };
     case 'bitbucket':
-      return {
-        gitUrl: repository.url,
-        platform: 'bitbucket',
-        bitbucketWorkspaceUuid: repository.workspaceUuid,
-        bitbucketRepositoryUuid: repository.repositoryUuid,
-      };
+      return replay
+        ? {
+            platform: 'bitbucket',
+            bitbucketWorkspaceUuid: repository.workspaceUuid,
+            bitbucketRepositoryUuid: repository.repositoryUuid,
+          }
+        : {
+            gitUrl: repository.url,
+            platform: 'bitbucket',
+            bitbucketWorkspaceUuid: repository.workspaceUuid,
+            bitbucketRepositoryUuid: repository.repositoryUuid,
+          };
     case 'git':
-      return { gitUrl: repository.url, platform: repository.platform };
+      return replay
+        ? repository.platform === undefined
+          ? {}
+          : { platform: repository.platform }
+        : { gitUrl: repository.url, platform: repository.platform };
   }
 }
 

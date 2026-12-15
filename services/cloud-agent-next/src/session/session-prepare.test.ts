@@ -3022,16 +3022,37 @@ describe('explicit sandbox session creation', () => {
     it('omits the snapshot URL on ledger recovery while private preparation keeps it', async () => {
       const doStub = makeDoStub();
       const ctx = replayContext(doStub);
+      const request = {
+        ...replayRequest(),
+        clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      };
+      const progress = {
+        cloudAgentSessionId: WORKSPACE_SESSION_ID,
+        kiloSessionId: KILO_SESSION_ID,
+        initialMessageId: INITIAL_MESSAGE_ID,
+        sandboxId: PLACED_SANDBOX_ID,
+        sandboxProvider: 'cloudflare-containers',
+        sandboxKind: 'code-review',
+        [SESSION_CREATE_WORKTREE_ENABLED_KEY]: false,
+        [SESSION_CREATE_FINALIZATION_VERSION_KEY]: 2,
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(request),
+      };
+      getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+      createCliSessionMock.mockResolvedValueOnce({
+        status: 'ready',
+        clone: { sessionId: KILO_SESSION_ID, copiedItemCount: 1 },
+      });
       admitOperationMock.mockResolvedValueOnce({
         admission: 'takeover',
-        row: makeLedgerRow({ organization_id: orgId, canonical_result: null }),
+        row: makeLedgerRow({ organization_id: orgId, canonical_result: progress }),
       });
 
-      await createSessionWithLedger(replayRequest(), ctx, {
+      await createSessionWithLedger(request, ctx, {
         ...CREATE_OPTIONS,
         billingOrigin: 'code-review-replay',
       });
 
+      expect(createCliSessionMock).toHaveBeenCalledTimes(1);
       expectOwnershipWithoutSnapshotUrl(doStub);
     });
   });

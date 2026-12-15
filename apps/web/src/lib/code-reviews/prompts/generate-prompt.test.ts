@@ -1,19 +1,26 @@
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
+import {
+  COUNCIL_SPECIALIST_PRESETS,
+  presetToSpecialist,
+} from '@kilocode/worker-utils/code-review-council';
 import DEFAULT_PROMPT_TEMPLATE_BITBUCKET from './default-prompt-template-bitbucket.json';
 import DEFAULT_PROMPT_TEMPLATE_GITHUB from './default-prompt-template.json';
 import DEFAULT_PROMPT_TEMPLATE_GITLAB from './default-prompt-template-gitlab.json';
 import {
-  generateReviewPrompt,
+  composeProviderReviewPrompt,
   PromptTemplateSchema,
   FREE_MODEL_OUTPUT_BUDGET,
 } from './generate-prompt';
-import type { ExistingReviewState } from './generate-prompt';
+import type { ExistingReviewState, ProviderReviewPromptContext } from './generate-prompt';
 import {
   REVIEW_INSTRUCTIONS_FILE,
   normalizeRepositoryReviewInstructions,
 } from './repository-review-instructions';
 import { REVIEW_SUMMARY_HISTORY_START } from '../summary/history';
 import { resolveReviewGuidelines } from '../resolve-review-guidelines';
+import { DEFAULT_CODE_REVIEW_MODEL } from '../core/constants';
+import { buildCodeReviewPlan } from '../core/review-plan';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchGitHubRepositoryDefaultBranchSha: jest.fn(async () => 'a'.repeat(40)),
@@ -44,6 +51,47 @@ const baseConfig = {
   custom_instructions: '',
   model_slug: 'test-model',
 } satisfies CodeReviewAgentConfig;
+
+const councilConfig = {
+  ...baseConfig,
+  council: {
+    enabled: true,
+    aggregation_strategy: 'majority' as const,
+    specialists: COUNCIL_SPECIALIST_PRESETS.map(presetToSpecialist),
+  },
+} satisfies CodeReviewAgentConfig;
+
+type GenerateReviewPromptOptions = Omit<ProviderReviewPromptContext, 'repository' | 'prNumber'> & {
+  repositoryReviewInstructions?: string | null;
+  reviewType?: 'standard' | 'council';
+};
+
+async function generateReviewPrompt(
+  config: CodeReviewAgentConfig,
+  repository: string,
+  prNumber?: number,
+  options: GenerateReviewPromptOptions = {}
+): Promise<{ prompt: string; version: string }> {
+  const { repositoryReviewInstructions, reviewType = 'standard', ...context } = options;
+  const resolvedModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
+  const freeModel = context.outputMode === 'kilo' ? false : await isFreeModel(resolvedModel);
+  const plan = buildCodeReviewPlan({
+    config,
+    reviewType,
+    frozenGuidance:
+      repositoryReviewInstructions == null
+        ? null
+        : {
+            content: repositoryReviewInstructions,
+            used: repositoryReviewInstructions.length > 0,
+            ref: null,
+            truncated: false,
+            imports: [],
+          },
+    freeModel,
+  });
+  return composeProviderReviewPrompt(plan, { ...context, repository, prNumber });
+}
 
 describe('generateReviewPrompt', () => {
   it('renders imported blocks in order, labels every source, and gives repository text precedence', async () => {
@@ -105,8 +153,8 @@ describe('generateReviewPrompt', () => {
     const standard = await generateReviewPrompt(baseConfig, 'owner/repo', 42);
     expect(standard.prompt).toContain('SUB-AGENT USAGE');
 
-    const council = await generateReviewPrompt(baseConfig, 'owner/repo', 42, {
-      omitSubAgentGuidance: true,
+    const council = await generateReviewPrompt(councilConfig, 'owner/repo', 42, {
+      reviewType: 'council',
     });
     expect(council.prompt).not.toContain('SUB-AGENT USAGE');
     // The rest of the base prompt (diff context, publication instructions) is preserved.
@@ -850,9 +898,12 @@ describe('generateReviewPrompt (free model output budget)', () => {
   });
 
   it('omits the block when sub-agent guidance is omitted (council)', async () => {
-    const { prompt, version } = await generateReviewPrompt(freeConfig, 'owner/repo', 42, {
-      omitSubAgentGuidance: true,
-    });
+    const { prompt, version } = await generateReviewPrompt(
+      { ...freeConfig, council: councilConfig.council },
+      'owner/repo',
+      42,
+      { reviewType: 'council' }
+    );
 
     expect(prompt).not.toContain(FREE_MODEL_OUTPUT_BUDGET);
     expect(version).toBe(DEFAULT_PROMPT_TEMPLATE_GITHUB.version);

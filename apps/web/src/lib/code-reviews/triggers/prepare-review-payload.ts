@@ -23,7 +23,6 @@ import {
   fetchGitHubRepositorySize,
 } from '@/lib/integrations/platforms/github/adapter';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
-import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import type {
   ReviewAgentSelection,
@@ -35,11 +34,7 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
-import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
-import {
-  CODE_REVIEW_SANDBOX_ALLOCATIONS,
-  DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
-} from '@kilocode/db/schema-types';
+import { CODE_REVIEW_SANDBOX_ALLOCATIONS } from '@kilocode/db/schema-types';
 import {
   buildCouncilOrchestratorPrompt,
   buildCouncilRuntimeAgents,
@@ -76,8 +71,10 @@ import {
 import type { GitLabLegacyReviewIdentity } from '../db/gitlab-review-identity';
 import { DEFAULT_CODE_REVIEW_MODEL, DEFAULT_CODE_REVIEW_MODE } from '../core/constants';
 import type { Owner } from '../core';
-import { generateReviewPrompt } from '../prompts/generate-prompt';
+import { buildCodeReviewPlan } from '../core/review-plan';
+import { composeProviderReviewPrompt } from '../prompts/generate-prompt';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   logExceptInTest,
   errorExceptInTest,
@@ -86,10 +83,9 @@ import {
 import type { CodeReviewPlatform } from '../core/schemas';
 import { REVIEW_INSTRUCTIONS_FILE } from '../prompts/repository-review-instructions';
 import {
-  MAX_REVIEW_GUIDELINE_IMPORTS,
-  resolveReviewGuidelines,
+  fetchRepositoryReviewInstructions,
+  getReviewInstructionsFetchErrorMetadata,
   unusedRepositoryReviewInstructionsLookup,
-  type RepositoryReviewInstructionsLookup,
 } from '../resolve-review-guidelines';
 import { ReviewGuidelineSourceRepositoriesSchema } from '@kilocode/db/schema-types';
 import { getCurrentReviewSummaryForContext } from '../summary/history';
@@ -383,26 +379,28 @@ export async function prepareReviewPayload(
           throw new Error('Bitbucket review has invalid source branch or expected head identity');
         }
 
-        const { prompt, version } = await generateReviewPrompt(
+        const plan = buildCodeReviewPlan({
           config,
-          cachedRepository.full_name,
-          review.pr_number,
-          {
-            platform: PLATFORM.BITBUCKET,
-            expectedHeadSha: expectedHeadSha.data,
-          }
-        );
+          reviewType: 'standard',
+          freeModel: await isFreeModel(config.model_slug || DEFAULT_CODE_REVIEW_MODEL),
+        });
+        const { prompt, version } = composeProviderReviewPrompt(plan, {
+          platform: PLATFORM.BITBUCKET,
+          repository: cachedRepository.full_name,
+          prNumber: review.pr_number,
+          expectedHeadSha: expectedHeadSha.data,
+        });
         const authToken = await mintCodeReviewWorkflowToken(user, owner);
         // Single source for the standard reviewer's model so the session input and the
         // forward-shaped `reviewAgents[0]` can never drift apart.
-        const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
+        const standardModel = plan.resolvedModel;
         const sessionInput: SessionInput = {
           gitUrl: `https://bitbucket.org/${workspaceSlug.data}/${repositorySlug.data}.git`,
           kilocodeOrganizationId: owner.id,
           prompt,
           mode: DEFAULT_CODE_REVIEW_MODE as 'code',
           model: standardModel,
-          variant: config.thinking_effort ?? undefined,
+          variant: plan.thinkingEffort ?? undefined,
           upstreamBranch: review.head_ref,
           platform: PLATFORM.BITBUCKET,
           bitbucketWorkspaceUuid: workspaceUuid.data,
@@ -424,7 +422,7 @@ export async function prepareReviewPayload(
             {
               role: 'standard',
               model: standardModel,
-              thinkingEffort: config.thinking_effort ?? null,
+              thinkingEffort: plan.thinkingEffort,
             },
           ],
         };
@@ -932,31 +930,30 @@ export async function prepareReviewPayload(
     const authToken = await mintCodeReviewWorkflowToken(user, owner);
 
     // A council run replaces the standard sub-agent sharding policy with a coordinator
-    // contract (one sub-agent per specialist, no self-review), so the base prompt must OMIT
-    // that policy — otherwise the two sets of sub-agent instructions contradict and a small
-    // PR could skip specialists and fail closed. Determined here so the prompt is generated
-    // without the policy; reused by the council fork below.
-    const councilConfig = config.council;
-    const councilActive = review.review_type === 'council' && isCouncilActive(councilConfig);
-
-    const { prompt, version } = await generateReviewPrompt(
+    // contract (one sub-agent per specialist, no self-review), so the plan omits that policy
+    // and the council fork below appends the coordinator contract.
+    const plan = buildCodeReviewPlan({
       config,
-      review.repo_full_name,
-      review.pr_number,
-      {
-        reviewId,
-        existingReviewState,
-        platform,
-        gitlabContext,
-        previousHeadSha,
-        repositoryReviewInstructions: repositoryReviewInstructionsLookup.content,
-        manualInstructions: manualConfig?.instructions ?? null,
-        outputMode,
-        expectedHeadSha: review.head_sha,
-        omitSubAgentGuidance: councilActive,
-        threadResolutionCandidates: threadResolution?.candidates ?? null,
-      }
-    );
+      reviewType: review.review_type,
+      frozenGuidance: repositoryReviewInstructionsLookup,
+      freeModel:
+        outputMode === 'kilo'
+          ? false
+          : await isFreeModel(config.model_slug || DEFAULT_CODE_REVIEW_MODEL),
+    });
+    const { prompt, version } = composeProviderReviewPrompt(plan, {
+      repository: review.repo_full_name,
+      prNumber: review.pr_number,
+      reviewId,
+      existingReviewState,
+      platform,
+      gitlabContext,
+      previousHeadSha,
+      manualInstructions: manualConfig?.instructions ?? null,
+      outputMode,
+      expectedHeadSha: review.head_sha,
+      threadResolutionCandidates: threadResolution?.candidates ?? null,
+    });
 
     logExceptInTest('[prepareReviewPayload] Generated prompt:', {
       reviewId,
@@ -967,10 +964,10 @@ export async function prepareReviewPayload(
     });
 
     // Note: cloud-agent automatically sets GH_TOKEN/GITLAB_TOKEN from token parameters
-    const variant = config.thinking_effort ?? undefined;
+    const variant = plan.thinkingEffort ?? undefined;
     // Single source for the standard reviewer's model so the session input and the
     // forward-shaped `reviewAgents[0]` can never drift apart.
-    const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
+    const standardModel = plan.resolvedModel;
     const gateThreshold = config.gate_threshold ?? 'off';
     const githubCheckoutRef = getGitHubPullRequestCheckoutRef(review.pr_number);
     const githubExpectedHeadSha = GitHubHeadShaSchema.safeParse(review.head_sha);
@@ -1036,11 +1033,10 @@ export async function prepareReviewPayload(
     // Council fork: a council run delegates to one sub-agent per specialist (each on its
     // own model) in a single session. We build `reviewAgents` (domain contract) and the
     // cloud-agent-next `runtimeAgents` (execution), and swap the prompt to the coordinator
-    // prompt. `councilActive` (computed above, gating `omitSubAgentGuidance`) guarantees the
-    // config is enabled with >= the minimum specialists.
-    const councilMembers = councilActive && councilConfig ? enabledSpecialists(councilConfig) : [];
-    const aggregationStrategy =
-      councilConfig?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY;
+    // prompt.
+    const councilActive = plan.council.active;
+    const councilMembers = plan.council.specialists;
+    const aggregationStrategy = plan.council.aggregationStrategy;
 
     // Forward-shaped agent selections. Standard = a single 'standard' agent mirroring the
     // session's model/effort; council = one entry per enabled specialist.
@@ -1060,7 +1056,7 @@ export async function prepareReviewPayload(
             {
               role: 'standard',
               model: standardModel,
-              thinkingEffort: config.thinking_effort ?? null,
+              thinkingEffort: plan.thinkingEffort,
             },
           ],
         };
@@ -1176,86 +1172,6 @@ function requireProviderIntegrationId(integrationId: string | null, reviewId: st
     throw new Error(`Provider Code Reviewer job ${reviewId} is missing its integration`);
   }
   return integrationId;
-}
-
-async function fetchRepositoryReviewInstructions(params: {
-  platform: CodeReviewPlatform;
-  repoFullName: string;
-  baseRef: string;
-  fetchInstructions: () => Promise<string | null>;
-  allowedRepositories?: readonly string[];
-  githubToken?: string;
-  /** Sends imported guideline reads through the shared egress; absent keeps the direct path. */
-  githubEgress?: GitHubEgressFetch | null;
-}): Promise<RepositoryReviewInstructionsLookup> {
-  try {
-    const rawInstructions = await params.fetchInstructions();
-    const resolved = await resolveReviewGuidelines({
-      rawContent: rawInstructions,
-      platform: params.platform,
-      repository: params.repoFullName,
-      baseRef: params.baseRef,
-      allowedRepositories: params.allowedRepositories ?? [],
-      githubToken: params.githubToken,
-      ...(params.githubEgress === undefined ? {} : { githubFetch: params.githubEgress }),
-    });
-
-    logExceptInTest('[prepareReviewPayload] REVIEW.md lookup complete', {
-      platform: params.platform,
-      repoFullName: params.repoFullName,
-      baseRef: params.baseRef,
-      found: resolved.used,
-      truncated: resolved.truncated,
-      importCount: resolved.imports.length,
-    });
-
-    const failedImports = resolved.imports.filter(
-      entry => entry.status !== 'imported' && entry.status !== 'dropped_budget'
-    );
-    if (failedImports.length > 0) {
-      warnExceptInTest('[prepareReviewPayload] Review guideline imports not applied', {
-        platform: params.platform,
-        repoFullName: params.repoFullName,
-        baseRef: params.baseRef,
-        failedImportCount: failedImports.length,
-        failedImports: failedImports
-          .slice(0, MAX_REVIEW_GUIDELINE_IMPORTS)
-          .map(({ source, sha, status }) => ({ source: source.slice(0, 200), sha, status })),
-      });
-    }
-
-    return resolved;
-  } catch (error) {
-    warnExceptInTest('[prepareReviewPayload] REVIEW.md lookup failed; using default guidance', {
-      platform: params.platform,
-      repoFullName: params.repoFullName,
-      baseRef: params.baseRef,
-      error: getReviewInstructionsFetchErrorMetadata(error),
-    });
-    return unusedRepositoryReviewInstructionsLookup();
-  }
-}
-
-function getReviewInstructionsFetchErrorMetadata(error: unknown): {
-  name?: string;
-  message?: string;
-  status?: number;
-} {
-  const metadata: { name?: string; message?: string; status?: number } = {};
-
-  if (error instanceof Error) {
-    metadata.name = error.name;
-    metadata.message = error.message;
-  }
-
-  if (typeof error === 'object' && error !== null && 'status' in error) {
-    const { status } = error;
-    if (typeof status === 'number') {
-      metadata.status = status;
-    }
-  }
-
-  return metadata;
 }
 
 /**

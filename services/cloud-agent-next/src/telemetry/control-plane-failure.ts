@@ -29,10 +29,10 @@ export type ControlPlaneDispatchState = 'pre_dispatch' | 'accepted';
  */
 export const CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV = 'CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE';
 
-export function computeAccountLimitCodeEnabled(env: {
-  CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE?: string;
-}): boolean {
-  return env.CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE === '1';
+export function computeAccountLimitCodeEnabled(
+  env: { CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE?: string } | undefined
+): boolean {
+  return env?.CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE === '1';
 }
 
 export type ControlPlaneFailureClassificationOptions = {

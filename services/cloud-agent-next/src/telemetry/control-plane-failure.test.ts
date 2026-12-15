@@ -200,6 +200,7 @@ describe('computeAccountLimitCodeEnabled', () => {
       computeAccountLimitCodeEnabled({ [CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV]: 'true' })
     ).toBe(false);
     expect(computeAccountLimitCodeEnabled({})).toBe(false);
+    expect(computeAccountLimitCodeEnabled(undefined)).toBe(false);
   });
 });
 

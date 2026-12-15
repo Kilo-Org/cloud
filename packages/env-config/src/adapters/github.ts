@@ -179,11 +179,12 @@ export async function applyGithubPlan(
       {
         method: 'PATCH',
         headers,
+        redirect: 'manual',
         body: JSON.stringify({ name: op.key, value: op.after }),
       },
       deps.retry
     );
-    if (!response.ok) {
+    if (response.status !== 204 && response.status !== 200) {
       throw new RemoteApiError(
         `GitHub update variable '${op.key}' failed (${String(response.status)})`,
         response.status,
@@ -198,10 +199,11 @@ export async function applyGithubPlan(
       {
         method: 'DELETE',
         headers,
+        redirect: 'manual',
       },
       deps.retry
     );
-    if (!response.ok && response.status !== 404) {
+    if (response.status !== 204 && response.status !== 404) {
       throw new RemoteApiError(
         `GitHub delete variable '${op.key}' failed (${String(response.status)})`,
         response.status,
@@ -216,11 +218,12 @@ export async function applyGithubPlan(
       {
         method: 'POST',
         headers,
+        redirect: 'manual',
         body: JSON.stringify({ name: op.key, value: op.value }),
       },
       deps.retry
     );
-    if (!response.ok) {
+    if (response.status !== 201) {
       throw new RemoteApiError(
         `GitHub create variable '${op.key}' failed (${String(response.status)})`,
         response.status,

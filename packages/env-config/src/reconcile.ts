@@ -242,7 +242,14 @@ export function syncTrackedFiles(options: {
   if (options.docsPath !== undefined) {
     const absDocs = resolveContainedRepoPath(options.repoRoot, options.docsPath);
     const docsKey = fileIdentityKey(absDocs, true);
-    if (fileBuffers.has(docsKey)) {
+    // Check docs destination against EVERY Worker target in the manifest (even filtered-out ones).
+    const allWorkerKeys = new Set<string>(fileBuffers.keys());
+    for (const target of options.manifest.targets.values()) {
+      if (target.definition.kind !== 'worker') continue;
+      const workerAbs = resolveContainedRepoPath(options.repoRoot, target.definition.wranglerPath);
+      allWorkerKeys.add(fileIdentityKey(workerAbs, true));
+    }
+    if (allWorkerKeys.has(docsKey)) {
       throw new Error(
         `Docs destination '${options.docsPath}' aliases a managed Worker wrangler.jsonc file`
       );

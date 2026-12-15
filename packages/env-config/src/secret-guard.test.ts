@@ -83,6 +83,12 @@ vars:
     expect(() =>
       loadStsSecretNames(path.join(dir, 'missing-dir'), { requireDirectory: true })
     ).toThrow(/does not exist/);
+
+    const emptyStsDir = path.join(dir, 'empty-sts');
+    fs.mkdirSync(emptyStsDir, { recursive: true });
+    expect(() => loadStsSecretNames(emptyStsDir, { requireDirectory: true })).toThrow(
+      /No STS policy YAML files found/
+    );
   });
 
   it('blocks hard-secret suffixes even with NEXT_PUBLIC_ prefix and requires allowPublicName on ambiguous suffixes', () => {
@@ -170,6 +176,16 @@ vars:
       'db.prod.example',
       ':5432/app',
     ].join('');
+    const fakeQuotedPassDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      "pa'ss",
+      '@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
     const fakePrefixBypassDb = [
       'postgres',
       '://',
@@ -230,6 +246,14 @@ vars:
     description: Accidental remote DB URL with credentials.
     production: ${fakeRemoteDb}
     targets: [github:repo]
+  LEAKED_QUOTED_PASS_DB:
+    description: Password containing single quote truncating match before @ must still fail closed.
+    production: "${fakeQuotedPassDb}"
+    targets: [github:repo]
+  MANUAL_SECRET_KEY:
+    description: Manual entries must still pass key-name guard checks.
+    manual: true
+    targets: [github:repo]
   LEAKED_PREFIX_BYPASS_DB:
     description: Hostname starting with localhost. must not match dev loopback exemption.
     dev: ${fakePrefixBypassDb}
@@ -243,14 +267,15 @@ vars:
 
     const manifest = loadManifest(path.join(dir, 'env.yaml'));
     const violations = runSecretGuard(manifest);
-    expect(violations.map(v => v.key).sort()).toEqual([
-      'EXCLUDED_PROD_VALUE',
-      'LEAKED_DESCRIPTION',
-      'LEAKED_PEM',
-      'LEAKED_PREFIX_BYPASS_DB',
-      'LEAKED_PROD_DB',
-      'LEAKED_PROD_LOOPBACK_DB',
+    expect(violations.map(v => `${v.key}:${v.kind}`).sort()).toEqual([
+      'EXCLUDED_PROD_VALUE:secret_value_pattern',
+      'LEAKED_DESCRIPTION:secret_value_pattern',
+      'LEAKED_PEM:secret_value_pattern',
+      'LEAKED_PREFIX_BYPASS_DB:secret_value_pattern',
+      'LEAKED_PROD_DB:secret_value_pattern',
+      'LEAKED_PROD_LOOPBACK_DB:secret_value_pattern',
+      'LEAKED_QUOTED_PASS_DB:secret_value_pattern',
+      'MANUAL_SECRET_KEY:forbidden_secret_key_name',
     ]);
-    expect(violations.every(v => v.kind === 'secret_value_pattern')).toBe(true);
   });
 });

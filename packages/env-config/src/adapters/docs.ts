@@ -8,7 +8,14 @@ function escapeCell(value: string): string {
     .replaceAll('|', '\\|')
     .replaceAll('<!--', '&lt;!--')
     .replaceAll('-->', '--&gt;')
-    .replaceAll(/\r?\n/g, ' ')
+    .replaceAll(/\r\n?|\n/g, ' ')
+    .trim();
+}
+
+function escapeCodeValue(value: string): string {
+  return value
+    .replaceAll('|', '\\|')
+    .replaceAll(/\r\n?|\n/g, ' ')
     .trim();
 }
 
@@ -31,9 +38,10 @@ function formatInlineCode(text: string): string {
 function formatValueCell(value: string | undefined, manual: boolean): string {
   if (manual) return '_manual_';
   if (value === undefined) return '—';
-  if (value === '') return '_empty_';
-  const trimmed = value.length > 64 ? `${value.slice(0, 61)}…` : value;
-  return formatInlineCode(escapeCell(trimmed));
+  const sanitized = escapeCodeValue(value);
+  if (sanitized === '') return '_empty_';
+  const trimmed = sanitized.length > 64 ? `${sanitized.slice(0, 61)}…` : sanitized;
+  return formatInlineCode(trimmed);
 }
 
 function formatTargetsCell(entry: CatalogEntry): string {

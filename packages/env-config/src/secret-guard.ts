@@ -144,10 +144,12 @@ export function loadStsSecretNames(
   }
 
   const entries = fs.readdirSync(stsPolicyDir, { withFileTypes: true });
+  let loadedPolicyFiles = 0;
   for (const entry of entries) {
     if (!entry.isFile() || (!entry.name.endsWith('.yaml') && !entry.name.endsWith('.yml'))) {
       continue;
     }
+    loadedPolicyFiles++;
     const filePath = path.join(stsPolicyDir, entry.name);
     let raw: unknown;
     try {
@@ -172,6 +174,9 @@ export function loadStsSecretNames(
       }
     }
   }
+  if (options.requireDirectory && loadedPolicyFiles === 0) {
+    throw new Error(`No STS policy YAML files found in required directory: ${stsPolicyDir}`);
+  }
   return secretNames;
 }
 
@@ -194,8 +199,9 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
     try {
       parsed = new URL(candidate);
     } catch {
-      if (candidate.includes('@')) return true;
-      continue;
+      // Fail closed on unparseable DB/cache URIs (e.g. passwords containing quotes or spaces
+      // that truncated the regex match before `@`).
+      return true;
     }
     if (parsed.username === '' && parsed.password === '') continue;
     const host = parsed.hostname.toLowerCase();
@@ -356,10 +362,6 @@ function checkCatalogEntry(
     violations
   );
 
-  if (entry.manual) {
-    return;
-  }
-
   const allKeys = new Set<string>([entry.canonicalKey]);
   for (const binding of entry.bindings) {
     allKeys.add(binding.key);
@@ -375,6 +377,10 @@ function checkCatalogEntry(
     stsSecretNames,
     violations
   );
+
+  if (entry.manual) {
+    return;
+  }
 
   if (entry.dev !== undefined) {
     checkValueContent(

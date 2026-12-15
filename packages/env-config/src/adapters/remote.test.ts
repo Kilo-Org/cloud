@@ -91,6 +91,11 @@ describe('GitHub adapter & HTTP retry policy', () => {
       retry: { fetch: fakeFetch, sleep: async () => undefined },
     });
     expect([...vars.keys()].sort()).toEqual(['V1', 'V2', 'V3']);
+    // Assert every GitHub request targeted /actions/variables and NEVER /secrets.
+    expect(calls.length).toBeGreaterThan(0);
+    expect(
+      calls.every(c => c.url.includes('/actions/variables') && !c.url.includes('/secrets'))
+    ).toBe(true);
 
     // Long Retry-After (> maxRetryAfterMs) must NOT retry early — must throw retryable error with retryAfterMs.
     let longWaitCalls = 0;
@@ -191,9 +196,12 @@ describe('GitHub adapter & HTTP retry policy', () => {
       ['UPD_VAR', 'v1'],
       ['DEL_VAR', 'old'],
     ]);
+    const mutationLog: string[] = [];
     const quotaFetch = async (url: string, init?: RequestInit): Promise<Response> => {
       const method = init?.method ?? 'GET';
       const parsed = new URL(url);
+      mutationLog.push(`${method} ${parsed.pathname}`);
+      expect(init?.redirect).toBe('manual');
       const rawBody = typeof init?.body === 'string' ? init.body : '{}';
       if (method === 'PATCH') {
         const name = parsed.pathname.split('/').pop() ?? '';
@@ -236,6 +244,11 @@ describe('GitHub adapter & HTTP retry policy', () => {
         ['NEW_VAR', 'fresh'],
       ])
     );
+    expect(mutationLog).toEqual([
+      'PATCH /repos/Kilo-Org/cloud/actions/variables/UPD_VAR',
+      'DELETE /repos/Kilo-Org/cloud/actions/variables/DEL_VAR',
+      'POST /repos/Kilo-Org/cloud/actions/variables',
+    ]);
   });
 });
 
@@ -252,6 +265,24 @@ describe('Vercel adapter', () => {
         body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
       });
 
+      if ((init?.method ?? 'GET') === 'GET' && parsedUrl.pathname.endsWith('/env_exclusive')) {
+        return Response.json({
+          id: 'env_exclusive',
+          key: 'PROD_ONLY',
+          value: 'old',
+          type: 'plain',
+          target: ['production'],
+        });
+      }
+      if ((init?.method ?? 'GET') === 'GET' && parsedUrl.pathname.endsWith('/env_delete_me')) {
+        return Response.json({
+          id: 'env_delete_me',
+          key: 'DELETE_ME',
+          value: 'stale',
+          type: 'plain',
+          target: ['production'],
+        });
+      }
       if ((init?.method ?? 'GET') === 'GET') {
         return Response.json({
           envs: [
@@ -283,6 +314,13 @@ describe('Vercel adapter', () => {
               type: 'plain',
               target: ['production'],
             },
+            {
+              id: 'env_delete_me',
+              key: 'DELETE_ME',
+              value: 'stale',
+              type: 'plain',
+              target: ['production'],
+            },
           ],
         });
       }
@@ -306,7 +344,7 @@ describe('Vercel adapter', () => {
       'SHARED_WITH_CUSTOM',
       'SHARED_WITH_PREVIEW',
     ]);
-    expect([...read.current.keys()]).toEqual(['PROD_ONLY']);
+    expect([...read.current.keys()].sort()).toEqual(['DELETE_ME', 'PROD_ONLY']);
 
     // Any desired key overlapping protected (encrypted OR shared) must raise ProtectedVarConflictError before any write.
     const conflictPlan = computeReconcilePlan({
@@ -346,6 +384,43 @@ describe('Vercel adapter', () => {
         retry: { fetch: fakeFetch, sleep: async () => undefined },
       })
     ).rejects.toThrow(/partial failure/);
+
+    // Successful value-only PATCH + ID-bound DELETE must re-verify eligibility before each write.
+    returnPartialFailure = false;
+    const mutatePlan = computeReconcilePlan({
+      targetId: 'vercel:app',
+      desired: new Map([['PROD_ONLY', 'updated-val']]),
+      current: read.current,
+      manualKeys: new Set(),
+      skippedSecrets: read.skippedProtected,
+    });
+    calls.length = 0;
+    await applyVercelPlan(scope, mutatePlan, read.records, {
+      token: 'v_tok',
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    });
+    expect(calls).toEqual([
+      {
+        method: 'GET',
+        path: '/v9/projects/prj_123/env/env_exclusive?teamId=team_abc',
+        body: undefined,
+      },
+      {
+        method: 'PATCH',
+        path: '/v9/projects/prj_123/env/env_exclusive?teamId=team_abc',
+        body: { value: 'updated-val' },
+      },
+      {
+        method: 'GET',
+        path: '/v9/projects/prj_123/env/env_delete_me?teamId=team_abc',
+        body: undefined,
+      },
+      {
+        method: 'DELETE',
+        path: '/v9/projects/prj_123/env/env_delete_me?teamId=team_abc',
+        body: undefined,
+      },
+    ]);
   });
 });
 
@@ -501,21 +576,24 @@ describe('EAS GraphQL adapter', () => {
       retry: { fetch: fakeFetch, sleep: async () => undefined },
     });
 
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(5);
     expect(requests[0]?.query).toContain('CreateEnvironmentVariableForApp');
-    expect(requests[1]?.query).toContain('UpdateEnvironmentVariable');
+    // Pre-update live eligibility re-check runs immediately before UpdateEnvironmentVariable.
+    expect(requests[1]?.query).toContain('EnvironmentVariablesByAppId');
+    expect(requests[1]?.variables.filterNames).toEqual(['API_BASE_URL']);
+    expect(requests[2]?.query).toContain('UpdateEnvironmentVariable');
     // Value-only update sends ONLY { id, value } so visibility/environments are never overwritten.
-    expect(requests[1]?.variables).toEqual({
+    expect(requests[2]?.variables).toEqual({
       input: {
         id: 'ev_1',
         value: 'https://api.kilo.ai',
       },
     });
     // Pre-delete live eligibility re-check runs immediately before DeleteEnvironmentVariable.
-    expect(requests[2]?.query).toContain('EnvironmentVariablesByAppId');
-    expect(requests[2]?.variables.filterNames).toEqual(['STALE_VAR']);
-    expect(requests[3]?.query).toContain('DeleteEnvironmentVariable');
-    expect(requests[3]?.variables).toEqual({ id: 'ev_4' });
+    expect(requests[3]?.query).toContain('EnvironmentVariablesByAppId');
+    expect(requests[3]?.variables.filterNames).toEqual(['STALE_VAR']);
+    expect(requests[4]?.query).toContain('DeleteEnvironmentVariable');
+    expect(requests[4]?.variables).toEqual({ id: 'ev_4' });
 
     // If a record becomes SECRET or shared before delete, pre-delete re-check MUST abort before deleting.
     let deleteMutated = false;
@@ -780,7 +858,10 @@ vars:
     const manifest = loadManifest(path.join(dir, 'config/env'));
     expect(spliceEnvironmentCatalog(docs, manifest)).toBe(docs);
 
-    // --docs aliasing a managed Wrangler file must be rejected before any write.
+    // --kind on sync-files / check-files must be rejected cleanly.
+    expect(await runCli(['sync-files', '--repo-root', dir, '--kind', 'vercel'], io)).toBe(1);
+
+    // --docs aliasing a managed Wrangler file (even when filtered out by --target) must be rejected.
     await expect(
       runCli(['sync-files', '--repo-root', dir, '--docs', 'services/demo/wrangler.jsonc'], io)
     ).rejects.toThrow(/aliases a managed Worker/);

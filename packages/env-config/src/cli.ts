@@ -177,12 +177,12 @@ export async function runCli(
         '  --manifest <path>        Manifest directory or env.yaml (default: config/env or env.yaml)',
         '  --repo-root <path>       Repository root (default: cwd)',
         '  --sts-policy-dir <path>  STS policy directory for secret cross-check',
-        '  --visibility <pub|priv>  Trusted caller visibility ceiling (public cannot be relaxed)',
+        '  --visibility <public|private>  Trusted caller visibility ceiling (public cannot be relaxed)',
         '  --docs <path>            Markdown file to splice catalog into (e.g. ENVIRONMENT.md)',
         '  --target <id[,id]>       Filter to specific target id(s)',
         '  --kind <k[,k]>           Filter remote targets by kind (github, vercel, eas)',
         '  --allow-eas-prune        Explicitly permit EAS deletion in an exclusive maintenance window',
-        '  --fail-on-diff           Exit with code 2 when `plan` finds drift or conflicts',
+        '  --fail-on-diff           Exit with code 2 when `plan` finds drift (conflicts exit 1)',
         '  --json                   Output structured key/action JSON (never prints raw values)',
       ].join('\n')
     );
@@ -240,6 +240,10 @@ export async function runCli(
   }
 
   if (args.command === 'sync-files' || args.command === 'check-files') {
+    if (args.kindFlagProvided) {
+      io.stderr(`--kind is only supported for remote commands (plan/apply), not '${args.command}'`);
+      return 1;
+    }
     if (targetFilter) {
       const matchedWorker = [...targetFilter].some(
         id => manifest.targets.get(id)?.definition.kind === 'worker'

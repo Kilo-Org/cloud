@@ -214,6 +214,49 @@ export async function applyVercelPlan(
     }
   }
 
+  const reverifyEligible = async (
+    action: 'update' | 'delete',
+    key: string,
+    id: string
+  ): Promise<void> => {
+    const checkResp = await fetchWithRetry(
+      `${itemBase}/${encodeURIComponent(id)}${query}`,
+      { method: 'GET', headers },
+      deps.retry
+    );
+    if (!checkResp.ok) {
+      throw new RemoteApiError(
+        `Refusing Vercel ${action} for '${key}': live eligibility re-check failed (${String(checkResp.status)}) on ${scope.projectName}`,
+        checkResp.status,
+        checkResp.status === 429 || checkResp.status >= 500
+      );
+    }
+    const raw: unknown = await checkResp.json();
+    const parsed = VercelEnvRecordSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error(
+        `Refusing Vercel ${action} for '${key}': unexpected live record shape on ${scope.projectName}`
+      );
+    }
+    const targets = normalizeTargets(parsed.data.target);
+    const otherTargets = targets.filter(t => t !== 'production');
+    const hasCustomEnvs = (parsed.data.customEnvironmentIds?.length ?? 0) > 0;
+    const isBranchScoped = parsed.data.gitBranch !== undefined && parsed.data.gitBranch !== null;
+    const stillEligible =
+      parsed.data.id === id &&
+      parsed.data.key === key &&
+      parsed.data.type === 'plain' &&
+      targets.includes('production') &&
+      otherTargets.length === 0 &&
+      !hasCustomEnvs &&
+      !isBranchScoped;
+    if (!stillEligible) {
+      throw new Error(
+        `Refusing Vercel ${action} for '${key}': record '${id}' is no longer an eligible production-exclusive plain variable`
+      );
+    }
+  };
+
   for (const op of plan.updates) {
     const existing = existingRecords.get(op.key);
     if (!existing) {
@@ -221,11 +264,13 @@ export async function applyVercelPlan(
         `Refusing Vercel update for '${op.key}': no eligible production-exclusive plaintext record found`
       );
     }
+    await reverifyEligible('update', op.key, existing.id);
     const response = await fetchWithRetry(
       `${itemBase}/${encodeURIComponent(existing.id)}${query}`,
       {
         method: 'PATCH',
         headers,
+        redirect: 'manual',
         // Value-only PATCH: never re-specify type or target so an update cannot alter record protection.
         body: JSON.stringify({
           value: op.after,
@@ -249,9 +294,10 @@ export async function applyVercelPlan(
         `Refusing Vercel delete for '${op.key}': no eligible production-exclusive plaintext record found`
       );
     }
+    await reverifyEligible('delete', op.key, existing.id);
     const response = await fetchWithRetry(
       `${itemBase}/${encodeURIComponent(existing.id)}${query}`,
-      { method: 'DELETE', headers },
+      { method: 'DELETE', headers, redirect: 'manual' },
       deps.retry
     );
     if (!response.ok && response.status !== 404) {

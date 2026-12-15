@@ -552,7 +552,7 @@ describe('protected-resource metadata', () => {
     [EXA_USAGE_WRITE_PATH]: [STS_USAGE_RECORD.scope],
   };
 
-  it.each(ROUTES)('describes %s', async path => {
+  it.each(ROUTES.map(([path]) => path))('describes %s', async path => {
     const product = path.split('/')[3];
     const response = await metadata(product);
     expect(response.status).toBe(200);

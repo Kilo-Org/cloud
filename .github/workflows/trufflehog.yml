@@ -25,6 +25,9 @@ jobs:
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
+          # TruffleHog runs git inside a Docker container that mounts only the
+          # workspace, so dissociate copies mirror objects into .git/objects.
+          dissociate: true
       - name: Secret Scanning
         uses: trufflesecurity/trufflehog@7f4e37db2d928c18ddd7ddf0604f8f7d1f5793ec # v3.93.0
         with:

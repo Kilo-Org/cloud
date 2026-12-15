@@ -62,10 +62,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The PR gate needs base history, not historical blobs.
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      # Shallow blobless checkout (fetch-depth: 2) carries HEAD^1 and HEAD^2
+      # for PR merge commits without cloning full history or using a shared mirror.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
           persist-credentials: false
 
@@ -262,9 +265,11 @@ jobs:
       artifact: ${{ steps.package.outputs.artifact }}
       checksum: ${{ steps.package.outputs.checksum }}
     steps:
-      # Full history so the change-detection step can diff the pushed commit
-      # against `github.event.before`.
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      # Keep catalog-prepare mirror-free end to end: its artifact feeds the
+      # OIDC-holding catalog-merge job.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
           filter: blob:none

@@ -79,7 +79,7 @@ table on RSA until the client moves to a Worker, or record a reviewed, scoped
 `cryptoKeyDecrypter` exception for `apps/web` on `slack-oauth` alone. The script
 stays encrypt-only for web; no decrypter binding is added by default.
 
-Cloudflare Workers have no GCP-accepted OIDC issuer today (`sts.kiloapps.io`
+Cloudflare Workers have no GCP-accepted OIDC issuer today (`sts.kilo-sts.dev`
 serves Ed25519, which GCP WIF rejects). The JWT source is the interim credential
 path; keyless WIF for Workers waits for an ES256 issuer.
 

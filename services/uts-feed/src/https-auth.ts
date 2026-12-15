@@ -26,12 +26,8 @@ export type FeedAdmission =
 /** One verifier per isolate, for the issuer and environment it was made for, so its key-set cache serves every request. */
 let held: { key: string; verifier: Verifier<false> } | null = null;
 
-function verifierFor(
-  stsIssuer: string,
-  environment: StsEnvironment,
-  additionalIssuers: readonly string[]
-): Verifier<false> {
-  const key = `${stsIssuer}|${environment}|${additionalIssuers.join(',')}`;
+function verifierFor(stsIssuer: string, environment: StsEnvironment): Verifier<false> {
+  const key = `${stsIssuer}|${environment}`;
   if (held?.key !== key) {
     held = {
       key,
@@ -40,7 +36,6 @@ function verifierFor(
         environment,
         sts: {
           issuer: stsIssuer,
-          ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
           jwks: httpJwksSource(stsIssuer),
           // The feed's own scopes; STS mints them only for the workloads its policy lists.
           scopeRegistry: {
@@ -75,7 +70,7 @@ export async function verifyFeedToken(
 ): Promise<FeedTokenResult> {
   const { https } = config;
   if (https.status === 'unconfigured') return { ok: false, kind: 'unavailable' };
-  const verifier = verifierFor(https.stsIssuer, config.environment, https.stsAdditionalIssuers);
+  const verifier = verifierFor(https.stsIssuer, config.environment);
   const result = await verifier.verify(
     `Bearer ${token}`,
     { issuer: 'sts', scope: requiredScope },
@@ -109,7 +104,7 @@ export async function admitFeedRequest(
       'Retry-After': String(FEED_HTTPS_OFF_RETRY_SECONDS),
     });
   }
-  const verifier = verifierFor(https.stsIssuer, config.environment, https.stsAdditionalIssuers);
+  const verifier = verifierFor(https.stsIssuer, config.environment);
   const result = await verifier.verify(
     request,
     { issuer: 'sts', scope: UTS_FEED_READ_SCOPE },

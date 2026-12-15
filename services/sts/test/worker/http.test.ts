@@ -479,53 +479,10 @@ describe('HTTP denials', () => {
   });
 });
 
-describe('secondary issuer configuration', () => {
-  it('invalidates the readConfig cache when STS_ISSUER_SECONDARY changes', () => {
-    const secondary = 'https://sts-secondary.sts-test.invalid';
+describe('issuer configuration', () => {
+  it('caches an unchanged env', () => {
     const primary = readConfig(env);
-    expect(primary.secondaryIssuer).toBeNull();
-    expect(primary.acceptedIssuers).toEqual([primary.issuer]);
-    // An unchanged env serves the held config object.
     expect(readConfig(env)).toBe(primary);
-
-    const dual = readConfig({ ...env, STS_ISSUER_SECONDARY: secondary });
-    expect(dual).not.toBe(primary);
-    expect(dual.secondaryIssuer).toBe(secondary);
-    expect(dual.acceptedIssuers).toEqual([dual.issuer, secondary]);
-    expect(readConfig({ ...env, STS_ISSUER_SECONDARY: secondary })).toBe(dual);
-
-    const restored = readConfig(env);
-    expect(restored).not.toBe(dual);
-    expect(restored.secondaryIssuer).toBeNull();
-    expect(restored.acceptedIssuers).toEqual([restored.issuer]);
-  });
-
-  it('accepts the Step-3 swap: new STS_ISSUER with the old origin as secondary', () => {
-    const swapped = readConfig({
-      ...env,
-      STS_ISSUER: 'https://sts.kilo-sts.net',
-      STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
-    });
-    expect(swapped.issuer).toBe('https://sts.kilo-sts.net');
-    expect(swapped.secondaryIssuer).toBe('https://sts.kiloapps.io');
-    expect(swapped.acceptedIssuers).toEqual([
-      'https://sts.kilo-sts.net',
-      'https://sts.kiloapps.io',
-    ]);
-    expect(readConfig(env).secondaryIssuer).toBeNull();
-  });
-
-  it.each([
-    ['the primary issuer itself', 'https://sts.sts-test.invalid'],
-    ['an origin with a path', 'https://sts-secondary.sts-test.invalid/token'],
-  ])('refuses %s as STS_ISSUER_SECONDARY', (_name, secondary) => {
-    const held = readConfig(env);
-    expect(() => readConfig({ ...env, STS_ISSUER_SECONDARY: secondary })).toThrow(
-      /STS_ISSUER_SECONDARY/
-    );
-    // A refused read leaves the held config in place for the next entry.
-    expect(readConfig(env)).toBe(held);
-    expect(readConfig(env).secondaryIssuer).toBeNull();
   });
 });
 

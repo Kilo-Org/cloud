@@ -253,7 +253,7 @@ describe('event-service WebSocket connection tickets', () => {
         ['revocation', await fixture.mint({ ...claims, sub: FIXTURE_REVOKED_SUBJECT }), 401],
         ['organization', await fixture.mint({ ...claims, org: 'fixture-org' }), 403],
         ['environment', await fixture.mint({ ...claims, env: 'development' }), 401],
-        ['STS issuer', await fixture.mint({ ...claims, iss: 'https://sts.kiloapps.io' }), 401],
+        ['STS issuer', await fixture.mint({ ...claims, iss: 'https://sts.kilo-sts.dev' }), 401],
         ['PAT', `kilo_pat_${'A'.repeat(49)}`, 401],
         ['delegated actor', await fixture.mint({ ...claims, act: { sub: otherId } }), 403],
       ] as const) {

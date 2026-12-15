@@ -242,15 +242,20 @@ describe('o11y alerting client, sts', () => {
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
   });
 
-  test('Vercel production never mints from the loopback issuer', async () => {
+  test('a set STS_URL that names no issuer for this deployment fails closed', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({
       runtime: PRODUCTION,
       stsUrl: LOCAL_STS_ISSUER,
     });
-    await send(client, 'GET');
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
-    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${PRODUCTION_URL}/alerting/config`);
+    const result = send(client, 'GET');
+    await expect(result).rejects.toBeInstanceOf(client.O11yRequestError);
+    await expect(result).rejects.toMatchObject({
+      status: 503,
+      message: 'No STS service token for o11y alerting; try again',
+    });
+    expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   test.each([

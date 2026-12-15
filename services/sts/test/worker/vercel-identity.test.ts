@@ -13,7 +13,7 @@ import {
 } from './support';
 
 const STS_ISSUER = 'https://sts.test';
-const STS_SECONDARY_ISSUER = 'https://sts-secondary.test';
+const FOREIGN_AUDIENCE = 'https://sts-other.test';
 const SLUG_ISSUER = 'https://oidc.vercel.com/acme';
 const TEAM_ID_ISSUER = 'https://oidc.vercel.com/team_Acme1';
 const DEFAULT_AUDIENCE = 'https://vercel.com/acme';
@@ -42,7 +42,7 @@ type Fixture = {
 
 async function fixture(
   environment: StsEnvironment,
-  audiences: readonly string[] = [STS_ISSUER]
+  audience: string = STS_ISSUER
 ): Promise<Fixture> {
   const slug = await createProvider(SLUG_ISSUER, STS_ISSUER);
   const teamId = await createProvider(TEAM_ID_ISSUER, STS_ISSUER);
@@ -50,7 +50,7 @@ async function fixture(
   const verifier = new IdentityVerifier({
     policies: policies.all(),
     environment,
-    audiences,
+    audience,
     fetch: local.fetch,
   });
   return { local, verify: token => verifier.verify(token), slug, teamId };
@@ -94,26 +94,14 @@ describe('Vercel function identity', () => {
     });
   });
 
-  it('accepts an exchanged token addressed to the secondary STS issuer', async () => {
-    const { verify, slug } = await fixture('production', [STS_ISSUER, STS_SECONDARY_ISSUER]);
-    const token = await signToken(slug, vercelClaims('production'), {
-      audience: STS_SECONDARY_ISSUER,
-    });
-    expect(await verify(token)).toMatchObject({
-      status: 'verified',
-      workload: 'web',
-      provider: 'vercel',
-    });
-  });
-
   it.each([
-    ['an unknown audience', 'https://sts-third.test'],
-    ['an audience array naming both issuers', [STS_ISSUER, STS_SECONDARY_ISSUER]],
-    ['a singleton secondary audience array', [STS_SECONDARY_ISSUER]],
+    ['a foreign audience', FOREIGN_AUDIENCE],
+    ['an audience array naming both issuers', [STS_ISSUER, FOREIGN_AUDIENCE]],
+    ['a singleton foreign audience array', [FOREIGN_AUDIENCE]],
   ] satisfies Array<[string, string | string[]]>)(
-    'refuses an exchanged token with %s under dual audiences',
+    'refuses an exchanged token with %s',
     async (_name, audience) => {
-      const { verify, slug } = await fixture('production', [STS_ISSUER, STS_SECONDARY_ISSUER]);
+      const { verify, slug } = await fixture('production');
       const token = await signToken(slug, vercelClaims('production'), { audience });
       expect(await verify(token)).toEqual({ status: 'denied', reason: 'identity_rejected' });
     }
@@ -406,7 +394,7 @@ describe('Vercel provider outages', () => {
       const verifier = new IdentityVerifier({
         policies: policies.all(),
         environment: 'production',
-        audiences: [STS_ISSUER],
+        audience: STS_ISSUER,
         fetch: async (url, init) => {
           expect(url).toBe(`${SLUG_ISSUER}/.well-known/jwks`);
           expect(init?.redirect).toBe('manual');
@@ -466,7 +454,7 @@ describe('Vercel identity of the shipped ai-gateway policy', () => {
     const verifier = new IdentityVerifier({
       policies: policyIndex.all(),
       environment,
-      audiences: [STS_ISSUER],
+      audience: STS_ISSUER,
       fetch: providerFetch([kilocode]).fetch,
     });
     return async (claims: JWTPayload) => await verifier.verify(await signToken(kilocode, claims));

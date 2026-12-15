@@ -354,7 +354,7 @@ describe('a UTS user token', () => {
     ],
     ['another scope of this audience', { scope: WRITE }, 403, 'scope_mismatch'],
     ['an unregistered scope', { scope: `${AUDIENCE}:unknown.read` }, 403, 'scope_unknown'],
-    ['the STS issuer', { iss: 'https://sts.kiloapps.io' }, 401, 'issuer'],
+    ['the STS issuer', { iss: 'https://sts.kilo-sts.dev' }, 401, 'issuer'],
     ['the production UTS issuer', { iss: 'https://uts.kiloapps.io' }, 401, 'issuer'],
     ['an expired token', { iat: 1_000, exp: 1_600 }, 401, 'expired'],
     ['no session', { sid: undefined }, 401, 'session_required'],
@@ -643,7 +643,7 @@ describe('the RFC 9728 metadata merge', () => {
   it('keeps the STS document when the two documents name different resources', async () => {
     const document = (resource: string) => ({
       resource,
-      authorization_servers: ['https://sts.kiloapps.io'],
+      authorization_servers: ['https://sts.kilo-sts.dev'],
       bearer_methods_supported: ['header'],
       scopes_supported: ['example-service:things.read'],
     });
@@ -684,7 +684,7 @@ describe('the RFC 9728 metadata merge', () => {
   it('merges both issuers and both scope sets on the shared resource', async () => {
     const sts = Response.json({
       resource: RESOURCE,
-      authorization_servers: ['https://sts.kiloapps.io', 'https://both.kiloapps.io'],
+      authorization_servers: ['https://sts.kilo-sts.dev', 'https://both.kiloapps.io'],
       bearer_methods_supported: ['header'],
       scopes_supported: ['example-service:sts.read'],
     });
@@ -700,7 +700,7 @@ describe('the RFC 9728 metadata merge', () => {
     expect(await response?.json()).toEqual({
       resource: RESOURCE,
       authorization_servers: [
-        'https://sts.kiloapps.io',
+        'https://sts.kilo-sts.dev',
         'https://both.kiloapps.io',
         'https://uts.kiloapps.io',
       ],

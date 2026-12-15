@@ -15,7 +15,6 @@ describe('model-eval-ingest wrangler.jsonc secrets', () => {
     expect(production.vars).toEqual({
       ENVIRONMENT: 'production',
       STS_ENVIRONMENT: 'production',
-      STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
       STS_RESOURCE_ORIGIN: 'https://model-eval-ingest.engineering-e11.workers.dev',
     });
     expect(production.services).toEqual([

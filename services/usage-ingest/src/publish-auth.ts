@@ -97,7 +97,6 @@ function receiverEnv(env: PublishAuthEnv): InternalReceiverEnv {
   return {
     STS_ENVIRONMENT: env.STS_ENVIRONMENT,
     STS_ISSUER: env.STS_URL,
-    STS_ISSUER_SECONDARY: env.STS_ISSUER_SECONDARY,
   };
 }
 

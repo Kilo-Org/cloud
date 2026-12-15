@@ -8,7 +8,6 @@ const config: ProxyConfig = {
   environment: 'development',
   doJurisdiction: 'eu',
   stsIssuer: 'http://localhost:8825',
-  stsAdditionalIssuers: [],
   webOrigin: 'http://localhost:3000',
 };
 const TOKEN_ID = crypto.randomUUID();

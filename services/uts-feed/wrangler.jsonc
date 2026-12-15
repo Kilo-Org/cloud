@@ -37,7 +37,6 @@
   "vars": {
     "UTS_ENVIRONMENT": "production",
     "STS_URL": "https://sts.kilo-sts.dev",
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
   },
   "ratelimits": [
     {

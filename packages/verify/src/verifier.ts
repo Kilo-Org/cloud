@@ -142,12 +142,6 @@ export type VerifierConfig = {
   sts?: {
     /** Exact `iss` of STS tokens, such as `STS_ISSUERS.production`; `https:`, or `http:` on localhost. */
     issuer: string;
-    /**
-     * Further exact STS `iss` values accepted during the dedicated-zone cutover (at most two).
-     * The key set still comes from `jwks` alone (the primary issuer's set, which the same signer
-     * publishes); an entry equal to `issuer`, to the UTS issuer or to another entry throws.
-     */
-    additionalIssuers?: readonly string[];
     jwks: JwksSource;
     /** Defaults to `STS_SCOPE_REGISTRY`. */
     scopeRegistry?: StsScopeRegistry;
@@ -353,52 +347,16 @@ const IssuerUrlSchema = z.url().refine(value => {
   );
 }, 'must be https, or http on localhost');
 
-const ConfigSchema = z
-  .object({
-    audience: AudienceSchema,
-    environment: AcceptedEnvironmentSchema,
-    resourceMetadataUrl: z
-      .url()
-      .refine(url => !/["\\]/.test(url), 'must not contain quotes')
-      .optional(),
-    sts: z
-      .object({
-        issuer: IssuerUrlSchema,
-        additionalIssuers: z.array(IssuerUrlSchema).max(2).optional(),
-      })
-      .optional(),
-    uts: z.object({ issuer: IssuerUrlSchema }).optional(),
-  })
-  .superRefine((config, ctx) => {
-    const additional = config.sts?.additionalIssuers ?? [];
-    for (const issuer of additional) {
-      let url: URL | null = null;
-      try {
-        url = new URL(issuer);
-      } catch {
-        url = null;
-      }
-      if (url === null || url.origin !== issuer || url.hostname.endsWith('.')) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['sts', 'additionalIssuers'],
-          message: 'an additional STS issuer must be a clean bare origin',
-        });
-      }
-    }
-    const seen = new Set<string>();
-    for (const issuer of additional) {
-      if (issuer === config.sts?.issuer || issuer === config.uts?.issuer || seen.has(issuer)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['sts', 'additionalIssuers'],
-          message:
-            'an additional STS issuer must differ from the STS and UTS issuers and repeat none',
-        });
-      }
-      seen.add(issuer);
-    }
-  });
+const ConfigSchema = z.object({
+  audience: AudienceSchema,
+  environment: AcceptedEnvironmentSchema,
+  resourceMetadataUrl: z
+    .url()
+    .refine(url => !/["\\]/.test(url), 'must not contain quotes')
+    .optional(),
+  sts: z.object({ issuer: IssuerUrlSchema }).optional(),
+  uts: z.object({ issuer: IssuerUrlSchema }).optional(),
+});
 
 export { MAX_AUTHORIZATION_LENGTH } from './limits';
 
@@ -494,7 +452,7 @@ function claimsReason(error: z.ZodError): FailureReason {
 type StsIssuer = {
   kind: 'sts';
   issuer: string;
-  /** Every accepted STS `iss`: the primary plus any `additionalIssuers`. */
+  /** The one accepted STS `iss`. */
   acceptedIssuers: ReadonlySet<string>;
   keySet: KeySetCache;
   scopeRegistry: StsScopeRegistry;
@@ -593,7 +551,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       : {
           kind: 'sts',
           issuer: config.sts.issuer,
-          acceptedIssuers: new Set([config.sts.issuer, ...(config.sts.additionalIssuers ?? [])]),
+          acceptedIssuers: new Set([config.sts.issuer]),
           keySet: stsKeySetFor(config.sts.jwks),
           scopeRegistry: config.sts.scopeRegistry ?? STS_SCOPE_REGISTRY,
         };

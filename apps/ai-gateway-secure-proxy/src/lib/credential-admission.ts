@@ -2,7 +2,6 @@ import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_SECURE_PROXY_FORWARD,
-  stsAdditionalIssuers,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
@@ -33,7 +32,6 @@ type DeploymentEnv = Partial<
     | 'VERCEL'
     | 'VERCEL_ENV'
     | 'VERCEL_TARGET_ENV'
-    | 'STS_ISSUER_SECONDARY'
     | typeof ORIGIN_ENV
     | typeof LOCAL_STS_FIXTURE_ENV,
     string
@@ -45,8 +43,6 @@ export type StsDeployment = {
   environment: StsEnvironment;
   issuer: string;
   origin: string;
-  /** Further accepted STS issuers from `STS_ISSUER_SECONDARY`; empty accepts the primary alone. */
-  additionalIssuers: readonly string[];
 };
 
 /** The `next dev` origin of this app (`package.json`): the fixture's origin when none is set. */
@@ -60,24 +56,6 @@ function canonicalOrigin(value: string): string | null {
   if (!URL.canParse(value)) return null;
   const url = new URL(value);
   return url.protocol === 'https:' && url.origin === value ? value : null;
-}
-
-/** The production STS issuer before the step-3 primary flip, accepted while its tokens drain. */
-const PREVIOUS_PRODUCTION_STS_ISSUER = 'https://sts.kiloapps.io';
-
-/**
- * The accepted secondary issuers beside the production primary. Vercel rolling-release overlap
- * (step 3): the shared production env still carries the step-2 value
- * `STS_ISSUER_SECONDARY=https://sts.kilo-sts.dev`, now the primary itself; that equality maps to
- * the previous production issuer, so new pods accept its draining tokens beside old pods. Any
- * other value keeps the strict `cleanOriginBeside` check, so an unclean secondary fails closed.
- */
-function productionAdditionalIssuers(secondary: string | undefined): readonly string[] | null {
-  const primary = STS_ISSUERS.production;
-  if (secondary !== undefined && secondary !== '' && secondary.replace(/\/+$/, '') === primary) {
-    return stsAdditionalIssuers('production', primary, PREVIOUS_PRODUCTION_STS_ISSUER);
-  }
-  return stsAdditionalIssuers('production', primary, secondary);
 }
 
 /**
@@ -100,7 +78,6 @@ export function stsDeployment(): StsDeployment | null {
     VERCEL: process.env.VERCEL,
     VERCEL_ENV: process.env.VERCEL_ENV,
     VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
-    STS_ISSUER_SECONDARY: process.env.STS_ISSUER_SECONDARY,
     [ORIGIN_ENV]: process.env[ORIGIN_ENV],
     [LOCAL_STS_FIXTURE_ENV]: process.env[LOCAL_STS_FIXTURE_ENV],
   };
@@ -113,17 +90,13 @@ export function stsDeployment(): StsDeployment | null {
     const local = {
       environment: 'development' as const,
       issuer: LOCAL_STS_ISSUER,
-      additionalIssuers: [] as readonly string[],
     };
     if (configured === undefined) return { ...local, origin: LOCAL_ORIGIN };
     return origin === null ? null : { ...local, origin };
   }
   const environment = vercelEnvironment(env);
   if (environment === null || origin === null) return null;
-  const additionalIssuers = productionAdditionalIssuers(env.STS_ISSUER_SECONDARY);
-  return additionalIssuers === null
-    ? null
-    : { environment, issuer: STS_ISSUERS[environment], origin, additionalIssuers };
+  return { environment, issuer: STS_ISSUERS[environment], origin };
 }
 
 /**
@@ -172,13 +145,8 @@ export function createServiceTokenAdmission(
 ): (request: Request) => Promise<Response | null> {
   const verifiers = new Map<string, Verifier<false>>();
 
-  function verifierFor({
-    environment,
-    issuer,
-    origin,
-    additionalIssuers,
-  }: StsDeployment): Verifier<false> {
-    const key = `${environment}|${issuer}|${origin}|${additionalIssuers.join(',')}`;
+  function verifierFor({ environment, issuer, origin }: StsDeployment): Verifier<false> {
+    const key = `${environment}|${issuer}|${origin}`;
     const held = verifiers.get(key);
     if (held !== undefined) return held;
     const verifier = createVerifier({
@@ -187,7 +155,6 @@ export function createServiceTokenAdmission(
       resourceMetadataUrl: `${origin}${PROTECTED_RESOURCE_PATH}`,
       sts: {
         issuer,
-        ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
         jwks: httpJwksSource(issuer),
       },
     });

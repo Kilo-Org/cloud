@@ -47,7 +47,6 @@
     // (src/util/admin-credential.ts) and X-Admin-Secret is never read.
     // Wrangler inherits no vars into env.dev, so these settings apply to production only.
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "STS_RESOURCE_ORIGIN": "https://ai-attribution.kiloapps.io",
   },
   "services": [

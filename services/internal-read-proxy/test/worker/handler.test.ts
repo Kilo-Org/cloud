@@ -1556,7 +1556,6 @@ describe('internal-read-proxy HTTP handler', () => {
         {
           environment: 'production',
           stsIssuer: 'https://sts.kilo-sts.dev',
-          stsAdditionalIssuers: [],
           webOrigin: 'https://app.kilo.ai',
           doJurisdiction: 'eu',
         }
@@ -1928,25 +1927,14 @@ describe('internal-read-proxy HTTP handler', () => {
 });
 
 describe('STS issuer configuration', () => {
-  it('dual-accepts a clean secondary beside the primary and refuses a dirty one', () => {
+  it('accepts the production STS issuer alone', () => {
     const config = readConfig({
       ...env,
       ENVIRONMENT: 'production',
       DO_JURISDICTION: 'eu',
       WEB_ORIGIN: 'https://app.kilo.ai',
       STS_ISSUER: 'https://sts.kilo-sts.dev',
-      STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
     });
-    expect(config.stsAdditionalIssuers).toEqual(['https://sts.kiloapps.io']);
-    expect(() =>
-      readConfig({
-        ...env,
-        ENVIRONMENT: 'production',
-        DO_JURISDICTION: 'eu',
-        WEB_ORIGIN: 'https://app.kilo.ai',
-        STS_ISSUER: 'https://sts.kilo-sts.dev',
-        STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev',
-      })
-    ).toThrow(/STS_ISSUER_SECONDARY/);
+    expect(config.stsIssuer).toBe('https://sts.kilo-sts.dev');
   });
 });

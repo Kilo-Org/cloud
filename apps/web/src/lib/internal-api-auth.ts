@@ -60,7 +60,6 @@ import {
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import {
   isOutsideVercel,
-  stsAdditionalIssuersOfDeployment,
   stsEnvironmentOfRuntime,
   stsIssuerOfDeployment,
 } from '@kilocode/web-shared/lib/sts-deployment';
@@ -119,8 +118,6 @@ export type WebStsDeployment = {
   environment: StsEnvironment;
   issuer: string;
   origin: string;
-  /** Further accepted STS issuers from `STS_ISSUER_SECONDARY`; absent accepts the primary alone. */
-  additionalIssuers?: readonly string[];
 };
 
 /**
@@ -135,8 +132,6 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   if (environment === null) return null;
   const issuer = stsIssuerOfDeployment(process.env, STS_URL);
   if (issuer === null) return null;
-  const additionalIssuers = stsAdditionalIssuersOfDeployment(process.env, environment, issuer);
-  if (additionalIssuers === null) return null;
   // A bad local `PORT` leaves `APP_URL` unparsable: no STS deployment rather than a thrown request.
   if (!URL.canParse(APP_URL)) return null;
   const app = new URL(APP_URL);
@@ -147,7 +142,7 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
     ? (app.protocol === 'http:' || app.protocol === 'https:') &&
       LOOPBACK_HOSTNAMES[app.hostname] === true
     : environment === 'production' && app.origin === resolveAppUrl({ nodeEnv: 'production' });
-  return canonical ? { environment, issuer, origin: app.origin, additionalIssuers } : null;
+  return canonical ? { environment, issuer, origin: app.origin } : null;
 }
 
 export function internalMetadataUrl(origin: string): string {
@@ -161,8 +156,7 @@ export function internalMetadataUrl(origin: string): string {
 let verifier: { key: string; instance: Verifier<false> } | null = null;
 
 function verifierFor(deployment: WebStsDeployment): Verifier<false> {
-  const additionalIssuers = deployment.additionalIssuers ?? [];
-  const key = `${deployment.issuer}|${deployment.environment}|${deployment.origin}|${additionalIssuers.join(',')}`;
+  const key = `${deployment.issuer}|${deployment.environment}|${deployment.origin}`;
   if (verifier?.key !== key) {
     verifier = {
       key,
@@ -172,7 +166,6 @@ function verifierFor(deployment: WebStsDeployment): Verifier<false> {
         resourceMetadataUrl: internalMetadataUrl(deployment.origin),
         sts: {
           issuer: deployment.issuer,
-          ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
           jwks: httpJwksSource(deployment.issuer),
         },
       }),

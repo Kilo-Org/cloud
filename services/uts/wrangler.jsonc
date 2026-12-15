@@ -32,13 +32,9 @@
   // stays explicitly off on the mint Worker; redacted Observability logs export to Axiom via
   // `axiom-uts-logs` (`cloudflare-workers-uts`), and audit events go through `kilo-audit`.
   "logpush": false,
-  // Empty routes skips Wrangler's fetchCustomDomains/publishCustomDomains (which fail under
-  // Cloudflare's Individual Workers Editor token scope) while leaving the live uts.kiloapps.io
-  // custom domain attached and workers_dev: false / preview_urls: false preserved.
-  "routes": [],
+  "routes": [{ "pattern": "uts.kiloapps.io", "zone_name": "kiloapps.io", "custom_domain": true }],
   "vars": {
     "UTS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "UTS_DO_RPC_AUTH_MODE": "enforce",
     "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // Signer objects hold private keys, so production pins them to the EU.

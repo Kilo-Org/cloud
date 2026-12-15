@@ -2,7 +2,6 @@ import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
   StsEnvironmentSchema,
-  cleanOriginBeside,
   stsIssuerOf,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -87,9 +86,6 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
  * - `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry;
  * - `STS_ISSUER`: a loopback issuer origin, used only by the loopback development receiver
  *   (`WORKER_ENV=development`, `STS_ENVIRONMENT=development`).
- * - `STS_ISSUER_SECONDARY`: an optional second STS issuer origin accepted beside the primary
- *   during the dedicated-zone cutover; empty or absent accepts the primary alone, and an invalid
- *   value refuses every STS request with 500.
  * - `STS_RESOURCE_ORIGIN`, this Worker's canonical origin: with the receiver's `resourcePath`, the
  *   RFC 9728 `resource` and the base of the challenge's metadata URL. Exactly an `https:` origin,
  *   or an `http:` origin on a loopback host, whatever the environment. Never the request's Host.
@@ -99,7 +95,6 @@ export type InternalReceiverEnv = {
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS_ISSUER?: string;
-  STS_ISSUER_SECONDARY?: string;
   STS_RESOURCE_ORIGIN?: string;
   WORKER_ENV?: string;
 };
@@ -203,27 +198,9 @@ type StsRouteConfig = {
   environment: StsEnvironment;
   origin: string;
   issuer: string;
-  /** Further accepted STS issuers from `STS_ISSUER_SECONDARY`; empty accepts the primary alone. */
-  additionalIssuers: readonly string[];
   /** The loopback issuer of a local development run, never a deployed environment. */
   local: boolean;
 };
-
-/**
- * The `additionalIssuers` for one derived primary, or null when a non-empty
- * `STS_ISSUER_SECONDARY` is not a clean secondary origin beside it (fail closed).
- */
-function secondaryIssuers(
-  env: InternalReceiverEnv,
-  environment: StsEnvironment,
-  issuer: string
-): readonly string[] | null {
-  const configured = env.STS_ISSUER_SECONDARY;
-  if (configured === undefined || configured === '') return [];
-  const secondary = cleanOriginBeside(environment, issuer, configured);
-  if (secondary === null) return null;
-  return [secondary];
-}
 
 const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
   localhost: true,
@@ -266,13 +243,10 @@ function stsRouteConfig(
         : config.resourceOrigins[resolved];
     const resource = resourceOrigin(configured);
     if (resource === undefined) return { error: 'resource_origin' };
-    const additionalIssuers = secondaryIssuers(env, resolved, issuer);
-    if (additionalIssuers === null) return { error: 'sts_issuer' };
     return {
       environment: resolved,
       origin: resource.origin,
       issuer,
-      additionalIssuers,
       local: issuer === LOCAL_STS_ISSUER,
     };
   }
@@ -302,13 +276,10 @@ function stsRouteConfig(
     }
     issuer = configuredIssuer;
   }
-  const additionalIssuers = secondaryIssuers(env, resolved, issuer);
-  if (additionalIssuers === null) return { error: 'sts_issuer' };
   return {
     environment: resolved,
     origin: resource.origin,
     issuer,
-    additionalIssuers,
     local: issuer === LOCAL_STS_ISSUER,
   };
 }
@@ -411,13 +382,8 @@ export function createInternalServiceReceiver(
     return observeRefusal(options, response, reason);
   }
 
-  function verifierFor({
-    environment,
-    origin,
-    issuer,
-    additionalIssuers,
-  }: StsRouteConfig): Verifier<false> {
-    const key = `${environment}|${origin}|${issuer}|${additionalIssuers.join(',')}`;
+  function verifierFor({ environment, origin, issuer }: StsRouteConfig): Verifier<false> {
+    const key = `${environment}|${origin}|${issuer}`;
     const held = verifiers.get(key);
     if (held !== undefined) return held;
     // The key set comes from the issuer's own origin: STS exposes only `SecretsBroker` to other
@@ -429,7 +395,6 @@ export function createInternalServiceReceiver(
       // The registry is the default `STS_SCOPE_REGISTRY`, where every receiver scope lives.
       sts: {
         issuer,
-        ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
         jwks: httpJwksSource(issuer),
       },
     });

@@ -1009,7 +1009,7 @@ describe('worker config rules', () => {
     const config = consumer({
       durable_object_bindings: [{ name: 'SIGNER', class_name: 'SignerDO', script_name: 'sts' }],
       env: { qa: { dev: { port: 1 }, legacy_env: true } },
-      previews: { routes: ['sts.kiloapps.io'] },
+      previews: { routes: ['sts.kilo-sts.dev'] },
     });
     const hint = 'classify it in test/repo/worker-configs.ts';
     expect(problemsOf(config)).toEqual([
@@ -1121,7 +1121,8 @@ describe('worker config rules', () => {
   it('refuses a route that covers an STS or relay hostname from another config', () => {
     const config = consumer({
       routes: [
-        { pattern: 'sts.kiloapps.io/v1/*', zone_name: 'kiloapps.io' },
+        { pattern: 'sts.kilo-sts.dev/v1/*', zone_name: 'kilo-sts.dev' },
+        '*.kilo-sts.dev/*',
         '*.kiloapps.io/*',
         'o11y.kiloapps.io',
       ],
@@ -1130,8 +1131,8 @@ describe('worker config rules', () => {
     const covers = (pattern: string, host: string, owner: string) =>
       `route ${pattern} covers ${host}, which only the ${owner} config serves`;
     expect(problemsOf(config)).toEqual([
-      `${PATH} (top level): ${covers('sts.kiloapps.io/v1/*', 'sts.kiloapps.io', 'sts')}`,
-      `${PATH} (top level): ${covers('*.kiloapps.io/*', 'sts.kiloapps.io', 'sts')}`,
+      `${PATH} (top level): ${covers('sts.kilo-sts.dev/v1/*', 'sts.kilo-sts.dev', 'sts')}`,
+      `${PATH} (top level): ${covers('*.kilo-sts.dev/*', 'sts.kilo-sts.dev', 'sts')}`,
       `${PATH} (top level): ${covers('*.kiloapps.io/*', 'audit-relay.kiloapps.io', 'audit-relay')}`,
       `${PATH} (env.qa): ${covers('audit-relay.kiloapps.io', 'audit-relay.kiloapps.io', 'audit-relay')}`,
     ]);

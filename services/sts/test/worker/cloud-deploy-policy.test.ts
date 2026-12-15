@@ -295,7 +295,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         tag: '1c85818c62ee49379f27b2592db9330a',
         permissionSet: 'cloud-sts-deploy',
         queues: true,
-        zones: [KILOAPPS_ZONE, '9015982a6cbafaed20fc9ed84b5fdaca'],
+        zones: ['9015982a6cbafaed20fc9ed84b5fdaca'],
         ttlSeconds: 1800,
         maxActive: 2,
       },
@@ -893,7 +893,7 @@ describe('deploy-workers.yml caller pins', () => {
       const verifier = new IdentityVerifier({
         policies: policyIndex.all(),
         environment: stsEnvironment,
-        audiences: [STS_ISSUER],
+        audience: STS_ISSUER,
         fetch: providerFetch([github]).fetch,
       });
       for (const caller of callers) {

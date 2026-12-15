@@ -37,7 +37,6 @@
     // `/internal/v1/dispatch`: the Gateway holds no shared secret for this
     // route, and its registered scope admits `kind: low_balance` only.
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "STS_RESOURCE_ORIGIN": "https://notifications.kiloapps.io",
     // APNs auth for Live Activity push. The topic is the iOS bundle id; the
     // client appends `.push-type.liveactivity`. The team and key ids are public

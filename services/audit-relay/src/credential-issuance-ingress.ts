@@ -3,7 +3,6 @@ import {
   LOCAL_STS_ISSUER,
   STS_CREDENTIAL_ISSUANCE_PUBLISH,
   STS_ISSUERS,
-  stsAdditionalIssuers,
   decodeAuditBatch,
   encodeAuditBatch,
 } from '@kilocode/sts-contracts';
@@ -29,17 +28,14 @@ const ENDPOINTS = {
 } as const;
 
 type Deployment = keyof typeof ENDPOINTS;
-function makeVerifier(deployment: Deployment, secondary: string | undefined) {
+function makeVerifier(deployment: Deployment) {
   const { stsEnvironment, issuer, origin } = ENDPOINTS[deployment];
-  const additionalIssuers = stsAdditionalIssuers(stsEnvironment, issuer, secondary);
-  if (additionalIssuers === null) return null;
   return createVerifier({
     audience,
     environment: stsEnvironment,
     resourceMetadataUrl: `${origin}${CREDENTIAL_ISSUANCE_METADATA_PATH}`,
     sts: {
       issuer,
-      ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
       jwks: httpJwksSource(issuer),
     },
   });
@@ -98,11 +94,7 @@ export async function handleCredentialIssuanceIngress(
     });
   }
 
-  const verifier = (verifiers[`${deployment}|${env.STS_ISSUER_SECONDARY ?? ''}`] ??= makeVerifier(
-    deployment,
-    env.STS_ISSUER_SECONDARY
-  ));
-  if (verifier === null) return reply(503, 'temporarily_unavailable');
+  const verifier = (verifiers[deployment] ??= makeVerifier(deployment));
   const result = await verifier.verify(
     request,
     { issuer: 'sts', scope },

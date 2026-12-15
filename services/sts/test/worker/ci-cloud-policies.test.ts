@@ -172,7 +172,7 @@ const EXPECTED: Expected[] = [
           { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
           { id: '366f57075ffc42689627bcf8242a1b6d', name: 'Queues Write', scope: 'account' },
         ],
-        zones: ['9f7103cbcadbe93a052c120f231e8507', '9015982a6cbafaed20fc9ed84b5fdaca'],
+        zones: ['9015982a6cbafaed20fc9ed84b5fdaca'],
         intendedScripts: ['sts'],
         scriptTags: { sts: '1c85818c62ee49379f27b2592db9330a' },
         intendedRoutes: [],
@@ -610,7 +610,7 @@ async function fixture(environment: StsEnvironment): Promise<{
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment,
-    audiences: [STS_ISSUER],
+    audience: STS_ISSUER,
     fetch: providerFetch([github]).fetch,
   });
   return { verify: async body => verifier.verify(await signToken(github, body)) };

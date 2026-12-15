@@ -13,8 +13,10 @@ export interface Env {
   STS_ISSUER_SECONDARY?: string;
   WEB_ORIGIN: string;
   /**
-   * Direct-binding override (test/local) for the DO RPC HMAC key: a valid direct value wins
-   * per key; when unset, the STS bundle is the production source.
+   * Direct Cloudflare Worker secrets for the DO RPC HMAC key (production source synced via
+   * Infisical Secret Sync, and local/test override). When `IRP_DO_RPC_HMAC_KEY` is valid,
+   * `readDoRpcHmacSecrets` short-circuits the STS bundle completely, so key rotation must
+   * provision `IRP_DO_RPC_HMAC_KEY_PREVIOUS` via the same direct/Infisical sync path.
    */
   IRP_DO_RPC_HMAC_KEY?: string;
   IRP_DO_RPC_HMAC_KEY_PREVIOUS?: string;

@@ -26,6 +26,7 @@ import {
   partnerInferenceProviderOf,
   partnerName,
   resultOfFinalAttempt,
+  upstreamErrorLabel,
 } from './routing-labels';
 
 const TONE_ICONS: Record<StepTone, typeof CircleCheck> = {
@@ -216,6 +217,19 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
       </FlowNode>
     );
   }
+  if (routing.upstream_error_code) {
+    const provider = finalAttempt ? finalAttempt.provider_type : result.provider_type;
+    return (
+      <FlowNode tone="rejected" icon={Flag} isLast>
+        <span className="text-sm font-medium">
+          {upstreamErrorLabel(provider, routing.upstream_error_code)}
+        </span>
+        <p className="text-muted-foreground font-mono text-xs break-all">
+          {routing.upstream_error_code}
+        </p>
+      </FlowNode>
+    );
+  }
   if (finalAttempt?.outcome === 'failed') {
     if (isKiloCreditsFallbackAttempt(finalAttempt)) {
       return (
@@ -296,7 +310,10 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
       ? 'kilo-credits'
       : failedOver;
 
-  const firstRouteFailure = firstRouteFailureOf(attempts);
+  const firstRouteFailure =
+    routing.upstream_error_code && routing.result?.provider_type && attempts.length === 0
+      ? { providerType: routing.result.provider_type, next: 'none' as const }
+      : firstRouteFailureOf(attempts);
 
   return (
     <ol className="flex flex-col" aria-label="Provider selection steps">

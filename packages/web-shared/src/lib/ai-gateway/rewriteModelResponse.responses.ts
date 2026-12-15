@@ -1,4 +1,10 @@
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
+import {
+  ChatGptSharingLimitCodeSchema,
+  type ChatGptSharingLimitCode,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import type { UpstreamStreamError } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type { OpenRouterUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -24,6 +30,8 @@ import type OpenAI from 'openai';
 type ResponsesApiEvent = {
   type: string;
   sequence_number?: number;
+  code?: OpenAI.Responses.ResponseErrorEvent['code'];
+  error?: UpstreamStreamError | null;
   response?: OpenAI.Responses.Response & ResponseMetadata & { usage?: OpenRouterUsage | null };
   item?: unknown;
 } & ResponseMetadata;
@@ -44,8 +52,14 @@ export async function rewriteModelResponse_Responses({
   reasoningEffort,
   vercelRequestId,
   keepAliveUntilFirstByte,
-}: RewriteResponseParams) {
+  onUpstreamErrorCode,
+}: RewriteResponseParams & { onUpstreamErrorCode?: (code: ChatGptSharingLimitCode) => void }) {
   const headers = getOutputHeaders(response);
+  function captureErrorCode(value: UpstreamStreamError['code']) {
+    if (usageContext.provider !== OPENAI_CHATGPT_PROVIDER_ID) return;
+    const code = ChatGptSharingLimitCodeSchema.safeParse(value);
+    if (code.success) onUpstreamErrorCode?.(code.data);
+  }
 
   if (headers.get('content-type')?.includes('application/json')) {
     return rewriteJsonResponse<
@@ -57,6 +71,7 @@ export async function rewriteModelResponse_Responses({
       capture,
       reasoningEffort,
       mutate: json => {
+        if (json.status === 'failed' || json.status == null) captureErrorCode(json.error?.code);
         if (typeof json.id === 'string' && json.id) capture?.setGenerationId(json.id);
         if (json.usage) {
           rewriteUsage(json.usage, usageContext, json.provider_metadata ?? json.providerMetadata);
@@ -108,6 +123,9 @@ export async function rewriteModelResponse_Responses({
             return;
           }
           const json = JSON.parse(event.data) as ResponsesApiEvent;
+          // The rewrite stops at the first terminal event, which can precede response.failed.
+          if (json.type === 'error') captureErrorCode(json.error?.code ?? json.code);
+          if (json.type === 'response.failed') captureErrorCode(json.response?.error?.code);
           if (json.sequence_number !== undefined) {
             nextSequenceNumber = Math.max(nextSequenceNumber, json.sequence_number + 1);
           }

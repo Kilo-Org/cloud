@@ -251,6 +251,29 @@ test('combines full metadata fidelity and routing fields in exactly one PutObjec
   expect([...fakeR2.objects.keys()]).toEqual([`test-provider-metadata/${USAGE_ID}.json`]);
 });
 
+test('archives the final stream error reported after the ChatGPT routing decision', async () => {
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+  capture?.captureRoutingDecision({
+    ...decision,
+    api_kind: 'responses',
+    requested_model: 'openai/gpt-4o',
+    steps: [{ step: 'chatgpt', outcome: 'selected' }],
+    result: {
+      kind: 'provider',
+      route: 'chatgpt',
+      provider_type: 'openai-chatgpt',
+      byok_provider_ids: [],
+      payer: 'chatgpt-subscription',
+      is_free: false,
+    },
+  });
+  capture?.captureUpstreamErrorCode('subscription_sharing_usage_limit_exceeded');
+  await runScheduledUpload();
+  const record = archivedRecord();
+  expect(record.upstream_error_code).toBe('subscription_sharing_usage_limit_exceeded');
+  expect(record.byok_failover_attempts).toBeUndefined();
+});
+
 test('adds the Enkrypt guardrail report read at upload time', async () => {
   const enkrypt: EnkryptGuardrailReport = {
     settings: {

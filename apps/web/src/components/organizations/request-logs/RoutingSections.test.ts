@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
+import { parseRoutingDetails } from '@/lib/request-logs/routing-details';
 import type {
   RequestLogByokFailoverAttempt,
   RequestLogRoutingDetails,
@@ -834,6 +835,34 @@ describe('RoutingSections Kilo credits fallback', () => {
       step => step.textContent ?? ''
     );
   }
+
+  it('shows the final ChatGPT usage limit instead of a successful subscription charge', () => {
+    const code = 'subscription_sharing_usage_limit_exceeded';
+    const details = parseRoutingDetails(
+      JSON.stringify({
+        ...subscriptionRouting('chatgpt', []),
+        upstream_error_code: code,
+      })
+    );
+    if (!details) throw new Error('Missing routing details');
+    const text = render(details).body.textContent;
+    expect(text).toContain('ChatGPT usage limit reached');
+    expect(text).toContain(code);
+    expect(text).not.toContain('Served by the ChatGPT connection');
+    expect(text).not.toContain('Paid by:');
+  });
+
+  it('does not infer the final provider from the initial ChatGPT selection after failover', () => {
+    const text = render({
+      ...subscriptionRouting('chatgpt', [
+        chatGptFailed,
+        { byok_provider_ids: [], outcome: 'failed', kilo_credits_fallback: true },
+      ]),
+      upstream_error_code: 'subscription_sharing_usage_limit_exceeded',
+    }).body.textContent;
+    expect(text).toContain('Provider error');
+    expect(text).not.toContain('ChatGPT usage limit reached');
+  });
 
   it('does not call a failed ChatGPT connection a BYOK route before the Kilo fallback', () => {
     const document = render({

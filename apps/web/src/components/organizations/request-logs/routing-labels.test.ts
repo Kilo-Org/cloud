@@ -11,7 +11,26 @@ import {
   kiloCreditsFallbackBecause,
   rejectedResultLabel,
   resultOfFinalAttempt,
+  upstreamErrorLabel,
 } from './routing-labels';
+
+describe('upstreamErrorLabel', () => {
+  test.each([
+    'subscription_sharing_usage_limit_exceeded',
+    'subscription_sharing_workplace_individual_usage_limit_exceeded',
+  ])('recognizes %s only on the ChatGPT connection', code => {
+    expect(upstreamErrorLabel('openai-chatgpt', code)).toBe('ChatGPT usage limit reached');
+    expect(upstreamErrorLabel('vercel', code)).toBe('Provider error');
+    expect(upstreamErrorLabel(undefined, code)).toBe('Provider error');
+  });
+
+  test.each(['rate_limit_exceeded', 'invalid_api_key', 'unknown_error'])(
+    'does not label ChatGPT %s as an exhausted subscription',
+    code => {
+      expect(upstreamErrorLabel('openai-chatgpt', code)).toBe('Provider error');
+    }
+  );
+});
 
 describe('describeStep', () => {
   test('shows the key that served over another API as selected', () => {

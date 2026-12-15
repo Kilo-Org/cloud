@@ -30,6 +30,12 @@ export const CHATGPT_USAGE_SETTINGS_URL = 'https://chatgpt.com/settings/usage';
 export const CHATGPT_BUSINESS_USAGE_LIMIT_CODE =
   'subscription_sharing_workplace_individual_usage_limit_exceeded';
 
+export const ChatGptSharingLimitCodeSchema = z.enum([
+  'subscription_sharing_usage_limit_exceeded',
+  CHATGPT_BUSINESS_USAGE_LIMIT_CODE,
+]);
+export type ChatGptSharingLimitCode = z.infer<typeof ChatGptSharingLimitCodeSchema>;
+
 /** The only status that carries a plan limit. */
 const USAGE_LIMIT_STATUS = 429;
 
@@ -40,12 +46,11 @@ const USAGE_LIMIT_STATUS = 429;
  * covers both the plan allowance and an app-specific weekly limit, which can be
  * exhausted while the plan still has allowance.
  */
-const USAGE_LIMIT_MARKERS: Record<string, true> = {
-  usage_limit_reached: true,
-  insufficient_quota: true,
-  subscription_sharing_usage_limit_exceeded: true,
-  [CHATGPT_BUSINESS_USAGE_LIMIT_CODE]: true,
-};
+const USAGE_LIMIT_MARKERS = new Set<string>([
+  'usage_limit_reached',
+  'insufficient_quota',
+  ...ChatGptSharingLimitCodeSchema.options,
+]);
 
 /**
  * How long a recorded limit stays visible when OpenAI reported no reset delay.
@@ -99,7 +104,7 @@ export function chatGptUsageLimitFromMetadata(
   now: number = Date.now()
 ): ChatGptUsageLimit | null {
   const code = [metadata.code, metadata.type].find(
-    marker => marker !== undefined && USAGE_LIMIT_MARKERS[marker] === true
+    marker => marker !== undefined && USAGE_LIMIT_MARKERS.has(marker)
   );
   if (code === undefined) return null;
 

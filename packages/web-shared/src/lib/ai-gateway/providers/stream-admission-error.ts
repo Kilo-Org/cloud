@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { CLAUDE_BILLING_REFUSALS } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/refusal';
-import { CHATGPT_BUSINESS_USAGE_LIMIT_CODE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
@@ -22,8 +22,7 @@ const admissionCode = z.enum([
   'insufficient_credits',
   'billing_hard_limit_reached',
   'usage_limit_reached',
-  'subscription_sharing_usage_limit_exceeded',
-  CHATGPT_BUSINESS_USAGE_LIMIT_CODE,
+  ...ChatGptSharingLimitCodeSchema.options,
   'invalid_api_key',
   'authentication_error',
   'billing_error',
@@ -44,9 +43,13 @@ const openAiError = z
   .refine(({ code, type, param }) => {
     if (param === 'model' && code !== 'model_not_found') return false;
     if (type === 'tokens' || type === 'requests') return code === 'rate_limit_exceeded';
-    // OpenAI wraps rejected keys and unavailable models in the generic client-error type.
+    // OpenAI also wraps ChatGPT subscription limits in this generic client-error type.
     if (type === 'invalid_request_error')
-      return code === 'invalid_api_key' || code === 'model_not_found';
+      return (
+        code === 'invalid_api_key' ||
+        code === 'model_not_found' ||
+        ChatGptSharingLimitCodeSchema.safeParse(code).success
+      );
     return code
       ? !type || type === code || (type === 'authentication_error' && code === 'invalid_api_key')
       : !!type;

@@ -626,6 +626,27 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     expect(await readOpenAiChatGptUsageLimit(owner)).toMatchObject({ code: 'usage_limit_reached' });
   });
 
+  it('keeps the notice when the final stream reports a limit outside the retry probe', async () => {
+    await send(usageLimitResponse());
+    jest.mocked(after).mockClear();
+    const code = 'subscription_sharing_usage_limit_exceeded';
+    const body =
+      'data: {"type":"response.output_text.delta","delta":"partial"}\n\n' +
+      `data: ${JSON.stringify({ type: 'error', error: { code, message: 'Rejected' } })}\n\n`;
+    const result = await send(
+      new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+      true
+    );
+    if (result.type !== 'success') throw new Error('Expected a stream');
+    expect(await result.response.text()).toBe(body);
+    result.onUsageLimit?.(code);
+    expect(result).not.toHaveProperty('streamErrorCode');
+    const task = jest.mocked(after).mock.calls[0]?.[0];
+    if (typeof task !== 'function') throw new Error('Missing deferred connection update');
+    await task();
+    expect(await readOpenAiChatGptUsageLimit(owner)).toMatchObject({ code });
+  });
+
   it('records the plan limit and reset time before failing over from HTTP 200', async () => {
     const body =
       'event: error\ndata: {"type":"error","sequence_number":0,"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Rejected","resets_in_seconds":3600}}\n\n';

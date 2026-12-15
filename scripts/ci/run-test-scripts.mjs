@@ -1,0 +1,61 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { availableParallelism } from 'node:os';
+
+// Parallel runner for `pnpm run test:scripts`. Each entry is an independent
+// unit suite with no shared mutable state; running them concurrently cuts wall
+// time from the sum (~97s) to the slowest single suite.
+const SUITES = [
+  ['test:web-rewrites', ['pnpm', 'run', 'test:web-rewrites']],
+  ['check-permission-policy-etag', ['node', '--test', 'scripts/check-permission-policy-etag.test.mjs']],
+  ['test:firewall-rules', ['pnpm', 'run', 'test:firewall-rules']],
+  ['test:dev-local', ['pnpm', 'run', 'test:dev-local']],
+  ['test:oxlint-plugins', ['pnpm', 'run', 'test:oxlint-plugins']],
+  ['test:mobile-artifacts', ['pnpm', 'run', 'test:mobile-artifacts']],
+  ['test:mobile-sbom', ['pnpm', 'run', 'test:mobile-sbom']],
+  ['test:kilo-app-release', ['pnpm', 'run', 'test:kilo-app-release']],
+  ['test:kilo-mcp-release', ['pnpm', 'run', 'test:kilo-mcp-release']],
+  ['test:kilo-extension-release', ['pnpm', 'run', 'test:kilo-extension-release']],
+  ['test:dependency-security', ['pnpm', 'run', 'test:dependency-security']],
+  ['test:validate', ['pnpm', 'run', 'test:validate']],
+];
+
+const concurrency = Math.max(2, Math.min(SUITES.length, availableParallelism()));
+let nextIndex = 0;
+const failures = [];
+
+function runOne([name, [cmd, ...args]]) {
+  return new Promise(resolve => {
+    const started = Date.now();
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks = [];
+    child.stdout.on('data', chunk => chunks.push(chunk));
+    child.stderr.on('data', chunk => chunks.push(chunk));
+    child.on('close', (code, signal) => {
+      const elapsedMs = Date.now() - started;
+      const ok = code === 0 && signal === null;
+      const status = ok ? 'PASS' : `FAIL (${signal ?? code})`;
+      process.stdout.write(`[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`);
+      if (!ok) {
+        failures.push({ name, output: Buffer.concat(chunks).toString('utf8') });
+      }
+      resolve();
+    });
+  });
+}
+
+await Promise.all(
+  Array.from({ length: concurrency }, async () => {
+    while (nextIndex < SUITES.length) {
+      const idx = nextIndex++;
+      await runOne(SUITES[idx]);
+    }
+  })
+);
+
+if (failures.length > 0) {
+  for (const failure of failures) {
+    process.stderr.write(`\n--- FAILED: ${failure.name} ---\n${failure.output}\n`);
+  }
+  process.exit(1);
+}

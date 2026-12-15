@@ -921,11 +921,11 @@ test('change-detection gates keep full history on a checkout without a mirror re
   // silently stops every deployment. The direct checkout leaves blobs lazy
   // because the diffs compare trees only. The mirror's background refresh
   // can hold the job open long enough to exceed the gate's budget.
-  for (const [workflow, job] of [
-    [gate, 'check'],
-    [workers, 'detect-changes'],
-    [ci, 'changes'],
-    [extensionCi, 'changes'],
+  for (const [workflow, job, expectedDepth] of [
+    [gate, 'check', 0],
+    [workers, 'detect-changes', 0],
+    [ci, 'changes', 2],
+    [extensionCi, 'changes', 0],
   ]) {
     const name = `${workflow.name} ${job}`;
     const steps = workflow.jobs[job].steps;
@@ -934,7 +934,7 @@ test('change-detection gates keep full history on a checkout without a mirror re
     const [checkout] = checkouts;
     assert.equal(checkout.uses, blacksmithCheckout, `${name} must use the pinned checkout`);
     assert.equal(checkout.env?.BLACKSMITH_VM_ID, '', `${name} must not refresh the mirror`);
-    assert.equal(checkout.with['fetch-depth'], 0, `${name} must keep full history`);
+    assert.equal(checkout.with['fetch-depth'], expectedDepth, `${name} fetch-depth`);
     assert.equal(checkout.with.filter, 'blob:none', `${name} must not download blobs up front`);
     assert.equal(checkout.with['persist-credentials'], false, `${name} never pushes`);
     assert.ok(

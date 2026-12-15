@@ -745,7 +745,8 @@ by the same role that owns the v2 parent:
    - The old tables are frozen, so the reads can also go to a caught-up
      replica.
    - The script records the old tables' `pg_stat_user_tables` write counters
-     before and after each month and stops if they changed.
+     on the primary (a replica counts only its local activity) before and after
+     each month, and stops if they changed.
 3. **Indexes after loading.** Build a unique index on `(id, created_at)` and
    turn it into the primary key with `ADD PRIMARY KEY USING INDEX`. Then build
    the other v2 indexes, one at a time, with identical definitions and
@@ -1009,9 +1010,11 @@ Wait until `C + W`. The steps run in this order, each as its own PR:
    rollup builders exclude them as they do today.
 2. **Freeze.** No code path writes the old tables any more: the writers route
    by `created_at`, the age bound stops late records after `C + W`, and step 1
-   removed the last delete. Confirm it with `pg_stat_user_tables`: the old
-   tables' insert, update and delete counters stop changing. No trigger or
-   privilege change is needed.
+   removed the last delete. Confirm it on the primary: record the old tables'
+   `pg_stat_user_tables` insert, update and delete counters, plus their row
+   counts (the counters do not register a `TRUNCATE`), and require them
+   unchanged for a week. Recheck them before the step 3 backfill and at the
+   start of Phase 5. No trigger or privilege change is needed.
 3. **First-usage flag.** The flag is set only by personal writes, so
    organization usage written to the old tables after the Phase 2 backfill is
    not reflected in it. The probe keeps its old-table branch until here; rerun

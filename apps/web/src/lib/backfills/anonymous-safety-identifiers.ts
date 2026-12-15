@@ -50,26 +50,29 @@ async function fillPage(before: number | null) {
 export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
   // Always start with recent IPs. Cycle through older pages to catch late commits behind the cursor.
   const redis = await getDeferredRedisClient();
-  const cursor = Number(await redis.get(ANONYMOUS_SAFETY_CURSOR));
+  const stored = await redis.get<string>(ANONYMOUS_SAFETY_CURSOR);
+  const cursor = /^(backfill|recheck):(\d{1,10})$/.exec(stored ?? '');
+  // A lost checkpoint must replay at backfill speed, even across pages already indexed.
+  const rechecking = cursor?.[1] === 'recheck';
+  const resumeBefore = Number(cursor?.[2]);
   if (Date.now() >= deadlineAt) return { processed: 0, sweepComplete: false };
   let before: number | null = null;
   let processed = 0;
   let checkingRecent = true;
   for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
+    const historicalPage = !checkingRecent;
     const page = await fillPage(before);
     processed += page.processed;
     before = page.before;
-    if (before === null) break;
-    if (checkingRecent && page.processed < BACKFILL_BATCH_SIZE) {
-      checkingRecent = false;
-      if (Number.isSafeInteger(cursor) && cursor > 0) before = Math.min(before, cursor);
-    } else if (page.processed === 0) {
-      // Once caught up, check just one historical page per run.
-      break;
-    }
-    if (Date.now() >= deadlineAt) break;
+    if (page.processed < BACKFILL_BATCH_SIZE) checkingRecent = false;
+    const phase = rechecking || before === null ? 'recheck' : 'backfill';
+    // Don't move a historical checkpoint backwards if the run stops while catching up on new IPs.
+    const next = before !== null && resumeBefore > 0 ? Math.min(before, resumeBefore) : before;
+    if (!checkingRecent) before = next;
+    const checkpoint = `${phase}:${next ?? 0}`;
+    await redis.set(ANONYMOUS_SAFETY_CURSOR, checkpoint, { ex: 7 * 24 * 60 * 60 });
+    if (before === null || Date.now() >= deadlineAt) break;
+    if (rechecking && historicalPage && page.processed === 0) break;
   }
-  if (before === null) await redis.del(ANONYMOUS_SAFETY_CURSOR);
-  else await redis.set(ANONYMOUS_SAFETY_CURSOR, before, { ex: 7 * 24 * 60 * 60 });
   return { processed, sweepComplete: before === null };
 }

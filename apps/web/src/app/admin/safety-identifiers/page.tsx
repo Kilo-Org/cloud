@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { ArrowUpRight, Globe, UserRound } from 'lucide-react';
+import { ChevronRight, Globe, UserRound } from 'lucide-react';
 import Link from 'next/link';
 import { CopyTextButton } from '@/components/admin/CopyEmailButton';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
@@ -40,8 +40,8 @@ export default function SafetyIdentifiersPage() {
         <div className="space-y-2">
           <h1 className="text-2xl font-bold">Safety identifiers</h1>
           <p id="lookup-help" className="text-muted-foreground text-sm">
-            Search users and anonymous IPs by OpenRouter or Vercel safety ID. Enter an exact IP
-            address to see its anonymous identifiers.
+            Search users and anonymous IPs by OpenRouter or Vercel safety ID. For anonymous IDs
+            only, enter the IP address exactly as logged.
           </p>
         </div>
         <form
@@ -85,9 +85,7 @@ export default function SafetyIdentifiersPage() {
         <div aria-live="polite" className="space-y-4 text-sm">
           {lookup.isError && <p className="text-destructive">Lookup failed. Try again.</p>}
           {lookup.data?.length === 0 && (
-            <p>
-              No match in the index. Recent IPs may still be waiting for the scheduled backfill.
-            </p>
+            <p>No matching user or anonymous IP. Check the value and try again.</p>
           )}
           {lookup.data?.map(result => (
             <Card key={result.kind === 'user' ? `user:${result.id}` : `ip:${result.ip}`}>
@@ -103,7 +101,7 @@ export default function SafetyIdentifiersPage() {
                       className="text-link inline-flex w-fit items-center gap-1 break-all hover:underline"
                     >
                       {result.email}
-                      <ArrowUpRight className="size-4 shrink-0" />
+                      <ChevronRight className="size-4 shrink-0" />
                     </Link>
                     <div className="text-muted-foreground flex items-center gap-2">
                       <code className="break-all">{result.id}</code>
@@ -136,7 +134,7 @@ export default function SafetyIdentifiersPage() {
                         <dt className="text-muted-foreground">
                           {label}
                           {id === lookup.variables && (
-                            <span className="text-foreground ml-2 font-medium">Matched</span>
+                            <span className="text-foreground font-medium"> · Matched</span>
                           )}
                         </dt>
                         <dd className="flex items-center gap-2">

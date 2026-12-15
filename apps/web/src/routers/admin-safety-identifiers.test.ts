@@ -12,7 +12,7 @@ import { createSessionCallerForUser } from './test-utils';
 
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/redis'),
-  getDeferredRedisClient: async () => ({ get: async () => null, del: async () => 1 }),
+  getDeferredRedisClient: async () => ({ get: async () => null, set: async () => 'OK' }),
   getRedisClient: async () => ({ eval: async () => 1 }),
 }));
 

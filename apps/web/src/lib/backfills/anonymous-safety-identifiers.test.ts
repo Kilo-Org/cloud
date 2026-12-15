@@ -3,18 +3,16 @@ import { anonymous_safety_identifiers as identifiers, http_ip } from '@kilocode/
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { backfillAnonymousSafetyIdentifiers } from './anonymous-safety-identifiers';
 
-jest.mock('./batch', () => ({ BACKFILL_BATCH_SIZE: 2, BACKFILL_BATCHES_PER_REQUEST: 2 }));
+jest.mock('./batch', () => ({ BACKFILL_BATCH_SIZE: 2, BACKFILL_BATCHES_PER_REQUEST: 3 }));
 
-let cursor: number | null;
+let cursor: string | null;
+const checkpoint = jest.fn(async (_key: string, value: string) => {
+  cursor = value;
+});
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   getDeferredRedisClient: async () => ({
-    get: async () => cursor?.toString() ?? null,
-    set: async (_key: string, value: number) => {
-      cursor = value;
-    },
-    del: async () => {
-      cursor = null;
-    },
+    get: async () => cursor,
+    set: checkpoint,
   }),
 }));
 
@@ -33,17 +31,33 @@ async function insertIps(...ids: number[]) {
 const run = () => backfillAnonymousSafetyIdentifiers(Infinity);
 
 it('prioritizes new IPs, resumes across sparse IDs, and revisits late commits', async () => {
-  await insertIps(1, 3, 4, 6, 7);
-  expect(await run()).toEqual({ processed: 4, sweepComplete: false });
-  expect(cursor).toBe(3);
-  await insertIps(5, 9);
+  await insertIps(1, 3, 4, 6, 7, 8, 9);
+  expect(await run()).toEqual({ processed: 6, sweepComplete: false });
+  expect(cursor).toBe('backfill:3');
+  await insertIps(5, 10);
   expect(await run()).toEqual({ processed: 2, sweepComplete: true });
-  expect(await db.select().from(identifiers).where(eq(identifiers.http_ip_id, 9))).toHaveLength(1);
-  expect(await run()).toEqual({ processed: 1, sweepComplete: false });
-  expect(await db.select().from(identifiers)).toHaveLength(7);
+  expect(await db.select().from(identifiers).where(eq(identifiers.http_ip_id, 10))).toHaveLength(1);
   expect(await run()).toEqual({ processed: 0, sweepComplete: false });
+  expect(await run()).toEqual({ processed: 1, sweepComplete: false });
+  expect(await db.select().from(identifiers)).toHaveLength(9);
   await db.delete(http_ip).where(eq(http_ip.http_ip_id, 5));
-  expect(await db.select().from(identifiers)).toHaveLength(6);
+  expect(await db.select().from(identifiers)).toHaveLength(8);
+});
+
+it('replays indexed pages at full speed after interruption or cursor loss', async () => {
+  await insertIps(1, 2, 3, 4, 5, 6, 7);
+  checkpoint
+    .mockImplementationOnce(async (_key, value) => {
+      cursor = value;
+    })
+    .mockRejectedValueOnce(new Error('checkpoint failed'));
+  await expect(run()).rejects.toThrow('checkpoint failed');
+  expect(cursor).toBe('backfill:6');
+  expect(await db.select().from(identifiers)).toHaveLength(4);
+  cursor = null;
+  expect(await run()).toEqual({ processed: 2, sweepComplete: false });
+  expect(await run()).toEqual({ processed: 1, sweepComplete: true });
+  expect(await db.select().from(identifiers)).toHaveLength(7);
 });
 
 it('does not advance or store partial hashes when configuration is missing', async () => {

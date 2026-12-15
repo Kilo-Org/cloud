@@ -25,6 +25,7 @@ import {
 } from '../db';
 import { capturePostHogEvent } from '../lib/posthog';
 import { STS_WEB_KILOCLAW_INSTANCE_READY_WRITE } from '@kilocode/sts-contracts';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import {
   hasWebInternalCredential,
   webInternalHeaders,
@@ -470,12 +471,6 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
       const apiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
       const { shouldNotify } = await stub.tryMarkInstanceReady();
 
-      let executionCtx: WaitUntilContext | undefined;
-      try {
-        executionCtx = c.executionCtx;
-      } catch {
-        executionCtx = undefined;
-      }
       waitUntil(
         notifyInstanceReady(
           apiOrigin,
@@ -484,7 +479,7 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
           data.sandboxId,
           isInstanceKeyedSandboxId(data.sandboxId) ? doKey : undefined,
           shouldNotify,
-          executionCtx
+          honoExecutionCtx(c)
         ).catch(err => {
           console.error('[controller] instance-ready notification error:', err);
         })

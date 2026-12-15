@@ -58,7 +58,11 @@ const collectWorkspaceManifests = workspace => {
 
 const computeStamp = workspace => {
   const hash = createHash('sha256');
-  const inputs = [...ROOT_INPUTS, ...collectPatches(workspace), ...collectWorkspaceManifests(workspace)];
+  const inputs = [
+    ...ROOT_INPUTS,
+    ...collectPatches(workspace),
+    ...collectWorkspaceManifests(workspace),
+  ];
   for (const relative of inputs) {
     hash.update(`${relative}\0`);
     let content;
@@ -124,7 +128,7 @@ const reset = () => {
 
   if (stampError !== null) {
     warn(
-      `Unable to compute dependency stamp, resetting node_modules: ${stampError && stampError.message ? stampError.message : stampError}`,
+      `Unable to compute dependency stamp, resetting node_modules: ${stampError && stampError.message ? stampError.message : stampError}`
     );
   }
 

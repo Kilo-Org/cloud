@@ -1,4 +1,12 @@
 import * as z from 'zod';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
+import {
+  encryptedError,
+  encryptedReasoningError,
+  INVALID_ENCRYPTED_CONTENT,
+  maskedEncryptedRejection,
+  standaloneEncryptedError,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/encrypted-reasoning';
 import { CLAUDE_BILLING_REFUSALS } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/refusal';
 import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
@@ -9,13 +17,15 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 const MAX_PROBE_BYTES = 128 * 1024;
 const MAX_PROBE_CHUNKS = 512;
 const MAX_PROBE_MS = 250;
+// OpenRouter can send several seconds of processing comments before rejecting the history.
+const ENCRYPTED_REASONING_PROBE_MS = 20_000;
 
 function onlyZeroCounters(value: unknown): boolean {
   return value === 0 || (isRecord(value) && Object.values(value).every(onlyZeroCounters));
 }
 
 // Only explicit admission failures. A generic server error, timeout or disconnect can
-// follow billable work even when no usage made it onto the wire. Never match on messages.
+// follow billable work even when no usage made it onto the wire.
 const admissionCode = z.enum([
   'rate_limit_exceeded',
   'insufficient_quota',
@@ -70,6 +80,7 @@ const chatError = z.strictObject({
   error: z.union([openAiError, routerError]),
   user_id: z.string().optional(),
 });
+
 const limitDetails = z.strictObject({
   error_code: z.enum([
     CLAUDE_BILLING_REFUSALS.spendingLimit,
@@ -152,21 +163,24 @@ const progressEvent = z.strictObject({
   sequence_number: z.number(),
   response: progress,
 });
+const responseRefusal = z.union([openAiError, encryptedError]);
 const responseError = z.union([
-  z.strictObject({ type: z.literal('error'), sequence_number: z.number(), error: openAiError }),
+  z.strictObject({ type: z.literal('error'), sequence_number: z.number(), error: responseRefusal }),
   // The native Responses API puts the code directly on the event.
-  z.strictObject({
-    type: z.literal('error'),
-    sequence_number: z.number(),
-    code: admissionCode,
-    message: z.string(),
-    param: z.null().optional(),
-  }),
+  z
+    .strictObject({
+      type: z.literal('error'),
+      sequence_number: z.number(),
+      code: z.union([admissionCode, z.literal(INVALID_ENCRYPTED_CONTENT)]),
+      message: z.string(),
+      param: z.string().nullish(),
+    })
+    .refine(event => event.param == null || event.code === INVALID_ENCRYPTED_CONTENT),
 ]);
 const failedEvent = z.strictObject({
   type: z.literal('response.failed'),
   sequence_number: z.number(),
-  response: emptyResponse.extend({ status: z.literal('failed'), error: openAiError }),
+  response: emptyResponse.extend({ status: z.literal('failed'), error: responseRefusal }),
 });
 
 export type StreamAdmissionError = { code: string; resets_in_seconds?: number };
@@ -223,11 +237,25 @@ function responsesMatcher() {
  * also send empty lifecycle snapshots. Require clean EOF: a trailing failed snapshot can still
  * report usage. Reject anything outside these sequences, including partial SSE frames.
  */
-export async function readStreamAdmissionError(
+export async function readAdmissionError(
   request: GatewayRequest,
   response: Response,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  checkEncryptedReasoning = false
 ): Promise<StreamAdmissionError | undefined> {
+  if (
+    checkEncryptedReasoning &&
+    (response.status === 400 || response.status === 404) &&
+    !signal?.aborted
+  ) {
+    if (response.bodyUsed || response.body?.locked) return undefined;
+    const body = await readBoundedErrorBody(response.clone());
+    if (response.status === 404)
+      return maskedEncryptedRejection.safeParse(body).success
+        ? { code: INVALID_ENCRYPTED_CONTENT }
+        : undefined;
+    return encryptedReasoningError.safeParse(body).data?.error;
+  }
   if (
     request.kind === 'generate_content' ||
     request.body.stream !== true ||
@@ -254,7 +282,8 @@ export async function readStreamAdmissionError(
     // Cancelling a tee branch can wait for the other branch to finish.
     void reader.cancel().catch(() => {});
   };
-  const timer = setTimeout(stop, MAX_PROBE_MS);
+  let timer = setTimeout(stop, MAX_PROBE_MS);
+  let extended = false;
   signal?.addEventListener('abort', stop);
   try {
     const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -268,6 +297,8 @@ export async function readStreamAdmissionError(
       const { done, value } = await reader.read();
       if (done) {
         if (stopped || pending || decoder.decode()) return undefined;
+        if (refusal?.code === INVALID_ENCRYPTED_CONTENT && !checkEncryptedReasoning)
+          return undefined;
         return refusal ?? undefined;
       }
       size += value.byteLength;
@@ -277,15 +308,38 @@ export async function readStreamAdmissionError(
       for (const frame of frames) {
         if (doneMarker) return undefined;
         // A keep-alive can precede the refusal. Never skip a frame that also has data lines.
-        if (frame.startsWith(':') && frame.split(/\r\n|\r|\n/).every(line => line.startsWith(':')))
+        if (
+          frame.startsWith(':') &&
+          frame.split(/\r\n|\r|\n/).every(line => line.startsWith(':'))
+        ) {
+          // Don't hold back normal lifecycle events or slow streams for the longer window.
+          if (checkEncryptedReasoning && !extended && frame === ': OPENROUTER PROCESSING') {
+            extended = true;
+            clearTimeout(timer);
+            timer = setTimeout(stop, ENCRYPTED_REASONING_PROBE_MS);
+          }
           continue;
+        }
         const match = /^(?:event: ([\w.]+)\r?\n)?data: ([^\r\n]+)$/.exec(frame);
         if (!match) return undefined;
         if (refusal && !match[1] && match[2] === '[DONE]' && request.kind !== 'messages') {
           doneMarker = true;
           continue;
         }
+        // Only a sequenced Responses refusal can still have a matching failed snapshot.
+        if (refusal && index === 0) return undefined;
         const payload: unknown = JSON.parse(match[2]);
+        if (
+          checkEncryptedReasoning &&
+          index === 0 &&
+          (!match[1] || match[1] === 'error') &&
+          isRecord(payload) &&
+          (payload.error || payload.type === 'error') &&
+          standaloneEncryptedError.safeParse(payload).success
+        ) {
+          refusal = { code: INVALID_ENCRYPTED_CONTENT };
+          continue;
+        }
         if (request.kind === 'responses') {
           refusal = matchResponses(index++, match[1], payload);
           if (refusal === undefined) return undefined;
@@ -297,8 +351,12 @@ export async function readStreamAdmissionError(
           };
         } else {
           if (refusal || match[1] || !isRecord(payload) || !payload.error) return undefined;
-          const { error } = chatError.parse(payload);
-          refusal = { code: String(error.code) };
+          const rejection = checkEncryptedReasoning && encryptedReasoningError.safeParse(payload);
+          if (rejection && rejection.success) refusal = rejection.data.error;
+          else {
+            const { error } = chatError.parse(payload);
+            refusal = { code: String(error.code) };
+          }
         }
       }
     }

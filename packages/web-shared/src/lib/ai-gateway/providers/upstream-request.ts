@@ -71,6 +71,9 @@ type UpstreamFetchFailureFamily =
  */
 export const UPSTREAM_DURATION_BUDGET_MS = 1600 * 1000;
 
+/** Keep the known refusal rather than starting another attempt with too little time. */
+export const MIN_RETRY_BUDGET_MS = 30_000;
+
 /**
  * Exhaustive pool tier map per provider type. Only the two high-volume,
  * code-owned shared gateway providers receive elevated pools within the shared

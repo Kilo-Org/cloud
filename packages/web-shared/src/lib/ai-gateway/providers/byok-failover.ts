@@ -1,4 +1,5 @@
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import { stripEncryptedReasoning } from '@kilocode/web-shared/lib/ai-gateway/providers/encrypted-reasoning';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { ByokFailoverAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
@@ -10,9 +11,11 @@ import {
 import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
-import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import {
+  MIN_RETRY_BUDGET_MS,
+  UPSTREAM_DURATION_BUDGET_MS,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
-const MIN_FAILOVER_BUDGET_MS = 30_000;
 const ERROR_CODE_PATTERN = /^[\w.:-]{1,64}$/;
 
 type ByokFailoverResult = {
@@ -90,7 +93,10 @@ type PendingAttempt = Omit<ByokFailoverAttempt, 'error_code'> & {
  * fails over to Kilo's gateway route, which Kilo pays for as well.
  */
 export async function sendUpstreamAttemptWithByokFailover(
-  input: Omit<SendUpstreamAttemptInput, 'upstreamDurationBudgetMs' | 'hasFailoverRoute'>,
+  input: Omit<
+    SendUpstreamAttemptInput,
+    'upstreamDurationBudgetMs' | 'hasFailoverRoute' | 'onEncryptedReasoningStripped'
+  >,
   failoverRoutes: readonly FailoverRoute[]
 ): Promise<ByokFailoverResult> {
   let providerContext = input.providerContext;
@@ -109,6 +115,7 @@ export async function sendUpstreamAttemptWithByokFailover(
 
   // Provider transforms mutate the request they send, so each failover sends a copy of the original.
   const original = structuredClone(request);
+  const onEncryptedReasoningStripped = () => stripEncryptedReasoning(original);
   const startedAt = performance.now();
   // Error codes are read off the request path, so reading a slow error body never delays failover
   // or the response.
@@ -118,6 +125,7 @@ export async function sendUpstreamAttemptWithByokFailover(
   let attempt = await sendUpstreamAttempt({
     ...input,
     hasFailoverRoute: true,
+    onEncryptedReasoningStripped,
     upstreamDurationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
   let attemptDurationMs = Math.round(performance.now() - attemptStartedAt);
@@ -138,7 +146,7 @@ export async function sendUpstreamAttemptWithByokFailover(
     providerContext.onUpstreamFailure?.();
     // All attempts share one upstream budget, so the invocation still ends within the route's
     // maxDuration with time left for usage accounting.
-    if (remainingBudgetMs(startedAt) < MIN_FAILOVER_BUDGET_MS) {
+    if (remainingBudgetMs(startedAt) < MIN_RETRY_BUDGET_MS) {
       stopReason = 'budget-exhausted';
       break;
     }
@@ -170,7 +178,7 @@ export async function sendUpstreamAttemptWithByokFailover(
       stopReason = 'client-disconnected';
       break;
     }
-    if (budgetMs < MIN_FAILOVER_BUDGET_MS) {
+    if (budgetMs < MIN_RETRY_BUDGET_MS) {
       stopReason = 'budget-exhausted';
       break;
     }
@@ -197,6 +205,7 @@ export async function sendUpstreamAttemptWithByokFailover(
       providerContext,
       request,
       hasFailoverRoute: nextRouteIndex < failoverRoutes.length,
+      onEncryptedReasoningStripped,
       upstreamDurationBudgetMs: budgetMs,
     });
     attemptDurationMs = Math.round(performance.now() - attemptStartedAt);

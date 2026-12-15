@@ -43,6 +43,11 @@
       "zone_name": "kiloapps.io",
       "custom_domain": true,
     },
+    {
+      "pattern": "sts.kilo-sts.dev",
+      "zone_name": "kilo-sts.dev",
+      "custom_domain": true,
+    },
   ],
   // The UTS verifier sources (staff tokens): the key set and the signed revocation feed. STS
   // reads the verifier methods only; the feed admits this deployed name in production

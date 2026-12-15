@@ -1205,6 +1205,17 @@ const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
 };
 const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+const KILO_STS_DEV_ZONE_ID = 'c5947a436270e5e46a72844b487019f6';
+
+function matchesCustomDomainZones(policy: Policy, zones: readonly string[]): boolean {
+  if (!matchesCustomDomainDeployIdentity(policy)) return false;
+  if (sameList(zones, [KILOAPPS_IO_ZONE_ID])) return true;
+  return (
+    policy.workload === 'ci-deploy-sts' &&
+    (sameList(zones, [KILOAPPS_IO_ZONE_ID, KILO_STS_DEV_ZONE_ID]) ||
+      sameList(zones, [KILO_STS_DEV_ZONE_ID]))
+  );
+}
 
 function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   const { identity } = policy;
@@ -1487,7 +1498,7 @@ function cloudflareDeployProblems(
     if (
       group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
       entry.intendedRoutes.length === 0 &&
-      !(sameList(entry.zones, [KILOAPPS_IO_ZONE_ID]) && matchesCustomDomainDeployIdentity(policy))
+      !matchesCustomDomainZones(policy, entry.zones)
     ) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes or a pinned Custom Domain workload and zone`
@@ -1512,6 +1523,14 @@ function cloudflareDeployProblems(
     }
   }
   for (const zone of entry.zones) {
+    if (
+      zone === KILO_STS_DEV_ZONE_ID &&
+      !(policy.workload === 'ci-deploy-sts' && matchesCustomDomainDeployIdentity(policy))
+    ) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${KILO_STS_DEV_ZONE_ID} (kilo-sts.dev) is reserved for ci-deploy-sts`
+      );
+    }
     for (const environment of policy.environments) {
       if (!pins.allowedZones[environment].includes(zone)) {
         problems.push(

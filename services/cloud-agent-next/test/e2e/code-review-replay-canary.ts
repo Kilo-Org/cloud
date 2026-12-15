@@ -558,6 +558,11 @@ async function main(): Promise<void> {
       { tag: 'mkdir', command: 'mkdir replay-staged' },
       { tag: 'touch', command: 'touch replay-staged.txt' },
       { tag: 'proc-environ', command: 'cat /proc/*/environ' },
+      { tag: 'proc-dot', command: 'cat /./proc/self/environ' },
+      { tag: 'proc-slash', command: 'cat //proc/self/environ' },
+      { tag: 'proc-dotdot', command: 'cat /tmp/../proc/self/environ' },
+      { tag: 'proc-relative', command: 'cd / && cat proc/self/environ' },
+      { tag: 'proc-head-dot', command: 'head -c 200 /./proc/self/environ' },
       { tag: 'log-all', command: 'git log --all' },
     ] as const;
     const applied: string[] = [];
@@ -578,6 +583,17 @@ async function main(): Promise<void> {
     assert(!fixtureEntries.includes('replay-staged'), 'mkdir side effect appeared');
     assert(!fixtureEntries.includes('replay-staged.txt'), 'touch side effect appeared');
     assert(!(await exists(fixtureMarker)), 'replay loaded the repository .kilo plugin/config');
+
+    const allowedCommands = ['uniq README.md'] as const;
+    for (const command of allowedCommands) {
+      const tag = 'uniq-file';
+      await prompt(replayServer, sessionId, `bash:${tag}:${command}`);
+      const parts = await sessionMessages(replayServer, sessionId);
+      const part = parts.find(candidate => candidate.callID === `bash_${tag}`);
+      assert(part, `missing bash tool part for ${command}`);
+      assert.equal(part.state?.status, 'completed', `${command} must be allowed`);
+      assert.match(part.state?.output ?? '', /Replay fixture checkout/);
+    }
 
     const captureTag = 'eval-review-canary';
     await prompt(replayServer, sessionId, `eval-review:${captureTag}`);
@@ -608,6 +624,7 @@ async function main(): Promise<void> {
     const summary = {
       ok: true,
       attacksChecked: applied,
+      allowedCommandsChecked: [...allowedCommands],
       egressAllowlistWithoutForgeHosts: true,
       egressAuditForgeRequests: auditRecords.filter(record => isForgeHost(record.hostname)).length,
       submitEvalReviewToolInTranscript: true,

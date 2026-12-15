@@ -51,15 +51,39 @@ export function awsRequestCode(error: unknown): string | undefined {
   return error instanceof AwsRequestError ? error.code : undefined;
 }
 
+/**
+ * EC2 answers these launch errors with no instance created, but with a 5xx status (for example
+ * `InsufficientInstanceCapacity` returns 503). The code decides, so the cleanup confirms at once
+ * and a capacity or throttling error keeps the bounded create retry.
+ */
+const EC2_DEFINITIVE_REJECTION_CODES: ReadonlySet<string> = new Set([
+  'InsufficientAddressCapacity',
+  'InsufficientCapacity',
+  'InsufficientCapacityOnHost',
+  'InsufficientHostCapacity',
+  'InsufficientInstanceCapacity',
+  'InsufficientReservedInstanceCapacity',
+  'InsufficientReservedInstancesCapacity',
+  'InsufficientVolumeCapacity',
+  'RequestLimitExceeded',
+  'Throttling',
+]);
+
 /** The EC2 client validates a successful response with this status, after the instance exists. */
 const EC2_POST_RESPONSE_CHECK_STATUS = 422;
+/** A front-door timeout may arrive after the request reached AWS, so it stays unknown. */
+const EC2_PROXY_TIMEOUT_STATUS = 408;
 
 /**
- * AWS answered with a rejection, so the request created nothing. A transport failure (status 0) and
- * a server error (5xx) stay unknown, because the resource may exist.
+ * AWS answered with a rejection, so the request created nothing. A transport failure (status 0),
+ * a generic server error (5xx) and a proxy timeout stay unknown, because the resource may exist.
  */
 export function awsEc2RequestRejected(error: unknown): boolean {
   if (!(error instanceof AwsRequestError)) return false;
+  if (EC2_DEFINITIVE_REJECTION_CODES.has(error.code)) return true;
   if (error.status < 400 || error.status >= 500) return false;
-  return error.status !== EC2_POST_RESPONSE_CHECK_STATUS;
+  return (
+    error.status !== EC2_POST_RESPONSE_CHECK_STATUS &&
+    error.status !== EC2_PROXY_TIMEOUT_STATUS
+  );
 }

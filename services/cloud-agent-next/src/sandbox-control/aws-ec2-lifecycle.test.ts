@@ -280,10 +280,10 @@ describe('EC2 retained workspace lifecycle', () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation);
     f.ec2.runInstance.mockRejectedValueOnce(
-      new AwsRequestError(400, 'InsufficientInstanceCapacity')
+      new AwsRequestError(503, 'InsufficientInstanceCapacity')
     );
     await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
-      status: 400,
+      status: 503,
       code: 'InsufficientInstanceCapacity',
     });
     // A rejection created nothing, so the workspace must not wait out the recovery window for an
@@ -309,6 +309,24 @@ describe('EC2 retained workspace lifecycle', () => {
     // The request may have created an instance, so the cleanup waits out the recovery window.
     expect(f.workspace().submittedAt).toBeDefined();
     expect(await f.controller.retireAllocation(firstAllocation)).toBe('pending');
+  });
+
+  it('keeps the submission marker for a proxy 408 or a generic 5xx', async () => {
+    for (const error of [
+      new AwsRequestError(408, 'RequestTimeout'),
+      new AwsRequestError(503, 'InternalError'),
+    ]) {
+      const f = fixture();
+      const ref = await f.controller.reserve(firstAllocation);
+      f.ec2.runInstance.mockRejectedValueOnce(error);
+      await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
+        status: error.status,
+        code: error.code,
+      });
+      // The request may have reached AWS, so the cleanup waits out the recovery window.
+      expect(f.workspace().submittedAt).toBeDefined();
+      expect(await f.controller.retireAllocation(firstAllocation)).toBe('pending');
+    }
   });
 
   it('keeps the pinned size for a retained workspace across a controller restart', async () => {

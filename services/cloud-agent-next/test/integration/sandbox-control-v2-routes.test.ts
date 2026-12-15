@@ -1715,7 +1715,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
 
   it('retries a transient AWS capacity rejection inside the create budget', async () => {
     const provider = createFakeProvider({
-      failLaunchErrors: [new AwsRequestError(400, 'InsufficientInstanceCapacity')],
+      failLaunchErrors: [new AwsRequestError(503, 'InsufficientInstanceCapacity')],
     });
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));

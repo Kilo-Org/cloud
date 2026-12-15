@@ -291,7 +291,11 @@ const EXCEPTIONS = {
     reason:
       'Definition of the SecretsBroker per-workload caller HMAC proof (T6-C2): STS verifies a proof its own caller workloads mint under per-workload keys STS holds; it admits no inbound Kilo API credential, so it is not a phase 4 verifier',
     signals: { primitive: 1 },
-    pins: ['export async function verifyBrokerCallerProof(', 'subtle.timingSafeEqual(a, b)'],
+    pins: [
+      'export async function verifyBrokerCallerProof(',
+      'constantTimeEqual(expected, presentedBytes)',
+      'subtle.timingSafeEqual(a, b)',
+    ],
   },
   'packages/encryption/src/timing-safe-equal.ts': {
     reason: 'Definition of timingSafeEqual',

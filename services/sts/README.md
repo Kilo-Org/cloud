@@ -457,7 +457,8 @@ argument an older STS ignores. The caller holds its key as its own Worker secret
 `STS_BROKER_CALLER_HMAC_KEYS`, JSON `{"<workload>": "<key>" | ["<current>", "<previous>"]}`.
 Both are plain Worker secrets, never Infisical bundle values, and neither a proof nor a key is
 ever logged (`sts.broker.caller_verified`, `sts.broker.caller_legacy` and
-`sts.broker.caller_refused` carry only the event, caller, method and environment).
+`sts.broker.caller_refused` carry only the event, caller, method and environment, plus the fixed
+`reason` enum on `sts.broker.caller_legacy`: `absent` or `unconfigured_with_token`).
 
 Rollout is zero-downtime in any order, and this code change alone provisions nothing:
 

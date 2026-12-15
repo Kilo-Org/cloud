@@ -222,7 +222,7 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
     const hasTruncatedCreds =
       /^["'<>][^/?#]*@/.test(truncatedRemainder) ||
       /^\s+@/.test(truncatedRemainder) ||
-      /^[\r\n]+[^/?#\s"'<>]*@/.test(truncatedRemainder);
+      /^[\t\r\n]+[^/?# "'<>]*@/.test(truncatedRemainder);
 
     if (hasTruncatedCreds) {
       return true;

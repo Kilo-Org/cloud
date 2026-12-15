@@ -186,6 +186,35 @@ vars:
       'db.prod.example',
       ':5432/app',
     ].join('');
+    const fakeQuotedUserDb = [
+      'postgres',
+      '://',
+      'user',
+      "'name",
+      '@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeNewlineSplitDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      '\\n@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakeTabSplitDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      '\\tpass@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
     const fakePrefixBypassDb = [
       'postgres',
       '://',
@@ -256,11 +285,15 @@ vars:
     targets: [github:repo]
   LEAKED_QUOTED_USER_DB:
     description: "Quoted username before @."
-    production: "postgres://user'name@db.prod.example:5432/app"
+    production: "${fakeQuotedUserDb}"
     targets: [github:repo]
   LEAKED_NEWLINE_SPLIT_DB:
     description: "Split DB credentials across newline."
-    production: "postgres://app:1234\\n@db.prod.example:5432/app"
+    production: "${fakeNewlineSplitDb}"
+    targets: [github:repo]
+  LEAKED_TAB_SPLIT_DB:
+    description: "Split DB credentials across tab."
+    production: "${fakeTabSplitDb}"
     targets: [github:repo]
   LEAKED_SECOND_URI_ON_LINE:
     description: "Benign postgres://db.local/app followed by ${fakeRemoteDb} on the same line."
@@ -294,6 +327,7 @@ vars:
       'LEAKED_QUOTED_PASS_DB:secret_value_pattern',
       'LEAKED_QUOTED_USER_DB:secret_value_pattern',
       'LEAKED_SECOND_URI_ON_LINE:secret_value_pattern',
+      'LEAKED_TAB_SPLIT_DB:secret_value_pattern',
       'MANUAL_SECRET_KEY:forbidden_secret_key_name',
     ]);
   });

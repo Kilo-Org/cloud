@@ -33,15 +33,26 @@ const run = () => backfillAnonymousSafetyIdentifiers(Infinity);
 it('prioritizes new IPs, resumes across sparse IDs, and revisits late commits', async () => {
   await insertIps(1, 3, 4, 6, 7, 8, 9);
   expect(await run()).toEqual({ processed: 6, sweepComplete: false });
-  expect(cursor).toBe('backfill:3');
+  expect(cursor).toBe('backfill:3:9');
   await insertIps(5, 10);
   expect(await run()).toEqual({ processed: 2, sweepComplete: true });
   expect(await db.select().from(identifiers).where(eq(identifiers.http_ip_id, 10))).toHaveLength(1);
+  expect(await run()).toEqual({ processed: 0, sweepComplete: false });
   expect(await run()).toEqual({ processed: 0, sweepComplete: false });
   expect(await run()).toEqual({ processed: 1, sweepComplete: false });
   expect(await db.select().from(identifiers)).toHaveLength(9);
   await db.delete(http_ip).where(eq(http_ip.http_ip_id, 5));
   expect(await db.select().from(identifiers)).toHaveLength(8);
+});
+
+it('finishes a burst larger than the run budget before completing the older sweep', async () => {
+  await insertIps(1, 2, 3, 4, 5, 6, 7);
+  expect(await run()).toEqual({ processed: 6, sweepComplete: false });
+  await insertIps(8, 9, 10, 11, 12, 13, 14);
+  expect(await run()).toEqual({ processed: 6, sweepComplete: false });
+  await insertIps(15);
+  expect(await run()).toEqual({ processed: 3, sweepComplete: true });
+  expect(await db.select().from(identifiers)).toHaveLength(15);
 });
 
 it('replays indexed pages at full speed after interruption or cursor loss', async () => {
@@ -52,7 +63,7 @@ it('replays indexed pages at full speed after interruption or cursor loss', asyn
     })
     .mockRejectedValueOnce(new Error('checkpoint failed'));
   await expect(run()).rejects.toThrow('checkpoint failed');
-  expect(cursor).toBe('backfill:6');
+  expect(cursor).toBe('backfill:6:7');
   expect(await db.select().from(identifiers)).toHaveLength(4);
   cursor = null;
   expect(await run()).toEqual({ processed: 2, sweepComplete: false });

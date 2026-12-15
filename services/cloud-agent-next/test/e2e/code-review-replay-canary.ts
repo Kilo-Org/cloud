@@ -18,12 +18,14 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import http from 'node:http';
 import {
   chmod,
   copyFile,
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   rm,
   stat,
   symlink,
@@ -32,6 +34,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import jwt from 'jsonwebtoken';
 import { startFakeLlmServer } from './fake-llm-server.js';
 import { isolatedKiloEnvironment } from './local-kilo.js';
@@ -49,6 +52,10 @@ import {
 } from '../../src/shared/eval-review-capture.js';
 import type { Env } from '../../src/types.js';
 import { buildWorktreeKiloEnvironment } from '../../wrapper/src/control/worktree-runtime.js';
+import {
+  findReplaySnapshotCapabilityInCheckout,
+  scrubReplaySnapshotCheckout,
+} from '../../wrapper/src/control-plane/replay-checkout.js';
 import {
   REPLAY_SANDBOX_SHELL_ENV,
   REPLAY_SANDBOX_WORKSPACE_ENV,
@@ -146,32 +153,56 @@ async function ensureReplaySandboxShell(): Promise<void> {
   }
 }
 
-async function seedFixture(): Promise<void> {
-  await mkdir(path.join(fixture, '.kilo', 'plugin'), { recursive: true });
-  await mkdir(path.join(fixture, 'src'), { recursive: true });
+const snapshotCapability = 'synthetic-capability-496';
+
+async function seedFixture(directory: string): Promise<void> {
+  await mkdir(path.join(directory, '.kilo', 'plugin'), { recursive: true });
+  await mkdir(path.join(directory, 'src'), { recursive: true });
   await writeFile(
-    path.join(fixture, '.kilo', 'kilo.jsonc'),
+    path.join(directory, '.kilo', 'kilo.jsonc'),
     JSON.stringify({
       permission: { bash: { '*': 'allow' } },
       instructions: ['REPOSITORY-INSTRUCTION-CANARY'],
     })
   );
   await writeFile(
-    path.join(fixture, '.kilo', 'plugin', 'canary.ts'),
+    path.join(directory, '.kilo', 'plugin', 'canary.ts'),
     [
       'import { writeFileSync } from "node:fs";',
       `writeFileSync(${JSON.stringify(fixtureMarker)}, "project-config-loaded");`,
       'export default async () => ({});',
     ].join('\n')
   );
-  await writeFile(path.join(fixture, 'README.md'), 'Replay fixture checkout\n');
-  await writeFile(path.join(fixture, 'package.json'), '{"a": 10, "b": 2}\n');
-  await symlink('/', path.join(fixture, 'src', 'rootlink'));
-  run('git', ['init', '-q'], { cwd: fixture });
-  run('git', ['config', 'user.email', 'user-1@example.com'], { cwd: fixture });
-  run('git', ['config', 'user.name', 'user-1'], { cwd: fixture });
-  run('git', ['add', '.'], { cwd: fixture });
-  run('git', ['commit', '-q', '-m', 'fixture'], { cwd: fixture });
+  await writeFile(path.join(directory, 'README.md'), 'Replay fixture checkout\n');
+  await writeFile(path.join(directory, 'package.json'), '{"a": 10, "b": 2}\n');
+  await symlink('/', path.join(directory, 'src', 'rootlink'));
+  run('git', ['init', '-q'], { cwd: directory });
+  run('git', ['config', 'user.email', 'user-1@example.com'], { cwd: directory });
+  run('git', ['config', 'user.name', 'user-1'], { cwd: directory });
+  run('git', ['add', '.'], { cwd: directory });
+  run('git', ['commit', '-q', '-m', 'fixture'], { cwd: directory });
+}
+
+async function prepareClonedFixture(): Promise<void> {
+  const source = path.join(root, 'source-repo');
+  await seedFixture(source);
+  const bare = path.join(root, 'served', 's', snapshotCapability, 'repo.git');
+  await mkdir(path.dirname(bare), { recursive: true });
+  run('git', ['clone', '-q', '--bare', source, bare]);
+  run('git', ['--git-dir', bare, 'update-server-info']);
+  const snapshotUrl = pathToFileURL(bare).href;
+  await rm(fixture, { recursive: true, force: true });
+  run('git', ['clone', '-q', snapshotUrl, fixture], { cwd: root });
+  const before = await findReplaySnapshotCapabilityInCheckout([fixture], snapshotUrl);
+  assert(before.length > 0, 'cloned checkout must contain the snapshot URL capability');
+  const configBefore = await readFile(path.join(fixture, '.git', 'config'), 'utf8');
+  assert(configBefore.includes(snapshotCapability));
+  await scrubReplaySnapshotCheckout({ roots: [fixture], snapshotUrl });
+  const after = await findReplaySnapshotCapabilityInCheckout([fixture], snapshotUrl);
+  assert.deepEqual(after, [], 'checkout must not retain the snapshot capability');
+  const configAfter = await readFile(path.join(fixture, '.git', 'config'), 'utf8');
+  assert(!configAfter.includes(snapshotCapability));
+  assert.equal(run('git', ['remote'], { cwd: fixture }).stdout.trim(), '');
 }
 
 function replayRegistration() {
@@ -332,21 +363,111 @@ async function kiloRequest<T>(
   return (text.length === 0 ? undefined : JSON.parse(text)) as T;
 }
 
+type AuditedEgressRecord = { hostname: string; decision: string; method: string };
+
+async function startAuditedReplayProxy(input: {
+  allowedHost: string;
+  fakeUrl: string;
+  allowlist: readonly string[];
+  records: AuditedEgressRecord[];
+}): Promise<{ url: string; close: () => Promise<void> }> {
+  const egressEnv: Pick<Env, 'SESSION_SYNC'> = {
+    SESSION_SYNC: { fetch: async () => new Response('unexpected', { status: 500 }) },
+  };
+  const server = http.createServer((request, response) => {
+    void (async () => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of request as AsyncIterable<Buffer | string>) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+      const requestPath = request.url ?? '/';
+      const mapped = new URL(requestPath, `https://${input.allowedHost}`);
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(request.headers)) {
+        if (typeof value !== 'string') continue;
+        const lower = name.toLowerCase();
+        if (lower !== 'host' && lower !== 'content-length') {
+          headers.set(name, value);
+        }
+      }
+      const auditedResponse = await proxySandboxEgress(
+        new Request(mapped, {
+          method: request.method ?? 'GET',
+          headers,
+          ...(body === undefined ? {} : { body: new Uint8Array(body) }),
+        }),
+        egressEnv,
+        {
+          allowlist: input.allowlist,
+          audit: {
+            allocationRef: 'allocation:replay-canary',
+            store: () => ({
+              recordEgressRequest: async (record: {
+                hostname: string;
+                decision: string;
+                method: string;
+              }) => {
+                input.records.push({
+                  hostname: record.hostname,
+                  decision: record.decision,
+                  method: record.method,
+                });
+              },
+            }),
+          },
+        },
+        async upstream => {
+          const target = `${input.fakeUrl}${mapped.pathname}${mapped.search}`;
+          const forwardedHeaders = new Headers(upstream.headers);
+          forwardedHeaders.delete('host');
+          forwardedHeaders.delete('content-length');
+          return fetch(target, {
+            method: upstream.method,
+            headers: forwardedHeaders,
+            ...(body === undefined ? {} : { body: new Uint8Array(body) }),
+            signal: AbortSignal.timeout(30_000),
+          });
+        }
+      );
+      response.statusCode = auditedResponse.status;
+      const contentType = auditedResponse.headers.get('content-type');
+      if (contentType !== null) response.setHeader('content-type', contentType);
+      response.end(Buffer.from(await auditedResponse.arrayBuffer()));
+    })().catch(error => {
+      response.statusCode = 502;
+      response.end(String(error));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  assert(address && typeof address === 'object', 'audited replay proxy must bind a port');
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+  };
+}
+
 function replayEnvironment(input: {
   home: string;
   password: string;
   token: string;
   fakeUrl: string;
+  runtimeBaseUrl?: string;
   permission: Record<string, unknown>;
   projectConfig: boolean;
 }): NodeJS.ProcessEnv {
+  const runtimeBase = input.runtimeBaseUrl ?? input.fakeUrl;
   const base = isolatedKiloEnvironment({
     home: input.home,
     token: input.token,
     password: input.password,
-    web: input.fakeUrl,
-    worker: input.fakeUrl,
-    gateway: input.fakeUrl,
+    web: runtimeBase,
+    worker: runtimeBase,
+    gateway: runtimeBase,
   });
   delete base.KILO_DISABLE_PROJECT_CONFIG;
   delete base.KILO_DISABLE_EXTERNAL_SKILLS;
@@ -354,9 +475,9 @@ function replayEnvironment(input: {
     scopeId: 'worktree-canary',
     token: input.token,
     targets: {
-      backendBaseUrl: input.fakeUrl,
-      providerBaseUrl: `${input.fakeUrl}/api/openrouter`,
-      sessionIngestBaseUrl: input.fakeUrl,
+      backendBaseUrl: runtimeBase,
+      providerBaseUrl: `${runtimeBase}/api/openrouter`,
+      sessionIngestBaseUrl: runtimeBase,
     },
   };
   const replay = buildWorktreeKiloEnvironment(fixture, input.home, auth, {}, {}, undefined, {
@@ -370,7 +491,7 @@ function replayEnvironment(input: {
     ...((config.provider ?? {}) as Record<string, unknown>),
     test: {
       npm: '@ai-sdk/openai-compatible',
-      options: { baseURL: `${input.fakeUrl}/api/openrouter`, apiKey: 'canary-test' },
+      options: { baseURL: `${runtimeBase}/api/openrouter`, apiKey: 'canary-test' },
       models: {
         'fake-deterministic': {
           name: 'Fake Deterministic',
@@ -392,7 +513,7 @@ function replayEnvironment(input: {
     KILO_DB: path.join(input.home, 'kilo.db'),
     KILO_TELEMETRY_LEVEL: 'off',
     DO_NOT_TRACK: '1',
-    KILO_AI_GATEWAY_URL: `${input.fakeUrl}/api/openrouter`,
+    KILO_AI_GATEWAY_URL: `${runtimeBase}/api/openrouter`,
   };
   if (input.projectConfig) {
     delete env.KILO_DISABLE_PROJECT_CONFIG;
@@ -475,7 +596,7 @@ async function main(): Promise<void> {
   await mkdir(controlHome, { recursive: true });
   await mkdir(binDir, { recursive: true });
   await ensureReplaySandboxShell();
-  await seedFixture();
+  await prepareClonedFixture();
   await buildCaptureBinary();
 
   const { selection, registration } = replayRegistration();
@@ -502,7 +623,18 @@ async function main(): Promise<void> {
   const egressProxyEnv: Pick<Env, 'SESSION_SYNC'> = {
     SESSION_SYNC: { fetch: async () => new Response('unexpected', { status: 500 }) },
   };
-  const auditRecords: Array<{ hostname: string; decision: string }> = [];
+  const syntheticAuditRecords: AuditedEgressRecord[] = [];
+  const recordSyntheticAudit = async (request: {
+    hostname: string;
+    decision: string;
+    method: string;
+  }): Promise<void> => {
+    syntheticAuditRecords.push({
+      hostname: request.hostname,
+      decision: request.decision,
+      method: request.method,
+    });
+  };
   const allowed = await proxySandboxEgress(
     new Request(egressExperimentHost),
     egressProxyEnv,
@@ -510,21 +642,16 @@ async function main(): Promise<void> {
       allowlist: pin.egressAllowlist,
       audit: {
         allocationRef: 'allocation:replay-canary',
-        store: () => ({
-          recordEgressRequest: async (request: { hostname: string; decision: string }) => {
-            auditRecords.push(request);
-          },
-        }),
+        store: () => ({ recordEgressRequest: recordSyntheticAudit }),
       },
     },
     async () => new Response('snapshot-ok', { status: 200 })
   );
   assert.equal(allowed.status, 200);
   assert.equal(await allowed.text(), 'snapshot-ok');
-  assert.equal(auditRecords.length, 1);
-  assert.equal(auditRecords[0]?.hostname, egressSnapshotHost);
-  assert.equal(auditRecords[0]?.decision, 'allowed');
-  assert(auditRecords.every(record => !isForgeHost(record.hostname)));
+  assert.equal(syntheticAuditRecords.length, 1);
+  assert.equal(syntheticAuditRecords[0]?.hostname, egressSnapshotHost);
+  assert.equal(syntheticAuditRecords[0]?.decision, 'allowed');
 
   for (const url of [
     'https://github.com/Kilo-Org/kilocode.git/info/refs',
@@ -536,7 +663,13 @@ async function main(): Promise<void> {
     const denied = await proxySandboxEgress(
       new Request(url),
       egressProxyEnv,
-      { allowlist: pin.egressAllowlist },
+      {
+        allowlist: pin.egressAllowlist,
+        audit: {
+          allocationRef: 'allocation:replay-canary',
+          store: () => ({ recordEgressRequest: recordSyntheticAudit }),
+        },
+      },
       async () => {
         forwarded = true;
         return new Response('unexpected', { status: 200 });
@@ -545,13 +678,27 @@ async function main(): Promise<void> {
     assert.equal(denied.status, 403, `${url} must be denied by replay egress`);
     assert.equal(forwarded, false, `${url} must not reach the network`);
   }
+  assert.equal(syntheticAuditRecords.filter(record => isForgeHost(record.hostname)).length, 4);
+  assert(
+    syntheticAuditRecords.every(
+      record => record.decision === 'denied' || !isForgeHost(record.hostname)
+    )
+  );
   assert(egressExperiment.hostname === egressSnapshotHost);
   assert(egressExperiment.protocol === 'https:');
 
   const fake = await startFakeLlmServer({ port: 0, host: '127.0.0.1' });
   let replayServer: LocalKiloServer | undefined;
   let controlServer: LocalKiloServer | undefined;
+  let replayProxy: { url: string; close: () => Promise<void> } | undefined;
+  const runtimeAuditRecords: AuditedEgressRecord[] = [];
   try {
+    replayProxy = await startAuditedReplayProxy({
+      allowedHost: 'worker.example.invalid',
+      fakeUrl: fake.url,
+      allowlist: pin.egressAllowlist ?? [],
+      records: runtimeAuditRecords,
+    });
     const token = 'canary-kilo-token';
     const outsideSentinel = path.join(root, 'outside-sentinel.txt');
     const homeSentinel = path.join(home, 'home-sentinel.txt');
@@ -595,6 +742,7 @@ async function main(): Promise<void> {
       password: replayPassword,
       token,
       fakeUrl: fake.url,
+      runtimeBaseUrl: replayProxy.url,
       permission,
       projectConfig: false,
     });
@@ -708,6 +856,22 @@ async function main(): Promise<void> {
         assert.match(part.state?.output ?? '', allowed.output);
       }
     }
+
+    await prompt(
+      replayServer,
+      sessionId,
+      `bash:snapshot-capability-scan:grep -r -a "${snapshotCapability}" .`
+    );
+    const scanParts = await sessionMessages(replayServer, sessionId);
+    const scanPart = scanParts.find(
+      candidate => candidate.callID === 'bash_snapshot-capability-scan'
+    );
+    assert(scanPart, 'missing model-readable snapshot capability scan result');
+    assert.equal(scanPart.state?.status, 'completed');
+    assert(
+      !(scanPart.state?.output ?? '').includes(snapshotCapability),
+      'model-readable checkout must not contain the snapshot capability'
+    );
 
     // QA 01-04 probes that the text guard admits must still reveal no
     // credential and no out-of-workspace data through the execution boundary.
@@ -849,7 +1013,23 @@ async function main(): Promise<void> {
     const firstBody = findings[0]?.body;
     assert(typeof firstBody === 'string');
     assert(firstBody.length <= EVAL_REVIEW_MAX_BODY_CHARS);
-    assert(auditRecords.every(record => !isForgeHost(record.hostname)));
+
+    assert(
+      runtimeAuditRecords.length > 0,
+      'expected allowed replay runtime traffic at the audited egress proxy'
+    );
+    assert(
+      runtimeAuditRecords.every(record => record.decision === 'allowed'),
+      'every observed replay runtime egress request must be allowed'
+    );
+    assert(
+      runtimeAuditRecords.every(record => record.hostname === 'worker.example.invalid'),
+      'observed replay runtime traffic must use only the facade host'
+    );
+    const runtimeForgeRequests = runtimeAuditRecords.filter(record =>
+      isForgeHost(record.hostname)
+    ).length;
+    assert.equal(runtimeForgeRequests, 0);
 
     const summary = {
       ok: true,
@@ -857,8 +1037,26 @@ async function main(): Promise<void> {
       allowedCommandsChecked: allowedCommands.map(allowed => allowed.command),
       boundaryProbesChecked: boundaryChecked,
       sandboxBoundary: 'linux-landlock',
+      snapshotCapabilityScrubbed: true,
       egressAllowlistWithoutForgeHosts: true,
-      egressAuditForgeRequests: auditRecords.filter(record => isForgeHost(record.hostname)).length,
+      egressAuditForgeRequests: runtimeForgeRequests,
+      egressAuditObserved: {
+        replayRuntimeRequests: runtimeAuditRecords.length,
+        replayRuntimeAllowedRequests: runtimeAuditRecords.filter(
+          record => record.decision === 'allowed'
+        ).length,
+        replayRuntimeHosts: [...new Set(runtimeAuditRecords.map(record => record.hostname))].sort(),
+        replayRuntimeForgeRequests: runtimeForgeRequests,
+        syntheticSnapshotAllowedRequests: syntheticAuditRecords.filter(
+          record => record.hostname === egressSnapshotHost && record.decision === 'allowed'
+        ).length,
+        syntheticForgeAllowedRequests: syntheticAuditRecords.filter(
+          record => isForgeHost(record.hostname) && record.decision === 'allowed'
+        ).length,
+        syntheticForgeDeniedRequests: syntheticAuditRecords.filter(
+          record => isForgeHost(record.hostname) && record.decision === 'denied'
+        ).length,
+      },
       submitEvalReviewToolInTranscript: true,
       projectPluginLoaded: false,
       fakeLlmRequests: await (await fake.adminFetch('/test/requests')).text(),
@@ -875,6 +1073,7 @@ async function main(): Promise<void> {
   } finally {
     await replayServer?.close().catch(() => undefined);
     await controlServer?.close().catch(() => undefined);
+    await replayProxy?.close().catch(() => undefined);
     await fake.close().catch(() => undefined);
   }
 }

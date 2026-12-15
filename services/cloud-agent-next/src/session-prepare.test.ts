@@ -2677,4 +2677,52 @@ describe('prepareSession code-review allocation provenance', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('rejects a code-review-replay prepare with missing audit or caller hosts before registration', async () => {
+    stubKeySet(serviceSigner);
+    try {
+      const service = await serviceToken(serviceSigner, {
+        scope: INTERNAL_PROCEDURES.prepareSession.scope,
+        workload: 'kilo-code-review-eval',
+      });
+      const doStub = createMockDOStub();
+      const ctx = createInternalApiContext({
+        doStub,
+        skipBalanceCheck: true,
+        requestInternalApiKey: null,
+      });
+      ctx.request = new Request('https://worker.test/trpc/prepareSession', {
+        headers: { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: service },
+      });
+      Object.assign(ctx.env, {
+        INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+        STS_ENVIRONMENT: 'production',
+        SANDBOX_SELECTION_IDS: orgId,
+      });
+      generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
+      const base = {
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        gitUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+        kilocodeOrganizationId: orgId,
+        createdOnPlatform: 'code-review-replay',
+      };
+      for (const runtime of [
+        { egressMode: 'allowlist' as const },
+        {
+          egressMode: 'allowlist' as const,
+          egressAllowlist: ['caller.example.com'],
+          egressAudit: true,
+        },
+      ]) {
+        await expect(
+          appRouter.createCaller(ctx).prepareSession({ ...base, ...runtime })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

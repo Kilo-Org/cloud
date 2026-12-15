@@ -1,18 +1,74 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   applyReplayLandlock,
   isPathInsideWorkspace,
   landlockHandledFs,
   parseReplayShellArgs,
+  REPLAY_SANDBOX_REFUSAL_EVENT,
   REPLAY_SHELL_FAILURE_EXIT_CODE,
   replayPathRules,
+  replayRefusalEvent,
+  ReplayShellRefusalError,
   resolveReplayCwd,
   sanitizeReplayEnvironment,
   workloadIdentityFromPasswd,
   type ReplayBoundarySyscalls,
+  type ReplayRefusalCode,
 } from './replay-sandbox-shell.js';
+
+const temporaryDirectories: string[] = [];
+
+afterEach(() => {
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function passingSyscalls(abiVersion: number, events: string[] = []): ReplayBoundarySyscalls {
+  return {
+    landlockAbiVersion: () => abiVersion,
+    createRuleset: (handledFs, handledNet, abi) => {
+      events.push(`create:${handledFs}:${handledNet}:${abi}`);
+      return 3;
+    },
+    addPathRule: (fd, allowed, parentFd) => {
+      events.push(`rule:${fd}:${allowed}:${parentFd}`);
+      return 0;
+    },
+    openPath: (value, flags) => {
+      events.push(`open:${value}:${flags}`);
+      return value === '/proc/self/environ' ? -1 : 4;
+    },
+    closeFd: fd => {
+      events.push(`close:${fd}`);
+      return 0;
+    },
+    setNoNewPrivs: () => {
+      events.push('no-new-privs');
+      return 0;
+    },
+    restrictSelf: fd => {
+      events.push(`restrict:${fd}`);
+      return 0;
+    },
+    errno: () => 13,
+  };
+}
+
+function refusalCode(action: () => void): ReplayRefusalCode {
+  try {
+    action();
+  } catch (error) {
+    if (error instanceof ReplayShellRefusalError) return error.code;
+    throw error;
+  }
+  throw new Error('expected a replay shell refusal');
+}
 
 describe('replay shell launcher contract', () => {
   test('accepts only the shell -c command form', () => {
@@ -126,37 +182,47 @@ describe('replay shell launcher contract', () => {
     expect(landlockHandledFs(1)).toBe(0x1fff);
     expect(landlockHandledFs(2)).toBe(0x3fff);
     expect(landlockHandledFs(3)).toBe(0x7fff);
+    expect(landlockHandledFs(4)).toBe(0x7fff);
     expect(landlockHandledFs(5)).toBe(0xffff);
   });
 
-  test('fails closed when Landlock is unavailable, malformed, or does not block /proc', () => {
-    const calls: string[] = [];
-    const base = {
-      landlockAbiVersion: () => 0,
-      createRuleset: () => {
-        calls.push('create');
-        return 3;
-      },
-      addPathRule: () => 0,
-      openPath: () => 3,
-      closeFd: () => 0,
-      setNoNewPrivs: () => 0,
-      restrictSelf: () => 0,
-      errno: () => 38,
-    } satisfies ReplayBoundarySyscalls;
-    expect(() => applyReplayLandlock(base, '/workspace/repo')).toThrow(
-      'Linux Landlock is unavailable'
+  test('refuses Landlock ABI 1-3 and every ruleset or probe failure with a fixed code', () => {
+    for (const abi of [1, 2, 3]) {
+      const calls: string[] = [];
+      const syscalls = passingSyscalls(abi, calls);
+      expect(refusalCode(() => applyReplayLandlock(syscalls, '/workspace/repo'))).toBe(
+        'landlock_abi_too_old'
+      );
+      expect(calls).toEqual([]);
+    }
+    expect(refusalCode(() => applyReplayLandlock(passingSyscalls(0), '/workspace/repo'))).toBe(
+      'landlock_unsupported'
     );
-    expect(calls).toEqual([]);
 
-    const createFailed: ReplayBoundarySyscalls = {
-      ...base,
-      landlockAbiVersion: () => 6,
+    const failedCreate: ReplayBoundarySyscalls = {
+      ...passingSyscalls(6),
       createRuleset: () => -1,
       errno: () => 22,
     };
-    expect(() => applyReplayLandlock(createFailed, '/workspace/repo')).toThrow(
-      'Landlock ruleset creation failed'
+    expect(refusalCode(() => applyReplayLandlock(failedCreate, '/workspace/repo'))).toBe(
+      'ruleset_failed'
+    );
+
+    const failedRule: ReplayBoundarySyscalls = {
+      ...passingSyscalls(6),
+      addPathRule: () => -1,
+      errno: () => 22,
+    };
+    expect(refusalCode(() => applyReplayLandlock(failedRule, '/workspace/repo'))).toBe(
+      'ruleset_failed'
+    );
+
+    const failedRestrict: ReplayBoundarySyscalls = {
+      ...passingSyscalls(6),
+      restrictSelf: () => -1,
+    };
+    expect(refusalCode(() => applyReplayLandlock(failedRestrict, '/workspace/repo'))).toBe(
+      'ruleset_failed'
     );
 
     const probeOpen = (): ReplayBoundarySyscalls => {
@@ -178,56 +244,63 @@ describe('replay shell launcher contract', () => {
         errno: () => 2,
       };
     };
-    expect(() => applyReplayLandlock(probeOpen(), '/workspace/repo')).toThrow(
-      'did not deny the out-of-workspace probe'
+    expect(refusalCode(() => applyReplayLandlock(probeOpen(), '/workspace/repo'))).toBe(
+      'environ_probe_failed'
     );
   });
 
-  test('enforces the requested Landlock domain before returning in the success path', () => {
-    const events: string[] = [];
-    const syscalls: ReplayBoundarySyscalls = {
-      landlockAbiVersion: () => 6,
-      createRuleset: (handledFs, handledNet, abi) => {
-        events.push(`create:${handledFs}:${handledNet}:${abi}`);
-        return 3;
-      },
-      addPathRule: (fd, allowed, parentFd) => {
-        events.push(`rule:${fd}:${allowed}:${parentFd}`);
-        return 0;
-      },
-      openPath: (value, flags) => {
-        events.push(`open:${value}:${flags}`);
-        return value === '/proc/self/environ' ? -1 : 4;
-      },
-      closeFd: fd => {
-        events.push(`close:${fd}`);
-        return 0;
-      },
-      setNoNewPrivs: () => {
-        events.push('no-new-privs');
-        return 0;
-      },
-      restrictSelf: fd => {
-        events.push(`restrict:${fd}`);
-        return 0;
-      },
-      errno: () => 13,
-    };
-    applyReplayLandlock(syscalls, '/workspace/repo');
-    expect(events[0]).toBe('create:65535:3:6');
-    expect(events).toContain('no-new-privs');
-    expect(events).toContain('restrict:3');
-    expect(events).toContain('open:/proc/self/environ:524288');
+  test('proceeds on Landlock ABI 4 and newer with filesystem and network rights', () => {
+    for (const abi of [4, 5, 6]) {
+      const events: string[] = [];
+      applyReplayLandlock(passingSyscalls(abi, events), '/workspace/repo');
+      expect(events[0]).toBe(`create:${landlockHandledFs(abi)}:3:${abi}`);
+      expect(events).toContain('no-new-privs');
+      expect(events).toContain('restrict:3');
+      expect(events).toContain('open:/proc/self/environ:524288');
+    }
   });
 
-  test('refuses to run a shell when invocation or confinement inputs are missing', () => {
+  test('emits a stable countable refusal event with no command, path or credential', () => {
+    for (const code of [
+      'launcher_invalid',
+      'landlock_unsupported',
+      'landlock_abi_too_old',
+      'ruleset_failed',
+      'privilege_drop_failed',
+      'environ_probe_failed',
+    ] satisfies ReplayRefusalCode[]) {
+      expect(JSON.parse(replayRefusalEvent(code))).toEqual({
+        event: REPLAY_SANDBOX_REFUSAL_EVENT,
+        code,
+      });
+      expect(replayRefusalEvent(code)).not.toContain('/');
+      expect(replayRefusalEvent(code)).not.toContain('boundary-ran');
+    }
+  });
+
+  test('refuses to run a shell when invocation or confinement inputs are missing and logs the event', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'replay-shell-event-'));
+    temporaryDirectories.push(directory);
+    const logPath = path.join(directory, 'wrapper.log');
     const entry = fileURLToPath(new URL('./replay-sandbox-shell.ts', import.meta.url));
     const result = spawnSync(process.execPath, [entry, '-c', 'echo boundary-ran'], {
-      env: { PATH: process.env.PATH ?? '' },
+      env: {
+        PATH: process.env.PATH ?? '',
+        WRAPPER_LOG_PATH: logPath,
+        KILOCODE_TOKEN: 'synthetic-token-496',
+      },
       encoding: 'utf8',
     });
+    const expected = `${replayRefusalEvent('launcher_invalid')}\n`;
     expect(result.status).toBe(REPLAY_SHELL_FAILURE_EXIT_CODE);
     expect(result.stdout).not.toContain('boundary-ran');
-    expect(result.stderr).toContain('kilo-replay-shell:');
+    expect(result.stderr).toContain(
+      JSON.stringify({ event: REPLAY_SANDBOX_REFUSAL_EVENT, code: 'launcher_invalid' })
+    );
+    expect(readFileSync(logPath, 'utf8')).toContain(expected);
+    const emitted = `${result.stderr}\n${readFileSync(logPath, 'utf8')}`;
+    expect(emitted).not.toContain('boundary-ran');
+    expect(emitted).not.toContain('synthetic-token-496');
+    expect(emitted).not.toContain(directory);
   });
 });

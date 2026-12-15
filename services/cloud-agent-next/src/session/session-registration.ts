@@ -111,6 +111,7 @@ import type { GroupedRegisterSessionInput } from './session-registration-metadat
 import { getPgDb } from '../db/pg.js';
 import {
   CODE_REVIEW_PLATFORM,
+  CODE_REVIEW_REPLAY_PLATFORM,
   generateSessionId,
   isCodeReviewReplayOrigin,
   isControlSession,
@@ -118,6 +119,11 @@ import {
   isTrustedCodeReviewReplayOrigin,
   isUnattendedReadOnlyReviewOrigin,
 } from '../session-identity.js';
+import {
+  assertReplayEgressPolicy,
+  profileNetworkSecretHosts,
+  ReplayEgressPolicyError,
+} from '../sandbox-control/replay-egress.js';
 import { getWorktreeWorkspacePath } from '../workspace.js';
 import {
   cloudflareSandboxSmallNativeReplacement,
@@ -238,6 +244,24 @@ function assertSupportedSandboxAllocation(
 ): void {
   if (!egressPolicySchema.safeParse(input.runtime ?? {}).success) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid egress policy' });
+  }
+  if (
+    isCodeReviewReplayOrigin(options?.billingOrigin) ||
+    isCodeReviewReplayOrigin(input.options?.createdOnPlatform)
+  ) {
+    try {
+      assertReplayEgressPolicy({
+        createdOnPlatform: CODE_REVIEW_REPLAY_PLATFORM,
+        repository: input.repository,
+        ...(input.runtime === undefined ? {} : { runtime: input.runtime }),
+        profileNetworkSecretHosts: profileNetworkSecretHosts(input.profile),
+      });
+    } catch (error) {
+      if (error instanceof ReplayEgressPolicyError) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+      }
+      throw error;
+    }
   }
   if (input.runtime && 'devcontainer' in input.runtime && input.runtime.devcontainer === true) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: DEVCONTAINER_RETIRED_MESSAGE });

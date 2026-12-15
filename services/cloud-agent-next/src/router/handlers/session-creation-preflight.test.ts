@@ -217,8 +217,12 @@ describe('session creation preflight', () => {
 
   it('admits a code-review-replay create from the internal eval workload with explicit-profile-only resolution', async () => {
     const creation = request({
-      repository: { type: 'git', url: 'https://snapshots.example.com/repo.git' },
+      repository: {
+        type: 'git',
+        url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+      },
       options: { createdOnPlatform: 'code-review-replay' },
+      runtime: { egressMode: 'allowlist', egressAudit: true },
     });
     const resolved = await preflightSessionCreation(
       creation,
@@ -226,9 +230,110 @@ describe('session creation preflight', () => {
       'prepareSession'
     );
     expect(resolved.options?.createdOnPlatform).toBe('code-review-replay');
+    expect(resolved.runtime).toEqual({
+      egressMode: 'allowlist',
+      egressAudit: true,
+    });
     expect(profileResolutionPolicyForSessionCreateOrigin('code-review-replay')).toEqual({
       defaultProfileResolution: 'explicit-profile-only',
     });
+  });
+
+  it.each([
+    ['omitted mode', { egressAudit: true }],
+    ['omitted audit', { egressMode: 'allowlist' as const }],
+    ['audit false', { egressMode: 'allowlist' as const, egressAudit: false }],
+    ['unrestricted with audit', { egressMode: 'unrestricted' as const, egressAudit: true }],
+  ])('rejects a code-review-replay create with %s egress policy', async (_label, runtime) => {
+    const creation = request({
+      repository: {
+        type: 'git',
+        url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+      },
+      options: { createdOnPlatform: 'code-review-replay' },
+      runtime,
+    });
+    await expect(
+      preflightSessionCreation(
+        creation,
+        { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects extra caller and profile hosts on a code-review-replay create', async () => {
+    const base = {
+      repository: {
+        type: 'git' as const,
+        url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+      },
+      options: { createdOnPlatform: 'code-review-replay' },
+    };
+    await expect(
+      preflightSessionCreation(
+        request({
+          ...base,
+          runtime: {
+            egressMode: 'allowlist',
+            egressAllowlist: ['caller.example.com'],
+            egressAudit: true,
+          },
+        }),
+        { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Code-review replay derives its egress allowlist on the server',
+    });
+
+    mergeProfileConfigurationMock.mockResolvedValueOnce({
+      networkSecrets: {
+        TOKEN: {
+          allowedHosts: ['profile.example.com'],
+          locations: ['header'],
+          envelope: {
+            encryptedData: 'synthetic',
+            encryptedDEK: 'synthetic',
+            algorithm: 'rsa-aes-256-gcm',
+            version: 1,
+          },
+        },
+      },
+    });
+    await expect(
+      preflightSessionCreation(
+        request({
+          ...base,
+          profile: { id: '00000000-0000-4000-8000-000000000001' },
+          runtime: { egressMode: 'allowlist', egressAudit: true },
+        }),
+        { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Code-review replay profiles cannot add egress hosts',
+    });
+  });
+
+  it.each([
+    'https://github.com/Kilo-Org/kilocode.git',
+    'https://github.com/s/capability/repo.git',
+    'https://snapshots.example.com/repo.git',
+  ])('rejects a non-snapshot replay repository host: %s', async url => {
+    await expect(
+      preflightSessionCreation(
+        request({
+          repository: { type: 'git', url },
+          options: { createdOnPlatform: 'code-review-replay' },
+          runtime: { egressMode: 'allowlist', egressAudit: true },
+        }),
+        { ...context, internalServiceWorkload: 'kilo-code-review-eval' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('checks organization access for an automation caller and not for an interactive create', async () => {

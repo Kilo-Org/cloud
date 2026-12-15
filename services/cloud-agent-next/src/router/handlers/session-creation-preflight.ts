@@ -76,6 +76,11 @@ import {
   isCodeReviewReplayOrigin,
   isTrustedCodeReviewReplayOrigin,
 } from '../../session-identity.js';
+import {
+  assertReplayEgressPolicy,
+  profileNetworkSecretHosts,
+  ReplayEgressPolicyError,
+} from '../../sandbox-control/replay-egress.js';
 
 const WEB_ORIGIN = 'cloud-agent-web';
 
@@ -468,6 +473,24 @@ async function loadAutoGitSettingsForSession(
   }
 }
 
+function enforceReplayEgressPolicy(request: SessionCreateRequest): void {
+  try {
+    assertReplayEgressPolicy({
+      ...(request.options?.createdOnPlatform === undefined
+        ? {}
+        : { createdOnPlatform: request.options.createdOnPlatform }),
+      repository: request.repository,
+      ...(request.runtime === undefined ? {} : { runtime: request.runtime }),
+      profileNetworkSecretHosts: profileNetworkSecretHosts(request.profile),
+    });
+  } catch (error) {
+    if (error instanceof ReplayEgressPolicyError) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+    }
+    throw error;
+  }
+}
+
 export async function resolveEffectiveSessionConfiguration(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
   input: SessionCreateRequest,
@@ -549,10 +572,12 @@ export async function resolveEffectiveSessionConfiguration(
   };
   if (binding?.role === 'setup') {
     const { egressAllowlist: _allowlist, ...runtime } = effectiveRequest.runtime ?? {};
-    return {
+    const setupRequest = {
       ...effectiveRequest,
-      runtime: { ...runtime, egressMode: 'unrestricted', egressAudit: true },
+      runtime: { ...runtime, egressMode: 'unrestricted' as const, egressAudit: true },
     };
+    enforceReplayEgressPolicy(setupRequest);
+    return setupRequest;
   }
   // A saved allowlist enters the same runtime slot as explicit input, but only
   // when the request named no policy. Full and legacy null policies are already
@@ -590,6 +615,7 @@ export async function resolveEffectiveSessionConfiguration(
       runtime: { ...effectiveRequest.runtime, egressAllowlist: merged ?? [] },
     };
   }
+  enforceReplayEgressPolicy(effectiveRequest);
   return effectiveRequest;
 }
 
@@ -919,6 +945,7 @@ export async function preflightSessionCreation(
   let resolvedRequest =
     inheritedRequest ??
     (await resolveEffectiveSessionConfiguration(ctx, request, policy, db, binding));
+  enforceReplayEgressPolicy(resolvedRequest);
   if (policyOptions?.continuationModeResolution) {
     // Replace the agent object instead of mutating it: the resolution result
     // shares the caller's `agent` reference, and the continuation handler derives

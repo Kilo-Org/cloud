@@ -326,12 +326,12 @@ describe('egress policy registration', () => {
     ).toBe(true);
   });
 
-  it('allows a code-review kind egress policy only when standard git domains are omitted', () => {
+  it('allows a code-review kind egress policy only with replay audited allowlist mode and no caller hosts', () => {
     const replay = {
       provider: 'cloudflare-containers' as const,
       sandboxKind: 'code-review' as const,
       egressMode: 'allowlist' as const,
-      egressAllowlist: ['snapshot.example.com'],
+      egressAllowlist: [],
       egressAudit: true,
     };
     expect(
@@ -347,6 +347,23 @@ describe('egress policy registration', () => {
         includeStandardGitDomains: true,
       }).success
     ).toBe(false);
+    for (const invalid of [
+      { ...replay, egressAudit: false, includeStandardGitDomains: false },
+      { ...replay, egressAudit: undefined, includeStandardGitDomains: false },
+      {
+        ...replay,
+        egressMode: undefined,
+        egressAllowlist: undefined,
+        includeStandardGitDomains: false,
+      },
+      {
+        ...replay,
+        egressAllowlist: ['snapshot.example.com'],
+        includeStandardGitDomains: false,
+      },
+    ]) {
+      expect(controlPlaneSandboxSelectionSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 
   it('accepts an allowlist on an isolated Vercel sandbox, but no audit without one', () => {

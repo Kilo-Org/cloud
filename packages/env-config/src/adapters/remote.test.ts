@@ -258,6 +258,7 @@ describe('Vercel adapter', () => {
     let returnPartialFailure = false;
 
     const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      expect(init?.redirect).toBe('manual');
       const parsedUrl = new URL(url);
       calls.push({
         method: init?.method ?? 'GET',

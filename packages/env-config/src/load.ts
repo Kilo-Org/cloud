@@ -281,6 +281,12 @@ export function loadManifest(manifestPath: string): LoadedManifest {
             );
             continue;
           }
+          if (binding.only !== undefined) {
+            issues.push(
+              `${relPath}: manual variable '${canonicalKey}' cannot declare 'only' (manual exemptions are target-wide)`
+            );
+            continue;
+          }
           const key = binding.as ?? canonicalKey;
           if (target.manual.has(key) || target.dev.has(key) || target.production.has(key)) {
             issues.push(

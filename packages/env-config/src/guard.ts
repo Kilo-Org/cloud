@@ -228,6 +228,28 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
       return true;
     }
 
+    // Reject database connection URIs carrying password query parameters (e.g. PostgreSQL
+    // `?password=...`, `?passfile=...`, `?sslpassword=...`, `?pwd=...`) before any dev-host
+    // exception.
+    const rawQueryIdx = tail.indexOf('?');
+    if (rawQueryIdx !== -1) {
+      const rawQuery = tail.slice(rawQueryIdx + 1).split('#')[0] ?? '';
+      if (/(?:^|[&;\s"'`<>])(?:password|pwd|passfile|sslpassword)\s*=/i.test(rawQuery)) {
+        return true;
+      }
+    }
+    for (const paramKey of parsed.searchParams.keys()) {
+      const lowerKey = paramKey.toLowerCase();
+      if (
+        lowerKey === 'password' ||
+        lowerKey === 'pwd' ||
+        lowerKey === 'passfile' ||
+        lowerKey === 'sslpassword'
+      ) {
+        return true;
+      }
+    }
+
     const hasCreds = parsed.username !== '' || parsed.password !== '';
     if (!hasCreds) continue;
     const host = parsed.hostname.toLowerCase();

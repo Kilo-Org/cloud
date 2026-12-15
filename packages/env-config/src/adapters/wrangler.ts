@@ -237,7 +237,7 @@ function extractRawVarsBlock(
   if (wranglerEnv !== undefined) {
     const envBlock = parsed.env;
     if (!isPlainRecord(envBlock) || !isPlainRecord(envBlock[wranglerEnv])) {
-      return undefined;
+      throw new Error(`wrangler.jsonc does not define env.${wranglerEnv}`);
     }
     container = envBlock[wranglerEnv];
   }

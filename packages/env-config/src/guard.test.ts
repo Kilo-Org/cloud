@@ -225,6 +225,13 @@ vars:
       'db.prod.example',
       ':5432/app',
     ].join('');
+    const fakeQueryPassDb = [
+      'postgresql',
+      '://',
+      'db.prod.example:5432/app',
+      '?user=app&pass',
+      'word=secret123',
+    ].join('');
     const fakeDescQuotedSpaceDb = [
       'postgres',
       '://',
@@ -339,6 +346,10 @@ vars:
     description: "Split DB credentials across spaces."
     production: "${fakeSpaceSplitDb}"
     targets: [github:repo]
+  LEAKED_QUERY_PASS_DB:
+    description: "DB URI with password query parameter."
+    production: "${fakeQueryPassDb}"
+    targets: [github:repo]
   LEAKED_DESC_QUOTED_SPACE_DB:
     description: "Avoid leaking \\"${fakeDescQuotedSpaceDb}\\" in docs."
     production: benign
@@ -401,6 +412,7 @@ vars:
       'LEAKED_PREFIX_BYPASS_DB:secret_value_pattern',
       'LEAKED_PROD_DB:secret_value_pattern',
       'LEAKED_PROD_LOOPBACK_DB:secret_value_pattern',
+      'LEAKED_QUERY_PASS_DB:secret_value_pattern',
       'LEAKED_QUOTED_PASS_DB:secret_value_pattern',
       'LEAKED_QUOTED_USER_DB:secret_value_pattern',
       'LEAKED_SECOND_URI_ON_LINE:secret_value_pattern',

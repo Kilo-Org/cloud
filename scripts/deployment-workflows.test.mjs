@@ -1734,7 +1734,7 @@ test('every Worker deploy job retries a failed dependency install at most three 
         installRuns.push(...steps.filter(step => (step.run ?? '').includes('pnpm install')));
       }
     }
-    assert.equal(installRuns.length, 15);
+    assert.equal(installRuns.length, 16);
 
     for (const { run } of installRuns) {
       for (const [failures, status, calls, sleeps] of [
@@ -1804,9 +1804,18 @@ test('every Worker deploy job installs only the Worker closure and the root proj
     assert.equal(document.env.WORKER, directory);
     for (const [job, { steps }] of Object.entries(document.jobs)) {
       const installs = steps.filter(step => (step.run ?? '').includes('pnpm install'));
-      assert.equal(installs.length, 1, `${file}/${job} installs once`);
-      assert.equal(installs[0]['working-directory'], '${{ env.WORKER }}');
-      assert.match(installs[0].run, /--filter '\{\.\}\.\.\.' --filter kilocode-monorepo/, file);
+      const fullInstalls = installs.filter(step => step.name !== 'Install pinned deploy tooling');
+      assert.equal(fullInstalls.length, 1, `${file}/${job} installs once`);
+      assert.equal(fullInstalls[0]['working-directory'], '${{ env.WORKER }}');
+      assert.match(fullInstalls[0].run, /--filter '\{\.\}\.\.\.' --filter kilocode-monorepo/, file);
+      for (const pinned of installs.filter(step => step.name === 'Install pinned deploy tooling')) {
+        assert.equal(pinned.if, "inputs.pinned_version_id != ''");
+        assert.equal(fullInstalls[0].if, "inputs.pinned_version_id == ''");
+        assert.match(
+          pinned.run,
+          /pnpm install --frozen-lockfile --ignore-scripts --filter kilocode-monorepo --filter cloudflare-sts/
+        );
+      }
     }
   }
 
@@ -2896,6 +2905,13 @@ test('cloud-agent-next deploys from its own workflow and STS identity outside th
     }),
     false
   );
+  assert.equal(
+    runs({
+      deploy_cloud_agent_next: 'true',
+      deploy_cloud_agent_after_session_sync: 'true',
+    }),
+    false
+  );
 
   const deploy = workflow('deploy-cloud-agent-next').jobs.deploy;
   assert.equal(deploy.environment, '${{ inputs.target_environment }}');
@@ -2910,15 +2926,52 @@ test('cloud-agent-next deploys from its own workflow and STS identity outside th
   assert.equal(mintSteps.length, 2, 'runtime and deploy tokens mint in sequence');
   for (const mintStep of mintSteps) {
     assert.equal(mintStep.env.STS_DEPLOY_SCRIPT, 'cloud-agent-next');
-    assert.equal(mintStep.env.STS_ENVIRONMENT, '${{ inputs.target_environment }}');
   }
+  assert.equal(mintSteps[0].env.STS_ENVIRONMENT, '${{ inputs.target_environment }}');
+  assert.equal(
+    mintSteps[1].env.STS_ENVIRONMENT,
+    "${{ inputs.pinned_version_id != '' && 'production' || inputs.target_environment }}"
+  );
+  assert.equal(deploy['timeout-minutes'], "${{ inputs.pinned_version_id != '' && 15 || 90 }}");
+  const fullInstall = deploy.steps.find(
+    step => step.name === 'Install cloud-agent-next dependencies'
+  );
+  assert.equal(fullInstall.if, "inputs.pinned_version_id == ''");
+  const bunSetup = deploy.steps.find(step => step.name === 'Setup Bun');
+  assert.equal(bunSetup.if, "inputs.pinned_version_id == ''");
+  const pinnedInstall = deploy.steps.find(step => step.name === 'Install pinned deploy tooling');
+  assert.equal(pinnedInstall.if, "inputs.pinned_version_id != ''");
+  assert.match(
+    pinnedInstall.run,
+    /pnpm install --frozen-lockfile --ignore-scripts --filter kilocode-monorepo --filter cloudflare-sts/
+  );
+  const validatePinned = deploy.steps.find(
+    step => step.name === 'Validate pinned deployment inputs'
+  );
+  assert.equal(validatePinned.env.TARGET_ENVIRONMENT, '${{ inputs.target_environment }}');
+  assert.match(validatePinned.run, /\$TARGET_ENVIRONMENT != 'production'/);
+  const revokeIndex = deploy.steps.findIndex(step => step.name === 'Revoke the deploy token');
+  const stageIndex = deploy.steps.findIndex(
+    step => step.name === 'Stage Cloud Agent Sentry source maps'
+  );
+  const retryIndex = deploy.steps.findIndex(
+    step => step.name === 'Deploy cloud-agent-next (retry)'
+  );
+  assert.ok(
+    revokeIndex > retryIndex && revokeIndex < stageIndex,
+    'revoke runs before Sentry staging'
+  );
+  assert.equal(
+    deploy.steps[revokeIndex].env.STS_ENVIRONMENT,
+    "${{ inputs.pinned_version_id != '' && 'production' || inputs.target_environment }}"
+  );
   // cloud-agent-next has no UTS migration gate.
   assert.equal(
     deploy.steps.some(step => step.name === 'Require UTS migrations for the checked-out SHA'),
     false
   );
   const pin = deploy.steps.find(step => step.id === 'pin');
-  assert.match(pin.run, /services\/cloud-agent-next\/node_modules\/\.bin\/wrangler/);
+  assert.match(pin.run, /services\/sts\/node_modules\/\.bin\/wrangler/);
   assert.match(pin.run, /--name cloud-agent-next/);
   // A pin skips every runtime-preparation step.
   for (const id of ['sts_runtime', 'r2', 'runtime']) {
@@ -4331,7 +4384,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
     assert.equal(steps[mint].run, `${helper} mint`, id);
     assert.match(
       steps[mint].env.STS_ENVIRONMENT,
-      /^(production|\$\{\{ inputs\.target_environment \}\})$/
+      /^(production|\$\{\{ inputs\.target_environment \}\}|\$\{\{ inputs\.pinned_version_id != '' && 'production' \|\| inputs\.target_environment \}\})$/
     );
     // The token reaches only steps after the mint, through the step output, never the job env.
     if (file.jobs[id].env === undefined) {
@@ -4349,8 +4402,26 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
         `${id}: the token goes through env, never into a script's text`
       );
     });
-    const revoke = steps.at(-1);
-    assert.equal(revoke.name, 'Revoke the deploy token', `${id} revokes last`);
+    // cloud-agent-next revokes right after its deploy retry, before the Sentry
+    // staging steps; every other deployer revokes last.
+    const revoke =
+      file.name === 'Deploy cloud-agent-next'
+        ? steps.find(step => step.name === 'Revoke the deploy token')
+        : steps.at(-1);
+    assert.equal(revoke.name, 'Revoke the deploy token', `${id} revokes`);
+    if (file.name === 'Deploy cloud-agent-next') {
+      const revokeIndex = steps.indexOf(revoke);
+      const retryIndex = steps.findIndex(step => step.name === 'Deploy cloud-agent-next (retry)');
+      const stageIndex = steps.findIndex(
+        step => step.name === 'Stage Cloud Agent Sentry source maps'
+      );
+      assert.ok(
+        revokeIndex > retryIndex && revokeIndex < stageIndex,
+        `${id}: revoke runs after the deploy retry and before Sentry staging`
+      );
+    } else {
+      assert.equal(steps.at(-1), revoke, `${id} revokes last`);
+    }
     assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
     assert.equal(revoke.run, `${helper} revoke "$TOKEN_ID"`);
     assert.equal(revoke.env.STS_ENVIRONMENT, steps[mint].env.STS_ENVIRONMENT);
@@ -5901,6 +5972,73 @@ test('the dedicated workflows gate the upload on the built bundle unless a pin i
     assert.ok(
       steps.indexOf(pin) < steps.indexOf(gate),
       `${file}: the pin runs before the changed-bundle gate`
+    );
+  }
+  // cloud-agent-next gates the same way, with its own upload steps and no bundle-dir helper.
+  {
+    const steps = workflow('deploy-cloud-agent-next').jobs.deploy.steps;
+    const gate = steps.find(step => step.id === 'bundle');
+    assert.ok(gate, 'deploy-cloud-agent-next compares the bundle');
+    assert.equal(gate.if, "inputs.pinned_version_id == ''");
+    assert.equal(
+      gate['continue-on-error'],
+      true,
+      'deploy-cloud-agent-next never fails on the gate'
+    );
+    assert.equal(gate.env.DEPLOY_MANUAL, '${{ inputs.manual }}');
+    assert.equal(gate.env.DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}');
+    assert.equal(gate.env.DEPLOY_WORKER, 'services/cloud-agent-next');
+    assert.equal(gate.env.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
+    assert.match(
+      gate.run,
+      /args="\$\(bash "\$GITHUB_WORKSPACE\/scripts\/ci\/deploy-bundle-args\.sh" "\$DEPLOY_WORKER" "\$DEPLOY_ENVIRONMENT"\)" \|\| exit 1/
+    );
+    assert.match(gate.run, /\[ -n "\$args" \] \|\| exit 1/);
+    assert.ok(
+      gate.run.indexOf('[ -n "$args" ]') <
+        gate.run.indexOf('node scripts/deploy-bundle.mjs decide'),
+      'deploy-cloud-agent-next checks the arguments before deciding'
+    );
+    assert.match(gate.run, /--args "\$args"/);
+    assert.match(gate.run, /--manual "\$DEPLOY_MANUAL"/);
+    assert.doesNotMatch(gate.run, /--sha/);
+    const mint = steps.find(step => step.id === 'sts');
+    assert.ok(
+      steps.indexOf(mint) < steps.indexOf(gate),
+      'deploy-cloud-agent-next mints before the gate'
+    );
+    const upload = steps.find(step => step.name === 'Deploy cloud-agent-next');
+    assert.equal(
+      upload.if,
+      "inputs.pinned_version_id == '' && steps.bundle.outputs.deploy != 'false'"
+    );
+    assert.equal(upload['continue-on-error'], true);
+    assert.match(
+      String(upload.with.command),
+      /steps\.bundle\.outputs\.hash != '' && format\('--tag \{0\}', steps\.bundle\.outputs\.hash\)/,
+      'deploy-cloud-agent-next tags the version it uploads'
+    );
+    const retry = steps.find(step => step.name === 'Deploy cloud-agent-next (retry)');
+    assert.equal(retry.if, "steps.deploy-cloud-agent.outcome == 'failure'");
+    assert.match(
+      String(retry.with.command),
+      /steps\.bundle\.outputs\.hash != '' && format\('--tag \{0\}', steps\.bundle\.outputs\.hash\)/,
+      'deploy-cloud-agent-next retry tags the version it uploads'
+    );
+    const inherit = steps.find(step => step.name === 'Inherit Secrets Store bindings');
+    assert.equal(
+      inherit.if,
+      "inputs.pinned_version_id == '' && steps.bundle.outputs.deploy != 'false'"
+    );
+    const pin = steps.find(step => step.id === 'pin');
+    assert.equal(pin.if, "inputs.pinned_version_id != ''");
+    assert.ok(
+      steps.indexOf(pin) < steps.indexOf(gate),
+      'deploy-cloud-agent-next: the pin runs before the changed-bundle gate'
+    );
+    assert.ok(
+      steps.indexOf(mint) < steps.indexOf(pin),
+      'deploy-cloud-agent-next mints before the pinned deploy'
     );
   }
   // An sts pin can never roll back past the first release that bundled ci-deploy-sts.yaml:

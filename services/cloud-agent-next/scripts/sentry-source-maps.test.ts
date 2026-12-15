@@ -411,19 +411,31 @@ console.log(JSON.stringify(events));
       expect(dockerfile).toContain(`ARG BUN_VERSION="${RUNTIME_DISTRIBUTION.bun}"`);
     }
     const workflow = await readFile(resolve('../../.github/workflows/deploy-workers.yml'), 'utf8');
-    // Every deploy path carries the same Cloud Agent wiring: the manual and matrix
-    // STS jobs, plus the STS-only ordered job. Each stages its maps for the isolated
-    // STS uploader and keeps no legacy secret upload.
-    expect(workflow.match(/name: Stage Cloud Agent Sentry source maps/g)).toHaveLength(3);
-    expect(workflow.match(/name: Hand over Cloud Agent Sentry source maps/g)).toHaveLength(3);
+    const cloudAgentWorkflow = await readFile(
+      resolve('../../.github/workflows/deploy-cloud-agent-next.yml'),
+      'utf8'
+    );
+    // Cloud Agent staging lives in its dedicated workflow, which stages its maps
+    // for the isolated STS uploader and keeps no legacy secret upload. The shared
+    // deploy-workers workflow keeps none of that wiring.
+    expect(cloudAgentWorkflow.match(/name: Stage Cloud Agent Sentry source maps/g)).toHaveLength(1);
+    expect(
+      cloudAgentWorkflow.match(/name: Hand over Cloud Agent Sentry source maps/g)
+    ).toHaveLength(1);
+    expect(cloudAgentWorkflow.match(/steps\.runtime\.outputs\.command/g)).toHaveLength(2);
+    expect(
+      cloudAgentWorkflow.match(/dist\/worker\/index\.js --no-bundle --upload-source-maps/g)
+    ).toHaveLength(2);
+    expect(cloudAgentWorkflow).not.toContain('Upload Cloud Agent Sentry source maps');
+    expect(cloudAgentWorkflow).not.toContain('SENTRY_AUTH_TOKEN');
+    expect(cloudAgentWorkflow).not.toContain('CLOUD_AGENT_SENTRY_ORG');
+    expect(cloudAgentWorkflow).not.toContain('CLOUD_AGENT_SENTRY_PROJECT');
+    expect(workflow).not.toContain('name: Stage Cloud Agent Sentry source maps');
+    expect(workflow).not.toContain('name: Hand over Cloud Agent Sentry source maps');
     expect(workflow).not.toContain('Upload Cloud Agent Sentry source maps');
     expect(workflow).not.toContain('SENTRY_AUTH_TOKEN');
     expect(workflow).not.toContain('CLOUD_AGENT_SENTRY_ORG');
     expect(workflow).not.toContain('CLOUD_AGENT_SENTRY_PROJECT');
-    expect(workflow.match(/steps\.runtime\.outputs\.command/g)).toHaveLength(10);
-    expect(
-      workflow.match(/dist\/worker\/index\.js --no-bundle --upload-source-maps/g)
-    ).toHaveLength(6);
     expect(workflow.match(/name: Deploy to Cloudflare Workers \(retry\)/g)).toHaveLength(4);
   });
 });

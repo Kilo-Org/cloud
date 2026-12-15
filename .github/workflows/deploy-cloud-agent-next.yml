@@ -51,7 +51,7 @@ jobs:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     name: Deploy services/cloud-agent-next
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.pinned_version_id != '' && 15 || 90 }}
     environment: ${{ inputs.target_environment }}
     permissions:
       contents: read
@@ -97,7 +97,18 @@ jobs:
         with:
           bun-version: 1.4.4
 
+      - name: Install pinned deploy tooling
+        if: inputs.pinned_version_id != ''
+        run: |
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile --ignore-scripts --filter kilocode-monorepo --filter cloudflare-sts && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
       - name: Install cloud-agent-next dependencies
+        if: inputs.pinned_version_id == ''
         working-directory: ${{ env.WORKER }}
         # The service's closure plus the wrapper package that its predeploy
         # builds; a recursive workspace install would link every unrelated
@@ -191,8 +202,14 @@ jobs:
       - name: Validate pinned deployment inputs
         if: inputs.pinned_version_id != ''
         shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
         run: |
           export LC_ALL=C
+          if [[ $TARGET_ENVIRONMENT != 'production' ]]; then
+            echo '::error::Pinned deployments must target production' >&2
+            exit 1
+          fi
           if [[ ! $PINNED_VERSION_ID =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; then
             echo '::error::version_id must be a full UUID' >&2
             exit 1
@@ -207,7 +224,7 @@ jobs:
       - name: Get a deploy token from STS
         id: sts
         env:
-          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_ENVIRONMENT: ${{ inputs.pinned_version_id != '' && 'production' || inputs.target_environment }}
           STS_DEPLOY_SCRIPT: cloud-agent-next
         run: bash scripts/ci/sts-deploy-token.sh mint
 
@@ -223,7 +240,7 @@ jobs:
           set -euo pipefail
           : "${CLOUDFLARE_API_TOKEN:?STS did not return a deploy token}"
           version_id=${PINNED_VERSION_ID,,}
-          wrangler="$GITHUB_WORKSPACE/services/cloud-agent-next/node_modules/.bin/wrangler"
+          wrangler="$GITHUB_WORKSPACE/services/sts/node_modules/.bin/wrangler"
           # Do not load main's Worker config; this deploy selects an uploaded version only.
           scratch=$(mktemp -d "$RUNNER_TEMP/pinned-cloud-agent-next.XXXXXX")
           cd "$scratch"
@@ -313,6 +330,16 @@ jobs:
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
           command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || 'deploy') }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
+      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
+      # revoked stays valid until STS deletes it at its expiry. Revoke before the Sentry
+      # staging scripts run, so the deploy token never outlives the deploy itself.
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.pinned_version_id != '' && 'production' || inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
       - name: Stage Cloud Agent Sentry source maps
         id: sentry-stage
         if: github.ref == 'refs/heads/main' && inputs.pinned_version_id == ''
@@ -337,12 +364,3 @@ jobs:
           path: ${{ runner.temp }}/cloud-agent-sentry.tgz
           retention-days: 1
           compression-level: 0
-
-      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
-      # revoked stays valid until STS deletes it at its expiry.
-      - name: Revoke the deploy token
-        if: always() && steps.sts.outputs.token_id != ''
-        env:
-          STS_ENVIRONMENT: ${{ inputs.target_environment }}
-          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
-        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"

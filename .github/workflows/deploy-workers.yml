@@ -1380,7 +1380,7 @@ jobs:
       (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
       inputs.deploy_cloud_agent_after_session_ingest != 'true' &&
       inputs.deploy_cloud_agent_after_session_sync != 'true' &&
-      (inputs.deploy_cloud_agent_next == 'true' || inputs.worker == 'services/cloud-agent-next' || contains(inputs.worker_matrix, '"services/cloud-agent-next"')) &&
+      (inputs.deploy_cloud_agent_next == 'true' || inputs.worker == 'services/cloud-agent-next') &&
       github.repository == 'Kilo-Org/cloud'
     permissions:
       contents: read

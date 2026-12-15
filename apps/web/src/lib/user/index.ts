@@ -2574,10 +2574,19 @@ export async function anonymizeCloudUserData(
   }
 
   await tx.delete(platform_integrations).where(eq(platform_integrations.owned_by_user_id, userId));
+  const userCustomAppCanonicalIdList = [
+    ...new Set(userCustomAppCanonicalIds.flatMap(row => (row.id ? [row.id] : []))),
+  ];
+  if (userCustomAppCanonicalIdList.length > 0) {
+    // An association owned by another tenant cannot keep a personal custom app alive through erasure.
+    await tx
+      .delete(platform_integrations)
+      .where(inArray(platform_integrations.github_installation_id, userCustomAppCanonicalIdList));
+  }
   const removableCanonicalIds = [
     ...new Set([
       ...personalCanonicalIds.flatMap(row => (row.id ? [row.id] : [])),
-      ...userCustomAppCanonicalIds.flatMap(row => (row.id ? [row.id] : [])),
+      ...userCustomAppCanonicalIdList,
     ]),
   ];
   if (removableCanonicalIds.length > 0) {
@@ -2595,27 +2604,7 @@ export async function anonymizeCloudUserData(
         )
       );
   }
-  await tx
-    .delete(github_custom_apps)
-    .where(
-      and(
-        eq(github_custom_apps.owned_by_user_id, userId),
-        notExists(
-          tx
-            .select({ id: github_app_installations.id })
-            .from(github_app_installations)
-            .where(eq(github_app_installations.github_custom_app_id, github_custom_apps.id))
-        )
-      )
-    );
-  await tx
-    .update(github_custom_apps)
-    .set({
-      status: 'disabled',
-      disabled_at: sql`now()`,
-      private_key_encrypted: null,
-    })
-    .where(eq(github_custom_apps.owned_by_user_id, userId));
+  await tx.delete(github_custom_apps).where(eq(github_custom_apps.owned_by_user_id, userId));
   await tx
     .update(github_custom_apps)
     .set({ created_by_user_id: null })

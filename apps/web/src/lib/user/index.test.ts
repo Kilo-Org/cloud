@@ -3954,7 +3954,7 @@ describe('User', () => {
       });
     });
 
-    it('disables and wipes a personal custom app retained by another owner canonical row', async () => {
+    it('removes invalid cross-owner custom associations and personal apps while keeping organization connections', async () => {
       const user = await insertTestUser();
       const organizationOwner = await insertTestUser();
       const organization = await createTestOrganization(
@@ -4002,36 +4002,66 @@ describe('User', () => {
         })
         .returning();
       if (!retainedCanonical) throw new Error('canonical fixture missing');
-      await db.insert(platform_integrations).values({
-        owned_by_organization_id: organization.id,
-        platform: 'github',
-        integration_type: 'app',
-        platform_installation_id: '9000204',
-        github_app_type: 'custom',
-        github_connection_role: 'agent_only',
-        github_installation_id: retainedCanonical.id,
-        integration_status: 'active',
-      });
+      const [crossOwnerIntegration] = await db
+        .insert(platform_integrations)
+        .values({
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: '9000204',
+          github_app_type: 'custom',
+          github_connection_role: 'agent_only',
+          github_installation_id: retainedCanonical.id,
+          integration_status: 'active',
+        })
+        .returning();
+      if (!crossOwnerIntegration) throw new Error('cross-owner integration fixture missing');
+
+      const [unrelatedCanonical] = await db
+        .insert(github_app_installations)
+        .values({
+          github_app_type: 'standard',
+          installation_id: '9000205',
+          lifecycle_state: 'active',
+        })
+        .returning();
+      if (!unrelatedCanonical) throw new Error('unrelated canonical fixture missing');
+      const [unrelatedIntegration] = await db
+        .insert(platform_integrations)
+        .values({
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: '9000205',
+          github_app_type: 'standard',
+          github_connection_role: 'workflow',
+          github_installation_id: unrelatedCanonical.id,
+          integration_status: 'active',
+        })
+        .returning();
+      if (!unrelatedIntegration) throw new Error('unrelated integration fixture missing');
 
       await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
 
       await expect(
         db
           .select()
+          .from(platform_integrations)
+          .where(
+            inArray(platform_integrations.id, [crossOwnerIntegration.id, unrelatedIntegration.id])
+          )
+      ).resolves.toMatchObject([{ id: unrelatedIntegration.id }]);
+      await expect(
+        db
+          .select()
           .from(github_app_installations)
-          .where(eq(github_app_installations.id, retainedCanonical.id))
-      ).resolves.toHaveLength(1);
-      const [retainedApp] = await db
-        .select()
-        .from(github_custom_apps)
-        .where(eq(github_custom_apps.id, userApp.id));
-      expect(retainedApp).toMatchObject({
-        status: 'disabled',
-        private_key_encrypted: null,
-        created_by_user_id: null,
-        updated_by_user_id: null,
-      });
-      expect(retainedApp?.disabled_at).not.toBeNull();
+          .where(
+            inArray(github_app_installations.id, [retainedCanonical.id, unrelatedCanonical.id])
+          )
+      ).resolves.toMatchObject([{ id: unrelatedCanonical.id }]);
+      await expect(
+        db.select().from(github_custom_apps).where(eq(github_custom_apps.id, userApp.id))
+      ).resolves.toHaveLength(0);
     });
 
     it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {

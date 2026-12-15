@@ -119,6 +119,19 @@ describe('policy files', () => {
     expect(policies.get('production', 'ai-gateway-secure-proxy')).toBeNull();
   });
 
+  it('grants no bundle secrets to the KiloClaw sender Workers, which mint STS tokens only', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    for (const workload of [
+      'kiloclaw-billing',
+      'cloudflare-gmail-push',
+      'kiloclaw-inbound-email',
+    ]) {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      expect(policy.secrets, workload).toEqual([]);
+    }
+  });
+
   it('grants only the assigned bundle secrets to each KWF workload', () => {
     const policies = loadPolicies(shippedPolicySources());
     const slackOnly = ['KWF_SLACK_ALERT_WEBHOOK_URL'];

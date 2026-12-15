@@ -14,6 +14,7 @@ import {
   reconcileStoredGitLabWebhooks,
   removeManagedGitLabWebhooks,
 } from './reconcile-stored-webhooks';
+import { readGitLabProjectWebhookSigningKey } from './project-webhook-auth';
 import { KILO_GITLAB_WEBHOOK_URL } from './webhook-sync';
 
 // The lookup stays real here; only the mutations and the HTTP layer are mocked.
@@ -200,8 +201,15 @@ describe('reconcileStoredGitLabWebhooks', () => {
 
 describe('removeManagedGitLabWebhooks', () => {
   beforeEach(() => {
+    installServerSecretRead(Object.assign(async () => 'a'.repeat(64), { fromSts: () => true }));
     jest.clearAllMocks();
+    mockFetch.mockReset();
     mockGetValidGitLabToken.mockResolvedValue('token');
+    mockFetch.mockResolvedValue(hookListResponse([]));
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
   });
 
   it('skips token resolution and provider calls when none of the removed projects have a managed webhook', async () => {

@@ -130,18 +130,25 @@ export async function setCodeReviewEnabled(params: {
       }
       await written.publishStagedRetirements(settlement.retirements);
       if (skippedRepositories.length > 0) {
-        const cleanup = await cleanupManagedGitLabWebhooksForOwner({
-          owner: params.owner,
-          userId: params.createdBy,
-          agentConfigId: written.id,
-          expectedConfigRevision: written.config_revision,
-          projectIds: skippedRepositories.map(repo => repo.projectId),
-        });
-        if (cleanup.failedProjectIds.length > 0) {
-          const failedIds = new Set(cleanup.failedProjectIds);
-          skippedRepositories = skippedRepositories.map(repo =>
-            failedIds.has(repo.projectId) ? { ...repo, webhookCleanupFailed: true } : repo
-          );
+        try {
+          const cleanup = await cleanupManagedGitLabWebhooksForOwner({
+            owner: params.owner,
+            userId: params.createdBy,
+            agentConfigId: written.id,
+            expectedConfigRevision: written.config_revision,
+            projectIds: skippedRepositories.map(repo => repo.projectId),
+          });
+          if (cleanup.failedProjectIds.length > 0) {
+            const failedIds = new Set(cleanup.failedProjectIds);
+            skippedRepositories = skippedRepositories.map(repo =>
+              failedIds.has(repo.projectId) ? { ...repo, webhookCleanupFailed: true } : repo
+            );
+          }
+        } catch {
+          skippedRepositories = skippedRepositories.map(repo => ({
+            ...repo,
+            webhookCleanupFailed: true,
+          }));
         }
       }
     }

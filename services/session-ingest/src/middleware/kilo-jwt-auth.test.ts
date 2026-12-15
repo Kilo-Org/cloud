@@ -45,6 +45,7 @@ const dbState = vi.hoisted(() => ({
   deviceActive: true,
   queries: 0,
   downstreamCalls: 0,
+  accountFailures: [] as unknown[],
 }));
 const getWorkerDbMock = vi.hoisted(() => vi.fn());
 const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
@@ -65,6 +66,8 @@ vi.mock('@kilocode/db/client', () => ({
               if (dbState.deviceFails) throw new Error('connection refused');
               return dbState.deviceActive ? [{ id: 'device-session-id' }] : [];
             }
+            const accountFailure = dbState.accountFailures.shift();
+            if (accountFailure !== undefined) throw accountFailure;
             if (dbState.fails) throw new Error('connection refused');
             const row = userRowByUserId.get('usr_123');
             if (!row) return [];
@@ -355,6 +358,7 @@ describe('kiloJwtAuthMiddleware', () => {
     dbState.deviceActive = true;
     dbState.queries = 0;
     dbState.downstreamCalls = 0;
+    dbState.accountFailures = [];
     getWorkerDbMock.mockClear();
     admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   });
@@ -758,6 +762,41 @@ describe('kiloJwtAuthMiddleware', () => {
     );
 
     expect(res.status).toBe(503);
+    // A plain driver error is not a retryable transport fault.
+    expect(dbState.queries).toBe(1);
+  });
+
+  it('repeats a terminated connection on the account read instead of answering 503', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    dbState.accountFailures.push(
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' })
+    );
+    const token = await signUserToken('pepper-current');
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/me', { headers: { Authorization: `Bearer ${token}` } }),
+      makeEnv(TEST_JWT_SECRET)
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user_id: 'usr_123' });
+    expect(dbState.queries).toBe(2);
+  });
+
+  it('keeps the 503 without a repeat when the account read fails with a query fault', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    dbState.accountFailures.push(
+      Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+    );
+    const token = await signUserToken('pepper-current');
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/me', { headers: { Authorization: `Bearer ${token}` } }),
+      makeEnv(TEST_JWT_SECRET)
+    );
+
+    expect(res.status).toBe(503);
+    expect(dbState.queries).toBe(1);
   });
 
   it('rejects missing Authorization header', async () => {

@@ -373,15 +373,12 @@ for (const environment of ['production'])
           return true;
         });
       }
-      await assert.rejects(
-        f.cli({ env: { CLOUDFLARE_API_TOKEN: undefined } }),
-        error => {
-          assert.equal(error.code, 1);
-          assert.match(error.stderr, /CLOUDFLARE_API_TOKEN is required/);
-          assert.ok(!error.stderr.includes('synthetic-token'));
-          return true;
-        }
-      );
+      await assert.rejects(f.cli({ env: { CLOUDFLARE_API_TOKEN: undefined } }), error => {
+        assert.equal(error.code, 1);
+        assert.match(error.stderr, /CLOUDFLARE_API_TOKEN is required/);
+        assert.ok(!error.stderr.includes('synthetic-token'));
+        return true;
+      });
       assert.deepEqual(f.calls, []);
     });
 

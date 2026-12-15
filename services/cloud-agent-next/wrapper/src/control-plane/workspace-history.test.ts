@@ -432,9 +432,9 @@ describe('workspace history preload', () => {
       const h = setup();
       await h.preloader.preload(h.client, spec, {}, new AbortController().signal);
       expect(WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS).toBe(10_000);
-      expect(
-        timeout.mock.calls.some(([, ms]) => ms === WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS)
-      ).toBe(true);
+      expect(timeout.mock.calls.some(([, ms]) => ms === WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS)).toBe(
+        true
+      );
     } finally {
       timeout.mockRestore();
     }

@@ -5272,17 +5272,20 @@
         "description": "Detectează încercări de a suprascrie instrucțiunile sau de a eluda restricțiile modelului."
       },
       "pii": {
-        "label": "PII și secrete"
+        "label": "PII și secrete",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Chei API",
+      "contactInformation": "Date de contact",
       "personalData": {
         "label": "Date personale",
         "description": "Nume, adrese de e-mail, numere de telefon."
       },
       "secrets": {
         "label": "Secrete",
-        "description": "Chei API, tokenuri, parole."
+        "description": "Chei API, tokenuri."
       }
     }
   },

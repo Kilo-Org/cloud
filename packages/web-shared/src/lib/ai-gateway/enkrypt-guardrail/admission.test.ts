@@ -117,7 +117,7 @@ describe('admitEnkryptGuardrail', () => {
           enabled: true,
           detectors: {
             ...createEmptyEnkryptOutputDetectors(),
-            pii: { enabled: true, action: 'block', entities: ['secrets'] },
+            pii: { enabled: true, action: 'block', groups: ['credentials'] },
           },
         },
       },
@@ -226,7 +226,7 @@ describe('admitEnkryptGuardrail', () => {
             enabled: true,
             detectors: {
               ...createEmptyEnkryptOutputDetectors(),
-              pii: { enabled: true, action: 'block', entities: ['secrets'] },
+              pii: { enabled: true, action: 'block', groups: ['credentials'] },
             },
           },
         },

@@ -5178,17 +5178,20 @@
         "description": "Открива опити за подмяна на инструкциите или за jailbreak на модела."
       },
       "pii": {
-        "label": "Лични данни и секрети"
+        "label": "Лични данни и секрети",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API ключове",
+      "contactInformation": "Данни за контакт",
       "personalData": {
         "label": "Лични данни",
         "description": "Имена, имейл адреси, телефонни номера."
       },
       "secrets": {
         "label": "Секрети",
-        "description": "API ключове, токени, пароли."
+        "description": "API ключове, токени."
       }
     }
   },

@@ -7,14 +7,16 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
 import {
   type DetectorChoice,
-  PII_ENTITIES,
-  type PiiEntity,
+  PII_GROUPS,
+  type PiiGroup,
 } from '@/lib/organization/guardrails-draft';
 
-const PII_ENTITY_LABEL_KEYS = {
-  pii: 'organizationGuardrails.pii.personalData.label',
-  secrets: 'organizationGuardrails.pii.secrets.label',
-} satisfies Record<(typeof PII_ENTITIES)[number], string>;
+const PII_GROUP_LABELS = {
+  api_key: 'organizationGuardrails.pii.apiKeys',
+  credentials: 'organizationGuardrails.pii.secrets.label',
+  personal_info: 'organizationGuardrails.pii.personalData.label',
+  contact_info: 'organizationGuardrails.pii.contactInformation',
+} as const satisfies Record<PiiGroup, string>;
 
 /**
  * Whether the children hold anything to paint. A caller that passes one
@@ -71,14 +73,13 @@ export function DetectorCard({
   );
 }
 
-/** The PII detector's two data kinds, each a chip the admin turns on or off. */
-export function PiiEntitiesField({
-  entities,
-  onChange,
+export function PiiGroupsField({
+  groups,
+  onToggle,
   disabled,
 }: Readonly<{
-  entities: readonly PiiEntity[];
-  onChange: (next: PiiEntity[]) => void;
+  groups: readonly PiiGroup[];
+  onToggle: (group: PiiGroup) => void;
   disabled: boolean;
 }>) {
   const { t } = useTranslation();
@@ -88,22 +89,17 @@ export function PiiEntitiesField({
         {t('organizationGuardrails.piiEntities')}
       </Text>
       <View className="flex-row flex-wrap gap-2">
-        {PII_ENTITIES.map(entity => {
-          const selected = entities.includes(entity);
-          return (
-            <FilterChip
-              key={entity}
-              label={t(PII_ENTITY_LABEL_KEYS[entity])}
-              selected={selected}
-              disabled={disabled}
-              onPress={() => {
-                onChange(
-                  selected ? entities.filter(value => value !== entity) : [...entities, entity]
-                );
-              }}
-            />
-          );
-        })}
+        {PII_GROUPS.map(group => (
+          <FilterChip
+            key={group}
+            label={t(PII_GROUP_LABELS[group])}
+            selected={groups.includes(group)}
+            disabled={disabled}
+            onPress={() => {
+              onToggle(group);
+            }}
+          />
+        ))}
       </View>
     </View>
   );

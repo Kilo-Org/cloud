@@ -5178,17 +5178,20 @@
         "description": "Ανιχνεύει απόπειρες παράκαμψης οδηγιών ή jailbreak του μοντέλου."
       },
       "pii": {
-        "label": "Προσωπικά δεδομένα και μυστικά"
+        "label": "Προσωπικά δεδομένα και μυστικά",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Κλειδιά API",
+      "contactInformation": "Στοιχεία επικοινωνίας",
       "personalData": {
         "label": "Προσωπικά δεδομένα",
         "description": "Ονόματα, διευθύνσεις email, αριθμοί τηλεφώνου."
       },
       "secrets": {
         "label": "Μυστικά",
-        "description": "Κλειδιά API, tokens, κωδικοί πρόσβασης."
+        "description": "Κλειδιά API, tokens."
       }
     }
   },

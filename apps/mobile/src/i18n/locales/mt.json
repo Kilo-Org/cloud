@@ -5460,17 +5460,20 @@
         "description": "Jirrileva tentattivi biex jiġu injorati l-istruzzjonijiet jew il-mudell jinħeles mill-kontroll."
       },
       "pii": {
-        "label": "PII u sigrieti"
+        "label": "PII u sigrieti",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Ċwievet API",
+      "contactInformation": "Informazzjoni ta' kuntatt",
       "personalData": {
         "label": "Dejta personali",
         "description": "Ismijiet, indirizzi tal-email, numri tat-telefon."
       },
       "secrets": {
         "label": "Sigrieti",
-        "description": "Ċwievet API, markaturi, u kliem sigrieti."
+        "description": "Ċwievet API, markaturi."
       }
     }
   },

@@ -5090,17 +5090,20 @@
         "description": "检测试图覆盖指令或越狱模型的行为。"
       },
       "pii": {
-        "label": "PII 和机密信息"
+        "label": "PII 和机密信息",
+        "description": "{{personalExamples}}{{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API 密钥",
+      "contactInformation": "联系信息",
       "personalData": {
         "label": "个人数据",
         "description": "姓名、电子邮件地址、电话号码。"
       },
       "secrets": {
         "label": "机密信息",
-        "description": "API 密钥、令牌、密码。"
+        "description": "API 密钥、令牌。"
       }
     }
   },

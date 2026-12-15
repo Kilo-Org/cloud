@@ -5178,17 +5178,20 @@
         "description": "Talimatları geçersiz kılma veya modelin kısıtlamalarını aşma girişimlerini algılar."
       },
       "pii": {
-        "label": "PII ve gizli bilgiler"
+        "label": "PII ve gizli bilgiler",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API anahtarları",
+      "contactInformation": "İletişim bilgileri",
       "personalData": {
         "label": "Kişisel veriler",
         "description": "Adlar, e-posta adresleri, telefon numaraları."
       },
       "secrets": {
         "label": "Gizli bilgiler",
-        "description": "API anahtarları, belirteçler, parolalar."
+        "description": "API anahtarları, belirteçler."
       }
     }
   },

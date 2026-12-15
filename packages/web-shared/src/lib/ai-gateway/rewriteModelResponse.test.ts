@@ -3407,7 +3407,7 @@ describe('api_request_log_2 storage', () => {
         part: 'response',
         request: {
           text: 'hello back',
-          detectors: { pii: { enabled: true, entities: ['secrets'] } },
+          detectors: { pii: { enabled: true, entities: [], groups: ['api_key'] } },
           user_metadata: { organization_id: 'org-1' },
         },
         response: '{ "summary": { "pii": 0 }, "vendor_detail": "raw output" }',

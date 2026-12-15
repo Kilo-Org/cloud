@@ -5178,17 +5178,20 @@
         "description": "ಸೂಚನೆಗಳನ್ನು ಮೀರಿಸುವ ಅಥವಾ ಮಾದರಿಯನ್ನು ಜೈಲ್ಬ್ರೇಕ್ ಮಾಡುವ ಪ್ರಯತ್ನಗಳನ್ನು ಪತ್ತೆಮಾಡುತ್ತದೆ."
       },
       "pii": {
-        "label": "PII ಮತ್ತು ರಹಸ್ಯಗಳು"
+        "label": "PII ಮತ್ತು ರಹಸ್ಯಗಳು",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API ಕೀಗಳು",
+      "contactInformation": "ಸಂಪರ್ಕ ಮಾಹಿತಿ",
       "personalData": {
         "label": "ವೈಯಕ್ತಿಕ ಮಾಹಿತಿ",
         "description": "ಹೆಸರುಗಳು, ಇಮೇಲ್ ವಿಳಾಸಗಳು, ದೂರವಾಣಿ ಸಂಖ್ಯೆಗಳು."
       },
       "secrets": {
         "label": "ರಹಸ್ಯಗಳು",
-        "description": "API ಕೀಗಳು, ಟೋಕನ್ಗಳು, ಪಾಸ್ವರ್ಡ್ಗಳು."
+        "description": "API ಕೀಗಳು, ಟೋಕನ್ಗಳು."
       }
     }
   },

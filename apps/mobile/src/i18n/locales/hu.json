@@ -5178,17 +5178,20 @@
         "description": "Észleli az utasítások felülírására vagy a modell korlátainak megkerülésére irányuló kísérleteket."
       },
       "pii": {
-        "label": "PII és titkok"
+        "label": "PII és titkok",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-kulcsok",
+      "contactInformation": "Elérhetőségek",
       "personalData": {
         "label": "Személyes adatok",
         "description": "Nevek, e-mail-címek, telefonszámok."
       },
       "secrets": {
         "label": "Titkok",
-        "description": "API-kulcsok, tokenek, jelszavak."
+        "description": "API-kulcsok, tokenek."
       }
     }
   },

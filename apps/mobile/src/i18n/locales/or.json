@@ -5178,17 +5178,20 @@
         "description": "ନିର୍ଦ୍ଦେଶକୁ ଅତିକ୍ରମ କରିବା କିମ୍ବା ମଡେଲକୁ ଜେଲବ୍ରେକ କରିବାର ପ୍ରୟାସ ଚିହ୍ନଟ କରେ।"
       },
       "pii": {
-        "label": "PII ଏବଂ ରହସ୍ୟ"
+        "label": "PII ଏବଂ ରହସ୍ୟ",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API କୀ",
+      "contactInformation": "ଯୋଗାଯୋଗ ବିବରଣୀ",
       "personalData": {
         "label": "ବ୍ୟକ୍ତିଗତ ତଥ୍ୟ",
         "description": "ନାମ, ଇମେଲ ଠିକଣା, ଫୋନ ନମ୍ବର।"
       },
       "secrets": {
         "label": "ରହସ୍ୟ",
-        "description": "API କୀ, ଟୋକନ, ପାସୱାର୍ଡ।"
+        "description": "API କୀ, ଟୋକନ।"
       }
     }
   },

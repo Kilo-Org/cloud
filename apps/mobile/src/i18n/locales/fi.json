@@ -5178,17 +5178,20 @@
         "description": "Tunnistaa yritykset ohittaa ohjeet tai murtaa mallin rajoitukset (jailbreak)."
       },
       "pii": {
-        "label": "Henkilötiedot ja salaisuudet"
+        "label": "Henkilötiedot ja salaisuudet",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-avaimet",
+      "contactInformation": "Yhteystiedot",
       "personalData": {
         "label": "Henkilötiedot",
         "description": "Nimet, sähköpostiosoitteet, puhelinnumerot."
       },
       "secrets": {
         "label": "Salaisuudet",
-        "description": "API-avaimet, tokenit, salasanat."
+        "description": "API-avaimet, tokenit."
       }
     }
   },

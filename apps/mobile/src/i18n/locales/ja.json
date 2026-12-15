@@ -5091,17 +5091,20 @@
         "description": "指示を上書きしたりモデルをジェイルブレイクしたりする試みを検出します。"
       },
       "pii": {
-        "label": "PIIとシークレット"
+        "label": "PIIとシークレット",
+        "description": "{{personalExamples}}{{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "APIキー",
+      "contactInformation": "連絡先情報",
       "personalData": {
         "label": "個人データ",
         "description": "氏名、メールアドレス、電話番号。"
       },
       "secrets": {
         "label": "シークレット",
-        "description": "APIキー、トークン、パスワード。"
+        "description": "APIキー、トークン。"
       }
     }
   },

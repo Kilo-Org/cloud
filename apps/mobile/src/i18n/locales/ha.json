@@ -5178,17 +5178,20 @@
         "description": "Yana gano ƙoƙarin soke umarni ko fasa tsarin samfurin."
       },
       "pii": {
-        "label": "PII da asirai"
+        "label": "PII da asirai",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Maɓallan API",
+      "contactInformation": "Bayanan tuntuɓa",
       "personalData": {
         "label": "Bayanan mutum",
         "description": "Sunaye, adiresoshin imel, lambobin waya."
       },
       "secrets": {
         "label": "Asirai",
-        "description": "Maɓallan API, alamomi, kalmomin sirri."
+        "description": "Maɓallan API, alamomi."
       }
     }
   },

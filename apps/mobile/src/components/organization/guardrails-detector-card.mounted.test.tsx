@@ -8,15 +8,17 @@
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { type PiiGroup } from '@/lib/organization/guardrails-draft';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
-import { DetectorCard } from './guardrails-detector-editor';
+import { DetectorCard, PiiGroupsField } from './guardrails-detector-editor';
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
+vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
@@ -89,5 +91,43 @@ describe('DetectorCard options body', () => {
     );
 
     expect(painted).toEqual(['View', 'SegmentedControl']);
+  });
+});
+
+describe('PiiGroupsField', () => {
+  it('renders translated chip labels and toggles the native group IDs', () => {
+    const onToggle = vi.fn<(group: PiiGroup) => void>();
+    act(() => {
+      renderer = TestRenderer.create(
+        createElement(PiiGroupsField, {
+          groups: ['api_key', 'credentials'],
+          disabled: false,
+          onToggle,
+        })
+      );
+    });
+    if (!renderer) {
+      throw new Error('Missing PII group renderer');
+    }
+    const chips = renderer.root.findAllByType('FilterChip');
+    expect(chips.map(chip => [chip.props.label, chip.props.selected])).toEqual([
+      ['organizationGuardrails.pii.apiKeys', true],
+      ['organizationGuardrails.pii.secrets.label', true],
+      ['organizationGuardrails.pii.personalData.label', false],
+      ['organizationGuardrails.pii.contactInformation', false],
+    ]);
+
+    act(() => {
+      for (const chip of chips) {
+        const onPress = chip.props.onPress as () => void;
+        onPress();
+      }
+    });
+    expect(onToggle.mock.calls).toEqual([
+      ['api_key'],
+      ['credentials'],
+      ['personal_info'],
+      ['contact_info'],
+    ]);
   });
 });

@@ -5091,17 +5091,20 @@
         "description": "偵測嘗試覆寫指示或越獄模型的行為。"
       },
       "pii": {
-        "label": "PII 與機密"
+        "label": "PII 與機密",
+        "description": "{{personalExamples}}{{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API 金鑰",
+      "contactInformation": "聯絡資訊",
       "personalData": {
         "label": "個人資料",
         "description": "姓名、電子郵件地址、電話號碼。"
       },
       "secrets": {
         "label": "機密",
-        "description": "API 金鑰、權杖、密碼。"
+        "description": "API 金鑰、權杖。"
       }
     }
   },

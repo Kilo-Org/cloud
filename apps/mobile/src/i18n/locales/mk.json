@@ -5178,17 +5178,20 @@
         "description": "Открива обиди за надминување на инструкциите или заобиколување на ограничувањата на моделот."
       },
       "pii": {
-        "label": "PII и тајни"
+        "label": "PII и тајни",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API клучеви",
+      "contactInformation": "Податоци за контакт",
       "personalData": {
         "label": "Лични податоци",
         "description": "Имиња, е-поштенски адреси, телефонски броеви."
       },
       "secrets": {
         "label": "Тајни",
-        "description": "API клучеви, токени, лозинки."
+        "description": "API клучеви, токени."
       }
     }
   },

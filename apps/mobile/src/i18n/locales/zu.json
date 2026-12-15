@@ -5178,17 +5178,20 @@
         "description": "Ithola imizamo yokushitsha imiyalelo noma yokukhulula imodeli."
       },
       "pii": {
-        "label": "I-PII nezimfihlo"
+        "label": "I-PII nezimfihlo",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Okhiye be-API",
+      "contactInformation": "Imininingwane yokuxhumana",
       "personalData": {
         "label": "Idatha yomuntu siqu",
         "description": "Amagama, amakheli e-imeyili, izinombolo zocingo."
       },
       "secrets": {
         "label": "Izimfihlo",
-        "description": "Okhiye be-API, amathokheni, amaphasiwedi."
+        "description": "Okhiye be-API, amathokheni."
       }
     }
   },

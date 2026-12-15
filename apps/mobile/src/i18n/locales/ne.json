@@ -5178,17 +5178,20 @@
         "description": "निर्देशहरूलाई बेवास्ता गर्ने वा मोडेल जेलब्रेक गर्ने प्रयास पत्ता लगाउँछ।"
       },
       "pii": {
-        "label": "PII र गोप्य जानकारी"
+        "label": "PII र गोप्य जानकारी",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API कुञ्जीहरू",
+      "contactInformation": "सम्पर्क विवरण",
       "personalData": {
         "label": "व्यक्तिगत डेटा",
         "description": "नामहरू, इमेल ठेगानाहरू, फोन नम्बरहरू।"
       },
       "secrets": {
         "label": "गोप्य जानकारी",
-        "description": "API कुञ्जीहरू, टोकनहरू, पासवर्डहरू।"
+        "description": "API कुञ्जीहरू, टोकनहरू।"
       }
     }
   },

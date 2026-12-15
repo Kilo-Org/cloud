@@ -5272,17 +5272,20 @@
         "description": "מזהה ניסיונות לעקוף הוראות או לפרוץ את המודל."
       },
       "pii": {
-        "label": "PII וסודות"
+        "label": "PII וסודות",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "מפתחות API",
+      "contactInformation": "פרטי הקשר",
       "personalData": {
         "label": "נתונים אישיים",
         "description": "שמות, כתובות דואר אלקטרוני ומספרי טלפון."
       },
       "secrets": {
         "label": "סודות",
-        "description": "מפתחות API, אסימונים וסיסמאות."
+        "description": "מפתחות API, אסימונים."
       }
     }
   },

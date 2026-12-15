@@ -1423,24 +1423,14 @@ export const OrganizationAutoModelSettingsSchema = z.object({
 
 export type OrganizationAutoModelSettings = z.infer<typeof OrganizationAutoModelSettingsSchema>;
 
-export const ENKRYPT_PII_ENTITIES = ['pii', 'secrets', 'ip_address', 'url'] as const;
-
-export const EnkryptPiiEntitySchema = z.enum(ENKRYPT_PII_ENTITIES);
-
-export type EnkryptPiiEntity = z.infer<typeof EnkryptPiiEntitySchema>;
-
-/**
- * The PII entities admins can select for the input guardrail: personal data and credentials.
- * `ip_address` and `url` stay in `ENKRYPT_PII_ENTITIES` because saved detectors and guardrail
- * reports may hold them, but they are not offered: source code and tool output name hosts and URLs
- * all the time, so they would flag nearly every coding-agent request.
- */
-export const ENKRYPT_CONFIGURABLE_PII_ENTITIES = [
-  'pii',
-  'secrets',
-] as const satisfies readonly EnkryptPiiEntity[];
-
-export type EnkryptConfigurablePiiEntity = (typeof ENKRYPT_CONFIGURABLE_PII_ENTITIES)[number];
+export const ENKRYPT_PII_GROUPS = [
+  'api_key',
+  'credentials',
+  'personal_info',
+  'contact_info',
+] as const;
+export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
+export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
 
 /*
  * Policy violation detection is no longer supported: the gateway never sends it to Enkrypt and
@@ -1560,8 +1550,6 @@ export const EnkryptPolicyRuleSchema = z.strictObject({
 
 export type EnkryptPolicyRule = z.infer<typeof EnkryptPolicyRuleSchema>;
 
-const enkryptPiiEntitiesSchema = z.array(EnkryptPiiEntitySchema).max(ENKRYPT_PII_ENTITIES.length);
-
 const enkryptBannedKeywordsSchema = z
   .array(enkryptListItemSchema('keyword', enkryptLimits.keywordLength))
   .max(enkryptLimits.keywords, `Add up to ${enkryptLimits.keywords} keywords.`);
@@ -1587,7 +1575,7 @@ const enkryptPolicyFields = {
 const EnkryptPiiDetectorSchema = z.strictObject({
   enabled: z.boolean(),
   action: EnkryptReviseDetectorActionSchema,
-  entities: enkryptPiiEntitiesSchema,
+  groups: z.array(EnkryptPiiGroupSchema).max(ENKRYPT_PII_GROUPS.length),
 });
 
 const EnkryptKeywordDetectorSchema = z.strictObject({
@@ -1602,7 +1590,7 @@ const EnkryptActionDetectorSchema = z.strictObject({
 });
 
 type EnkryptConfigurableDetectors = {
-  pii: { enabled: boolean; entities: EnkryptPiiEntity[] };
+  pii: { enabled: boolean; groups: EnkryptPiiGroup[] };
   keyword_detector: { enabled: boolean; banned_keywords: string[] };
   topic_detector: { enabled: boolean; topic: string[] };
   policy_violation: {
@@ -1618,17 +1606,17 @@ function refineEnkryptDetectors(
   ctx: z.core.$RefinementCtx
 ) {
   const { pii, keyword_detector, topic_detector, policy_violation } = detectors;
-  if (pii.enabled && pii.entities.length === 0) {
+  if (pii.enabled && pii.groups.length === 0) {
     ctx.addIssue({
       code: 'custom',
-      path: ['pii', 'entities'],
+      path: ['pii', 'groups'],
       message: 'Select at least one type of data to detect.',
     });
   }
-  if (new Set(pii.entities).size !== pii.entities.length) {
+  if (new Set(pii.groups).size !== pii.groups.length) {
     ctx.addIssue({
       code: 'custom',
-      path: ['pii', 'entities'],
+      path: ['pii', 'groups'],
       message: 'Select each type of data once.',
     });
   }
@@ -1766,36 +1754,6 @@ export const ENKRYPT_OUTPUT_DETECTOR_IDS = [
   'nsfw',
   'bias',
 ] as const satisfies readonly (EnkryptOutputDetectorId & EnkryptDetectorId)[];
-
-const ENKRYPT_CONFIGURABLE_PII_ENTITY_SET: ReadonlySet<EnkryptPiiEntity> = new Set(
-  ENKRYPT_CONFIGURABLE_PII_ENTITIES
-);
-
-/**
- * An enabled PII detector may only select `ENKRYPT_CONFIGURABLE_PII_ENTITIES`. A disabled one may
- * still hold other entities saved by the old form, because older clients resend fields they cannot
- * edit; saving strips them (see `storableEnkryptInputDetectors`).
- */
-function refineEnkryptConfigurablePiiEntities(
-  detectors: { pii: { enabled: boolean; entities: EnkryptPiiEntity[] } },
-  ctx: z.core.$RefinementCtx
-) {
-  if (!detectors.pii.enabled) return;
-  detectors.pii.entities.forEach((entity, index) => {
-    if (!ENKRYPT_CONFIGURABLE_PII_ENTITY_SET.has(entity)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['pii', 'entities', index],
-        message: 'Select personal data, credentials, or both.',
-      });
-    }
-  });
-}
-
-/** Input detectors as an admin saves them, with PII limited to `ENKRYPT_CONFIGURABLE_PII_ENTITIES`. */
-export const EnkryptInputDetectorsUpdateSchema = EnkryptInputDetectorsSchema.superRefine(
-  refineEnkryptConfigurablePiiEntities
-);
 
 /**
  * Enkrypt AI input scan of each gateway chat request. Requests flagged by a blocking detector are

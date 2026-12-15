@@ -5272,17 +5272,20 @@
         "description": "Detecta intents d'anul·lar les instruccions o de fer jailbreak al model."
       },
       "pii": {
-        "label": "Dades personals i secrets"
+        "label": "Dades personals i secrets",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Claus d'API",
+      "contactInformation": "Informació de contacte",
       "personalData": {
         "label": "Dades personals",
         "description": "Noms, adreces electròniques, números de telèfon."
       },
       "secrets": {
         "label": "Secrets",
-        "description": "Claus d'API, tokens, contrasenyes."
+        "description": "Claus d'API, tokens."
       }
     }
   },

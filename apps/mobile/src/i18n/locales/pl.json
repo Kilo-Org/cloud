@@ -5366,17 +5366,20 @@
         "description": "Wykrywa próby nadpisania instrukcji lub złamania zabezpieczeń modelu."
       },
       "pii": {
-        "label": "PII i sekrety"
+        "label": "PII i sekrety",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Klucze API",
+      "contactInformation": "Dane kontaktowe",
       "personalData": {
         "label": "Dane osobowe",
         "description": "Imiona i nazwiska, adresy e-mail, numery telefonów."
       },
       "secrets": {
         "label": "Sekrety",
-        "description": "Klucze API, tokeny, hasła."
+        "description": "Klucze API, tokeny."
       }
     }
   },

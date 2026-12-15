@@ -5178,17 +5178,20 @@
         "description": "Detects attempts to override instructions or jailbreak the model."
       },
       "pii": {
-        "label": "PII and secrets"
+        "label": "PII and secrets",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API keys",
+      "contactInformation": "Contact information",
       "personalData": {
         "label": "Personal data",
         "description": "Names, email addresses, phone numbers."
       },
       "secrets": {
         "label": "Secrets",
-        "description": "API keys, tokens, passwords."
+        "description": "API keys, tokens."
       }
     }
   },

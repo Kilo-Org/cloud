@@ -305,7 +305,7 @@ test('still parses Enkrypt output guardrail reports archived before output suppo
   const enkryptOutput: EnkryptOutputGuardrailReport = {
     settings: {
       status: 'ready',
-      detectors: [{ detector: 'pii', action: 'block', pii_entities: ['secrets'] }],
+      detectors: [{ detector: 'pii', action: 'block' }],
     },
     held_back: true,
     held_bytes: 4_096,

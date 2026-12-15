@@ -5178,17 +5178,20 @@
         "description": "Upptäcker försök att åsidosätta instruktioner eller kringgå modellens säkerhetsspärrar."
       },
       "pii": {
-        "label": "PII och hemligheter"
+        "label": "PII och hemligheter",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-nycklar",
+      "contactInformation": "Kontaktuppgifter",
       "personalData": {
         "label": "Personuppgifter",
         "description": "Namn, e-postadresser, telefonnummer."
       },
       "secrets": {
         "label": "Hemligheter",
-        "description": "API-nycklar, åtkomsttoken, lösenord."
+        "description": "API-nycklar, åtkomsttoken."
       }
     }
   },

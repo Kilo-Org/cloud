@@ -5178,17 +5178,20 @@
         "description": "নির্দেশনা ওভাররাইড করার বা মডেলকে জেলব্রেক করার চেষ্টা শনাক্ত করে।"
       },
       "pii": {
-        "label": "PII ও গোপন তথ্য"
+        "label": "PII ও গোপন তথ্য",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API কী",
+      "contactInformation": "যোগাযোগের তথ্য",
       "personalData": {
         "label": "ব্যক্তিগত ডেটা",
         "description": "নাম, ইমেইল ঠিকানা, ফোন নম্বর।"
       },
       "secrets": {
         "label": "গোপন তথ্য",
-        "description": "API কী, টোকেন, পাসওয়ার্ড।"
+        "description": "API কী, টোকেন।"
       }
     }
   },

@@ -8,8 +8,8 @@ import * as z from 'zod';
 /*
  * Output guardrails (scanning model responses) and policy violation detection are no longer
  * supported: the gateway never runs them and the screen neither shows nor sends them. The server
- * still answers with a disabled `output` for released app builds, which this module ignores, and the
- * saved policy violation detector travels back unchanged. Support may be re-added in the future.
+ * still answers with a disabled `output`, which this module ignores, and the saved policy violation
+ * detector travels back unchanged. Support may be re-added in the future.
  */
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
@@ -34,7 +34,7 @@ export type OrgGuardrailsUpdate = Omit<
   'organizationId'
 >;
 
-export type PiiEntity = OrgGuardrailsInputDetectors['pii']['entities'][number];
+export type PiiGroup = OrgGuardrailsInputDetectors['pii']['groups'][number];
 export type DetectorAction = OrgGuardrailsInputDetectors['injection_attack']['action'];
 
 /**
@@ -50,12 +50,12 @@ export const INPUT_DETECTOR_IDS = [
 
 export type InputDetectorId = (typeof INPUT_DETECTOR_IDS)[number];
 
-/**
- * The PII entities the page offers, the server's `ENKRYPT_CONFIGURABLE_PII_ENTITIES`
- * (`packages/db/src/schema-types.ts`). Mobile cannot import the db package, and
- * the server refuses a save that selects any other entity.
- */
-export const PII_ENTITIES = ['pii', 'secrets'] as const satisfies readonly PiiEntity[];
+export const PII_GROUPS = [
+  'api_key',
+  'credentials',
+  'personal_info',
+  'contact_info',
+] as const satisfies readonly PiiGroup[];
 
 export type GuardrailsDraft = {
   inputEnabled: boolean;
@@ -63,14 +63,8 @@ export type GuardrailsDraft = {
   detectors: OrgGuardrailsInputDetectors;
 };
 
-// The stored draft's shape, field by field. It is deliberately a shape check
-// and not a policy check: `guardrailsIssues` owns the limits (no entity
-// selected for PII), so a draft that arrived from another build and breaks a
-// limit still loads and the form reports the reason on Save. Every
-// detector's `enabled` flag and every action a detector chooses are checked
-// against the server's own two actions; the remaining fields are checked for
-// presence and type only. A draft stored by a build that still had output
-// guardrails keeps its extra fields, which nothing reads.
+// The stored draft has the router's field shapes and each selectable PII group can appear once.
+// Allow a draft with PII on and no groups selected: `guardrailsIssues` reports it on Save.
 const formDraftActionSchema = z.enum(['log', 'block']);
 const formDraftToggleDetectorSchema = z.object({ enabled: z.boolean() });
 const formDraftActionDetectorSchema = z.object({
@@ -78,7 +72,7 @@ const formDraftActionDetectorSchema = z.object({
   action: formDraftActionSchema,
 });
 const formDraftPiiDetectorSchema = formDraftActionDetectorSchema.extend({
-  entities: z.array(z.string()),
+  groups: z.array(z.enum(PII_GROUPS)).refine(groups => new Set(groups).size === groups.length),
 });
 const formDraftKeywordDetectorSchema = formDraftActionDetectorSchema.extend({
   banned_keywords: z.array(z.string()),
@@ -140,31 +134,13 @@ export function isGuardrailsFormDraft(value: unknown): value is GuardrailsDraft 
  * `packages/db/src/schema-types.ts` and the router's detector check), so a
  * refused save never reaches the round trip.
  */
-export type GuardrailsIssue = 'inputDetectorRequired' | 'piiEntityRequired';
+export type GuardrailsIssue = 'inputDetectorRequired' | 'piiGroupRequired';
 
-function configurablePiiEntities(
-  detectors: OrgGuardrailsInputDetectors
-): OrgGuardrailsInputDetectors {
-  return {
-    ...detectors,
-    pii: {
-      ...detectors.pii,
-      entities: detectors.pii.entities.filter(entity => PII_ENTITIES.some(own => own === entity)),
-    },
-  };
-}
-
-/**
- * The page offers personal data and credentials only, and the server refuses a
- * save that selects another entity. A configuration from before that limit may
- * still hold IP addresses or URLs, which the gateway never looks for, so they
- * are dropped here instead of failing the first save.
- */
 export function toDraft(config: OrgGuardrailsConfig): GuardrailsDraft {
   return {
     inputEnabled: config.enabled,
     groupId: config.group_id,
-    detectors: configurablePiiEntities(config.detectors),
+    detectors: config.detectors,
   };
 }
 
@@ -172,7 +148,7 @@ export function fromDraft(draft: GuardrailsDraft): OrgGuardrailsConfig {
   return {
     enabled: draft.inputEnabled,
     group_id: draft.groupId,
-    detectors: configurablePiiEntities(draft.detectors),
+    detectors: draft.detectors,
   };
 }
 

@@ -3354,6 +3354,13 @@
       "when": 1797276800863,
       "tag": "0478_device_session_realtime_closes",
       "breakpoints": true
+    },
+    {
+      "idx": 479,
+      "version": "7",
+      "when": 1797354274511,
+      "tag": "0479_anonymous_safety_identifiers",
+      "breakpoints": true
     }
   ]
 }

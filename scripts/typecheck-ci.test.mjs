@@ -1278,10 +1278,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
     'a run that selects neither trpc check must not pay for the job'
   );
-  assert.equal(
-    job['runs-on'],
-    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"
-  );
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,
     1,
@@ -1332,17 +1329,11 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
 
   const run = job.steps.find(step => step.id === 'trpc_run');
   assert.ok(run, 'one step runs both checks');
-  assert.match(
-    run.run,
-    /KILO_TYPECHECK_TRPC_BUILT=1 scripts\/typecheck-all\.sh --group trpc &/
-  );
+  assert.match(run.run, /KILO_TYPECHECK_TRPC_BUILT=1 scripts\/typecheck-all\.sh --group trpc &/);
   assert.match(run.run, /scripts\/lint-all\.sh --group trpc &/);
   assert.match(run.run, /wait "\$tc_pid" \|\| tc_status=\$\?/);
   assert.match(run.run, /wait "\$lint_pid" \|\| lint_status=\$\?/);
-  assert.match(
-    run.run,
-    /if \[ "\$tc_status" -ne 0 \] \|\| \[ "\$lint_status" -ne 0 \]; then/
-  );
+  assert.match(run.run, /if \[ "\$tc_status" -ne 0 \] \|\| \[ "\$lint_status" -ne 0 \]; then/);
   assert.equal(run.env.KILO_AFFECTED, '${{ needs.changes.outputs.affected }}');
   assert.equal(run.env.RUN_TYPECHECK, '${{ steps.plan.outputs.typecheck }}');
   assert.equal(run.env.RUN_LINT, '${{ steps.plan.outputs.lint }}');
@@ -2362,17 +2353,16 @@ test('trpc-checks restores and saves both check cache entries independently', ()
     }
     const restore = steps.find(step => step.id === cacheId);
     assert.equal(restore.uses, restoreUse);
-    assert.equal(
-      restore.with.path,
-      `.ci-check-cache/\${{ steps.${keyId}.outputs.key }}.pass`
-    );
+    assert.equal(restore.with.path, `.ci-check-cache/\${{ steps.${keyId}.outputs.key }}.pass`);
     assert.equal(restore.with.key, `\${{ steps.${keyId}.outputs.key }}`);
     const marker = steps.find(step => step.name === `Write ${kind} check cache marker`);
     assert.ok(marker, `${kind} writes its own marker`);
     assert.equal(marker.env.CHECK_KEY, `\${{ steps.${keyId}.outputs.key }}`);
     assert.match(marker.if, new RegExp(`steps\\.plan\\.outputs\\.${kind} == 'true'`));
     assert.match(marker.if, new RegExp(`steps\\.trpc_run\\.outputs\\.${kind} == 'success'`));
-    const save = steps.find(step => step.uses === saveUse && step.name === `Save ${kind} check cache`);
+    const save = steps.find(
+      step => step.uses === saveUse && step.name === `Save ${kind} check cache`
+    );
     assert.ok(save, `${kind} saves its own cache entry`);
     assert.equal(save.with.path, `.ci-check-cache/\${{ steps.${keyId}.outputs.key }}.pass`);
     assert.equal(save.with.key, `\${{ steps.${keyId}.outputs.key }}`);

@@ -178,12 +178,29 @@ test('restore does not publish an archive with a non-executable Node', t => {
   assert.deepEqual(readdirSync(dirname(destDir)), []);
 });
 
-test('save publishes only a verified download and prunes old entries on save and cache hits', async t => {
+test('restore removes a broken completion marker even on a cache miss', t => {
+  const { root, workspace, toolCache } = fixture(t);
+  const { checksums } = makeArchive(root);
+  const destDir = join(toolCache, 'node', VERSION, TARGET.arch);
+  const marker = `${destDir}.complete`;
+  mkdirSync(join(destDir, 'bin'), { recursive: true });
+  writeFileSync(join(destDir, 'bin', 'node'), '#!/bin/sh\n', { mode: 0o644 });
+  writeFileSync(marker, '');
+
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache, checksums, ...TARGET }), {
+    status: 'miss',
+  });
+  assert.equal(existsSync(marker), false);
+});
+
+test('save publishes only a verified download and prunes stale regular archives without recursive deletes', async t => {
   const { root, workspace, cacheRoot, tarballPath } = fixture(t);
   const { archive, checksums } = makeArchive(root);
-  const staleVersion = join(cacheRoot, '22.11.0', 'x64');
-  mkdirSync(staleVersion, { recursive: true });
-  writeFileSync(join(staleVersion, 'old'), 'old unpacked cache');
+  mkdirSync(cacheRoot, { recursive: true });
+  const staleArchive = join(cacheRoot, 'node-v22.10.0-linux-x64.tar.xz');
+  writeFileSync(staleArchive, 'old archive');
+  const foreignDir = join(cacheRoot, 'unrelated-dir');
+  mkdirSync(foreignDir, { recursive: true });
 
   const urls = [];
   const options = {
@@ -198,11 +215,12 @@ test('save publishes only a verified download and prunes old entries on save and
   };
   assert.deepEqual(await saveNodeToolcache(options), { status: 'saved' });
   assert.deepEqual(readFileSync(tarballPath), archive);
-  assert.deepEqual(readdirSync(cacheRoot), [FILENAME]);
+  assert.equal(existsSync(staleArchive), false);
+  assert.equal(existsSync(foreignDir), true);
 
   writeFileSync(join(cacheRoot, 'node-v22.11.0-linux-x64.tar.xz'), 'old archive');
   assert.deepEqual(await saveNodeToolcache(options), { status: 'already-cached' });
-  assert.deepEqual(readdirSync(cacheRoot), [FILENAME]);
+  assert.deepEqual(readdirSync(cacheRoot).sort(), [FILENAME, 'unrelated-dir']);
   assert.deepEqual(urls, [`https://nodejs.org/dist/v${VERSION}/${FILENAME}`]);
 });
 

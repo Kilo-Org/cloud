@@ -12,6 +12,7 @@ const {
   readSync,
   renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } = require('node:fs');
 const { dirname, join } = require('node:path');
@@ -120,11 +121,14 @@ const restoreNodeToolcache = ({
 
     const destDir = join(toolCache, 'node', version, arch);
     const marker = `${destDir}.complete`;
-    if (
-      lstatSync(marker, { throwIfNoEntry: false })?.isFile() &&
-      isExecutableFile(join(destDir, 'bin', 'node'))
-    ) {
+    const markerStat = lstatSync(marker, { throwIfNoEntry: false });
+    if (markerStat?.isFile() && isExecutableFile(join(destDir, 'bin', 'node'))) {
       return { status: 'already-present' };
+    }
+    // Invalidate a broken completion marker before checking the cache so a
+    // cache miss still lets actions/setup-node reinstall a runnable Node.
+    if (markerStat) {
+      rmSync(marker, { force: true });
     }
 
     const cacheRoot = cacheDirectory(workspace);
@@ -169,9 +173,14 @@ const downloadTarball = async url => {
   return Buffer.from(await response.arrayBuffer());
 };
 
+const ARCHIVE_ENTRY_PATTERN = /^node-v\d+\.\d+\.\d+-linux-(?:x64|arm64)\.tar\.xz$/;
+
 const pruneStaleEntries = (cacheRoot, filename) => {
   for (const entry of readdirSync(cacheRoot)) {
-    if (entry !== filename) rmSync(join(cacheRoot, entry), { recursive: true, force: true });
+    if (entry === filename || !ARCHIVE_ENTRY_PATTERN.test(entry)) continue;
+    const entryPath = join(cacheRoot, entry);
+    const stat = lstatSync(entryPath, { throwIfNoEntry: false });
+    if (stat?.isFile()) unlinkSync(entryPath);
   }
 };
 
@@ -197,26 +206,32 @@ const saveNodeToolcache = async ({
     if (!release) return { status: 'skip' };
     const { version, filename, expectedSha256 } = release;
 
-    const cacheRoot = cacheDirectory(workspace, true);
-    const tarballPath = join(cacheRoot, filename);
-    if (matchesChecksum(sha256File(tarballPath), expectedSha256)) {
-      pruneStaleEntries(cacheRoot, filename);
+    const initialRoot = cacheDirectory(workspace, true);
+    const initialPath = join(initialRoot, filename);
+    if (matchesChecksum(sha256File(initialPath), expectedSha256)) {
+      pruneStaleEntries(initialRoot, filename);
       return { status: 'already-cached' };
     }
 
     const bytes = await fetchTarball(`https://nodejs.org/dist/v${version}/${filename}`);
+    if (!matchesChecksum(sha256(bytes), expectedSha256)) {
+      warn(`downloaded archive checksum did not match: ${filename}`);
+      return { status: 'checksum-mismatch' };
+    }
+
+    // Re-validate every cache path component after the async download before
+    // writing, publishing, or pruning stale regular archives.
+    const cacheRoot = cacheDirectory(workspace, true);
+    const tarballPath = join(cacheRoot, filename);
     const stagingPath = `${tarballPath}.tmp-${process.pid}`;
-    const fd = openSync(stagingPath, 'wx', 0o600);
+    const writeFlags =
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+    const fd = openSync(stagingPath, writeFlags, 0o600);
     tmpPath = stagingPath;
     try {
       writeFileSync(fd, bytes);
     } finally {
       closeSync(fd);
-    }
-
-    if (!matchesChecksum(sha256File(tmpPath), expectedSha256)) {
-      warn(`downloaded archive checksum did not match: ${filename}`);
-      return { status: 'checksum-mismatch' };
     }
 
     renameSync(tmpPath, tarballPath);

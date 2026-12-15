@@ -450,12 +450,14 @@ the new `ScriptVersion.ID` for `ScriptName == 'sts'` and no `sts.do_rpc.capabili
 - Provision: set `STS_DO_CAPABILITY_MODE=dual-accept` (an absent token then still runs and logs
   `sts.do_rpc.capability_legacy`), wait, put the key, wait, then remove the mode.
 - Rotate: set `STS_DO_CAPABILITY_KEY_PREVIOUS` to the new key (objects verify it, callers still
-  mint under the old key), wait, swap the two values (new key current, old key previous), wait,
-  then remove the previous key.
+  mint under the old key), wait, swap the two values (new key current, old key previous) in one
+  `wrangler secret bulk` write, wait, then remove the previous key. Two separate writes for the
+  swap ship a version that holds only one of the keys, and that version refuses tokens from the
+  other side.
 
 Any tool that writes the secret (an Infisical Secret Sync, the dashboard) makes a key change.
 Worker secrets cannot be read back, so if such a tool writes a value it generated, follow the rotate
-steps.
+steps. Do the swap only with a tool that writes both secrets in one version.
 
 ### Broker caller proofs
 

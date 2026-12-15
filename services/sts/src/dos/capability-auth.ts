@@ -30,7 +30,8 @@ import { z } from 'zod';
  * - Key configured, token present but invalid: always `refused`, even during dual-accept.
  * - `STS_DO_CAPABILITY_KEY_PREVIOUS` is verify-only: new tokens are only ever minted under
  *   the current key. A rotation first stages the new key as the previous key, so every
- *   object accepts it before any caller mints under it.
+ *   object accepts it before any caller mints under it, then swaps both values in one
+ *   version.
  */
 
 export type DoCapabilityEnv = {

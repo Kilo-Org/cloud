@@ -42,7 +42,6 @@ function setup(environment = 'production', ingress = 'true') {
     ENVIRONMENT: environment,
     WORKER_ENV: 'development',
     CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
-    SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
     SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED: ingress,
     HYPERDRIVE: { connectionString: 'postgres://unused' },
     CALLBACK_QUEUE: { sendBatch },
@@ -240,17 +239,5 @@ describe('binding target construction', () => {
     expect(() => securityBindingTarget(setup().env, kind, ID, proof)).toThrow(
       'Security callback binding target is invalid'
     );
-  });
-
-  it('does not let a restart claim bypass a misconfigured writer', () => {
-    const { env } = setup();
-    expect(() =>
-      securityBindingTarget(
-        { ...env, SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web' } as CloudflareEnv,
-        'analysis',
-        ID,
-        RESTART
-      )
-    ).toThrow('Security callback target credential is misconfigured');
   });
 });

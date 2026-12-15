@@ -546,6 +546,12 @@ export type Env = {
   ENVIRONMENT?: string;
   CLOUD_WAKEUP_ORG_IDS?: string;
   LOCAL_CLOUD_WAKEUPS?: string;
+  /**
+   * Default-off rollout gate for the dedicated `compute_account_limit_reached`
+   * failure classification on a BYOC AWS account quota. Set to exact `1` only
+   * after compatible report-queue and report-outbox readers are deployed.
+   */
+  CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE?: string;
   /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
   USER_BEARER_ACCEPT?: string;
   /** `uts` mints UTS runtime handles; unset or `legacy` keeps Worker-signed handles. */

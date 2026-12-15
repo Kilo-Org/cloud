@@ -3040,7 +3040,7 @@ runtime. Rows created before this record stay `0` until a new delivery records i
 | `billing_unavailable` (existing Vercel admission failure) | `pre_dispatch` / `admission_billing_unavailable` |
 | `invalid_configuration` (proven provider configuration failure) | `pre_dispatch` / `sandbox_connect_failed` |
 | `sandbox_create_failed` (create attempt budget spent, or a retained-workspace teardown still owns the record) | `pre_dispatch` / `sandbox_connect_failed` |
-| `byoc_aws_quota_exceeded` (the customer's EC2 account quota rejected the create) | `pre_dispatch` / `compute_account_limit_reached` |
+| `byoc_aws_quota_exceeded` (the customer's EC2 account quota rejected the create) | `pre_dispatch` / `compute_account_limit_reached` with `CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE=1`; before activation `pre_dispatch` / `container_limit_reached` |
 | `sandbox_unreachable` (queued transport recovery found no answer from the Sandbox DO within its window) | `pre_dispatch` / `sandbox_connect_failed` |
 | `agent_unavailable` | queued: `pre_dispatch` / `kilo_server_failed`; accepted: `post_dispatch_no_activity` / `wrapper_disconnected` |
 | `connection_lost`, `sandbox_lost`, `agent_restarted`, `agent_unresponsive`, `sandbox_out_of_memory` | `post_dispatch_no_activity` / `wrapper_disconnected` |

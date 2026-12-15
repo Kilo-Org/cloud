@@ -272,7 +272,7 @@ describe('projectSettledMessageFailure', () => {
     });
   });
 
-  it('reports and projects a BYOC AWS account quota with compute-account guidance', () => {
+  it('keeps the legacy report and callback classification for a BYOC AWS account quota before activation', () => {
     const settled = message({
       state: 'failed',
       acceptedAt: 1,
@@ -287,13 +287,43 @@ describe('projectSettledMessageFailure', () => {
     expect(report?.run).toMatchObject({
       status: 'failed',
       failureStage: 'pre_dispatch',
+      failureCode: 'container_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'container_limit_reached',
+      diagnostic: {
+        errorMessageRedacted:
+          'Concurrent container limit reached. Stop an existing container before starting another.',
+      },
+    });
+    expect(projectSettledMessageFailure(settled, {})).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'container_limit_reached',
+    });
+  });
+
+  it('reports and projects an enabled BYOC AWS account quota with compute-account guidance', () => {
+    const settled = message({
+      state: 'failed',
+      acceptedAt: 1,
+      reason: 'byoc_aws_quota_exceeded',
+    });
+
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: settled,
+      computeAccountLimitCode: true,
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
       failureCode: 'compute_account_limit_reached',
       failureResponsibility: 'user',
       failureReason: 'compute_account_limit_reached',
       diagnostic: { errorMessageRedacted: 'Compute account limit reached' },
     });
 
-    const failure = projectSettledMessageFailure(settled, {});
+    const failure = projectSettledMessageFailure(settled, {}, { computeAccountLimitCode: true });
     expect(failure).toMatchObject({
       stage: 'pre_dispatch',
       code: 'compute_account_limit_reached',

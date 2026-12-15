@@ -38,6 +38,7 @@ type FenceCase = {
   providerOwnership?: CloudAgentProviderOwnership;
   admittedModel?: string;
   workspaceSubtype?: WorkspaceFailureSubtype;
+  computeAccountLimitCode?: boolean;
   stage: CloudAgentFailureStage;
   code: CloudAgentFailureCode;
   responsibility?: CloudAgentFailureResponsibility;
@@ -461,10 +462,21 @@ const cases: readonly FenceCase[] = [
     failureReason: 'unclassified',
   },
   {
-    name: 'byoc aws quota is a user compute account limit',
+    name: 'byoc aws quota keeps the legacy code before activation',
     reason: 'byoc_aws_quota_exceeded',
     dispatchState: 'pre_dispatch',
     status: 'failed',
+    stage: 'pre_dispatch',
+    code: 'container_limit_reached',
+    responsibility: 'user',
+    failureReason: 'container_limit_reached',
+  },
+  {
+    name: 'enabled byoc aws quota is a user compute account limit',
+    reason: 'byoc_aws_quota_exceeded',
+    dispatchState: 'pre_dispatch',
+    status: 'failed',
+    computeAccountLimitCode: true,
     stage: 'pre_dispatch',
     code: 'compute_account_limit_reached',
     responsibility: 'user',
@@ -491,6 +503,9 @@ function run(input: FenceCase) {
       : { providerOwnership: input.providerOwnership }),
     ...(input.admittedModel === undefined ? {} : { admittedModel: input.admittedModel }),
     ...(input.workspaceSubtype === undefined ? {} : { workspaceSubtype: input.workspaceSubtype }),
+    ...(input.computeAccountLimitCode === undefined
+      ? {}
+      : { computeAccountLimitCode: input.computeAccountLimitCode }),
   });
 }
 

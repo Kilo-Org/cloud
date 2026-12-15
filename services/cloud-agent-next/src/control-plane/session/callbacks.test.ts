@@ -195,7 +195,7 @@ describe('control-plane callback recent activity', () => {
 });
 
 describe('control-plane callback compute account limit', () => {
-  function callbackPayloadFor(message: SessionMessage) {
+  function callbackPayloadFor(message: SessionMessage, computeAccountLimitCode = true) {
     const stored = new Map<string, PendingCallbackJob>();
     const callbacks = createMessageCallbacks({
       storage: {
@@ -210,6 +210,7 @@ describe('control-plane callback compute account limit', () => {
       },
       getMetadata: () => metadata,
       getCallbackQueue: () => undefined,
+      computeAccountLimitCodeEnabled: () => computeAccountLimitCode,
       getAssistantAnswerForUserMessage: () => null,
       getRecentAssistantAnswersForUserMessage: () => [],
     });
@@ -229,6 +230,25 @@ describe('control-plane callback compute account limit', () => {
     settledAt: 2,
     reason: 'byoc_aws_quota_exceeded',
   } as SessionMessage;
+
+  it('keeps the legacy callback failure before activation', () => {
+    const payload = callbackPayloadFor(quotaMessage, false);
+
+    expect(payload).toMatchObject({
+      status: 'failed',
+      errorMessage: messageFailureText('byoc_aws_quota_exceeded'),
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'container_limit_reached',
+        message:
+          'Concurrent container limit reached. Stop an existing container before starting another.',
+      },
+      clientError: {
+        code: 'CONTAINER_LIMIT_REACHED',
+        retryable: false,
+      },
+    });
+  });
 
   it('carries the compute account limit code, quota guidance and a non-retryable client error', () => {
     const payload = callbackPayloadFor(quotaMessage);

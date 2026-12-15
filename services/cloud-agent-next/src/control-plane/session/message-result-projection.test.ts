@@ -124,7 +124,11 @@ describe('projectMessageResult', () => {
       reason: 'byoc_aws_quota_exceeded',
     };
 
-    const result = projectMessageResult({ ...resultInput, message });
+    const result = projectMessageResult({
+      ...resultInput,
+      message,
+      computeAccountLimitCode: true,
+    });
 
     expect(result.failure).toMatchObject({
       stage: 'pre_dispatch',

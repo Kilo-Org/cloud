@@ -50,14 +50,18 @@ export function projectMessageResult({
   message,
   readAssistantText,
   readPreparation,
+  computeAccountLimitCode = false,
 }: {
   cloudAgentSessionId: string;
   message: SessionMessage;
   readAssistantText: (assistantMessageId: string) => string | undefined;
   readPreparation: () => PreparationAttempt | null | undefined;
+  computeAccountLimitCode?: boolean;
 }): SafeMessageResultResponse {
   const { settlement } = message;
-  const projected = projectSettledMessageFailure(message, settlement?.facts ?? {});
+  const projected = projectSettledMessageFailure(message, settlement?.facts ?? {}, {
+    computeAccountLimitCode,
+  });
   const publicProjected =
     projected === undefined
       ? undefined

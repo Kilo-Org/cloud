@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { CloudAgentRunFailureClassifications } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { CONTROL_PLANE_FAILURE_REASON_VALUES } from '../shared/control-plane-protocol.js';
 import {
+  CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV,
   classifyControlPlaneFailure,
   classifyControlPlaneRunFailure,
+  computeAccountLimitCodeEnabled,
   type ControlPlaneDispatchState,
 } from './control-plane-failure.js';
 
@@ -132,20 +134,8 @@ const cases: ReadonlyArray<
   ['billing_blocked', 'accepted', 'failed', 'pre_dispatch', 'payment_required'],
   ['container_limit_reached', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],
   ['container_limit_reached', 'accepted', 'failed', 'pre_dispatch', 'container_limit_reached'],
-  [
-    'byoc_aws_quota_exceeded',
-    'pre_dispatch',
-    'failed',
-    'pre_dispatch',
-    'compute_account_limit_reached',
-  ],
-  [
-    'byoc_aws_quota_exceeded',
-    'accepted',
-    'failed',
-    'pre_dispatch',
-    'compute_account_limit_reached',
-  ],
+  ['byoc_aws_quota_exceeded', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],
+  ['byoc_aws_quota_exceeded', 'accepted', 'failed', 'pre_dispatch', 'container_limit_reached'],
   ['account_blocked', 'pre_dispatch', 'failed', 'pre_dispatch', 'account_blocked'],
   ['account_blocked', 'accepted', 'failed', 'pre_dispatch', 'account_blocked'],
   ['invalid_configuration', 'pre_dispatch', 'failed', 'pre_dispatch', 'sandbox_connect_failed'],
@@ -201,6 +191,18 @@ const cases: ReadonlyArray<
   ['execution_limit', 'accepted', 'interrupted', 'interruption', 'system_interrupt'],
 ];
 
+describe('computeAccountLimitCodeEnabled', () => {
+  it('enables the dedicated code only for the exact value 1', () => {
+    expect(
+      computeAccountLimitCodeEnabled({ [CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV]: '1' })
+    ).toBe(true);
+    expect(
+      computeAccountLimitCodeEnabled({ [CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV]: 'true' })
+    ).toBe(false);
+    expect(computeAccountLimitCodeEnabled({})).toBe(false);
+  });
+});
+
 describe('classifyControlPlaneFailure', () => {
   it('classifies a quiet drain expiry as a platform failure without wrapper output', () => {
     expect(
@@ -232,12 +234,29 @@ describe('classifyControlPlaneFailure', () => {
     });
   });
 
-  it('counts a BYOC AWS account quota as the user compute account limit, not a container or connectivity fault', () => {
+  it('keeps the legacy quota classification until the compute account limit code is enabled', () => {
     expect(
       classifyControlPlaneRunFailure({
         reason: 'byoc_aws_quota_exceeded',
         dispatchState: 'pre_dispatch',
         status: 'failed',
+      })
+    ).toEqual({
+      stage: 'pre_dispatch',
+      code: 'container_limit_reached',
+      reportStatus: 'failed',
+      responsibility: 'user',
+      failureReason: 'container_limit_reached',
+    });
+  });
+
+  it('counts an enabled BYOC AWS account quota as the user compute account limit, not a container or connectivity fault', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'byoc_aws_quota_exceeded',
+        dispatchState: 'pre_dispatch',
+        status: 'failed',
+        computeAccountLimitCode: true,
       })
     ).toEqual({
       stage: 'pre_dispatch',

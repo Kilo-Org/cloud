@@ -382,11 +382,16 @@ function relativeReferences(dirs) {
     const text = readFileSync(file, 'utf8');
     const ignored = TEST_CONFIG.test(file) ? ignoredTestConfigRanges(text) : [];
     for (const match of text.matchAll(/['"]((?:\.\.\/)+[^'"`$ \n]*)['"]/g)) {
-      if (ignored.some(([start, end]) => match.index >= start && match.index <= end)) continue;
+      const isPath = !isModuleSpecifier(text, match.index);
+      // Skip only static path literals inside testPathIgnorePatterns /
+      // modulePathIgnorePatterns; preserve executable module imports.
+      if (isPath && ignored.some(([start, end]) => match.index >= start && match.index <= end)) {
+        continue;
+      }
       const literal = match[1].split('*')[0];
       const target = posix.normalize(posix.join(posix.dirname(file), literal)).replace(/\/$/, '');
       if (target.startsWith('..')) continue;
-      references.push([file, target, !isModuleSpecifier(text, match.index)]);
+      references.push([file, target, isPath]);
     }
   }
   return references;
@@ -415,7 +420,11 @@ const EXTENSION_REPLACEMENTS = {
 };
 const MAX_CLOSURE_FILES = 1000;
 const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
-const MODULE_CALL = /\b(?:import|require)(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*\(/g;
+const WS_OR_COMMENT = '(?:\\s|\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\n]*\\n)*';
+const MODULE_CALL = new RegExp(
+  `\\b(?:import|require(?:${WS_OR_COMMENT}\\?\\.)?${WS_OR_COMMENT}\\.resolve|require)${WS_OR_COMMENT}(?:\\?\\.${WS_OR_COMMENT})?\\(`,
+  'g'
+);
 
 function isFile(path) {
   try {
@@ -448,6 +457,9 @@ function resolveModuleFile(base) {
     const candidate = `${base}${extensionCandidate}`;
     if (isFile(candidate)) return candidate;
   }
+  // A directory with its own package.json can redirect require('./dir') via
+  // `main`/`exports`; fail closed rather than guessing index.*.
+  if (isFile(`${base}/package.json`)) return null;
   for (const extensionCandidate of MODULE_EXTENSIONS) {
     const candidate = `${base}/index${extensionCandidate}`;
     if (isFile(candidate)) return candidate;
@@ -477,6 +489,7 @@ function moduleSpecifiers(text) {
     if (isModuleSpecifier(text, match.index)) specifiers.push(match[0].slice(1, -1));
   }
   for (const match of text.matchAll(MODULE_CALL)) {
+    if (match[0].includes('?.')) return null;
     const j = skipWsAndCommentsAt(text, match.index + match[0].length);
     const q = text[j];
     if (q !== "'" && q !== '"') return null;
@@ -495,9 +508,74 @@ function moduleSpecifiers(text) {
   return specifiers;
 }
 
-// Collect path-alias patterns from a workspace's tsconfig.json and any local
-// extended configs. Returns null (fail closed) if an `extends` target cannot
-// be read locally so inherited aliases are never silently treated as external.
+function stripJsonc(raw) {
+  let out = '';
+  let i = 0;
+  while (i < raw.length) {
+    const c = raw[i];
+    if (c === '"') {
+      out += c;
+      i++;
+      while (i < raw.length) {
+        if (raw[i] === '\\' && i + 1 < raw.length) {
+          out += raw[i] + raw[i + 1];
+          i += 2;
+        } else if (raw[i] === '"') {
+          out += '"';
+          i++;
+          break;
+        } else {
+          out += raw[i++];
+        }
+      }
+    } else if (c === '/' && raw[i + 1] === '/') {
+      i += 2;
+      while (i < raw.length && raw[i] !== '\n') i++;
+    } else if (c === '/' && raw[i + 1] === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
+      i += 2;
+    } else {
+      out += raw[i++];
+    }
+  }
+  let clean = '';
+  let j = 0;
+  while (j < out.length) {
+    const c = out[j];
+    if (c === '"') {
+      clean += c;
+      j++;
+      while (j < out.length) {
+        if (out[j] === '\\' && j + 1 < out.length) {
+          clean += out[j] + out[j + 1];
+          j += 2;
+        } else if (out[j] === '"') {
+          clean += '"';
+          j++;
+          break;
+        } else {
+          clean += out[j++];
+        }
+      }
+    } else if (c === ',') {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k])) k++;
+      if (out[k] === '}' || out[k] === ']') j++;
+      else {
+        clean += c;
+        j++;
+      }
+    } else {
+      clean += out[j++];
+    }
+  }
+  return clean;
+}
+
+// Collect path-alias patterns from a workspace's tsconfig.json and any
+// extended configs by parsing JSONC. Returns null (fail closed) if any config
+// cannot be read or parsed so inherited/commented aliases are never skipped.
 function workspaceAliasPatterns(dir) {
   const start = posix.join(dir, 'tsconfig.json');
   if (!existsSync(start)) return [];
@@ -508,43 +586,53 @@ function workspaceAliasPatterns(dir) {
     const file = queue.pop();
     if (visited.has(file)) continue;
     visited.add(file);
-    let text;
+    let parsed;
     try {
-      text = readFileSync(file, 'utf8');
+      parsed = JSON.parse(stripJsonc(readFileSync(file, 'utf8')));
     } catch {
       return null;
     }
-    const paths = /"paths"\s*:\s*\{([\s\S]*?)\}/.exec(text)?.[1];
-    if (paths) {
-      for (const entry of paths.matchAll(/"([^"]+)"\s*:\s*\[/g)) patterns.add(entry[1]);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const paths = parsed.compilerOptions?.paths;
+    if (paths && typeof paths === 'object') {
+      for (const key of Object.keys(paths)) patterns.add(key);
     }
-    const extBlock = /"extends"\s*:\s*(\[[\s\S]*?\]|"[^"]*")/.exec(text)?.[1];
-    if (extBlock) {
-      for (const m of extBlock.matchAll(/"([^"]+)"/g)) {
-        const ref = m[1];
-        if (!ref.startsWith('.')) {
-          // Package-based tsconfig extends (e.g. expo/tsconfig.base) may define aliases;
-          // only fail closed if we cannot inspect it under node_modules.
-          const pkgCandidate = posix.join(
-            'node_modules',
-            ref.endsWith('.json') ? ref : `${ref}.json`
-          );
-          if (isFile(pkgCandidate)) {
-            queue.push(pkgCandidate);
-            continue;
-          }
-          const pkgJson = posix.join('node_modules', ref, 'tsconfig.json');
-          if (isFile(pkgJson)) {
-            queue.push(pkgJson);
-            continue;
-          }
-          return null;
+    const extList = Array.isArray(parsed.extends)
+      ? parsed.extends
+      : typeof parsed.extends === 'string'
+        ? [parsed.extends]
+        : [];
+    for (const ref of extList) {
+      if (typeof ref !== 'string') return null;
+      if (!ref.startsWith('.')) {
+        let cur = posix.dirname(file);
+        let found = null;
+        while (true) {
+          const base =
+            cur === '.' ? posix.join('node_modules', ref) : posix.join(cur, 'node_modules', ref);
+          const candidates = [
+            ref.endsWith('.json') ? base : `${base}.json`,
+            base,
+            posix.join(base, 'tsconfig.json'),
+          ];
+          found = candidates.find(isFile) ?? null;
+          if (found || cur === '.' || cur === '') break;
+          cur = posix.dirname(cur);
         }
-        const raw = posix.normalize(posix.join(posix.dirname(file), ref));
-        const resolved = isFile(raw) ? raw : isFile(`${raw}.json`) ? `${raw}.json` : null;
-        if (!resolved) return null;
-        queue.push(resolved);
+        if (!found) return null;
+        queue.push(found);
+        continue;
       }
+      const raw = posix.normalize(posix.join(posix.dirname(file), ref));
+      const resolved = isFile(raw)
+        ? raw
+        : isFile(`${raw}.json`)
+          ? `${raw}.json`
+          : isFile(posix.join(raw, 'tsconfig.json'))
+            ? posix.join(raw, 'tsconfig.json')
+            : null;
+      if (!resolved) return null;
+      queue.push(resolved);
     }
   }
   return [...patterns];
@@ -1097,7 +1185,9 @@ function detect(base, worktree) {
   // HEAD dependency.
   const dirtyWorkspaces = new Set();
   if (valid && !worktree) {
-    const dirty = git('diff', '-z', '--name-only', 'HEAD').split('\0').filter(Boolean);
+    const dirty = git('diff', '-z', '--no-renames', '--name-only', 'HEAD')
+      .split('\0')
+      .filter(Boolean);
     for (const file of dirty) {
       const dir = owner(dirs, file);
       if (dir) dirtyWorkspaces.add(dir);

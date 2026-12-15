@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
 import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { authorizeBotCatalog } from './bot-catalog-auth';
 import {
@@ -67,8 +68,6 @@ export async function getPersonalModelList(params: {
   if (!Array.isArray(data.data)) {
     return data;
   }
-  const models = await addAutoRoutingModels(data.data);
-
   const [byokModels, enabledByokProviderIds, directByokCatalogServing, customRouters] =
     await Promise.all([
       getDirectByokModelsForUser(user.id),
@@ -81,16 +80,19 @@ export async function getPersonalModelList(params: {
     await tagOpenAiChatGptByokModels(
       { kiloUserId: user.id, organizationId: null },
       addDirectByokCatalogAvailability(
-        await addUserByokAvailability(models, enabledByokProviderIds),
+        await addUserByokAvailability(data.data, enabledByokProviderIds),
         directByokCatalogServing
       )
     )
+  );
+  const models = await addAutoRoutingModels(
+    await withoutUnservableByokOnlyModels(modelsWithByokAvailability)
   );
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return {
     data: publishEnkryptModels(
       appendLocalFakeDeterministicCatalogModels(
-        addCustomRouterModels(modelsWithByokAvailability.concat(byokModels), customRouters)
+        addCustomRouterModels(models.concat(byokModels), customRouters)
       ),
       snapshot
     ),
@@ -139,7 +141,7 @@ export async function handleModelsRequest(
         // country, so it carries the same directive as the catalog response.
         return NextResponse.json(data, { headers: CATALOG_CACHE_HEADERS.sharedByCountry });
       }
-      const models = await addAutoRoutingModels(data.data);
+      const models = await addAutoRoutingModels(await withoutUnservableByokOnlyModels(data.data));
       return await modelResponse(
         {
           data: appendLocalFakeDeterministicCatalogModels(models),

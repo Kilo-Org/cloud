@@ -3,6 +3,7 @@ import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/prov
 import { resolveByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 
 /**
@@ -14,10 +15,11 @@ export function kiloRoutesExhaustedFor(isNonTrialEnterprise: () => Promise<boole
   let config: Promise<ByokOnlyProvidersConfig> | undefined;
   return async (
     modelId: string,
-    eligibleProviderRoutes: ReadonlySet<string> | undefined
+    eligibleProviderRoutes: Iterable<string> | undefined
   ): Promise<boolean> => {
     if (!eligibleProviderRoutes) return false;
     const only = withoutVirtualProvider([...eligibleProviderRoutes]);
+    if (only.length === 0) return false;
     const byokOnlyProvidersConfig = await (config ??= getByokOnlyProvidersConfig());
     const exhaustedBy = (nonTrialEnterprise: boolean) =>
       remainingOnlyProviders(
@@ -31,4 +33,29 @@ export function kiloRoutesExhaustedFor(isNonTrialEnterprise: () => Promise<boole
     if (exhaustedBy(true)) return true;
     return !(await isNonTrialEnterprise());
   };
+}
+
+/**
+ * Run after tagging the caller's keys and connections. Without a provider restriction, use the
+ * catalog's providers. Missing or virtual-only metadata is not evidence that a model is unusable.
+ */
+export async function withoutUnservableByokOnlyModels(
+  models: readonly OpenRouterCatalogModel[],
+  organization?: {
+    allowedProvidersByModel: ReadonlyMap<string, ReadonlySet<string>>;
+    isNonTrialEnterprise: () => Promise<boolean>;
+  }
+): Promise<OpenRouterCatalogModel[]> {
+  const exhausted = kiloRoutesExhaustedFor(
+    organization?.isNonTrialEnterprise ?? (async () => false)
+  );
+  const visible: OpenRouterCatalogModel[] = [];
+  for (const model of models) {
+    const providers =
+      organization?.allowedProvidersByModel.get(model.id) ?? model.inference_provider_ids;
+    if (model.hasUserByokAvailable || !(await exhausted(model.id, providers))) {
+      visible.push(model);
+    }
+  }
+  return visible;
 }

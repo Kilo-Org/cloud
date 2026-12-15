@@ -1,5 +1,6 @@
 import { test, expect, describe, afterEach, beforeEach } from '@jest/globals';
 import { inspect } from 'node:util';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 import {
   cataloguePayload,
   mockOpenRouterModels,
@@ -14,6 +15,10 @@ import {
   resetOpenRouterModelsCaches,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { getProviderSlugsForModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import type * as ProviderIndex from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { tagClaudeBillingByokModels } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
+import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
 import type * as FreeModel from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { getGatewayOpenCodeSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
 import type * as ModelSettings from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
@@ -213,6 +218,23 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   getVercelModelsMetadataFromDatabase: jest.fn(async () => ({})),
 }));
 
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
+  () => {
+    const actual = jest.requireActual<typeof ProviderIndex>(
+      '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
+    );
+    return { ...actual, getProviderSlugsForModels: jest.fn(actual.getProviderSlugsForModels) };
+  }
+);
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProvidersConfig: async () =>
+    jest.requireActual<typeof ByokOnlyProvidersHelper>(
+      '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+    ).TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+}));
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => {
   const actual = jest.requireActual<typeof Byok>('@kilocode/web-shared/lib/ai-gateway/byok');
   return {
@@ -232,7 +254,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () =
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
-  getBenchmarkRoutingTable: jest.fn(async () => ({ status: 200, body: { table: null } })),
+  getBenchmarkRoutingTable: jest.fn(async () => ({
+    status: 200,
+    body: {
+      table: {
+        routes: { coding: [{ model: 'anthropic/claude-sonnet-4' }, { model: 'openai/gpt-4.1' }] },
+      },
+    },
+  })),
 }));
 
 jest.mock('@kilocode/web-shared/lib/model-stats/terminal-bench', () => ({
@@ -316,6 +345,65 @@ beforeEach(() => {
 });
 
 describe('GET /api/v1/models', () => {
+  describe('BYOK-only providers', () => {
+    const restricted = 'anthropic/claude-sonnet-4';
+    const alternative = 'openai/gpt-4.1';
+    const unknown = 'anthropic/claude-3.7-sonnet';
+
+    beforeEach(() => {
+      global.fetch = jest
+        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+        .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      jest.mocked(getProviderSlugsForModels).mockResolvedValueOnce(
+        new Map([
+          [restricted, new Set(['anthropic'])],
+          [alternative, new Set(['amazon-bedrock', 'openai'])],
+        ])
+      );
+    });
+
+    async function listModels() {
+      const response = await GET(createTestRequest('/api/v1/models'));
+      expect(response.status).toBe(200);
+      return OpenRouterModelsResponseSchema.parse(await response.json()).data;
+    }
+
+    test.each(['anonymous', 'personal'])(
+      '%s catalog hides only exhausted models and omits them from auto routing',
+      async caller => {
+        if (caller === 'anonymous') mockAuth = { user: null, organizationId: null };
+        const models = await listModels();
+        const ids = models.map(model => model.id);
+        expect(ids).not.toContain(restricted);
+        expect(ids).toContain(alternative);
+        expect(ids).toContain(unknown);
+        expect(
+          models.find(model => model.id === 'kilo-auto/efficient')?.autoRouting?.models
+        ).toEqual([alternative]);
+      }
+    );
+
+    test.each(['OpenRouter key', 'Claude billing connection'])(
+      'personal catalog keeps a restricted model served by a usable %s',
+      async credential => {
+        if (credential === 'OpenRouter key') {
+          jest.mocked(getUserByokProviderIds).mockResolvedValue(['openrouter']);
+        } else {
+          jest
+            .mocked(tagClaudeBillingByokModels)
+            .mockImplementationOnce(async (_owner, models) =>
+              models.map(model => (model.id === restricted ? markByokAvailable(model) : model))
+            );
+        }
+        const models = await listModels();
+        expect(models.find(model => model.id === restricted)).toMatchObject({
+          hasUserByokAvailable: true,
+          inference_provider_ids: ['anthropic'],
+        });
+      }
+    );
+  });
+
   test('should handle OpenRouter API errors', async () => {
     const request = createTestRequest('/api/v1/models');
 

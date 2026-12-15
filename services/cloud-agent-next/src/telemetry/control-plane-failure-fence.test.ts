@@ -461,6 +461,16 @@ const cases: readonly FenceCase[] = [
     failureReason: 'unclassified',
   },
   {
+    name: 'byoc aws quota is a user compute account limit',
+    reason: 'byoc_aws_quota_exceeded',
+    dispatchState: 'pre_dispatch',
+    status: 'failed',
+    stage: 'pre_dispatch',
+    code: 'compute_account_limit_reached',
+    responsibility: 'user',
+    failureReason: 'compute_account_limit_reached',
+  },
+  {
     name: 'interrupted run carries no responsibility',
     reason: undefined,
     dispatchState: 'pre_dispatch',

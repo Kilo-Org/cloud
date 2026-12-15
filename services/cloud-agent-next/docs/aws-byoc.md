@@ -13,8 +13,9 @@ The Cloud Agent Worker controls admission and lifecycle.
 An EC2 account quota can refuse a create (`VolumeLimitExceeded`, `VcpuLimitExceeded`,
 `InstanceLimitExceeded`, `AddressLimitExceeded` or `MaxSpotInstanceCountExceeded`). The turn then
 fails at once with `byoc_aws_quota_exceeded` instead of spending its create retry: the customer
-frees resources or raises the quota in their AWS account. A capacity error such as
-`InsufficientInstanceCapacity` keeps the retry.
+frees resources or raises the quota in their AWS account. The run report and terminal callback
+classify it as the user compute account limit (`compute_account_limit_reached`). A capacity error
+such as `InsufficientInstanceCapacity` keeps the retry.
 
 The image has cloud-init off. At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
 off, so the token request fails with 403 at once. The proxy reads its settings from its user data,

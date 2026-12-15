@@ -478,6 +478,9 @@ function hasKnownUnretryableTerminalReason(terminalReason?: CodeReviewTerminalRe
   return (
     terminalReason === 'billing' ||
     terminalReason === 'account_blocked' ||
+    // The customer's compute account quota is exhausted, so a fresh review hits
+    // the same account limit until they free resources or raise it.
+    terminalReason === 'compute_account_limit_reached' ||
     terminalReason === 'model_not_found' ||
     terminalReason === 'user_cancelled' ||
     terminalReason === 'superseded' ||

@@ -120,6 +120,7 @@ describe('failure responsibility summary', () => {
     ['user_interrupt', 'User interrupt'],
     ['container_shutdown', 'Container shutdown'],
     ['container_limit_reached', 'Container limit reached'],
+    ['compute_account_limit_reached', 'Compute account limit reached'],
     ['admission_capacity', 'Admission queue full'],
     ['system_interrupt', 'System interrupt'],
     ['wrapper_disconnected', 'Wrapper disconnected'],

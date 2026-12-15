@@ -132,8 +132,20 @@ const cases: ReadonlyArray<
   ['billing_blocked', 'accepted', 'failed', 'pre_dispatch', 'payment_required'],
   ['container_limit_reached', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],
   ['container_limit_reached', 'accepted', 'failed', 'pre_dispatch', 'container_limit_reached'],
-  ['byoc_aws_quota_exceeded', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],
-  ['byoc_aws_quota_exceeded', 'accepted', 'failed', 'pre_dispatch', 'container_limit_reached'],
+  [
+    'byoc_aws_quota_exceeded',
+    'pre_dispatch',
+    'failed',
+    'pre_dispatch',
+    'compute_account_limit_reached',
+  ],
+  [
+    'byoc_aws_quota_exceeded',
+    'accepted',
+    'failed',
+    'pre_dispatch',
+    'compute_account_limit_reached',
+  ],
   ['account_blocked', 'pre_dispatch', 'failed', 'pre_dispatch', 'account_blocked'],
   ['account_blocked', 'accepted', 'failed', 'pre_dispatch', 'account_blocked'],
   ['invalid_configuration', 'pre_dispatch', 'failed', 'pre_dispatch', 'sandbox_connect_failed'],
@@ -220,7 +232,7 @@ describe('classifyControlPlaneFailure', () => {
     });
   });
 
-  it('counts a BYOC AWS account quota as the user account limit, not a sandbox connectivity fault', () => {
+  it('counts a BYOC AWS account quota as the user compute account limit, not a container or connectivity fault', () => {
     expect(
       classifyControlPlaneRunFailure({
         reason: 'byoc_aws_quota_exceeded',
@@ -229,10 +241,10 @@ describe('classifyControlPlaneFailure', () => {
       })
     ).toEqual({
       stage: 'pre_dispatch',
-      code: 'container_limit_reached',
+      code: 'compute_account_limit_reached',
       reportStatus: 'failed',
       responsibility: 'user',
-      failureReason: 'container_limit_reached',
+      failureReason: 'compute_account_limit_reached',
     });
   });
   it('attributes a blocked account to the user with its own reason', () => {

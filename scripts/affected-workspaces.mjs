@@ -888,6 +888,21 @@ export function selectAffected({
         } else {
           read(from, to);
           readRuntime(from, to);
+          const anyInTarget = changedFiles.some(
+            changed => owner(dirs, changed) === to && !changed.endsWith('.md')
+          );
+          if (anyInTarget) {
+            conditionalRefs.push({
+              from,
+              testOnly: false,
+              checkDeps: new Set(),
+              deployDeps: new Set(),
+              checkDirect: true,
+              deployDirect: true,
+              checkTriggered: false,
+              deployTriggered: false,
+            });
+          }
         }
         continue;
       }

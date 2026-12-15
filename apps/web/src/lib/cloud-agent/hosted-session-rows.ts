@@ -295,7 +295,12 @@ export async function readHostedSessionRow(
     .from(shared_cloud_agent_sessions)
     .where(
       and(
+        eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+        eq(shared_cloud_agent_sessions.session_id, summary.sessionID),
         eq(shared_cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId),
+        organizationId === null
+          ? isNull(shared_cloud_agent_sessions.organization_id)
+          : eq(shared_cloud_agent_sessions.organization_id, organizationId),
         isNull(shared_cloud_agent_sessions.revoked_at)
       )
     )

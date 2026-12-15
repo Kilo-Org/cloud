@@ -391,6 +391,12 @@ export function useActiveSessions({
       const parsed = sessionEventPayloadSchema.safeParse({ type: event.event, data: event.data });
       if (!parsed.success) return;
       const payload = parsed.data;
+      if (payload.type === 'cloud.roster.changed') {
+        // The frame names its tenant, so a hosted chat that has no legacy row can enter or leave
+        // that tenant's roster without polling. The exact read stays the authority.
+        if (payload.data.organizationId === scopeOrganizationId) invalidateRoster();
+        return;
+      }
       if (
         payload.type !== 'session.created' &&
         payload.type !== 'session.updated' &&

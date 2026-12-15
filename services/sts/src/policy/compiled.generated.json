@@ -2477,6 +2477,7 @@
       "webhook-agent-ingest:execution.callback",
       "session-sync:hosted-lifecycle.write",
       "session-sync:summaries.read",
+      "session-ingest:cloud-agent-live-state.publish",
       "github-egress-rest:cloud-agent-next",
       "uts:runtime-handle.issue",
       "uts:runtime-handle.verify",

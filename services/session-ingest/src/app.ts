@@ -10,8 +10,13 @@ import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-s
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_CLOUD_AGENT_LIVE_STATE_BYTES,
+  publishCloudAgentLiveStateRequestSchema,
+  sessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { Env } from './env';
 import { readSessionIngestSecret } from './secrets';
 import { requestContext } from './request-context';
@@ -61,6 +66,8 @@ import {
   createInvalidateAuth,
   protectedResourceMetadata,
 } from './session-access-invalidate-auth';
+import { createLiveStateAuth } from './cloud-agent-live-state-auth';
+import { publishAuthorizedCloudAgentLiveState } from './services/cloud-agent-live-state';
 import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
 import {
   requireWebRouteCredential,
@@ -480,6 +487,52 @@ app.post(
       requestContext(c)?.waitUntil(cleanup);
     }
 
+    return c.body(null, 204);
+  }
+);
+
+/**
+ * Cloud Agent Next's live-state push for the owning browser, over one bounded POST. The route
+ * replaces the retired `SESSION_INGEST` binding call; its STS scope is granted only to that
+ * workload, and the body cap runs before any JSON parsing.
+ */
+const requireCloudAgentLiveState = createLiveStateAuth<AppEnv>();
+
+app.post(
+  '/internal/cloud-agent/live-state',
+  requireCloudAgentLiveState,
+  bodyLimit({ maxSize: MAX_CLOUD_AGENT_LIVE_STATE_BYTES }),
+  async c => {
+    const parsed = publishCloudAgentLiveStateRequestSchema.safeParse(
+      await c.req.json().catch(() => null)
+    );
+    if (!parsed.success) {
+      return c.json({ success: false, error: 'Invalid request' }, 400);
+    }
+    try {
+      const outcome = await publishAuthorizedCloudAgentLiveState(
+        c.env,
+        requestContext(c),
+        parsed.data
+      );
+      // A refusal is not a delivered frame: answer it so the producer's log names the refusal
+      // instead of reporting a publication the receiver discarded.
+      if (outcome === 'refused') {
+        return c.json({ success: false, error: 'Publication refused' }, 403);
+      }
+      if (outcome === 'too_large') {
+        return c.json({ success: false, error: 'Publication too large' }, 413);
+      }
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'cloud_agent_live_state_failed',
+          receiver: 'session-ingest',
+          errorClass: error instanceof Error ? error.name : typeof error,
+        })
+      );
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+    }
     return c.body(null, 204);
   }
 );

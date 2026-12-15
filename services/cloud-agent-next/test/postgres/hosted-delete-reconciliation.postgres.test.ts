@@ -7,9 +7,20 @@ import { expect, it, vi } from 'vitest';
 import { getPgDb } from '../../src/db/pg.js';
 import { appRouter } from '../../src/router.js';
 import { reconcilePersonalSessionDeletes } from '../../src/router/handlers/hosted-workspace-mutations.js';
+import type * as hostedSessionDeletion from '../../src/persistence/hosted-session-deletion.js';
 import type { Env } from '../../src/types.js';
 
 vi.mock('../../src/db/pg.js', () => ({ getPgDb: vi.fn() }));
+
+const deletion = vi.hoisted(() => ({
+  deleteHostedWorkspaceSession: vi.fn(),
+  confirmManagedPersonalSessionTeardown: vi.fn(),
+  eraseManagedPersonalSession: vi.fn(),
+}));
+vi.mock('../../src/persistence/hosted-session-deletion.js', async importOriginal => {
+  const actual = await importOriginal<typeof hostedSessionDeletion>();
+  return { ...actual, ...deletion };
+});
 
 it('advances eight failing expired leases so the ninth hosted delete completes after the generic sweep', async () => {
   const connectionString = process.env.POSTGRES_URL;
@@ -28,13 +39,16 @@ it('advances eight failing expired leases so the ninth hosted delete completes a
   const generation = crypto.randomUUID();
   const operationKey = crypto.randomUUID();
   const ordinaryKey = crypto.randomUUID();
-  const deleteHostedWorkspaceSession = vi.fn(async (input: { sessionId: string }) => {
-    if (input.sessionId !== kiloSessionId) throw new Error('fixture Ingest unavailable');
-    return { deleted: false };
-  });
+  const deleteHostedWorkspaceSession = deletion.deleteHostedWorkspaceSession;
+  deleteHostedWorkspaceSession.mockReset();
+  deleteHostedWorkspaceSession.mockImplementation(
+    async (_env: unknown, _ctx: unknown, input: { sessionId: string }) => {
+      if (input.sessionId !== kiloSessionId) throw new Error('fixture Ingest unavailable');
+      return { deleted: false };
+    }
+  );
   const deletePersonalSessionIfCurrent = vi.fn(async () => true);
   const env = {
-    SESSION_INGEST: { deleteHostedWorkspaceSession },
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
       get: () => ({ deletePersonalSessionIfCurrent }),
@@ -93,7 +107,7 @@ it('advances eight failing expired leases so the ninth hosted delete completes a
     expect(deleteHostedWorkspaceSession).toHaveBeenCalledTimes(8);
     expect(deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
     await reconcilePersonalSessionDeletes(env);
-    expect(deleteHostedWorkspaceSession).toHaveBeenLastCalledWith({
+    expect(deleteHostedWorkspaceSession).toHaveBeenLastCalledWith(env, undefined, {
       kiloUserId: ownerId,
       workspaceId,
       sessionId: kiloSessionId,
@@ -143,10 +157,13 @@ it('resumes an abandoned managed reservation from its exact receipt and never er
     .fn()
     .mockResolvedValueOnce(false)
     .mockResolvedValueOnce(true);
-  const confirmManagedPersonalSessionTeardown = vi.fn().mockResolvedValue(undefined);
-  const eraseManagedPersonalSession = vi.fn().mockResolvedValue(undefined);
+  const confirmManagedPersonalSessionTeardown = deletion.confirmManagedPersonalSessionTeardown;
+  const eraseManagedPersonalSession = deletion.eraseManagedPersonalSession;
+  confirmManagedPersonalSessionTeardown.mockReset();
+  confirmManagedPersonalSessionTeardown.mockResolvedValue(undefined);
+  eraseManagedPersonalSession.mockReset();
+  eraseManagedPersonalSession.mockResolvedValue(undefined);
   const env = {
-    SESSION_INGEST: { confirmManagedPersonalSessionTeardown, eraseManagedPersonalSession },
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
       get: () => ({ deletePersonalSessionIfCurrent }),
@@ -185,13 +202,13 @@ it('resumes an abandoned managed reservation from its exact receipt and never er
       kiloSessionId,
       generation,
     });
-    expect(confirmManagedPersonalSessionTeardown).toHaveBeenCalledExactlyOnceWith({
+    expect(confirmManagedPersonalSessionTeardown).toHaveBeenCalledExactlyOnceWith(env, {
       kiloUserId: ownerId,
       cloudAgentSessionId,
       sessionId: kiloSessionId,
       generation,
     });
-    expect(eraseManagedPersonalSession).toHaveBeenCalledExactlyOnceWith({
+    expect(eraseManagedPersonalSession).toHaveBeenCalledExactlyOnceWith(env, undefined, {
       kiloUserId: ownerId,
       cloudAgentSessionId,
       sessionId: kiloSessionId,
@@ -225,10 +242,10 @@ it('foreground replay claims the original expired hosted journal without generic
   const operationKey = crypto.randomUUID();
   const generation = crypto.randomUUID();
   const deadline = new Date(Date.now() - 30_000).toISOString();
-  const deleteHostedWorkspaceSession = vi.fn().mockResolvedValue({ success: true });
+  deletion.deleteHostedWorkspaceSession.mockReset();
+  deletion.deleteHostedWorkspaceSession.mockResolvedValue({ success: true });
   const deletePersonalSessionIfCurrent = vi.fn().mockResolvedValue(true);
   const env = {
-    SESSION_INGEST: { deleteHostedWorkspaceSession },
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
       get: () => ({ deletePersonalSessionIfCurrent }),

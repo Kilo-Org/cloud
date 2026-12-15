@@ -47,6 +47,8 @@ export function toFetchedSessionData(
     initialMessageId: rs?.initialMessageId ?? null,
     runtimeAgents: rs?.runtimeAgents,
     associatedPr: session.associatedPr,
-    totalCostMicrodollars: session.total_cost_microdollars,
+    // The router already resolves the runtime total against the stored fallback; this projection
+    // must not make that choice again.
+    totalCostMicrodollars: session.total_cost_microdollars ?? null,
   };
 }

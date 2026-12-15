@@ -26,11 +26,6 @@ describe('CLI route compatibility', () => {
       'POST',
       'https://api.kilo.ai/api/gateway/v1/chat/completions',
     ],
-    [
-      'https://worker.example.test/api/session',
-      'POST',
-      'https://ingest.kilosessions.ai/api/session',
-    ],
   ])('routes CLI request %s (%s) to %s', (cliUrl, method, expectedUrl) => {
     const derived = deriveKiloSandboxTargets({}, 'user-token');
     if (!derived.success) throw new Error('Expected default targets');

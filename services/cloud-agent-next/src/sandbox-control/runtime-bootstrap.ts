@@ -64,7 +64,6 @@ const inheritedEnv = [
   CONTROL_SANDBOX_PROVIDER_ENV,
   'KILO_PLATFORM',
   'KILO_DISABLE_AUTOUPDATE',
-  'KILO_DEBUG_SESSION_INGEST',
 ];
 
 // Optional trust settings must stay absent when the launch did not supply them.

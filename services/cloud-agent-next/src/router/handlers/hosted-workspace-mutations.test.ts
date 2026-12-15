@@ -33,6 +33,21 @@ const mocks = vi.hoisted(() => ({
   assertKiloModelAvailable: vi.fn(),
   createSessionWithLedger: vi.fn(),
   diagnostic: vi.fn(),
+  deleteHostedWorkspaceSession: vi.fn(),
+  confirmManagedPersonalSessionTeardown: vi.fn(),
+  eraseManagedPersonalSession: vi.fn(),
+  assertHostedWorkspaceSessionDeletable: vi.fn(),
+  prepareManagedPersonalSessionDelete: vi.fn(),
+}));
+vi.mock('../../persistence/hosted-session-deletion.js', () => ({
+  deleteHostedWorkspaceSession: (...args: unknown[]) => mocks.deleteHostedWorkspaceSession(...args),
+  confirmManagedPersonalSessionTeardown: (...args: unknown[]) =>
+    mocks.confirmManagedPersonalSessionTeardown(...args),
+  eraseManagedPersonalSession: (...args: unknown[]) => mocks.eraseManagedPersonalSession(...args),
+  assertHostedWorkspaceSessionDeletable: (...args: unknown[]) =>
+    mocks.assertHostedWorkspaceSessionDeletable(...args),
+  prepareManagedPersonalSessionDelete: (...args: unknown[]) =>
+    mocks.prepareManagedPersonalSessionDelete(...args),
 }));
 
 vi.mock('@kilocode/db/operation-ledger', () => ({
@@ -44,6 +59,13 @@ vi.mock('@kilocode/db/operation-ledger', () => ({
 }));
 
 vi.mock('../../db/pg.js', () => ({ getPgDb: mocks.getPgDb }));
+
+const hostedLifecycle = vi.hoisted(() => ({ lookup: vi.fn(), update: vi.fn() }));
+vi.mock('../../session-sync-hosted-lifecycle.js', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  lookupHostedSession: (...args: unknown[]) => hostedLifecycle.lookup(...args),
+  updateHostedSessionMetadata: (...args: unknown[]) => hostedLifecycle.update(...args),
+}));
 
 vi.mock('../../session-access.js', () => ({
   requireCurrentSessionAccess: mocks.requireCurrentSessionAccess,
@@ -577,12 +599,12 @@ const RECONCILE_READY_ROW = {
 };
 
 function reconcileRetryContext(deleteHostedWorkspaceSession: Mock, deleteSession: Mock) {
+  mocks.deleteHostedWorkspaceSession = deleteHostedWorkspaceSession as never;
   return {
     userId: 'usr_test',
     authToken: 'test-token',
     request: { headers: new Headers() } as unknown as Request,
     env: {
-      SESSION_INGEST: { deleteHostedWorkspaceSession },
       SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => ({ deleteSession }) },
     },
   } as unknown as TRPCContext;
@@ -630,7 +652,7 @@ describe('deleteHostedWorkspaceSession retry after the ownership row is gone', (
       expect.anything(),
       expect.objectContaining({ operationKey: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' })
     );
-    expect(deleteHostedWorkspaceSession).toHaveBeenCalledWith({
+    expect(deleteHostedWorkspaceSession).toHaveBeenCalledWith(expect.anything(), undefined, {
       kiloUserId: 'usr_test',
       workspaceId,
       sessionId: kiloSessionId,
@@ -736,6 +758,7 @@ function liveDeleteContext(
     deletePersonalSessionIfCurrent: Mock;
   }
 ): TRPCContext {
+  mocks.deleteHostedWorkspaceSession = ingest as never;
   return {
     userId: 'usr_test',
     authToken: 'test-token',
@@ -744,7 +767,6 @@ function liveDeleteContext(
       : { utsHostedWorkspaceDeleteUserId: 'usr_test', authToken: undefined }),
     request: { headers: new Headers() } as unknown as Request,
     env: {
-      SESSION_INGEST: { deleteHostedWorkspaceSession: ingest },
       SANDBOX_SESSION: {
         idFromName: (name: string) => name,
         get: () => ({ deleteSession, ...scoped }),
@@ -815,7 +837,7 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
     await expect(
       caller.deleteHostedWorkspaceSession({ ...liveDeleteInput, kiloSessionId })
     ).resolves.toMatchObject({ cleanup: 'complete' });
-    expect(ingest).toHaveBeenCalledWith({
+    expect(ingest).toHaveBeenCalledWith(expect.anything(), undefined, {
       kiloUserId: 'usr_test',
       workspaceId,
       sessionId: kiloSessionId,
@@ -1012,7 +1034,7 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
       sessionId: cloudAgentSessionId,
       cleanup: 'pending',
     });
-    expect(ingest).toHaveBeenCalledWith({
+    expect(ingest).toHaveBeenCalledWith(expect.anything(), undefined, {
       kiloUserId: 'usr_test',
       workspaceId,
       sessionId: kiloSessionId,
@@ -1194,5 +1216,62 @@ describe('createHostedWorkspaceSession organization authorization', () => {
       message: 'You do not have access to this organization',
     });
     expect(mocks.admitOperation).not.toHaveBeenCalled();
+  });
+});
+
+describe('renameHostedWorkspaceSession', () => {
+  const kiloSessionId = 'ses_12345678901234567890123456';
+  const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    hostedLifecycle.lookup.mockResolvedValue({
+      ok: true,
+      summary: {
+        sessionID: kiloSessionId,
+        tenant: { type: 'user', id: 'usr_test' },
+        cloudAgentSessionId,
+      },
+    });
+    hostedLifecycle.update.mockResolvedValue(true);
+  });
+
+  it('writes the title as a Session Sync override for a rowless hosted chat', async () => {
+    const caller = appRouter.createCaller({
+      userId: 'usr_test',
+      authToken: 'test-token',
+      request: new Request('https://worker.test/trpc'),
+      env: {},
+    } as unknown as TRPCContext);
+
+    await expect(
+      caller.renameHostedWorkspaceSession({ kiloSessionId, title: 'Renamed chat' })
+    ).resolves.toEqual({ title: 'Renamed chat' });
+    expect(hostedLifecycle.update).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({
+        userId: 'usr_test',
+        kiloSessionId,
+        cloudAgentSessionId,
+        organizationId: null,
+        title: 'Renamed chat',
+      })
+    );
+  });
+
+  it('answers not found when Session Sync does not know the chat', async () => {
+    hostedLifecycle.lookup.mockResolvedValue({ ok: true, summary: null });
+    const caller = appRouter.createCaller({
+      userId: 'usr_test',
+      authToken: 'test-token',
+      request: new Request('https://worker.test/trpc'),
+      env: {},
+    } as unknown as TRPCContext);
+
+    await expect(
+      caller.renameHostedWorkspaceSession({ kiloSessionId, title: 'Renamed chat' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(hostedLifecycle.update).not.toHaveBeenCalled();
   });
 });

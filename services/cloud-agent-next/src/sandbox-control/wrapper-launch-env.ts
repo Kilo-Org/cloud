@@ -81,6 +81,5 @@ export function buildControlWrapperLaunchEnv(
     [CONTROL_SANDBOX_PROVIDER_ENV]: input.provider,
     KILO_PLATFORM: 'cloud-agent',
     KILO_DISABLE_AUTOUPDATE: 'true',
-    KILO_DEBUG_SESSION_INGEST: '1',
   };
 }

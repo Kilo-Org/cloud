@@ -157,6 +157,23 @@ function row(status: string, organizationId: string | null): ActiveSession {
   };
 }
 
+/**
+ * A remote CLI row. The roster read does not set `includeCloudAgentSessions`, so it cannot return
+ * a hosted chat; a hosted chat's status is covered by the workspace sidebar read.
+ */
+function cliRow(status: string, organizationId: string | null): ActiveSession {
+  return {
+    id: SESSION_ID,
+    status,
+    title: 'Remote CLI session',
+    connectionId: FENCE,
+    organizationId,
+    createdOnPlatform: 'cli',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:05:00.000Z',
+  };
+}
+
 function statusPush(status: string, organizationId: string | null) {
   return {
     event: 'session.status.updated',
@@ -183,6 +200,10 @@ function statusPush(status: string, organizationId: string | null) {
       changedAt: '2026-12-01T00:06:00.000Z',
     },
   };
+}
+
+function rosterPush(organizationId: string | null, worktreeId: string | null = null) {
+  return { event: 'cloud.roster.changed', data: { v: 1, organizationId, worktreeId } };
 }
 
 function refusal(): Error {
@@ -278,6 +299,73 @@ describe('useActiveSessions push invalidation', () => {
     lastReadFor(key).resolve([row('busy', 'org-1')]);
     await settle();
 
+    expect(cached(key).map(session => session.status)).toEqual(['busy']);
+  });
+
+  it('invalidates the tenant roster on a roster push even when no row is shown', async () => {
+    const key = keyHashOf(ORG_INPUT);
+    render({ organizationId: 'org-1', tenant: 'org-1', scoped: false });
+    await settle();
+    if (!emitter.listener) throw new Error('roster did not subscribe');
+    lastReadFor(key).resolve([]);
+    await settle();
+    expect(readsFor(key)).toHaveLength(1);
+
+    // A hosted chat has no legacy row, so no shown row matches; the tenant match is the trigger.
+    await act(async () => {
+      emitter.listener?.(rosterPush('org-1'));
+    });
+    await waitForInvalidationWindow();
+
+    expect(readsFor(key).length).toBeGreaterThanOrEqual(2);
+    // The roster read is the remote CLI list; a hosted status is read by the workspace sidebar.
+    lastReadFor(key).resolve([cliRow('busy', 'org-1')]);
+    await settle();
+    expect(cached(key).map(session => session.status)).toEqual(['busy']);
+  });
+
+  it('ignores a roster push for another tenant', async () => {
+    const key = keyHashOf(ORG_INPUT);
+    render({ organizationId: 'org-1', tenant: 'org-1', scoped: false });
+    await settle();
+    if (!emitter.listener) throw new Error('roster did not subscribe');
+    lastReadFor(key).resolve([]);
+    await settle();
+    expect(readsFor(key)).toHaveLength(1);
+
+    await act(async () => {
+      emitter.listener?.(rosterPush('org-2'));
+    });
+    await waitForInvalidationWindow();
+
+    expect(readsFor(key)).toHaveLength(1);
+  });
+
+  it('invalidates the personal roster only on a personal roster push', async () => {
+    const key = keyHashOf(undefined);
+    render({ scoped: false });
+    await settle();
+    if (!emitter.listener) throw new Error('roster did not subscribe');
+    lastReadFor(key).resolve([]);
+    await settle();
+    expect(readsFor(key)).toHaveLength(1);
+
+    // An organization frame is not this roster's state.
+    await act(async () => {
+      emitter.listener?.(rosterPush('org-1'));
+    });
+    await waitForInvalidationWindow();
+    expect(readsFor(key)).toHaveLength(1);
+
+    // The personal frame names a null tenant, which is this roster's own scope.
+    await act(async () => {
+      emitter.listener?.(rosterPush(null));
+    });
+    await waitForInvalidationWindow();
+    expect(readsFor(key).length).toBeGreaterThanOrEqual(2);
+    // The roster read is the remote CLI list; a hosted status is read by the workspace sidebar.
+    lastReadFor(key).resolve([cliRow('busy', null)]);
+    await settle();
     expect(cached(key).map(session => session.status)).toEqual(['busy']);
   });
 

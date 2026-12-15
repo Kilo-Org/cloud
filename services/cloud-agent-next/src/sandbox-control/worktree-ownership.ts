@@ -16,6 +16,7 @@ import { getSandboxSessionStub } from '../sandbox-session/session-stub';
 import { isControlSession } from '../session-identity';
 import type { Env } from '../types';
 import { logControlDiagnostic } from './diagnostics';
+import { canDestroyWorktreeSandbox } from '../persistence/hosted-worktree-deletion.js';
 
 export const sessionRuntimeLocatorSchema = z
   .object({
@@ -144,7 +145,7 @@ export async function reconcileSandboxReferences(
   });
   try {
     const verdict = await withCallDeadline(
-      () => env.SESSION_INGEST.canDestroyCloudAgentWorktreeSandbox(params),
+      () => canDestroyWorktreeSandbox(env, params),
       Math.min(limits.callTimeoutMs, remaining())
     );
     if (verdict === TIMED_OUT) {

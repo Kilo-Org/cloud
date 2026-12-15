@@ -11,7 +11,7 @@ import {
 } from '@tanstack/react-query';
 import type { UserWebSessionEventData, UserWebSessionEventName } from '@kilocode/cloud-agent-sdk';
 import type { WorkspaceSummary } from './useWorkspaceSummaries';
-import { workspaceSummaryFixture } from './workspace-summary-test-fixtures';
+import { workspaceChatFixture, workspaceSummaryFixture } from './workspace-summary-test-fixtures';
 import { useSidebarLiveUpdates } from './useSidebarLiveUpdates';
 import { WORKSPACE_REFRESH_TIMEOUT_MS } from './workspace-refresh';
 
@@ -486,6 +486,115 @@ describe('useSidebarLiveUpdates', () => {
     });
     for (const name of ['list', 'search', 'recentRepositories', 'listWorkspaces'] as const)
       expect(mockNetwork[name]).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the hosted workspace read on a hosted status frame without a legacy row', async () => {
+    const options = scope();
+    const first = workspace(WORKTREE_A, { sessionStatus: 'idle' });
+    options.workspaces = [first];
+    const workspaceKey = observe(
+      'listWorkspaces',
+      options.workspaceListInput,
+      workspacePages([first]),
+      true
+    );
+    const chatsInput = { organizationId: ORGANIZATION, worktreeId: WORKTREE_A };
+    observe('workspaceChats', chatsInput, chatPages(), true);
+    mockNetwork.workspaceChats.mockResolvedValue({
+      pages: [
+        {
+          chats: [
+            workspaceChatFixture({
+              sessionId: 'ses_hosted',
+              cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+              sessionStatus: 'busy',
+              sessionStatusUpdatedAt: NEWER,
+              updatedAt: NEWER,
+            }),
+          ],
+          nextCursor: null,
+          marker: 'chat-page',
+        },
+      ],
+      pageParams: [null],
+    });
+    mockNetwork.workspaceSummaries.mockResolvedValue({
+      workspaces: [
+        { ...first, sessionStatus: 'busy', status: { ...first.status, sessionStatus: 'busy' } },
+      ],
+    });
+    await render(options);
+
+    // A hosted chat has no cli_sessions_v2 row; the authorized summary and tab reads are its only
+    // source, and the frame names the workspace those reads use.
+    await act(async () => {
+      emit('cloud.roster.changed', {
+        v: 1,
+        organizationId: ORGANIZATION,
+        worktreeId: WORKTREE_A,
+      });
+    });
+    await advance(299);
+    expect(mockNetwork.workspaceSummaries).not.toHaveBeenCalled();
+    await advance(1);
+    expect(mockNetwork.workspaceSummaries).toHaveBeenCalledWith({
+      organizationId: ORGANIZATION,
+      worktreeIds: [WORKTREE_A],
+      createdOnPlatform: ['cloud-agent', 'cloud-agent-web'],
+      gitUrl: [REPOSITORY],
+      search: 'matching chat',
+    });
+    expect(mockNetwork.workspaceChats).toHaveBeenCalledWith(chatsInput);
+    expect(queryClient.getQueryData(workspaceKey)).toMatchObject({
+      pages: [{ workspaces: [{ sessionStatus: 'busy' }] }],
+    });
+
+    // idle -> busy -> idle: the next frame reads the idle status again.
+    mockNetwork.workspaceSummaries.mockResolvedValue({ workspaces: [first] });
+    await act(async () => {
+      emit('cloud.roster.changed', {
+        v: 1,
+        organizationId: ORGANIZATION,
+        worktreeId: WORKTREE_A,
+      });
+    });
+    await advance(300);
+    expect(queryClient.getQueryData(workspaceKey)).toMatchObject({
+      pages: [{ workspaces: [{ sessionStatus: 'idle' }] }],
+    });
+
+    // Another tenant's frame and a standalone frame are not this sidebar's read.
+    await act(async () => {
+      emit('cloud.roster.changed', {
+        v: 1,
+        organizationId: OTHER_ORGANIZATION,
+        worktreeId: WORKTREE_A,
+      });
+      emit('cloud.roster.changed', {
+        v: 1,
+        organizationId: ORGANIZATION,
+        worktreeId: null,
+      });
+    });
+    await advance(300);
+    expect(mockNetwork.workspaceSummaries).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes open tab titles on a workspace update that changes only the title', async () => {
+    const options = scope();
+    const first = workspace();
+    options.workspaces = [first];
+    observe('listWorkspaces', options.workspaceListInput, workspacePages([first]), true);
+    const chatsInput = { organizationId: ORGANIZATION, worktreeId: WORKTREE_A };
+    observe('workspaceChats', chatsInput, chatPages(), true);
+    mockNetwork.workspaceSummaries.mockResolvedValue({
+      workspaces: [{ ...first, defaultTitle: 'Renamed chat' }],
+    });
+    await render(options);
+    await act(async () => emit('workspace.updated', { worktreeId: WORKTREE_A }));
+    await advance(300);
+    expect(mockNetwork.workspaceChats).toHaveBeenCalledTimes(1);
+    expect(mockNetwork.workspaceChats).toHaveBeenCalledWith(chatsInput);
   });
 
   it('aborts stalled summary requests and processes later workspace events', async () => {

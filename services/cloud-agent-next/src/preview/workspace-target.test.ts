@@ -11,6 +11,11 @@ import {
   resolveWorkspacePreviewTarget,
 } from './workspace-target.js';
 
+const workspaceReads = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('../persistence/hosted-workspace-read.js', () => ({
+  getHostedWorkspace: (...args: unknown[]) => workspaceReads.get(...args),
+}));
+
 const OWNER = 'oauth/google:workspace-owner';
 const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
 const OTHER_WORKSPACE_ID = 'worktree_99999999-9999-4999-8999-999999999999';
@@ -115,7 +120,8 @@ function fixture(
     expectedOrganizationId?: string | null;
   } = {}
 ) {
-  const getCloudAgentWorkspace = vi.fn(async () =>
+  const getCloudAgentWorkspace = workspaceReads.get;
+  getCloudAgentWorkspace.mockImplementation(async () =>
     'workspace' in input ? (input.workspace ?? null) : workspaceSummary()
   );
   const getMetadata = vi.fn(async () =>
@@ -126,7 +132,6 @@ function fixture(
   const sessionGet = vi.fn((_id: string) => ({ getMetadata }));
   const getByName = vi.fn((_sandboxId: string) => ({ previewTarget }));
   const env = {
-    SESSION_INGEST: { getCloudAgentWorkspace },
     SANDBOX_SESSION: { idFromName, get: sessionGet },
     SANDBOX_CONTROL: { getByName },
   } as unknown as Env;
@@ -155,11 +160,12 @@ describe('requireCurrentWorkspaceAccess', () => {
       userId: OWNER,
       deletionState: 'active',
     });
-    expect(test.getCloudAgentWorkspace).toHaveBeenCalledWith({
-      kiloUserId: OWNER,
-      workspaceId: WORKSPACE_ID,
-      sessionLimit: 1,
-    });
+    expect(test.getCloudAgentWorkspace).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      { kiloUserId: OWNER, workspaceId: WORKSPACE_ID, sessionLimit: 1 },
+      null
+    );
   });
 
   it.each([

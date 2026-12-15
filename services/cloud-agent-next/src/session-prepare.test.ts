@@ -29,7 +29,7 @@ const {
 } = vi.hoisted(() => ({
   generateSessionIdMock: vi.fn(() => 'workspace_12345678-1234-1234-1234-123456789abc'),
   selectControlPlaneSandboxMock: vi.fn(),
-  createCliSessionMock: vi.fn().mockResolvedValue({ created: true }),
+  createCliSessionMock: vi.fn().mockResolvedValue({ status: 'ready' }),
   deleteCliSessionMock: vi.fn().mockResolvedValue({ deleted: true }),
   mergeProfileConfigurationMock: vi.fn(),
   getBuiltinAgentSettingsMock: vi.fn().mockResolvedValue({}),
@@ -38,6 +38,11 @@ const {
   getSandboxAllocationCandidatesMock: vi.fn(),
   // Approved origins look up the repository environment; these tests have none.
   loadEnvironmentForSessionMock: vi.fn().mockResolvedValue({ status: 'none' }),
+}));
+
+vi.mock('./persistence/hosted-session-ownership.js', () => ({
+  createHostedSessionOwnership: createCliSessionMock,
+  rollbackHostedSessionOwnership: deleteCliSessionMock,
 }));
 
 vi.mock('@kilocode/cloud-agent-profile', async importActual => {
@@ -201,11 +206,6 @@ function createInternalApiContext(options: {
         idFromName: vi.fn((id: string) => ({ id })),
         get: options.getSessionStub ?? vi.fn(() => doStub),
       } as unknown as TRPCContext['env']['SANDBOX_SESSION'],
-      SESSION_INGEST: {
-        fetch: vi.fn(),
-        createSessionForCloudAgent: createCliSessionMock,
-        deleteSessionForCloudAgent: deleteCliSessionMock,
-      } as unknown as TRPCContext['env']['SESSION_INGEST'],
       INTERNAL_API_SECRET: effectiveInternalApiSecret,
       NEXTAUTH_SECRET: 'test-secret',
       R2_BUCKET: {} as TRPCContext['env']['R2_BUCKET'],
@@ -883,6 +883,7 @@ describe('prepareSession endpoint', () => {
       kiloSessionId: 'cli-session-abc123',
     });
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: 'cli-session-abc123',
         cloudAgentSessionId: 'workspace_12345678-1234-1234-1234-123456789abc',
@@ -966,6 +967,7 @@ describe('prepareSession endpoint', () => {
     });
 
     expect(createCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         sessionId: expect.any(String),
         cloudAgentSessionId: expect.any(String),
@@ -1653,11 +1655,13 @@ describe('prepareSession endpoint', () => {
       })
     ).rejects.toThrow('Registration rejected');
 
-    expect(deleteCliSessionMock).toHaveBeenCalledWith({
-      sessionId: 'cli-session-abc123',
-      kiloUserId: 'test-user-123',
-      ...{ onlyIfEmpty: true },
-    });
+    expect(deleteCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionId: 'cli-session-abc123',
+        kiloUserId: 'test-user-123',
+      })
+    );
     expect(doStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
   });
 
@@ -2456,11 +2460,13 @@ describe('start endpoint', () => {
       })
     ).rejects.toThrow('admission failed');
 
-    expect(deleteCliSessionMock).toHaveBeenCalledWith({
-      sessionId: 'cli-session-abc123',
-      kiloUserId: 'test-user-123',
-      ...{ onlyIfEmpty: true },
-    });
+    expect(deleteCliSessionMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionId: 'cli-session-abc123',
+        kiloUserId: 'test-user-123',
+      })
+    );
     expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
     expect(doStub.admitSubmittedMessage).not.toHaveBeenCalled();
   });

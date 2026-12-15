@@ -12,11 +12,15 @@ import {
 } from '../../session/workspace-pull-request.js';
 
 const mocks = vi.hoisted(() => ({
+  getHostedWorkspace: vi.fn(),
   read: vi.fn(),
   hasOrganizationAccess: vi.fn(),
   getPgDb: vi.fn(() => ({})),
 }));
 vi.mock('../../db/pg.js', () => ({ getPgDb: mocks.getPgDb }));
+vi.mock('../../persistence/hosted-workspace-read.js', () => ({
+  getHostedWorkspace: (...args: unknown[]) => mocks.getHostedWorkspace(...args),
+}));
 vi.mock('../../session/workspace-pull-request.js', async importOriginal => {
   const actual = await importOriginal<typeof workspacePullRequestModule>();
   return { ...actual, readWorkspacePullRequestSummaries: mocks.read };
@@ -88,7 +92,8 @@ function fixture(
     executionCtx?: { waitUntil(promise: Promise<unknown>): void };
   } = {}
 ) {
-  const getCloudAgentWorkspace = vi.fn(async () =>
+  const getCloudAgentWorkspace = mocks.getHostedWorkspace;
+  getCloudAgentWorkspace.mockImplementation(async () =>
     options.workspace === undefined ? workspace() : options.workspace
   );
   const durableObjectAccess = vi.fn(() => {
@@ -96,7 +101,6 @@ function fixture(
   });
   const ctx = {
     env: {
-      SESSION_INGEST: { getCloudAgentWorkspace },
       CLOUD_AGENT_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
       SANDBOX_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
       INTERNAL_API_SECRET: 'internal-secret',

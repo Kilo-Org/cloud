@@ -3,35 +3,103 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import type { ControlPlaneEvent } from '../../src/shared/control-plane-protocol.js';
+import { createSessionLiveStatePublisher } from '../../src/control-plane/session/live-state.js';
 import {
-  TEST_SESSION_INGEST_LIVE_STATE_KEY,
-  type TestSessionIngestLiveState,
-} from './helpers/session-ingest-double.js';
+  createTestSessionSyncDouble,
+  createTestStsDouble,
+  readTestSessionSyncMetadata,
+  writeTestSessionSyncSummaries,
+} from './helpers/session-sync-double.js';
 import { seedRegistration } from './helpers/seed-registration.js';
+
+/**
+ * The Session DO publishes through one bounded HTTP POST now, which a Workers-runtime test cannot
+ * send to a real Session Ingest. Install the real publisher with a recording sink instead: the
+ * coalescing window, the alarm edges and the session-do wiring stay production code.
+ */
+const TEST_LIVE_STATE_KEY = 'test:session-live-state:publications';
+
+type RecordedLiveState = {
+  kind: 'wakeup' | 'background-activity' | 'sandbox-status' | 'roster';
+  cloudAgentSessionId: string;
+  worktreeId?: string | null;
+  sandbox?: unknown;
+};
+
+function toRecorded(update: {
+  kind: RecordedLiveState['kind'];
+  cloudAgentSessionId: string;
+  worktreeId?: string | null;
+  sandbox?: unknown;
+}): RecordedLiveState {
+  return {
+    kind: update.kind,
+    cloudAgentSessionId: update.cloudAgentSessionId,
+    ...('worktreeId' in update ? { worktreeId: update.worktreeId } : {}),
+    ...('sandbox' in update ? { sandbox: update.sandbox } : {}),
+  };
+}
+
+async function installLiveStateRecorder(stub: DurableObjectStub<SandboxSessionV2>): Promise<void> {
+  await runInDurableObject(stub, async (instance, state) => {
+    await state.storage.kv.delete(TEST_LIVE_STATE_KEY);
+    (instance as unknown as { liveState: unknown }).liveState = createSessionLiveStatePublisher({
+      storage: state.storage,
+      cloudAgentSessionId: (instance as unknown as { sessionId: string }).sessionId,
+      publish: async update => {
+        const recorded = state.storage.kv.get<RecordedLiveState[]>(TEST_LIVE_STATE_KEY) ?? [];
+        state.storage.kv.put(TEST_LIVE_STATE_KEY, [...recorded, toRecorded(update)]);
+      },
+      schedule: task => {
+        void (instance as unknown as { ctx: DurableObjectState }).ctx.waitUntil(task);
+      },
+    });
+  });
+}
 
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
   .SANDBOX_SESSION;
 
-async function fixture(organizationId?: string) {
+async function fixture(
+  organizationId?: string,
+  options: {
+    /** The recorder replaces the production publisher; identity tests keep the production one. */
+    recorder?: boolean;
+    /** The registration workspace; without it the registration names no workspace. */
+    workspaceId?: string;
+    /** A metadata workspace that differs from the registration's, to discriminate precedence. */
+    metadataWorktreeId?: string;
+  } = {}
+) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
   const stub = sessions.getByName(sessionId);
   const sandboxId = `ses-${crypto.randomUUID().replaceAll('-', '')}`;
-  await stub.registerSessionFromMetadata({
-    metadata: parseSessionMetadata({
-      metadataSchemaVersion: 2,
-      identity: {
-        sessionId,
-        userId: 'live-state-user',
-        createdOnPlatform: 'cloud-agent-web',
-        ...(organizationId === undefined ? {} : { orgId: organizationId }),
-      },
-      auth: { kiloSessionId, kilocodeToken: 'test-token' },
-      agent: { mode: 'code', model: 'test/model' },
-      workspace: { sandboxId },
-      lifecycle: { version: 1, timestamp: 1 },
-    }),
-    sandboxSelection: { provider: 'cloudflare' },
+  const metadata = parseSessionMetadata({
+    metadataSchemaVersion: 2,
+    identity: {
+      sessionId,
+      userId: 'live-state-user',
+      createdOnPlatform: 'cloud-agent-web',
+      ...(organizationId === undefined ? {} : { orgId: organizationId }),
+    },
+    auth: { kiloSessionId, kilocodeToken: 'test-token' },
+    agent: { mode: 'code', model: 'test/model' },
+    workspace: {
+      sandboxId,
+      sandboxProvider: 'cloudflare',
+      ...(options.metadataWorktreeId === undefined
+        ? {}
+        : { worktreeId: options.metadataWorktreeId }),
+    },
+    lifecycle: { version: 1, timestamp: 1 },
+  });
+  // The registration RPC refuses a plain kilo token here (it asks for a runtime credential
+  // upgrade), so seed the grouped metadata the Session DO reads directly.
+  await runInDurableObject(stub, async (instance, state) => {
+    await (instance as unknown as { initialized: Promise<void> }).initialized;
+    await state.storage.put('session_metadata', metadata);
+    Object.assign(instance, { metadata });
   });
   await seedRegistration(stub, {
     sandboxId,
@@ -46,9 +114,36 @@ async function fixture(organizationId?: string) {
       kiloSessionId,
       kiloToken: 'test-token',
       scopeId: sessionId,
+      ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
     },
   });
+  if (options.recorder !== false) await installLiveStateRecorder(stub);
   return { stub, sessionId, kiloSessionId };
+}
+
+/**
+ * Installs the production publication environment: the real publisher mints an STS token and
+ * POSTs the page's frame body, which the supplied fetch double records.
+ */
+async function installProductionPublisher(
+  stub: DurableObjectStub<SandboxSessionV2>,
+  posts: unknown[]
+): Promise<void> {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      posts.push(JSON.parse(String(init?.body)) as unknown);
+      return new Response(null, { status: 204 });
+    })
+  );
+  await runInDurableObject(stub, async instance => {
+    await (instance as unknown as { initialized: Promise<void> }).initialized;
+    (instance as unknown as { env: Record<string, unknown> }).env = {
+      ...(instance as unknown as { env: Record<string, unknown> }).env,
+      KILO_SESSION_INGEST_URL: 'https://ingest.example.com',
+      STS: createTestStsDouble(),
+    };
+  });
 }
 
 function nativeEvent(kiloSessionId: string, type: string): ControlPlaneEvent {
@@ -68,10 +163,7 @@ function nativeEvent(kiloSessionId: string, type: string): ControlPlaneEvent {
 
 async function recorded(stub: DurableObjectStub<SandboxSessionV2>) {
   return runInDurableObject(stub, async (_instance, state) => {
-    return (
-      (await state.storage.get<TestSessionIngestLiveState[]>(TEST_SESSION_INGEST_LIVE_STATE_KEY)) ??
-      []
-    );
+    return state.storage.kv.get<RecordedLiveState[]>(TEST_LIVE_STATE_KEY) ?? [];
   });
 }
 
@@ -404,7 +496,7 @@ describe('session live-state publications', () => {
   });
 
   it('publishes a leading activity change inside a conversation.event and one trailing edge', async () => {
-    const { stub, kiloSessionId } = await fixture();
+    const { stub, sessionId, kiloSessionId } = await fixture();
 
     await stub.onEvents({ events: [nativeEvent(kiloSessionId, 'session.shell.started')] });
     await waitFor(
@@ -412,10 +504,9 @@ describe('session live-state publications', () => {
       'the leading activity publication'
     );
     expect(
-      (await recorded(stub))
-        .filter(entry => entry.kind === 'background-activity')
-        .every(entry => entry.kiloUserId === 'live-state-user')
-    ).toBe(true);
+      (await recorded(stub)).find(entry => entry.kind === 'background-activity')
+        ?.cloudAgentSessionId
+    ).toBe(sessionId);
 
     // A second native event inside the coalescing window is suppressed.
     await stub.onEvents({ events: [nativeEvent(kiloSessionId, 'session.shell.ended')] });
@@ -438,5 +529,133 @@ describe('session live-state publications', () => {
     expect(
       (await recorded(stub)).filter(entry => entry.kind === 'background-activity')
     ).toHaveLength(2);
+  });
+
+  it('publishes a tenant roster trigger once the hosted status is readable', async () => {
+    const organizationId = crypto.randomUUID();
+    const { stub, sessionId, kiloSessionId } = await fixture(organizationId);
+    await runInDurableObject(stub, async (instance, state) => {
+      (instance as unknown as { env: Record<string, unknown> }).env = {
+        ...(instance as unknown as { env: Record<string, unknown> }).env,
+        SESSION_SYNC: createTestSessionSyncDouble(state.storage),
+        STS: createTestStsDouble(),
+      };
+      await writeTestSessionSyncSummaries(state.storage, [
+        {
+          sessionID: kiloSessionId,
+          tenant: { type: 'organization', id: organizationId },
+          title: null,
+          status: null,
+          statusUpdatedAt: null,
+          createdAt: 1,
+          updatedAt: 1,
+          lastActivityAt: 1,
+          cloudAgentSessionId: sessionId,
+          createdOnPlatform: 'cloud-agent-web',
+        },
+      ]);
+    });
+
+    const applied = await runInDurableObject(stub, async (instance, state) => {
+      await (instance as unknown as { initialized: Promise<void> }).initialized;
+      const result = await (
+        instance as unknown as {
+          mirrorHostedMetadata: (update: unknown) => Promise<unknown>;
+        }
+      ).mirrorHostedMetadata({
+        sessionId: kiloSessionId,
+        kiloUserId: 'live-state-user',
+        cloudAgentSessionId: sessionId,
+        status: 'busy',
+        occurredAt: new Date().toISOString(),
+        transitionId: '00000000000000000000000000',
+      });
+      return result;
+    });
+    expect(applied).toBe(true);
+    const metadata = await runInDurableObject(stub, async (_instance, state) =>
+      readTestSessionSyncMetadata(state.storage)
+    );
+    expect(metadata).toContainEqual(
+      expect.objectContaining({ sessionID: kiloSessionId, status: 'busy' })
+    );
+
+    await waitFor(
+      async () => (await recorded(stub)).some(entry => entry.kind === 'roster'),
+      'the roster read trigger'
+    );
+    expect((await recorded(stub)).find(entry => entry.kind === 'roster')).toEqual({
+      kind: 'roster',
+      cloudAgentSessionId: sessionId,
+    });
+  });
+
+  it('publishes the registration identity through the production transport', async () => {
+    const organizationId = crypto.randomUUID();
+    const registrationWorktreeId = `worktree_${crypto.randomUUID()}`;
+    const metadataWorktreeId = `worktree_${crypto.randomUUID()}`;
+    const { stub, sessionId, kiloSessionId } = await fixture(organizationId, {
+      recorder: false,
+      workspaceId: registrationWorktreeId,
+      metadataWorktreeId,
+    });
+    const posts: Array<{ identity: Record<string, unknown>; update: Record<string, unknown> }> = [];
+    try {
+      await installProductionPublisher(stub, posts);
+      await runInDurableObject(stub, async instance => {
+        (
+          instance as unknown as { liveState: { publishRoster: () => void } }
+        ).liveState.publishRoster();
+      });
+      await waitFor(async () => posts.length === 1, 'the production publication');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // The registration's workspace is authoritative over the metadata snapshot, and the tenant
+    // comes from the hydrated metadata.
+    expect(posts[0]?.identity).toEqual({
+      kiloUserId: 'live-state-user',
+      kiloSessionId,
+      cloudAgentSessionId: sessionId,
+      organizationId,
+      worktreeId: registrationWorktreeId,
+    });
+    expect(posts[0]?.update).toEqual({
+      kind: 'roster',
+      cloudAgentSessionId: sessionId,
+    });
+  });
+
+  it('publishes a sandbox frame with the registration worktree for a legacy scope', async () => {
+    const registrationWorktreeId = `worktree_${crypto.randomUUID()}`;
+    const { stub, sessionId } = await fixture(undefined, {
+      recorder: false,
+      workspaceId: registrationWorktreeId,
+    });
+    // The status stream opens, but its request omits the workspace because the credential scope is
+    // the session id, not the workspace: the frame must still name the registration's workspace.
+    const posts: Array<{ identity: Record<string, unknown>; update: Record<string, unknown> }> = [];
+    try {
+      await installProductionPublisher(stub, posts);
+      await runInDurableObject(stub, async instance => {
+        (
+          instance as unknown as { onSandboxStatusFrame: (data: unknown) => void }
+        ).onSandboxStatusFrame(
+          JSON.stringify({ streamEventType: 'cloud.sandbox.status', data: unavailableSnapshot })
+        );
+      });
+      await waitFor(async () => posts.length === 1, 'the sandbox-status publication');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(posts[0]?.identity.worktreeId).toBe(registrationWorktreeId);
+    expect(posts[0]?.update).toEqual({
+      kind: 'sandbox-status',
+      cloudAgentSessionId: sessionId,
+      worktreeId: registrationWorktreeId,
+      sandbox: unavailableSnapshot,
+    });
   });
 });

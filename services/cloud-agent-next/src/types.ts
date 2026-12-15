@@ -27,7 +27,6 @@ import type { E2eCallbackSink } from './persistence/E2eCallbackSink.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
 import { AGENT_SANDBOX_PROVIDERS, type AgentSandboxProvider } from './shared/sandbox-provider.js';
 import type { NotificationsBinding } from './notifications-binding.js';
-import type { SessionIngestBinding } from './session-ingest-binding.js';
 import type {
   ContainerBillingStatusRpcMethods,
   ContainerUsageRpcMethods,
@@ -593,8 +592,6 @@ export type Env = {
   STREAM_TICKET_NONCE_DO: DurableObjectNamespace<StreamTicketNonceDO>;
   /** e2e-only callback sink; bound only by the rendered e2e configs. */
   E2E_CALLBACK_SINK?: DurableObjectNamespace<E2eCallbackSink>;
-  /** Service binding for the session ingest worker */
-  SESSION_INGEST: SessionIngestBinding;
   SESSION_SYNC?: Fetcher;
   SECURITY_AUTO_ANALYSIS?: Fetcher;
   CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;

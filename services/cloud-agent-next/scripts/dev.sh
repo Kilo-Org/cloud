@@ -60,8 +60,19 @@ fi
 if [ "$has_environment" = 0 ]; then
   set -- "$@" --env dev
 fi
-if [ "$has_config" = 0 ] && [ -f "$service_dir/wrangler.kilo2-local.json" ]; then
+if [ -f "$service_dir/wrangler.kilo2-local.json" ]; then
   node -e 'const config = require(process.argv[1]); if (!config.env?.dev?.vars?.RUNTIME_KILO2_ORG_IDS) { console.error("Obsolete baked Kilo v2 configuration. Run node scripts/prepare-kilo2-local.mjs <organization-uuid> to select the downloaded runtime, or remove wrangler.kilo2-local.json for v1."); process.exit(1); }' "$service_dir/wrangler.kilo2-local.json"
+fi
+# Local dev provides an STS broker under `sts-local`, and the Worker needs it for Session Sync
+# internal tokens. A named `dev` environment cannot commit that binding: the repository rule
+# requires `sts-<env>`, and no `sts-dev` deployment exists. Add it to a generated copy instead,
+# which also keeps the repository config free of a local-only service.
+if [ "$has_config" = 0 ] && [ -f "$service_dir/wrangler.jsonc" ]; then
+  pnpm exec tsx "$script_dir/write-local-dev-config.ts"
+  set -- "$@" --config "$service_dir/wrangler.local-dev.json"
+  has_config=1
+fi
+if [ "$has_config" = 0 ] && [ -f "$service_dir/wrangler.kilo2-local.json" ]; then
   set -- "$@" --config "$service_dir/wrangler.kilo2-local.json"
 fi
 pnpm exec tsx "$script_dir/publish-runtime.ts" --local

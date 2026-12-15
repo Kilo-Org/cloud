@@ -1,10 +1,11 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
-import type { CanGenerateTitleForCloudAgentParams } from '@kilocode/session-ingest-contracts';
+import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { logger } from '../logger.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import {
+  lookupHostedSession,
   updateHostedSessionMetadata,
   type HostedLifecycleEnv,
 } from '../session-sync-hosted-lifecycle.js';
@@ -50,11 +51,11 @@ function readTitleResponse(output: unknown): string {
 }
 
 export async function generateSessionTitle(
-  env: Pick<Env, 'AI' | 'SESSION_INGEST'> & HostedLifecycleEnv,
+  env: Pick<Env, 'AI'> & HostedLifecycleEnv,
   metadata: Pick<SessionMetadata, 'identity' | 'auth'>,
   turn: ControlPlanePromptPayload['turn'],
   ctx?: SecretsExecutionContext
-): Promise<void> {
+): Promise<string | undefined> {
   const sessionId = metadata.auth.kiloSessionId;
   if (!env.AI || !sessionId) return;
   const prompt = (
@@ -73,19 +74,22 @@ export async function generateSessionTitle(
   const log = logger.withFields({ sessionId: metadata.identity.sessionId });
   // The Worker's strict contract parse rejects a malformed id; metadata keeps
   // the historical `string` shape because it also holds legacy `agent_` ids.
-  const session: CanGenerateTitleForCloudAgentParams = {
-    sessionId,
-    kiloUserId: metadata.identity.userId,
-    cloudAgentSessionId: metadata.identity
-      .sessionId as CanGenerateTitleForCloudAgentParams['cloudAgentSessionId'],
+  const identity = {
+    userId: metadata.identity.userId,
+    kiloSessionId: sessionId,
+    cloudAgentSessionId: metadata.identity.sessionId,
+    organizationId: metadata.identity.orgId ?? null,
   };
   try {
     const eligible = await withTimeout(
-      env.SESSION_INGEST.canGenerateTitleForCloudAgent(session),
+      lookupHostedSession(env, undefined, { userId: identity.userId, sessionId }),
       5000,
       'Session title eligibility check timed out'
     );
-    if (!eligible) return;
+    // A session Session Sync does not know keeps its current state. A creation placeholder is
+    // still eligible; a real title, including a user rename, is not.
+    if (!eligible.ok || eligible.summary === null) return;
+    if (!isDefaultSessionTitle(eligible.summary.title)) return;
   } catch {
     log.warn('Session title eligibility check failed');
     return;
@@ -158,48 +162,40 @@ export async function generateSessionTitle(
       );
     }
   }
-  if (title === undefined) return;
+  if (title === undefined) return undefined;
 
-  // Write to Session Sync first so the hosted summary index already has the generated title when
-  // `setGeneratedTitleForCloudAgent` triggers the sidebar's live workspace refresh below.
-  if (env.SESSION_SYNC !== undefined && env.STS !== undefined) {
-    try {
-      await withTimeout(
-        updateHostedSessionMetadata(env, ctx, {
-          kiloSessionId: sessionId,
-          cloudAgentSessionId: metadata.identity.sessionId,
-          userId: metadata.identity.userId,
-          organizationId: metadata.identity.orgId ?? null,
-          generatedTitle: title,
-          timeoutMs: 5000,
-        }),
-        5000,
-        'Session Sync title persistence timed out'
-      );
-    } catch (error) {
-      log
-        .withFields({
-          timedOut:
-            error instanceof Error && error.message === 'Session Sync title persistence timed out',
-        })
-        .warn('Session Sync title persistence failed');
-    }
-  }
-
+  // Write the generated title to Session Sync. The hosted summary carries it, and the sidebar and
+  // the open chat tab refresh from that summary.
+  if (env.SESSION_SYNC === undefined || env.STS === undefined) return undefined;
+  let delivered = false;
   try {
-    await withTimeout(
-      env.SESSION_INGEST.setGeneratedTitleForCloudAgent({
-        ...session,
-        title,
+    delivered = await withTimeout(
+      updateHostedSessionMetadata(env, ctx, {
+        ...identity,
+        generatedTitle: title,
+        timeoutMs: 5000,
       }),
       5000,
-      'Session title persistence timed out'
+      'Session Sync title persistence timed out'
     );
   } catch (error) {
     log
       .withFields({
-        timedOut: error instanceof Error && error.message === 'Session title persistence timed out',
+        timedOut:
+          error instanceof Error && error.message === 'Session Sync title persistence timed out',
       })
-      .warn('Session title persistence failed');
+      .warn('Session Sync title persistence failed');
+  }
+  if (!delivered) return undefined;
+  // The conditional write may refuse the title because a manual rename won the race. Only the
+  // applied title is announced to the open views.
+  try {
+    const read = await lookupHostedSession(env, ctx, {
+      userId: identity.userId,
+      sessionId: metadata.auth.kiloSessionId,
+    });
+    return read.ok && read.summary?.title === title ? title : undefined;
+  } catch {
+    return undefined;
   }
 }

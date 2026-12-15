@@ -3,6 +3,7 @@ import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, type OperationLedgerRow } from '@kilocode/db/schema';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as SessionAccessModule from '../../session-access.js';
 import {
   SELECTABLE_SANDBOX_ALLOCATIONS,
   getSandboxAllocationProvider,
@@ -16,7 +17,7 @@ import type * as SessionPlane from '../../session-identity.js';
 import type { TRPCContext } from '../../types.js';
 import type { WorktreeChatAdmission } from '../../worktree-chat-admission.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
-import { getWorktreeWorkspacePath } from '../../workspace.js';
+import { getWorktreeWorkspacePath, ISOLATED_CONTAINER_WORKSPACE_PATH } from '../../workspace.js';
 import {
   CreateWorktreeChatInput,
   continuedSiblingIntentFingerprint,
@@ -41,6 +42,7 @@ const {
   sealRuntimeAuthorizationMock,
   verifyKiloTokenForPolicyMock,
   logControlDiagnosticMock,
+  resolveCloneSourceMock,
 } = vi.hoisted(() => ({
   admitOperationMock: vi.fn(),
   markReconcilePendingMock: vi.fn(),
@@ -56,6 +58,12 @@ const {
   sealRuntimeAuthorizationMock: vi.fn(),
   verifyKiloTokenForPolicyMock: vi.fn(),
   logControlDiagnosticMock: vi.fn(),
+  resolveCloneSourceMock: vi.fn(),
+}));
+
+vi.mock('../../session-access.js', async importOriginal => ({
+  ...(await importOriginal<typeof SessionAccessModule>()),
+  resolveCloneSource: resolveCloneSourceMock,
 }));
 
 vi.mock('@kilocode/db/operation-ledger', () => ({
@@ -66,6 +74,13 @@ vi.mock('@kilocode/db/operation-ledger', () => ({
 }));
 
 vi.mock('../../db/pg.js', () => ({ getPgDb: getPgDbMock }));
+vi.mock('../../persistence/hosted-session-ownership.js', () => ({
+  createHostedSessionOwnership: createSessionForCloudAgentMock,
+  rollbackHostedSessionOwnership: deleteSessionForCloudAgentMock,
+}));
+vi.mock('../../persistence/hosted-session-deletion.js', () => ({
+  deleteHostedWorkspaceSession: vi.fn(async () => ({ success: true, deletedSessionIds: [] })),
+}));
 
 vi.mock('../../sandbox-control/diagnostics.js', () => ({
   logControlDiagnostic: logControlDiagnosticMock,
@@ -313,12 +328,15 @@ function fixture(options?: {
   const sourceStub = {
     getMetadata: vi.fn().mockResolvedValue(metadata),
     getAvailableCommands: vi.fn().mockResolvedValue({ commands: [{ name: 'profile-check' }] }),
+    getSessionHistorySource: vi.fn().mockResolvedValue('v2'),
   };
   const destinationStub = {
     getMetadata: vi.fn().mockResolvedValue(null),
     getRuntimeAuthorizationStatus: vi.fn().mockResolvedValue('legacy'),
     registerSessionFromMetadata: vi.fn().mockResolvedValue({ success: true }),
     createSessionWithInitialAdmission: vi.fn(),
+    hasCompletedCloneSeed: vi.fn().mockResolvedValue(false),
+    seedClonedHistory: vi.fn().mockResolvedValue({ success: true }),
   };
   const sandboxSessionNamespace = {
     idFromName: vi.fn((name: string) => name),
@@ -350,10 +368,6 @@ function fixture(options?: {
       SANDBOX_SESSION: sandboxSessionNamespace,
       CLOUD_AGENT_SESSION: legacySessionNamespace,
       SANDBOX_CONTROL: sandboxControlNamespace,
-      SESSION_INGEST: {
-        createSessionForCloudAgent: createSessionForCloudAgentMock,
-        deleteSessionForCloudAgent: deleteSessionForCloudAgentMock,
-      },
     },
   } as unknown as TRPCContext;
   const input = {
@@ -413,6 +427,11 @@ beforeEach(() => {
   );
   settleOperationMock.mockResolvedValue({ settled: true });
   deleteSessionForCloudAgentMock.mockResolvedValue(undefined);
+  resolveCloneSourceMock.mockResolvedValue({
+    kiloSessionId: SOURCE_KILO_SESSION_ID,
+    organizationId: null,
+    cloudAgentSessionId: SOURCE_WORKSPACE_ID,
+  });
   verifyKiloTokenForPolicyMock.mockResolvedValue({ claims: {} });
   createRuntimeAuthorizationMock.mockResolvedValue({
     authorization: { id: 'destination-authorization', state: 'active' },
@@ -483,6 +502,7 @@ describe('createWorktreeChat request validation and authorization', () => {
     ).resolves.toMatchObject({ kiloSessionId: proposed });
     expect(generateKiloSessionIdMock).not.toHaveBeenCalled();
     expect(createSessionForCloudAgentMock).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({ sessionId: proposed })
     );
   });
@@ -1408,7 +1428,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
         createIntentFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
       })
     );
-    expect(createSessionForCloudAgentMock).toHaveBeenCalledWith({
+    expect(createSessionForCloudAgentMock).toHaveBeenCalledWith(expect.anything(), {
       sessionId: DESTINATION_KILO_SESSION_ID,
       kiloUserId: USER_ID,
       cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
@@ -1928,11 +1948,13 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
       const output = JSON.stringify([body, logControlDiagnosticMock.mock.calls]);
       expect(output).not.toContain(rawError);
       expect(output).not.toContain('unexpected_internal_detail');
-      expect(deleteSessionForCloudAgentMock).toHaveBeenCalledExactlyOnceWith({
-        sessionId: DESTINATION_KILO_SESSION_ID,
-        kiloUserId: USER_ID,
-        onlyIfEmpty: true,
-      });
+      expect(deleteSessionForCloudAgentMock).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({
+          sessionId: DESTINATION_KILO_SESSION_ID,
+          kiloUserId: USER_ID,
+        })
+      );
       expect(settleOperationMock).toHaveBeenCalledExactlyOnceWith(db, {
         rowId: LEDGER_ROW_ID,
         status: 'failed',
@@ -2240,8 +2262,7 @@ describe('continuedSiblingIntentFingerprint', () => {
 });
 
 describe('runSiblingCreate clone registration rollback', () => {
-  function cloneSource(): WorktreeSource {
-    const metadata = sourceMetadata();
+  function cloneSource(metadata = sourceMetadata()): WorktreeSource {
     if (!metadata.workspace || !metadata.repository) {
       throw new Error('source fixture is incomplete');
     }
@@ -2254,11 +2275,15 @@ describe('runSiblingCreate clone registration rollback', () => {
     } as WorktreeSource;
   }
 
-  function cloneRun(context: TRPCContext, db: WorkerDb): SiblingCreateRun {
+  function cloneRun(
+    context: TRPCContext,
+    db: WorkerDb,
+    metadata = sourceMetadata()
+  ): SiblingCreateRun {
     return {
       db,
       ctx: context,
-      source: cloneSource(),
+      source: cloneSource(metadata),
       intent: 'continue_workspace_session',
       operationKey: OPERATION_KEY,
       organizationId: undefined,
@@ -2274,6 +2299,167 @@ describe('runSiblingCreate clone registration rollback', () => {
     };
   }
 
+  function placedMetadata(): SessionMetadata {
+    const metadata = sourceMetadata();
+    if (!metadata.workspace) throw new Error('source fixture is incomplete');
+    return {
+      ...metadata,
+      workspace: {
+        ...metadata.workspace,
+        sandboxId: `sbx-${'a'.repeat(48)}`,
+        sandboxKind: 'isolated',
+      },
+    };
+  }
+
+  it('seeds the continuation source before ownership and registration', async () => {
+    const { context, db, destinationStub } = fixture();
+
+    await runSiblingCreate(cloneRun(context, db));
+
+    expect(destinationStub.seedClonedHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        destinationKiloSessionId: DESTINATION_KILO_SESSION_ID,
+        sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+        sourceCloudAgentSessionId: SOURCE_WORKSPACE_ID,
+        userId: USER_ID,
+        organizationId: null,
+      })
+    );
+    expect(destinationStub.seedClonedHistory.mock.invocationCallOrder[0]).toBeLessThan(
+      createSessionForCloudAgentMock.mock.invocationCallOrder[0]!
+    );
+    expect(createSessionForCloudAgentMock.mock.invocationCallOrder[0]).toBeLessThan(
+      destinationStub.registerSessionFromMetadata.mock.invocationCallOrder[0]!
+    );
+  });
+
+  it('resolves a placed sandbox directory with its stored kind', async () => {
+    const metadata = placedMetadata();
+    const { context, db, destinationStub } = fixture({ metadata });
+
+    await runSiblingCreate(cloneRun(context, db, metadata));
+
+    expect(destinationStub.seedClonedHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: ISOLATED_CONTAINER_WORKSPACE_PATH })
+    );
+    expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves ownership unpublished on a transient clone-seed failure', async () => {
+    const { context, db, destinationStub } = fixture();
+    destinationStub.hasCompletedCloneSeed.mockRejectedValueOnce(new Error('do unavailable'));
+
+    await expect(runSiblingCreate(cloneRun(context, db))).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.anything(), {
+      rowId: LEDGER_ROW_ID,
+    });
+    expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
+    expect(deleteSessionForCloudAgentMock).not.toHaveBeenCalled();
+    expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+  });
+
+  it('settles a definitive clone-seed rejection before ownership publication', async () => {
+    const { context, db, destinationStub } = fixture();
+    destinationStub.seedClonedHistory.mockResolvedValueOnce({
+      success: false,
+      error: 'source_access_denied',
+    });
+
+    await expect(runSiblingCreate(cloneRun(context, db))).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'worktree_chat_creation_failed',
+    });
+    expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
+    expect(deleteSessionForCloudAgentMock).not.toHaveBeenCalled();
+    expect(settleOperationMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ rowId: LEDGER_ROW_ID, status: 'failed' })
+    );
+    expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+  });
+
+  it('keeps a sibling a concurrent attempt registered when the retry seed fails', async () => {
+    const progress = {
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+      createIntentFingerprint: 'a'.repeat(64),
+    };
+    const registeredMetadata = sourceMetadata({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+    });
+    const { context, db, destinationStub } = fixture({ ownershipResults: [[]] });
+    destinationStub.getMetadata
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(registeredMetadata);
+    destinationStub.seedClonedHistory.mockResolvedValueOnce({
+      success: false,
+      error: 'source_access_denied',
+    });
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'takeover',
+      row: ledgerRow({
+        intent: 'continue_workspace_session',
+        status: 'pending',
+        canonical_result: progress,
+      }),
+    });
+
+    await expect(runSiblingCreate(cloneRun(context, db))).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'source_access_denied',
+    });
+    expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.anything(), {
+      rowId: LEDGER_ROW_ID,
+    });
+    expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
+    expect(deleteSessionForCloudAgentMock).not.toHaveBeenCalled();
+
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_settled',
+      row: ledgerRow({
+        intent: 'continue_workspace_session',
+        status: 'completed',
+        canonical_result: progress,
+      }),
+    });
+    const replayed = await runSiblingCreate({
+      ...cloneRun(context, db),
+      mapProgress: (result, replayed) => ({
+        cloudAgentSessionId: result.cloudAgentSessionId,
+        kiloSessionId: result.kiloSessionId,
+        worktreeId: result.worktreeId,
+        replayed,
+      }),
+    });
+    expect(replayed).toEqual({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+      replayed: true,
+    });
+  });
+
+  it('reports creation in progress when another path settled the failed create', async () => {
+    const { context, db, destinationStub } = fixture();
+    destinationStub.seedClonedHistory.mockResolvedValueOnce({
+      success: false,
+      error: 'source_access_denied',
+    });
+    settleOperationMock.mockResolvedValueOnce({ settled: false, row: null });
+
+    await expect(runSiblingCreate(cloneRun(context, db))).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
+    expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+  });
+
   it('cleans up a cloned destination by clone source on registration rejection', async () => {
     const { context, db, destinationStub } = fixture();
     destinationStub.registerSessionFromMetadata.mockResolvedValueOnce({
@@ -2285,11 +2471,13 @@ describe('runSiblingCreate clone registration rollback', () => {
       code: 'INTERNAL_SERVER_ERROR',
       message: 'worktree_chat_registration_failed',
     });
-    expect(deleteSessionForCloudAgentMock).toHaveBeenCalledWith({
-      sessionId: DESTINATION_KILO_SESSION_ID,
-      kiloUserId: USER_ID,
-      cloneSourceSessionId: SOURCE_KILO_SESSION_ID,
-    });
+    expect(deleteSessionForCloudAgentMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionId: DESTINATION_KILO_SESSION_ID,
+        kiloUserId: USER_ID,
+      })
+    );
   });
 
   it('registers a callback-created sibling with its preissued authorization and destination', async () => {
@@ -2335,10 +2523,12 @@ describe('runSiblingCreate clone registration rollback', () => {
       code: 'INTERNAL_SERVER_ERROR',
       message: 'worktree_chat_registration_failed',
     });
-    expect(deleteSessionForCloudAgentMock).toHaveBeenCalledWith({
-      sessionId: DESTINATION_KILO_SESSION_ID,
-      kiloUserId: USER_ID,
-      onlyIfEmpty: true,
-    });
+    expect(deleteSessionForCloudAgentMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionId: DESTINATION_KILO_SESSION_ID,
+        kiloUserId: USER_ID,
+      })
+    );
   });
 });

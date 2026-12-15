@@ -15,6 +15,7 @@ import {
   encodeCloudAgentRootSessionsCursor,
   encodeKiloSdkMessagesCursor,
 } from '@kilocode/session-ingest-contracts';
+import { clearTestSessionSyncState, writeTestSessionSyncSummaries } from './session-sync-double.js';
 import type {
   CloudAgentRootSessionSummary,
   CloudAgentRootSessionsPage,
@@ -31,7 +32,7 @@ import type {
   ResolveCloudAgentRootSessionForKiloSessionResult,
   SessionIngestBinding,
   SessionIngestRpcMethods,
-} from '../../../src/session-ingest-binding.js';
+} from '@kilocode/session-ingest-contracts';
 
 export const TEST_SESSION_INGEST_ROOTS_KEY = 'test:session-ingest:roots';
 export const TEST_SESSION_INGEST_MESSAGES_KEY = 'test:session-ingest:messages';
@@ -103,6 +104,26 @@ export async function writeTestSessionIngestState(
 ): Promise<void> {
   if (state.roots !== undefined) {
     await storage.put(TEST_SESSION_INGEST_ROOTS_KEY, [...state.roots]);
+    // The facade resolves a root through the Session Sync summary index. A fixture that seeds
+    // the retired ingest roots seeds the same roots here, so the resolution path under test is
+    // the production one.
+    await writeTestSessionSyncSummaries(
+      storage,
+      state.roots.map(root => ({
+        sessionID: root.kiloSessionId,
+        tenant: root.organizationId
+          ? { type: 'organization' as const, id: root.organizationId }
+          : { type: 'user' as const, id: 'test-user' },
+        title: root.title ?? null,
+        status: 'idle',
+        statusUpdatedAt: null,
+        createdAt: root.created ?? 1,
+        updatedAt: root.updated ?? 1,
+        lastActivityAt: root.updated ?? 1,
+        cloudAgentSessionId: root.cloudAgentSessionId,
+        createdOnPlatform: 'cloud-agent-web',
+      }))
+    );
   }
   if (state.messages !== undefined)
     await storage.put(TEST_SESSION_INGEST_MESSAGES_KEY, state.messages);
@@ -118,6 +139,7 @@ export async function clearTestSessionIngestState(storage: StorageLike): Promise
     TEST_SESSION_INGEST_SNAPSHOTS_KEY,
     TEST_SESSION_INGEST_LIVE_STATE_KEY,
   ]);
+  await clearTestSessionSyncState(storage);
 }
 
 function pageRoots(

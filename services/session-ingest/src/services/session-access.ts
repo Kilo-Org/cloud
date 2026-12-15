@@ -1,12 +1,17 @@
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
-import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-utils/cloud-agent-session-access';
+import {
+  queryAccessibleKiloSessionWithSessionScope,
+  queryRetiringHostedSession,
+} from '@kilocode/worker-utils/cloud-agent-session-access';
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import type { IngestBatch } from '../types/session-sync';
 import { dbFailureFields } from '../util/db-failure';
 import { readCommittedSessionRetirement } from './session-creation-fence';
+import { readHostedSessionSummary } from './hosted-share';
+import { hasOrganizationAccess } from '@kilocode/worker-utils';
 
 export type AccessibleKiloSession = {
   kiloSessionId: string;
@@ -83,6 +88,61 @@ export async function confirmPersonalDiffUpload(
   return (await isPersonalDiffSession(env, kiloUserId, kiloSessionId)) ? true : undefined;
 }
 
+/**
+ * A rowless hosted chat has no legacy row: its existence, tenant and Cloud Agent binding come from
+ * the Session Sync summary index. The caller keeps its normal tenant rule, and an organization
+ * session still requires live membership.
+ */
+async function hostedSummarySession(
+  env: Env,
+  params: ResolveAccessibleKiloSessionParams
+): Promise<AccessibleKiloSession | null> {
+  const summary = await readHostedSessionSummary(env, {
+    userId: params.kiloUserId,
+    sessionId: params.kiloSessionId,
+  });
+  if (summary === null || summary.cloudAgentSessionId === null) return null;
+  // The DB paths enforce the asserted Cloud Agent scope; this fallback must answer for exactly
+  // that scope or a caller can reach a rowless session under another runtime binding.
+  if (
+    params.expectedCloudAgentSessionScopeId !== undefined &&
+    summary.cloudAgentSessionId !== params.expectedCloudAgentSessionScopeId
+  ) {
+    return null;
+  }
+  const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
+  if (params.personalOnly && organizationId !== null) return null;
+  if (
+    params.expectedOrganizationId !== undefined &&
+    organizationId !== params.expectedOrganizationId
+  )
+    return null;
+  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+  if (
+    organizationId !== null &&
+    !(await hasOrganizationAccess(db, {
+      kiloUserId: params.kiloUserId,
+      organizationId,
+    }))
+  )
+    return null;
+  // A summary stays live until its tombstone reaches Session Sync. A retired session, or one
+  // named by a workspace whose deletion started or completed, is already gone for access.
+  if (
+    await queryRetiringHostedSession(db, {
+      kiloUserId: params.kiloUserId,
+      kiloSessionId: params.kiloSessionId,
+      organizationId,
+    })
+  )
+    return null;
+  return {
+    kiloSessionId: params.kiloSessionId,
+    organizationId,
+    cloudAgentSessionScopeId: summary.cloudAgentSessionId,
+  };
+}
+
 export async function resolveAccessibleKiloSession(
   env: Env,
   params: ResolveAccessibleKiloSessionParams
@@ -91,7 +151,7 @@ export async function resolveAccessibleKiloSession(
     // An upload can move a session into an organization after a cached personal admission, so
     // this read never trusts the cache. The manifest is checked first: a rowless hosted chat is
     // still a personal session, and the legacy row is only the transition fallback.
-    return queryAccessibleKiloSessionWithSessionScope(
+    const session = await queryAccessibleKiloSessionWithSessionScope(
       getWorkerDb(env.HYPERDRIVE.connectionString),
       {
         kiloUserId: params.kiloUserId,
@@ -102,12 +162,14 @@ export async function resolveAccessibleKiloSession(
           : { expectedCloudAgentSessionScopeId: params.expectedCloudAgentSessionScopeId }),
       }
     );
+    return session ?? (await hostedSummarySession(env, params));
   }
   if (params.expectedOrganizationId !== undefined) {
-    return queryAccessibleKiloSessionWithSessionScope(
+    const session = await queryAccessibleKiloSessionWithSessionScope(
       getWorkerDb(env.HYPERDRIVE.connectionString),
       params
     );
+    return session ?? (await hostedSummarySession(env, params));
   }
 
   const cached = await getSessionAccessCacheDO(env, {
@@ -132,7 +194,9 @@ export async function resolveAccessibleKiloSession(
   }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-  const session = await queryAccessibleKiloSessionWithSessionScope(db, params);
+  const session =
+    (await queryAccessibleKiloSessionWithSessionScope(db, params)) ??
+    (await hostedSummarySession(env, params));
   if (!session) {
     return null;
   }

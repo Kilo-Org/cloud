@@ -3,6 +3,12 @@ import type { Env, TRPCContext } from '../../types.js';
 import { router } from '../auth.js';
 import { getHostedWorkspaceStatus, hourlyMicrodollars } from './hosted-workspace-status.js';
 
+const readMocks = vi.hoisted(() => ({ workspace: vi.fn(), status: vi.fn() }));
+vi.mock('../../persistence/hosted-workspace-read.js', () => ({
+  getHostedWorkspace: (...args: unknown[]) => readMocks.workspace(...args),
+  getHostedWorkspaceStatus: (...args: unknown[]) => readMocks.status(...args),
+}));
+
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   getDb: vi.fn(),
@@ -97,10 +103,12 @@ function fixture(
     dbRows?: unknown[][];
   } = {}
 ) {
-  const getCloudAgentWorkspace = vi.fn(async () =>
+  const getCloudAgentWorkspace = readMocks.workspace;
+  getCloudAgentWorkspace.mockImplementation(async () =>
     options.workspace === undefined ? workspace() : options.workspace
   );
-  const getCloudAgentWorkspaceStatus = vi.fn(async () =>
+  const getCloudAgentWorkspaceStatus = readMocks.status;
+  getCloudAgentWorkspaceStatus.mockImplementation(async () =>
     options.status === undefined ? status() : options.status
   );
   const getWorkspaceRuntimeStatus = vi.fn(async () =>
@@ -146,7 +154,7 @@ function fixture(
   mocks.getDb.mockReturnValue({ select });
   mocks.hasOrganizationAccess.mockResolvedValue(true);
   const ctx = {
-    env: { SESSION_INGEST: { getCloudAgentWorkspace, getCloudAgentWorkspaceStatus } } as never,
+    env: {} as never,
     userId,
     authToken: 'authenticated-user-token',
     request: new Request('https://worker.test/trpc/getHostedWorkspaceStatus'),
@@ -200,9 +208,10 @@ describe('getHostedWorkspaceStatus', () => {
     expect(test.getWorkspaceRuntimeStatus).toHaveBeenCalledTimes(1);
     expect(test.prepare).not.toHaveBeenCalled();
     expect(test.deliver).not.toHaveBeenCalled();
-    expect(test.getCloudAgentWorkspaceStatus).toHaveBeenCalledWith({
+    expect(test.getCloudAgentWorkspaceStatus).toHaveBeenCalledWith(expect.anything(), undefined, {
       kiloUserId: userId,
       workspaceId,
+      organizationId: null,
       authorizedWorkspace: {
         userId,
         organizationId: null,

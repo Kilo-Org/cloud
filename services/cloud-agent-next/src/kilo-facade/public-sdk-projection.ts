@@ -12,7 +12,7 @@ import type {
   KiloSdkStoredMessage,
   KiloSdkToolState,
   KiloSdkUserMessage,
-} from '../session-ingest-binding.js';
+} from '@kilocode/session-ingest-contracts';
 
 export function publicCloudAgentDirectory(kiloSessionId: string): string {
   return `/cloud-agent/sessions/${kiloSessionId}`;

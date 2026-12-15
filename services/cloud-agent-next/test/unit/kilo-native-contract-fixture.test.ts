@@ -118,6 +118,31 @@ const messages: KiloSdkStoredMessage[] = [
 ];
 const nextCursor = encodeKiloSdkMessagesCursor({ id: 'msg_user_1', time: 110 });
 
+const nativeSessionInfo: KiloSdkSessionInfo = {
+  id: kiloSessionId,
+  slug: kiloSessionId,
+  projectID: 'project_fixture',
+  directory: publicCloudAgentDirectory(kiloSessionId),
+  title: 'Fixture session',
+  version: '0.0.0',
+  time: { created: 1, updated: 2 },
+};
+
+const nativeHistoryPage = {
+  source: {
+    version: 'v2' as const,
+    session: {
+      id: kiloSessionId,
+      location: { directory: publicCloudAgentDirectory(kiloSessionId) },
+      time: { created: 1, updated: 2 },
+    },
+  },
+  info: { id: kiloSessionId, title: 'Fixture session' },
+  messages: [],
+  nextCursor: null,
+  omittedItemCount: 0,
+};
+
 function facadeFixture(options: { workspaceStopRetry?: true } = {}) {
   hostedRootList.items = [listedSession];
   hostedRootList.calls = [];
@@ -126,9 +151,7 @@ function facadeFixture(options: { workspaceStopRetry?: true } = {}) {
     items: [listedSession],
     nextCursor: 'internal-list-cursor',
   }));
-  const getCloudAgentRootSessionMessages = vi.fn<
-    Env['SESSION_INGEST']['getCloudAgentRootSessionMessages']
-  >(async () => ({
+  const getCloudAgentRootSessionMessages = vi.fn(async () => ({
     kiloSessionId,
     cloudAgentSessionId,
     history: { messages, nextCursor, omittedItemCount: 0 },
@@ -155,7 +178,9 @@ function facadeFixture(options: { workspaceStopRetry?: true } = {}) {
       idFromName: vi.fn(),
       get: vi.fn(() => ({
         answer,
-        getSessionHistorySource: vi.fn(async () => 'v1'),
+        getSessionHistorySource: vi.fn(async () => 'v2'),
+        getNativeSessionInfo: vi.fn(async () => ({ kind: 'value', info: nativeSessionInfo })),
+        getSessionMessagesPage: vi.fn(async () => nativeHistoryPage),
         stop: async () => ({ state: 'workspace-stop-retry' as const }),
       })),
     },
@@ -388,37 +413,6 @@ describe('kilo native contract fixture', () => {
       error: 'KILO_SESSION_LIST_SELECTOR_UNSUPPORTED',
     });
     expect(hostedRootList.calls).toHaveLength(1);
-  });
-
-  it('records message pagination headers and follows the before cursor on the message route', async () => {
-    const { contract } = await loadContract();
-    const page = contract.fixtures.messagePage;
-    const fixture = facadeFixture();
-    const response = await fixture.handle(pageRequest(page));
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual(page.response);
-    expect(paginationHeaders(contract, response)).toEqual(page.headers);
-    expect(page.headers[contract.headers.nextCursor]).toBe(nextCursor);
-    const nextLink = page.headers[contract.headers.linkNext].match(/^<([^>]+)>; rel="next"$/);
-    expect(nextLink).not.toBeNull();
-    if (!nextLink) throw new Error('Expected a next message page link');
-    fixture.getCloudAgentRootSessionMessages.mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId,
-      history: { messages: [], nextCursor: null, omittedItemCount: 0 },
-    });
-    const lastPage = await fixture.handle(new Request(nextLink[1]));
-    expect(lastPage.status).toBe(200);
-    await expect(lastPage.json()).resolves.toEqual([]);
-    expect(fixture.getCloudAgentRootSessionMessages).toHaveBeenLastCalledWith({
-      kiloUserId: userId,
-      kiloSessionId,
-      limit: 1,
-      before: nextCursor,
-    });
-    expect(paginationHeaders(contract, lastPage)).toEqual({
-      [contract.headers.omittedItemCount]: '0',
-    });
   });
 
   it('records the real stopped-runtime error body', async () => {

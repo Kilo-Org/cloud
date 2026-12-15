@@ -1238,9 +1238,8 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   /**
-   * Arms the alarm that finishes a deletion whose tombstone is about to commit. A quiet
-   * hosted_explicit session has no retention deadline, so without this alarm a stop between the
-   * tombstone commit and the first sweep would leave its creator-index row and tenant admission
+   * Arms the alarm that finishes a deletion whose tombstone is about to commit. A stop between the
+   * tombstone commit and the first sweep must not leave its creator-index row and tenant admission
    * behind. An earlier alarm is never delayed.
    */
   private async armDeletionRecovery(): Promise<void> {
@@ -1576,12 +1575,19 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   /**
-   * A hosted session has no automatic idle expiry: it waits for explicit hosted deletion or account
-   * erasure. A local idle session keeps the exact 90-day deadline.
+   * One uniform service-wide retention for every session, hosted or local. Explicit hosted
+   * ownership and producer fencing stay separate concerns; retention is not one of them. The
+   * deadline follows the latest trusted mark: a transcript write or a trusted activity update.
+   * A hosted chat that reports only status or activity therefore stays alive, while a read or an
+   * upload reservation does not extend retention.
    */
-  private retentionDeadline(meta: session.Meta): number | null {
-    if (meta.retention_policy === 'hosted_explicit') return null;
-    return (meta.last_write_at || meta.updated_at) + RETENTION_MS;
+  private retentionDeadline(meta: session.Meta): number {
+    const written = meta.last_write_at || meta.updated_at;
+    // Two trusted writers store a caller-supplied activity mark without a cap. Clamp it against
+    // `updated_at`, which every writer sets to the server's now: a future value then expires on
+    // its first window instead of sliding the deadline forward at every evaluation.
+    const activity = Math.min(meta.last_activity_at ?? 0, meta.updated_at);
+    return Math.max(written, activity) + RETENTION_MS;
   }
 
   private async scheduleSweep(): Promise<void> {

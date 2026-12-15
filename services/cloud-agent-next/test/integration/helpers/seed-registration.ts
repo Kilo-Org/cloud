@@ -1,5 +1,4 @@
 import { runInDurableObject } from 'cloudflare:test';
-import { markHistoryHydrated } from '../../../src/control-plane/session/history-hydration.js';
 import type {
   ControlPlaneSessionRegistration,
   SandboxSessionV2,
@@ -15,7 +14,6 @@ export async function seedRegistration(
   registration: ControlPlaneSessionRegistration
 ): Promise<void> {
   await runInDurableObject(stub, async (instance, state) => {
-    markHistoryHydrated(state.storage);
     await state.storage.put('control_plane_session', registration);
     Object.assign(instance, { registration });
   });

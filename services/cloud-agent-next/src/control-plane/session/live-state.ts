@@ -125,6 +125,15 @@ export function createSessionLiveStatePublisher(input: {
       deliver({ kind: 'wakeup', cloudAgentSessionId: input.cloudAgentSessionId }, 'single');
     },
 
+    /**
+     * A tenant-scoped roster read trigger, sent once a hosted summary is readable. A hosted chat
+     * has no legacy row, so the roster cannot learn about it from a session event; the authorized
+     * roster read is the authority.
+     */
+    publishRoster(): void {
+      deliver({ kind: 'roster', cloudAgentSessionId: input.cloudAgentSessionId }, 'single');
+    },
+
     publishSandboxStatus(sandbox: unknown, worktreeId: string | null): void {
       deliver(
         {

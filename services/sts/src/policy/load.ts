@@ -452,7 +452,7 @@ export function loadPolicyDocuments(
   // One Cloudflare script tag names one Worker in the account: two policies mapping the same tag
   // would let either identity mint a token scoped to that script. The identity Workers' scripts
   // and their exact production tag values stay exclusive to their dedicated deploy policies, so no
-  // other identity can mint for sts, uts, uts-feed or audit-relay. Kept directly in
+  // other identity can mint for sts, uts, uts-feed, audit-relay or internal-read-proxy. Kept directly in
   // `loadPolicyDocuments` so `test/repo/codeowners.test.ts` reads the exact private map
   // without exporting it.
   const DEDICATED_SCRIPT_OWNERS: Readonly<Record<string, string>> = {
@@ -460,12 +460,14 @@ export function loadPolicyDocuments(
     uts: 'ci-deploy-uts',
     'uts-feed': 'ci-deploy-uts-feed',
     'audit-relay': 'ci-deploy-audit-relay',
+    'internal-read-proxy': 'ci-deploy-internal-read-proxy',
   };
   const DEDICATED_TAG_OWNERS: Readonly<Record<string, string>> = {
     '1c85818c62ee49379f27b2592db9330a': 'ci-deploy-sts',
     b9f7077af4ae4addbe235d82385fe75f: 'ci-deploy-uts',
     '944c7e786101476f93d024c78517d17b': 'ci-deploy-uts-feed',
     '154c59e51d944e0bbd17e07a3eb5e334': 'ci-deploy-audit-relay',
+    cec5847b0e364a1389272729d561a5cf: 'ci-deploy-internal-read-proxy',
   };
   const parsedByFile = new Map<string, Policy>();
   const policyForFile = (file: string): Policy => {

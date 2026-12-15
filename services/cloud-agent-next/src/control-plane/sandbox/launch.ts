@@ -1,6 +1,7 @@
 import { withTimeout } from '@kilocode/worker-utils';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
+import { awsRequestCode } from '../../byoc/aws-errors.js';
 import { ByocVercelProviderError } from '../../byoc/vercel-provider.js';
 import { assertContainerAccountAvailable } from '../../container-account-admission.js';
 import { getContainerCapacityFailureReason } from '../../container-concurrency.js';
@@ -350,13 +351,29 @@ export async function runCreate(
         retainedWorkspace && requiresSandboxV1(db)
           ? (await owners.stop.read()).retainedDisk
           : undefined;
-      const retainedAvailable =
-        retainedWorkspace &&
-        (await withTimeout(
-          retainedWorkspace.available(verifiedDisk?.providerRef),
-          remainingMs(createDeadline),
-          'Retained workspace lookup timed out'
-        ));
+      let retainedAvailable = false;
+      if (retainedWorkspace) {
+        try {
+          retainedAvailable = await withTimeout(
+            retainedWorkspace.available(verifiedDisk?.providerRef),
+            remainingMs(createDeadline),
+            'Retained workspace lookup timed out'
+          );
+        } catch (error) {
+          // The retry starts only after the failed attempt's teardown confirmed. While the
+          // teardown still owns the workspace record, fail with the previous failure instead of
+          // starting a create that can only report 'stopping'.
+          if (
+            state.createAttempt > 1 &&
+            error instanceof ProviderCreationError &&
+            error.code === 'stopping'
+          ) {
+            await owners.routes.failCreation(allocationId, false, 'sandbox_create_failed');
+            return;
+          }
+          throw error;
+        }
+      }
       if (verifiedDisk !== undefined && !retainedAvailable)
         throw new ProviderCreationError('stopping');
       if (retainedAvailable) {
@@ -761,6 +778,9 @@ export async function runCreate(
       // launch, so it keeps the ordinary create budget.
       const transientStorage =
         error instanceof RuntimeReleaseStorageError && error.transient && createdRef === null;
+      // This is the one owner of permanence for the log and the branch below, so a permanent
+      // provider failure is never logged as retryable.
+      const providerFailure = providerFailureReason(error);
       logControlDiagnostic(
         'create_failed',
         {
@@ -772,9 +792,11 @@ export async function runCreate(
           launchFailure,
           transientStorage,
           permanentReason:
-            error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none',
+            providerFailure ??
+            (error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none'),
           errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
           cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+          awsCode: awsRequestCode(error),
         },
         'warn'
       );
@@ -793,7 +815,6 @@ export async function runCreate(
         await owners.routes.failCreation(allocationId, false, 'billing_unavailable');
         return;
       }
-      const providerFailure = providerFailureReason(error);
       if (providerFailure) {
         await owners.routes.failCreation(
           allocationId,

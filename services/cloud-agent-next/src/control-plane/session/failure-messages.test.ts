@@ -31,6 +31,12 @@ describe('immediateFailureText', () => {
     );
   });
 
+  it('names the EC2 account quota and the account owner action before a message settles', () => {
+    expect(immediateFailureText('byoc_aws_quota_exceeded')).toBe(
+      'The AWS account reached an EC2 quota limit (volumes, vCPU, instances, IP addresses or Spot capacity). Free unused resources or request a quota increase in the AWS account, then try again.'
+    );
+  });
+
   it('keeps other reasons and free text unchanged until settlement', () => {
     expect(immediateFailureText('sandbox_create_failed')).toBe('sandbox_create_failed');
     expect(immediateFailureText('A specific failure')).toBe('A specific failure');

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
+import { awsEc2RequestRejected } from '../byoc/aws-errors.js';
 import {
   AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_TAGS,
@@ -18,6 +19,7 @@ import {
   type AwsEc2Instance,
 } from '@kilocode/worker-utils/aws-ec2-client';
 import type { AwsEc2ObjectStore } from '../agent-sandbox/aws/object-store.js';
+import { logger } from '../logger.js';
 import { renderAwsLaunchDocument } from './aws-launch-document.js';
 import {
   ProviderCreationError,
@@ -236,12 +238,32 @@ export function createAwsEc2Lifecycle(deps: {
           await runtime.assertTierSupport(instanceType, deadlineAt);
         workspace = await write({ ...workspace, submittedAt: now() });
       }
-      vm = await ec2.runInstance(
-        workspace.config,
-        workspace.generation,
-        workspace.imageId,
-        instanceType
-      );
+      try {
+        vm = await ec2.runInstance(
+          workspace.config,
+          workspace.generation,
+          workspace.imageId,
+          instanceType
+        );
+      } catch (error) {
+        // AWS rejected the request, so no instance exists. Clear the submission marker so the
+        // cleanup of this failed attempt can finish at once, and the bounded create retry starts
+        // a fresh sandbox instead of reporting this teardown. A failed write keeps the
+        // conservative marker and the original error still reaches the caller.
+        if (awsEc2RequestRejected(error))
+          await write({ ...workspace, submittedAt: undefined }).catch(writeError => {
+            logger
+              .withFields({
+                logTag: 'aws_ec2_submission_marker_clear_failed',
+                provider: 'aws-ec2',
+                sandboxId: deps.sandboxId,
+                allocationId: workspace.allocation.id,
+                errorName: writeError instanceof Error ? writeError.name : 'unknown',
+              })
+              .warn('AWS EC2 submission marker clear failed');
+          });
+        throw error;
+      }
     }
     if (workspace.instanceId === undefined)
       workspace = await write({ ...workspace, instanceId: vm.id });

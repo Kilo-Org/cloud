@@ -12,6 +12,19 @@ import { git as realGit, type ExecResult, type ProcessOptions } from './utils';
 
 const GITATTRIBUTES_ENTRY = `100644 blob ${'a'.repeat(40)}\t.gitattributes\0`;
 
+const REAL_GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 'test@example.com',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_LFS_SKIP_SMUDGE: '1',
+};
+
 function result(exitCode = 0, stdout = '', stderr = ''): ExecResult {
   return { exitCode, stdout, stderr };
 }
@@ -21,7 +34,12 @@ function delay(ms: number): Promise<void> {
 }
 
 async function requireGit(cwd: string, args: string[]): Promise<ExecResult> {
-  const result = await realGit(args, { cwd, timeoutMs: 10_000 });
+  const result = await realGit(args, {
+    cwd,
+    timeoutMs: 10_000,
+    env: REAL_GIT_ENV,
+    inheritEnv: false,
+  });
   if (result.exitCode !== 0) throw new Error(`git ${args[0] ?? ''} failed: ${result.stderr}`);
   return result;
 }
@@ -147,9 +165,15 @@ describe('git review refs', () => {
   it('checks out the stored expected head commit when the pull ref is missing', async () => {
     const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
     const calls: string[][] = [];
+    const probeCalls: string[][] = [];
+    const probeSettled = Promise.withResolvers<ReviewCheckoutProbe>();
     let timings: ReviewCheckoutTimings | undefined;
     await checkoutSyntheticReviewRef({
       runGit: async args => {
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'ls-tree') {
+          probeCalls.push(args);
+          return result();
+        }
         calls.push(args);
         if (args[0] === 'fetch') {
           return result(128, '', "fatal: couldn't find remote ref refs/pull/404/head");
@@ -165,6 +189,7 @@ describe('git review refs', () => {
       onReviewCheckout: value => {
         timings = value;
       },
+      onReviewCheckoutProbe: value => probeSettled.resolve(value),
     });
 
     expect(calls).toEqual([
@@ -172,6 +197,15 @@ describe('git review refs', () => {
       ['--no-lazy-fetch', 'rev-parse', '--verify', '--quiet', `${expectedHeadSha}^{commit}`],
       ['checkout', '--progress', '-B', 'refs/pull/404/head', expectedHeadSha],
     ]);
+    expect(await probeSettled.promise).toEqual({
+      treeEntryCount: 0,
+      rootLfsRule: 'not_declared',
+    });
+    expect(probeCalls.length).toBeGreaterThan(0);
+    for (const args of probeCalls) {
+      expect(args).toContain(expectedHeadSha);
+      expect(args).not.toContain('FETCH_HEAD');
+    }
     expect(timings).toMatchObject({
       reviewRefFetchMs: expect.any(Number),
       checkoutMs: expect.any(Number),
@@ -322,20 +356,24 @@ describe('git review refs', () => {
     try {
       await fs.mkdir(workspace);
       await fs.mkdir(remote);
-      await requireGit(workspace, ['init', '-q']);
-      await requireGit(workspace, ['config', 'user.name', 'Test User']);
-      await requireGit(workspace, ['config', 'user.email', 'test@example.com']);
+      await requireGit(workspace, ['init', '--object-format=sha1', '-q']);
       await requireGit(workspace, ['commit', '--allow-empty', '-m', 'initial']);
       const tagName = 'a'.repeat(64);
       await requireGit(workspace, ['tag', tagName, 'HEAD']);
-      await requireGit(remote, ['init', '--bare', '-q']);
+      await requireGit(remote, ['init', '--bare', '--object-format=sha1', '-q']);
       await requireGit(workspace, ['remote', 'add', 'origin', remote]);
 
       let failure: unknown;
       try {
         await checkoutSyntheticReviewRef({
           runGit: (args, options) =>
-            realGit(args, { ...options, cwd: workspace, timeoutMs: 10_000 }),
+            realGit(args, {
+              ...options,
+              cwd: workspace,
+              timeoutMs: 10_000,
+              env: REAL_GIT_ENV,
+              inheritEnv: false,
+            }),
           workspacePath: workspace,
           branchName: 'refs/pull/7/head',
           expectedHeadSha: tagName,
@@ -351,7 +389,7 @@ describe('git review refs', () => {
       });
       const created = await realGit(
         ['show-ref', '--verify', '--quiet', 'refs/heads/refs/pull/7/head'],
-        { cwd: workspace, timeoutMs: 10_000 }
+        { cwd: workspace, timeoutMs: 10_000, env: REAL_GIT_ENV, inheritEnv: false }
       );
       expect(created.exitCode).not.toBe(0);
     } finally {

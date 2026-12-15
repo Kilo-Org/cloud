@@ -1054,10 +1054,14 @@ function withInitialMessageId(metadata: SessionMetadata, messageId: string): Ses
 function repositoryFingerprint(repository: SessionMetadata['repository']): string {
   if (repository === undefined) return 'none';
   switch (repository.type) {
-    case 'github':
-      return `github:${repository.repo}:${repository.githubIntegrationId ?? ''}:${
+    case 'github': {
+      const identity = `github:${repository.repo}:${repository.githubIntegrationId ?? ''}:${
         repository.githubAccessPurpose ?? 'workflow'
       }:${repository.allowUserAuthorization === true ? 'user' : 'installation'}`;
+      return repository.expectedHeadSha === undefined
+        ? identity
+        : `${identity}:${repository.expectedHeadSha}`;
+    }
     case 'bitbucket': {
       const identity = `bitbucket:${repository.workspaceUuid}:${repository.repositoryUuid}:${
         repository.bitbucketIntegrationId ?? ''

@@ -164,9 +164,9 @@ export function ByokOnlyProvidersContent() {
         <CardHeader>
           <CardTitle>BYOK-only providers</CardTitle>
           <CardDescription>
-            We usually list providers whose anti-abuse requirements we can’t meet. For matching chat
-            models, users and organizations must use their own provider keys instead of Kilo
-            credits.
+            We usually list providers whose anti-abuse requirements we can’t meet. To use matching
+            chat models through these providers, users and organizations need their own keys instead
+            of Kilo credits.
           </CardDescription>
           <CardDescription>
             A model ID must contain a value from <code>includes</code> and none from{' '}

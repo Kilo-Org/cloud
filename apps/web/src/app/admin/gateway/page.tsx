@@ -95,13 +95,7 @@ const GROUPS: readonly GatewayGroup[] = [
             list="unavailable_models"
             title="Unavailable Models"
             ordered={false}
-            description={
-              <>
-                We usually list models whose high failure rates would generate too many support
-                requests. The gateway hides them from the catalog and rejects direct requests, but{' '}
-                <code>kilo-auto</code> can still route to them.
-              </>
-            }
+            description="We usually list models whose high failure rates would generate too many support requests. The gateway hides them from the catalog and blocks both direct and routed requests."
           />
         ),
       },

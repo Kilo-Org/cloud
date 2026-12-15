@@ -144,12 +144,16 @@ export function feedCacheKey(config: FeedConfig, path: string): Request {
 
 const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + 500;
 const HTTPS_RESULT_MS = 1_000;
-const HTTPS_LIST_SLOTS = 32;
+const HTTPS_LIST_SLOTS = 96;
 /** The most list bytes this isolate holds or answers inline, in bytes (512 KiB). */
 export const HTTPS_MAX_HELD_LIST_BYTES = 512 * 1024;
 const HTTPS_POLL_MS = 5;
-/** Isolate list cache bounds: at most this many lists, and at most the held-bytes aggregate. */
-const L1_LIST_MAX_ENTRIES = 8;
+/**
+ * Isolate list cache bounds: enough entries for multiple 16-shard heads plus whole lists so
+ * shards never thrash each other or evict the whole list by count; `HTTPS_MAX_HELD_LIST_BYTES`
+ * still caps total retained bytes.
+ */
+const L1_LIST_MAX_ENTRIES = 64;
 /** At most one unverified zone-cache list body may buffer/hash at once across RPC and HTTPS. */
 const MAX_CONCURRENT_ZONE_CACHE_LIST_READS = 1;
 let zoneCacheListReadsInFlight = 0;
@@ -167,11 +171,12 @@ type ReadSlot<T> = {
 };
 
 /**
- * At most this many fills one workload may hold in a transport's shared slot pool at once, so
- * one admitted workload cannot monopolize the pool and starve peers (and current-head work
- * keeps headroom in the 32-slot pool).
+ * At most this many fills one workload may hold in a transport's shared slot pool at once: large
+ * enough for a full 16-shard head plus its whole-list fallback from an un-updated verifier or
+ * several concurrent bounded-concurrency verifiers, while staying capped at 1/4 of the 96-slot
+ * pool so one admitted workload cannot monopolize the pool and starve peers.
  */
-export const MAX_LIST_SLOTS_PER_WORKLOAD = 8;
+export const MAX_LIST_SLOTS_PER_WORKLOAD = 24;
 type HttpsReadState = {
   environment: UtsEnvironment;
   cacheSegment: string;
@@ -363,6 +368,45 @@ async function waitForHttpsRead<T>(
   return UNAVAILABLE;
 }
 
+function retainedResultBytes<T extends HeadRead | ListRead>(slot: ReadSlot<T>): number {
+  const value = slot.result?.value;
+  if (value === undefined || value.status !== 'ok') return 0;
+  if ('bytes' in value) return value.bytes.byteLength;
+  if ('listBytes' in value && value.listBytes !== undefined) return value.listBytes.byteLength;
+  return 0;
+}
+
+/**
+ * Drops expired/abandoned slots and bounds retained completed-result bytes in `slots` to
+ * `HTTPS_MAX_HELD_LIST_BYTES`, evicting oldest completed entries first. Active fills are never
+ * evicted, and waiters already polling a completed slot keep their direct object reference.
+ */
+function pruneCompletedSlots<T extends HeadRead | ListRead>(
+  slots: Map<string, ReadSlot<T>>,
+  now: number
+): void {
+  let retainedBytes = 0;
+  for (const [otherKey, other] of slots) {
+    if (
+      other.abandoned ||
+      (other.result === undefined ? now >= other.deadline : now >= other.result.until)
+    ) {
+      slots.delete(otherKey);
+      continue;
+    }
+    retainedBytes += retainedResultBytes(other);
+  }
+  if (retainedBytes <= HTTPS_MAX_HELD_LIST_BYTES) return;
+  for (const [otherKey, other] of slots) {
+    if (other.result === undefined) continue;
+    const bytes = retainedResultBytes(other);
+    if (bytes === 0) continue;
+    slots.delete(otherKey);
+    retainedBytes -= bytes;
+    if (retainedBytes <= HTTPS_MAX_HELD_LIST_BYTES) return;
+  }
+}
+
 /** Workers cannot await another request's I/O; join a fill by polling plain isolate state. */
 async function coalesceRead<T extends HeadRead | ListRead>(
   slots: Map<string, ReadSlot<T>>,
@@ -390,18 +434,21 @@ async function coalesceRead<T extends HeadRead | ListRead>(
       return waited;
     }
     if (held === undefined && slots.size >= maxSlots) {
-      // Never evict an active fill to admit a different hash.
-      for (const [otherKey, slot] of slots) {
-        if (slot.abandoned || slot.result !== undefined || now >= slot.deadline) {
-          slots.delete(otherKey);
-          break;
+      pruneCompletedSlots(slots, now);
+      if (slots.size >= maxSlots) {
+        // Never evict an active fill to admit a different hash.
+        for (const [otherKey, other] of slots) {
+          if (other.result !== undefined) {
+            slots.delete(otherKey);
+            break;
+          }
         }
       }
       if (slots.size >= maxSlots) return UPSTREAM_BUSY;
     }
     if (workload !== undefined) {
       // Per-workload occupancy is decided BEFORE reserving from the shared pool.
-      let held = 0;
+      let heldByWorkload = 0;
       for (const other of slots.values()) {
         if (
           other.workload === workload &&
@@ -409,38 +456,48 @@ async function coalesceRead<T extends HeadRead | ListRead>(
           !other.abandoned &&
           now < other.deadline
         ) {
-          held += 1;
+          heldByWorkload += 1;
         }
       }
-      if (held >= MAX_LIST_SLOTS_PER_WORKLOAD) return UPSTREAM_BUSY;
+      if (heldByWorkload >= MAX_LIST_SLOTS_PER_WORKLOAD) return UPSTREAM_BUSY;
     }
     // Reserve the slot synchronously before awaiting the limiter so concurrent misses coalesce.
+    // Re-insert so `Map` iteration order stays oldest-first for completed-slot eviction.
     const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS, workload };
+    slots.delete(key);
     slots.set(key, slot);
     const pending = (async () => {
-      if (!(await admit())) {
+      try {
+        if (!(await admit())) {
+          slot.abandoned = true;
+          if (slots.get(key) === slot) slots.delete(key);
+          return UPSTREAM_BUSY;
+        }
+        const value = await read(slot.deadline);
+        if (value === ADMISSION_DENIED) {
+          slot.abandoned = true;
+          if (slots.get(key) === slot) slots.delete(key);
+          return UPSTREAM_BUSY;
+        }
+        const completedAt = Date.now();
+        slot.result = { value, until: completedAt + HTTPS_RESULT_MS };
+        if (
+          (value.status !== 'ok' ||
+            ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES) ||
+            ('listBytes' in value &&
+              value.listBytes !== undefined &&
+              value.listBytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
+          slots.get(key) === slot
+        ) {
+          slots.delete(key);
+        }
+        pruneCompletedSlots(slots, completedAt);
+        return value;
+      } catch {
         slot.abandoned = true;
         if (slots.get(key) === slot) slots.delete(key);
-        return UPSTREAM_BUSY;
+        return UNAVAILABLE;
       }
-      const value = await read(slot.deadline);
-      if (value === ADMISSION_DENIED) {
-        slot.abandoned = true;
-        if (slots.get(key) === slot) slots.delete(key);
-        return UPSTREAM_BUSY;
-      }
-      slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
-      if (
-        (value.status !== 'ok' ||
-          ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES) ||
-          ('listBytes' in value &&
-            value.listBytes !== undefined &&
-            value.listBytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
-        slots.get(key) === slot
-      ) {
-        slots.delete(key);
-      }
-      return value;
     })();
     ctx.waitUntil(pending);
     return await pending;

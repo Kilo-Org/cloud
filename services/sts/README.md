@@ -2533,8 +2533,9 @@ STS moves from `sts.kiloapps.io` on the shared `kiloapps.io` zone to a hostname 
 single-purpose Cloudflare zone, so no other tenant of the shared zone can route, resolve or
 firewall-exempt traffic for the STS hostname. Step 1 (the dedicated zone) and step 2
 (dual-accept) are in place: production `STS_ISSUER_SECONDARY` names the new origin on STS and
-every receiver (`test/repo/issuer-defaults.test.ts` pins it), while `STS_ISSUER` still names the
-old origin and nothing mints under the new one yet. Each step keeps both issuers working while
+every Worker receiver (`test/repo/issuer-defaults.test.ts` pins those manifests, and Vercel apps
+read the same var from Vercel production env), while `STS_ISSUER` still names the old origin and
+nothing mints under the new one yet. Each step keeps both issuers working while
 five-minute service tokens drain, so no step needs a maintenance window; rolling a step back is
 restoring its previous var values.
 

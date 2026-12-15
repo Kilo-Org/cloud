@@ -94,7 +94,11 @@ const publishReceiver = createInternalServiceReceiver({
 
 /** The receiver reads the loopback issuer under `STS_ISSUER`; this Worker's var is `STS_URL`. */
 function receiverEnv(env: PublishAuthEnv): InternalReceiverEnv {
-  return { STS_ENVIRONMENT: env.STS_ENVIRONMENT, STS_ISSUER: env.STS_URL };
+  return {
+    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_ISSUER: env.STS_URL,
+    STS_ISSUER_SECONDARY: env.STS_ISSUER_SECONDARY,
+  };
 }
 
 /**

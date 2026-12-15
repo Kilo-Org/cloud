@@ -167,8 +167,9 @@ for 60 seconds.
    The proxy artifact objects that the manifest URL points to are the exception: the updater
    downloads them without AWS credentials, so they must also be publicly readable.
    Setup reads the template without credentials and checks its SHA-256 before it offers the link.
-6. Enable the owner in `BYOC_AWS_IDS`. In Cloud Agent Compute settings, launch and verify the
-   customer CloudFormation stack.
+6. Enable the owner in `BYOC_AWS_IDS`. `org:*` enables every organization while keeping personal
+   accounts gated; list a user ID to enable that personal account. In Cloud Agent Compute settings,
+   launch and verify the customer CloudFormation stack.
 Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`,
 `proxyImageId`, and `customerAccounts`. The `template` field contains `bucket`, `key`, and
 `sha256`. `proxyImageId` is required when `templateVersion` is 2; the legacy Template v1 manifest

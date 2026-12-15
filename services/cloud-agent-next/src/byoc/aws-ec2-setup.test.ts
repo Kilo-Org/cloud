@@ -25,6 +25,7 @@ import {
 } from './aws-ec2-setup.js';
 import { assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
+import { ALL_ORGANIZATIONS } from './owner.js';
 
 const configuration = { roleArn: 'arn:aws:iam::123456789012:role/kilo-controller-x' };
 const byocConfiguration = {
@@ -263,6 +264,21 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
         owner
       )
     ).resolves.toEqual({ enrolled: true, available: false });
+  });
+
+  it('enrolls any organization under an organization-only allowlist', async () => {
+    const env = { ...bundleEnv(granted), BYOC_AWS_IDS: ALL_ORGANIZATIONS } as Env;
+    await expect(
+      awsEc2SetupEnrollment(env, { organizationId: '11111111-1111-4111-8111-111111111111' })
+    ).resolves.toEqual({ enrolled: true, available: true });
+  });
+
+  it('keeps a personal account out of an organization-only allowlist', async () => {
+    const env = { ...bundleEnv(granted), BYOC_AWS_IDS: ALL_ORGANIZATIONS } as Env;
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: false,
+      available: false,
+    });
   });
 });
 

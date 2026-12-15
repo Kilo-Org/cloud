@@ -384,20 +384,17 @@ function isDirectory(path) {
 function resolveModuleFile(base) {
   if (isFile(base)) return base;
   const extension = posix.extname(base);
-  if (extension) {
-    const replacements = EXTENSION_REPLACEMENTS[extension];
-    if (replacements) {
-      const stem = base.slice(0, -extension.length);
-      for (const replacement of replacements) {
-        const candidate = `${stem}${replacement}`;
-        if (isFile(candidate)) return candidate;
-      }
-    }
-  } else {
-    for (const extensionCandidate of MODULE_EXTENSIONS) {
-      const candidate = `${base}${extensionCandidate}`;
+  const replacements = extension ? EXTENSION_REPLACEMENTS[extension] : undefined;
+  if (replacements) {
+    const stem = base.slice(0, -extension.length);
+    for (const replacement of replacements) {
+      const candidate = `${stem}${replacement}`;
       if (isFile(candidate)) return candidate;
     }
+  }
+  for (const extensionCandidate of MODULE_EXTENSIONS) {
+    const candidate = `${base}${extensionCandidate}`;
+    if (isFile(candidate)) return candidate;
   }
   for (const extensionCandidate of MODULE_EXTENSIONS) {
     const candidate = `${base}/index${extensionCandidate}`;
@@ -554,7 +551,9 @@ function collectTargetClosures(items, dirs, references) {
   const closures = {};
   const seen = new Set();
   for (const [file, target, asPath] of references) {
-    if (!owner(dirs, target) || (asPath && TEST_FILE.test(file))) continue;
+    const from = owner(dirs, file);
+    const to = owner(dirs, target);
+    if (!to || from === to || (asPath && TEST_FILE.test(file))) continue;
     if (seen.has(target)) continue;
     seen.add(target);
     const closure = computeClosure(target);
@@ -935,8 +934,8 @@ function detect(base, worktree) {
       }
     })();
   const changedFiles = valid
-    ? git('diff', '--no-renames', '--name-only', ...(worktree ? [base] : [base, 'HEAD']))
-        .split('\n')
+    ? git('diff', '-z', '--no-renames', '--name-only', ...(worktree ? [base] : [base, 'HEAD']))
+        .split('\0')
         .filter(Boolean)
     : ['<no base revision>'];
   const dependencyDirs = changedFiles.some(isDependencyInput)

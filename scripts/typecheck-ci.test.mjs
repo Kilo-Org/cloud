@@ -2039,8 +2039,9 @@ test('the STS db-lease job runs psql through the already-pulled Postgres image',
   assert.match(wrapper.run, /compgen -e/);
   assert.match(wrapper.run, /-e "\$name"/);
   assert.match(wrapper.run, /PG\*\|KILO_\*/);
-  assert.match(wrapper.run, /-v "\$GITHUB_WORKSPACE:\$GITHUB_WORKSPACE"/);
-  assert.match(wrapper.run, /-v \/tmp:\/tmp/);
+  assert.match(wrapper.run, /--user "\$\(id -u\):\$\(id -g\)"/);
+  assert.match(wrapper.run, /-v "\$GITHUB_WORKSPACE:\$GITHUB_WORKSPACE:ro"/);
+  assert.match(wrapper.run, /-v \/tmp:\/tmp:ro/);
   assert.match(wrapper.run, /-w "\$PWD"/);
   assert.match(wrapper.run, /--entrypoint psql/);
 });
@@ -2247,14 +2248,33 @@ test('the local checks restore and save a content-addressed check cache', () => 
     if (name === 'workspace-tests') {
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.workspace.name }}');
       assert.equal(
+        key.if,
+        "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'",
+        'workspace-tests skips check cache for non-merge-group kilo-extension rows'
+      );
+      assert.equal(
         key.env.CHECK_SHARD,
         "${{ matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && 'with-heartbeat' || matrix.workspace.suite || '' }}"
       );
       assert.match(key.run, /--shard "\$CHECK_SHARD"/);
     } else if (name === 'typecheck-groups' || name === 'lint-groups') {
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.group }}');
+      assert.match(key.run, /--shard full/);
+      assert.match(key.run, /--shard partial --dirs/);
+    } else if (name === 'typecheck-trpc') {
+      assert.equal(key.env.CHECK_TARGET, 'trpc');
+      assert.match(key.run, /mode="delegated"/);
+      assert.match(key.run, /mode="direct"/);
+      assert.match(key.run, /--shard "\$\{mode\}-full"/);
+      assert.match(key.run, /--shard "\$\{mode\}-partial" --dirs/);
     } else {
       assert.equal(key.env.CHECK_TARGET, 'trpc');
+      assert.equal(
+        key.env.CHECK_MODE,
+        "${{ github.event_name == 'merge_group' && 'merge-group' || 'pr' }}"
+      );
+      assert.match(key.run, /--shard "\$\{CHECK_MODE\}-full"/);
+      assert.match(key.run, /--shard "\$\{CHECK_MODE\}-partial" --dirs/);
     }
     const restore = steps.find(step => step.id === 'check_cache');
     assert.equal(restore.uses, restoreUse, `${name} restores the check cache`);

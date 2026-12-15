@@ -1570,8 +1570,8 @@ jobs:
               awk -v shard="$SHARD" '((NR - 1) % 3 + 1) == shard'
           )
           if [ "${#files[@]}" -eq 0 ]; then
-            echo "no wrapper tests assigned to shard $SHARD"
-            exit 0
+            echo "::error::no wrapper tests assigned to shard $SHARD" >&2
+            exit 1
           fi
           bun test "${files[@]}"
 
@@ -1922,8 +1922,9 @@ jobs:
             esac
           done < <(compgen -e)
           exec docker run --rm -i --network host \
-            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
-            -v /tmp:/tmp \
+            --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
+            -v /tmp:/tmp:ro \
             -w "$PWD" \
             "${env_args[@]}" \
             --entrypoint psql \

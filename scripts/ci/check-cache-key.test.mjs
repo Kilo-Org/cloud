@@ -217,6 +217,11 @@ test('group targets hash every workspace in the group', t => {
   repo.write('packages/unrelated/src/index.ts', 'export const unrelated = 4;\n');
   repo.commit('unrelated');
   assert.notEqual(run(repo.root, restArgs).key, restAfterWeb, 'rest lint hashes its workspaces');
+  assert.notEqual(
+    run(repo.root, packagesArgs).key,
+    packagesBase,
+    'packages typecheck hashes package workspace edits'
+  );
 });
 
 test('an unresolved target or missing git object fails open', t => {
@@ -287,4 +292,30 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   repo.commit('root wrangler');
   const stsAfter = run(repo.root, argsFor('cloudflare-sts', 'test')).key;
   assert.notEqual(stsBefore, stsAfter, 'repo-wide wrangler configs invalidate STS test key');
+
+  // Editing patches/ invalidates check keys.
+  repo.write('patches/dep.patch', 'v1\n');
+  repo.commit('patch v1');
+  const patchBefore = run(repo.root, argsFor('@t/a', 'test')).key;
+  repo.write('patches/dep.patch', 'v2\n');
+  repo.commit('patch v2');
+  assert.notEqual(
+    run(repo.root, argsFor('@t/a', 'test')).key,
+    patchBefore,
+    'patches/ changes invalidate check cache keys'
+  );
+
+  // Transitive relative imports from a root-read file invalidate keys.
+  repo.write('root-helper.mjs', 'export const helper = 1;\n');
+  repo.write('root-entry.mjs', "import { helper } from './root-helper.mjs'; export const x = helper;\n");
+  repo.write('packages/a/src/root-consumer.ts', "import '../../../root-entry.mjs';\n");
+  repo.commit('root transitive v1');
+  const rootTransBefore = run(repo.root, argsFor('@t/a', 'test')).key;
+  repo.write('root-helper.mjs', 'export const helper = 2;\n');
+  repo.commit('root transitive v2');
+  assert.notEqual(
+    run(repo.root, argsFor('@t/a', 'test')).key,
+    rootTransBefore,
+    'transitive imports inside root-read files invalidate check cache keys'
+  );
 });

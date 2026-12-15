@@ -15,8 +15,8 @@
 // check without a cache entry.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, posix } from 'node:path';
 
 import { relativeReferences } from '../affected-workspaces.mjs';
 
@@ -28,12 +28,20 @@ const ROOT_FILES = [
   'pnpm-lock.yaml',
   'package.json',
   'pnpm-workspace.yaml',
+  'patches',
   'tsconfig.json',
   'tsconfig.base.json',
   '.oxlintrc.json',
   'oxlint-plugin-drizzle.js',
   'tools/oxlint',
   'apps/mobile/.oxlintrc.json',
+  '.github/actions/trpc-declarations',
+  '.github/actions/harness-sdk-build',
+  '.github/actions/ttsc-plugin-cache',
+  'scripts/build-key-inputs.mjs',
+  'scripts/harness-sdk-build-key.mjs',
+  'scripts/trpc-declarations-build-key.mjs',
+  'scripts/ttsc-plugin-key.mjs',
   'scripts/typecheck-all.sh',
   'scripts/lint-all.sh',
   'scripts/affected-workspaces.mjs',
@@ -456,21 +464,55 @@ export function computeCheckCacheKey({
 
     const readPaths = new Set();
     const absentReads = new Set();
-    for (const targetPath of rootReadTargets) {
+    const rootQueue = [...rootReadTargets];
+    const visitedRootTargets = new Set();
+    const visitedRootFiles = new Set();
+    while (rootQueue.length > 0) {
+      const targetPath = rootQueue.pop();
       const clean = targetPath.replace(/\/+$/, '');
       if (
         !clean ||
         clean === '.' ||
         clean.startsWith('..') ||
         clean === 'node_modules' ||
-        clean.startsWith('node_modules/')
+        clean.startsWith('node_modules/') ||
+        visitedRootTargets.has(clean)
       ) {
         continue;
       }
+      visitedRootTargets.add(clean);
       const resolvedPaths = resolveRootRead(cwd, clean);
-      if (resolvedPaths.length === 0) absentReads.add(clean);
-      else for (const resolvedPath of resolvedPaths) readPaths.add(resolvedPath);
+      if (resolvedPaths.length === 0) {
+        absentReads.add(clean);
+        continue;
+      }
+      for (const resolvedPath of resolvedPaths) {
+        readPaths.add(resolvedPath);
+        if (visitedRootFiles.has(resolvedPath)) continue;
+        visitedRootFiles.add(resolvedPath);
+        const full = join(cwd, resolvedPath);
+        if (!/\.(?:[cm]?[jt]s|tsx|jsx)$/.test(resolvedPath)) continue;
+        if (!statSync(full).isFile()) continue;
+        const text = readFileSync(full, 'utf8');
+        for (const match of text.matchAll(/['"](\.\.?\/[^'"`\s]+)['"]/g)) {
+          const next = posix
+            .normalize(posix.join(posix.dirname(resolvedPath), match[1].split(/[?#]/)[0]))
+            .replace(/\/$/, '');
+          if (next.startsWith('..') || next === '.') continue;
+          const nextOwner = ownerOf(workspaceDirs, next);
+          if (nextOwner) {
+            if (!closure.has(nextOwner)) {
+              closure.add(nextOwner);
+              workspacePaths.push(nextOwner);
+            }
+          } else {
+            rootQueue.push(next);
+          }
+        }
+      }
     }
+    workspacePaths.sort();
+    for (const dir of workspacePaths) paths.add(dir);
     if (kind === 'test' && (target === 'cloudflare-sts' || target === 'cloudflare-uts')) {
       for (const configPath of repoWranglerConfigs(cwd)) readPaths.add(configPath);
     }

@@ -55,15 +55,15 @@ jobs:
   catalog-pr:
     name: catalog (PR)
     if: github.event_name == 'pull_request'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # The dump compiles and runs the web catalog generators, which are
+    # CPU-bound; the mirrored checkout avoids the cold base history clone.
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     permissions:
       contents: read
     steps:
-      # The PR gate needs base history, not historical blobs or a mirror refresh.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
+      # The PR gate needs base history, not historical blobs.
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
           filter: blob:none
@@ -82,10 +82,16 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          # On a pull request the checkout is the tested merge commit, so its
+          # first parent is the exact base this PR merges onto; diffing the
+          # event's base tip would include main commits the PR did not change.
+          base="$BASE_SHA"
+          if git rev-parse --verify HEAD^2 > /dev/null 2>&1; then
+            base=HEAD^1
+          fi
           # If the base object is unavailable, run the catalog work rather than
           # skip it: a false "no changes" would break the required check's
           # promise, while a redundant dump is harmless.
-          base="$BASE_SHA"
           if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -246,7 +252,7 @@ jobs:
   catalog-prepare:
     # This job installs packages and the CLI but cannot read the STS bundle.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -258,9 +264,7 @@ jobs:
     steps:
       # Full history so the change-detection step can diff the pushed commit
       # against `github.event.before`.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
           filter: blob:none
@@ -438,7 +442,7 @@ jobs:
     needs: catalog-prepare
     # The required check must report a preparation failure instead of skipping.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     environment:
       name: production-catalog-merge

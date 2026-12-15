@@ -186,7 +186,9 @@ jobs:
   verify:
     needs: changes
     if: needs.changes.outputs.extension == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Vitest uses a worker per CPU, and install, the tRPC declaration build and
+    # oxlint are all CPU-bound: the 8 vCPU runner cuts the job's critical path.
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     permissions:
       contents: read

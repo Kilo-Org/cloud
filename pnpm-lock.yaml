@@ -3526,6 +3526,9 @@ importers:
       '@kilocode/notifications':
         specifier: workspace:*
         version: link:../../packages/notifications
+      '@kilocode/organization-entitlement':
+        specifier: workspace:*
+        version: link:../../packages/organization-entitlement
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts

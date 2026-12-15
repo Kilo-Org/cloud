@@ -129,15 +129,10 @@ export function hashTargetProductionVars(manifest: LoadedManifest, targetId: Tar
   return createHash('sha256').update(JSON.stringify(sortedEntries)).digest('hex');
 }
 
-type PreparedFileWrite = {
-  change: FileSyncChange;
-  absPath: string;
-  updatedContent?: string;
-};
-
 /**
  * Synchronizes (or checks in dry-run mode) all Git-tracked generated targets.
- * Preflights ALL paths, canonical destination uniqueness, and JSONC edits BEFORE writing any file.
+ * Preflights ALL paths, canonical destination uniqueness, and accumulated in-memory edits per file
+ * BEFORE writing each modified file once (so root + named-env targets in one wrangler.jsonc compose cleanly).
  */
 export function syncTrackedFiles(options: {
   manifest: LoadedManifest;
@@ -146,8 +141,21 @@ export function syncTrackedFiles(options: {
   docsPath?: string;
   targetFilter?: ReadonlySet<string>;
 }): FileSyncChange[] {
-  const prepared: PreparedFileWrite[] = [];
+  const changes: FileSyncChange[] = [];
   const seenDestinations = new Map<string, string>();
+  const fileBuffers = new Map<string, { original: string; current: string }>();
+
+  const loadBuffer = (
+    absPath: string,
+    allowMissing: boolean
+  ): { original: string; current: string } => {
+    const existing = fileBuffers.get(absPath);
+    if (existing) return existing;
+    const text = allowMissing && !fs.existsSync(absPath) ? '' : fs.readFileSync(absPath, 'utf8');
+    const buf = { original: text, current: text };
+    fileBuffers.set(absPath, buf);
+    return buf;
+  };
 
   for (const target of options.manifest.targets.values()) {
     if (target.definition.kind !== 'worker') continue;
@@ -163,8 +171,8 @@ export function syncTrackedFiles(options: {
     }
     seenDestinations.set(destKey, target.id);
 
-    const original = fs.readFileSync(absPath, 'utf8');
-    const entries = readWranglerVarEntries(original, target.definition.wranglerEnv);
+    const buffer = loadBuffer(absPath, false);
+    const entries = readWranglerVarEntries(buffer.current, target.definition.wranglerEnv);
     const current = new Map<string, string>();
     const nonStringKeys = new Set<string>();
     for (const [key, entry] of entries.entries()) {
@@ -185,61 +193,58 @@ export function syncTrackedFiles(options: {
     });
 
     if (!plan.hasChanges) {
-      prepared.push({
-        absPath,
-        change: {
-          targetId: target.id,
-          filePath: target.definition.wranglerPath,
-          changed: false,
-          plan,
-        },
+      changes.push({
+        targetId: target.id,
+        filePath: target.definition.wranglerPath,
+        changed: false,
+        plan,
       });
       continue;
     }
 
     const updated = updateWranglerVars(
-      original,
+      buffer.current,
       desired,
       target.definition.wranglerEnv,
       manualKeys
     );
-    prepared.push({
-      absPath,
-      updatedContent: updated !== original ? updated : undefined,
-      change: {
-        targetId: target.id,
-        filePath: target.definition.wranglerPath,
-        changed: updated !== original,
-        plan,
-      },
+    const changed = updated !== buffer.current;
+    buffer.current = updated;
+    changes.push({
+      targetId: target.id,
+      filePath: target.definition.wranglerPath,
+      changed,
+      plan,
     });
   }
 
   if (options.docsPath !== undefined) {
     const absDocs = resolveContainedRepoPath(options.repoRoot, options.docsPath);
-    const original = fs.existsSync(absDocs) ? fs.readFileSync(absDocs, 'utf8') : '';
-    const updated = spliceEnvironmentCatalog(original, options.manifest);
-    const changed = updated !== original;
-    prepared.push({
-      absPath: absDocs,
-      updatedContent: changed ? updated : undefined,
-      change: {
-        targetId: 'docs:environment-md',
-        filePath: options.docsPath,
-        changed,
-      },
+    if (fileBuffers.has(absDocs)) {
+      throw new Error(
+        `Docs destination '${options.docsPath}' aliases a managed Worker wrangler.jsonc file`
+      );
+    }
+    const buffer = loadBuffer(absDocs, true);
+    const updated = spliceEnvironmentCatalog(buffer.current, options.manifest);
+    const changed = updated !== buffer.current;
+    buffer.current = updated;
+    changes.push({
+      targetId: 'docs:environment-md',
+      filePath: options.docsPath,
+      changed,
     });
   }
 
   if (options.write) {
-    for (const item of prepared) {
-      if (item.updatedContent !== undefined) {
-        fs.writeFileSync(item.absPath, item.updatedContent, 'utf8');
+    for (const [absPath, buffer] of fileBuffers.entries()) {
+      if (buffer.current !== buffer.original) {
+        fs.writeFileSync(absPath, buffer.current, 'utf8');
       }
     }
   }
 
-  return prepared.map(item => item.change);
+  return changes;
 }
 
 type PreparedRemoteTarget =

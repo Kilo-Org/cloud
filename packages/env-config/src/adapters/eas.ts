@@ -5,14 +5,23 @@ import { fetchWithRetry, RemoteApiError, type HttpRetryOptions } from './http';
 const EXPO_GRAPHQL_URL = 'https://api.expo.dev/graphql';
 const EXPO_USER_AGENT = 'kilo-env-config';
 
+const EasGraphqlErrorSchema = z.object({
+  extensions: z
+    .object({
+      errorCode: z.string().optional(),
+      code: z.string().optional(),
+    })
+    .optional(),
+});
+
 const EasVariableSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   value: z.string().nullable().optional(),
   environments: z.array(z.string()).nullable().optional(),
-  scope: z.string().optional(),
-  visibility: z.string().min(1),
-  type: z.string().optional(),
+  scope: z.string().nullable().optional(),
+  visibility: z.string().nullable().optional(),
+  type: z.string().nullable().optional(),
 });
 
 const EasListResponseSchema = z.object({
@@ -22,7 +31,7 @@ const EasListResponseSchema = z.object({
         .object({
           byId: z
             .object({
-              id: z.string(),
+              id: z.string().min(1),
               environmentVariables: z.array(EasVariableSchema),
             })
             .nullable(),
@@ -31,12 +40,49 @@ const EasListResponseSchema = z.object({
     })
     .nullable()
     .optional(),
-  errors: z.array(z.object({ message: z.string() })).optional(),
+  errors: z.array(EasGraphqlErrorSchema).optional(),
 });
 
-const EasMutationResponseSchema = z.object({
-  data: z.record(z.string(), z.unknown()).nullable().optional(),
-  errors: z.array(z.object({ message: z.string() })).optional(),
+const EasMutatedRecordSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  visibility: z.string().nullable().optional(),
+});
+
+const EasCreateResponseSchema = z.object({
+  data: z
+    .object({
+      environmentVariable: z.object({
+        createEnvironmentVariableForApp: EasMutatedRecordSchema,
+      }),
+    })
+    .nullable()
+    .optional(),
+  errors: z.array(EasGraphqlErrorSchema).optional(),
+});
+
+const EasUpdateResponseSchema = z.object({
+  data: z
+    .object({
+      environmentVariable: z.object({
+        updateEnvironmentVariable: EasMutatedRecordSchema,
+      }),
+    })
+    .nullable()
+    .optional(),
+  errors: z.array(EasGraphqlErrorSchema).optional(),
+});
+
+const EasDeleteResponseSchema = z.object({
+  data: z
+    .object({
+      environmentVariable: z.object({
+        deleteEnvironmentVariable: z.object({ id: z.string().min(1) }),
+      }),
+    })
+    .nullable()
+    .optional(),
+  errors: z.array(EasGraphqlErrorSchema).optional(),
 });
 
 export type EasTargetScope = {
@@ -118,6 +164,17 @@ mutation DeleteEnvironmentVariable($id: ID!) {
 }
 `;
 
+function safeGraphqlErrorCode(
+  errors: ReadonlyArray<z.infer<typeof EasGraphqlErrorSchema>> | undefined
+): string | undefined {
+  if (!errors || errors.length === 0) return undefined;
+  const raw = errors[0]?.extensions?.errorCode ?? errors[0]?.extensions?.code;
+  if (raw && /^[A-Z0-9_.-]{1,64}$/i.test(raw)) {
+    return raw;
+  }
+  return 'GRAPHQL_ERROR';
+}
+
 async function callExpoGraphql(
   deps: EasAdapterDeps,
   query: string,
@@ -141,7 +198,7 @@ async function callExpoGraphql(
 
   if (!response.ok) {
     throw new RemoteApiError(
-      `Expo EAS GraphQL ${operationLabel} failed (${String(response.status)})`,
+      `Expo EAS GraphQL ${operationLabel} failed (HTTP ${String(response.status)})`,
       response.status,
       response.status === 429 || response.status === 503
     );
@@ -160,14 +217,19 @@ export async function readEasProductionPlainVars(
   const raw = await callExpoGraphql(
     deps,
     LIST_QUERY,
-    { appId: scope.projectId, environment: 'PRODUCTION' },
+    // EnvironmentVariableEnvironment is a custom scalar; Expo EAS CLI passes lowercase 'production'.
+    { appId: scope.projectId, environment: 'production' },
     'list'
   );
-  const parsed = EasListResponseSchema.parse(raw);
-  if (parsed.errors && parsed.errors.length > 0) {
-    throw new Error(`Expo EAS GraphQL list error: ${parsed.errors[0]?.message ?? 'unknown'}`);
+  const parsed = EasListResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error('Expo EAS GraphQL list returned an unexpected response shape');
   }
-  const app = parsed.data?.app?.byId;
+  const errCode = safeGraphqlErrorCode(parsed.data.errors);
+  if (errCode !== undefined) {
+    throw new Error(`Expo EAS GraphQL list failed (${errCode})`);
+  }
+  const app = parsed.data.data?.app?.byId;
   if (!app) {
     throw new Error(`Expo EAS project '${scope.projectId}' not found`);
   }
@@ -180,9 +242,9 @@ export async function readEasProductionPlainVars(
     const envs = (item.environments ?? []).map(e => e.toLowerCase());
     const isProductionExclusive = envs.length === 1 && envs[0] === 'production';
     const isPublicStringProject =
-      item.visibility.toUpperCase() === 'PUBLIC' &&
-      (item.type === undefined || item.type.toUpperCase() === 'STRING') &&
-      (item.scope === undefined || item.scope.toUpperCase() === 'PROJECT');
+      item.visibility?.toUpperCase() === 'PUBLIC' &&
+      item.type?.toUpperCase() === 'STRING' &&
+      item.scope?.toUpperCase() === 'PROJECT';
 
     if (!isPublicStringProject || !isProductionExclusive || typeof item.value !== 'string') {
       skippedProtected.push(item.name);
@@ -202,8 +264,8 @@ export async function readEasProductionPlainVars(
 
 /**
  * Applies a reconciliation plan to EAS production-exclusive `PUBLIC` variables via Expo's
- * ID-bound GraphQL mutations (`createEnvironmentVariableForApp`, `updateEnvironmentVariable(id)`,
- * `deleteEnvironmentVariable(id)`).
+ * ID-bound GraphQL mutations. Value-only updates send only `{ id, value }` (never resetting
+ * visibility or environments), and every mutation verifies the exact returned record ID and metadata.
  */
 export async function applyEasPlan(
   scope: EasTargetScope,
@@ -229,16 +291,22 @@ export async function applyEasPlan(
           value: op.value,
           visibility: 'PUBLIC',
           type: 'STRING',
-          environments: ['PRODUCTION'],
+          environments: ['production'],
         },
       },
       `create '${op.key}'`
     );
-    const parsed = EasMutationResponseSchema.parse(raw);
-    if (parsed.errors && parsed.errors.length > 0) {
-      throw new Error(
-        `Expo EAS create '${op.key}' failed: ${parsed.errors[0]?.message ?? 'unknown'}`
-      );
+    const parsed = EasCreateResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error(`Expo EAS create '${op.key}' returned an unexpected response shape`);
+    }
+    const errCode = safeGraphqlErrorCode(parsed.data.errors);
+    if (errCode !== undefined) {
+      throw new Error(`Expo EAS create '${op.key}' failed (${errCode})`);
+    }
+    const created = parsed.data.data?.environmentVariable.createEnvironmentVariableForApp;
+    if (!created || created.name !== op.key || created.visibility?.toUpperCase() !== 'PUBLIC') {
+      throw new Error(`Expo EAS create '${op.key}' returned an unverified mutation acknowledgment`);
     }
   }
 
@@ -256,22 +324,30 @@ export async function applyEasPlan(
       deps,
       UPDATE_MUTATION,
       {
+        // Send only id + value so an update never changes visibility or environment bindings.
         input: {
           id: existing.id,
-          name: op.key,
           value: op.after,
-          visibility: 'PUBLIC',
-          type: 'STRING',
-          environments: ['PRODUCTION'],
         },
       },
       `update '${op.key}'`
     );
-    const parsed = EasMutationResponseSchema.parse(raw);
-    if (parsed.errors && parsed.errors.length > 0) {
-      throw new Error(
-        `Expo EAS update '${op.key}' failed: ${parsed.errors[0]?.message ?? 'unknown'}`
-      );
+    const parsed = EasUpdateResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error(`Expo EAS update '${op.key}' returned an unexpected response shape`);
+    }
+    const errCode = safeGraphqlErrorCode(parsed.data.errors);
+    if (errCode !== undefined) {
+      throw new Error(`Expo EAS update '${op.key}' failed (${errCode})`);
+    }
+    const updated = parsed.data.data?.environmentVariable.updateEnvironmentVariable;
+    if (
+      !updated ||
+      updated.id !== existing.id ||
+      updated.name !== op.key ||
+      updated.visibility?.toUpperCase() !== 'PUBLIC'
+    ) {
+      throw new Error(`Expo EAS update '${op.key}' returned an unverified mutation acknowledgment`);
     }
   }
 
@@ -288,11 +364,17 @@ export async function applyEasPlan(
       { id: existing.id },
       `delete '${op.key}'`
     );
-    const parsed = EasMutationResponseSchema.parse(raw);
-    if (parsed.errors && parsed.errors.length > 0) {
-      throw new Error(
-        `Expo EAS delete '${op.key}' failed: ${parsed.errors[0]?.message ?? 'unknown'}`
-      );
+    const parsed = EasDeleteResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error(`Expo EAS delete '${op.key}' returned an unexpected response shape`);
+    }
+    const errCode = safeGraphqlErrorCode(parsed.data.errors);
+    if (errCode !== undefined) {
+      throw new Error(`Expo EAS delete '${op.key}' failed (${errCode})`);
+    }
+    const deleted = parsed.data.data?.environmentVariable.deleteEnvironmentVariable;
+    if (!deleted || deleted.id !== existing.id) {
+      throw new Error(`Expo EAS delete '${op.key}' returned an unverified mutation acknowledgment`);
     }
   }
 }

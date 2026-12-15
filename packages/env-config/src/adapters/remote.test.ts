@@ -111,6 +111,60 @@ describe('GitHub adapter & HTTP retry policy', () => {
     ).rejects.toThrow(RemoteApiError);
     expect(longWaitCalls).toBe(1);
 
+    // Transient 503 with positive x-ratelimit-remaining must still retry normally (ignore reset timestamp).
+    let transient503Count = 0;
+    const retriedVars = await readGithubVariables(scope, {
+      token: 'ghs_test',
+      retry: {
+        maxRetryAfterMs: 1000,
+        fetch: async () => {
+          transient503Count++;
+          if (transient503Count === 1) {
+            return new Response('unavailable', {
+              status: 503,
+              headers: {
+                'x-ratelimit-remaining': '4999',
+                'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600),
+              },
+            });
+          }
+          return Response.json({ total_count: 1, variables: [{ name: 'OK', value: '1' }] });
+        },
+        sleep: async () => undefined,
+      },
+    });
+    expect(transient503Count).toBe(2);
+    expect(retriedVars.get('OK')).toBe('1');
+
+    // Exceeding GitHub environment 100-variable quota must throw BEFORE executing any delete.
+    let quotaDeleteCalled = false;
+    const envScope = {
+      kind: 'github-env' as const,
+      repository: 'Kilo-Org/cloud',
+      environment: 'production',
+    };
+    const overQuotaDesired = new Map<string, string>(
+      Array.from({ length: 101 }, (_, i) => [`K_${String(i)}`, 'v'])
+    );
+    const overQuotaPlan = computeReconcilePlan({
+      targetId: 'github:env:production',
+      desired: overQuotaDesired,
+      current: new Map([['OLD', 'x']]),
+      manualKeys: new Set(),
+    });
+    await expect(
+      applyGithubPlan(envScope, overQuotaPlan, {
+        token: 'ghs_test',
+        retry: {
+          fetch: async () => {
+            quotaDeleteCalled = true;
+            return new Response(null, { status: 204 });
+          },
+        },
+      })
+    ).rejects.toThrow(/100-variable quota/);
+    expect(quotaDeleteCalled).toBe(false);
+
     // Invalid create name (GITHUB_*) must throw BEFORE executing any planned delete.
     let deleteExecuted = false;
     const badPlan = computeReconcilePlan({
@@ -307,6 +361,7 @@ describe('EAS GraphQL adapter', () => {
       requests.push(payload);
 
       if (payload.query.includes('EnvironmentVariablesByAppId')) {
+        expect(payload.variables.environment).toBe('production');
         return Response.json({
           data: {
             app: {
@@ -317,7 +372,7 @@ describe('EAS GraphQL adapter', () => {
                     id: 'ev_1',
                     name: 'API_BASE_URL',
                     value: 'https://app.kilo.ai',
-                    environments: ['PRODUCTION'],
+                    environments: ['production'],
                     scope: 'PROJECT',
                     visibility: 'PUBLIC',
                     type: 'STRING',
@@ -326,16 +381,25 @@ describe('EAS GraphQL adapter', () => {
                     id: 'ev_2',
                     name: 'SENTRY_AUTH_TOKEN',
                     value: null,
-                    environments: ['PRODUCTION'],
+                    environments: ['production'],
                     scope: 'PROJECT',
                     visibility: 'SECRET',
+                    type: 'STRING',
+                  },
+                  {
+                    id: 'ev_null_vis',
+                    name: 'NULL_VISIBILITY_VAR',
+                    value: null,
+                    environments: ['production'],
+                    scope: 'PROJECT',
+                    visibility: null,
                     type: 'STRING',
                   },
                   {
                     id: 'ev_3',
                     name: 'SHARED_PREVIEW_VAR',
                     value: 'shared',
-                    environments: ['PRODUCTION', 'PREVIEW'],
+                    environments: ['production', 'preview'],
                     scope: 'PROJECT',
                     visibility: 'PUBLIC',
                     type: 'STRING',
@@ -344,7 +408,7 @@ describe('EAS GraphQL adapter', () => {
                     id: 'ev_4',
                     name: 'STALE_VAR',
                     value: '  padded value  ',
-                    environments: ['PRODUCTION'],
+                    environments: ['production'],
                     scope: 'PROJECT',
                     visibility: 'PUBLIC',
                     type: 'STRING',
@@ -355,7 +419,44 @@ describe('EAS GraphQL adapter', () => {
           },
         });
       }
-      return Response.json({ data: { environmentVariable: { id: 'ok' } } });
+      if (payload.query.includes('CreateEnvironmentVariableForApp')) {
+        const input = payload.variables.input as { name: string };
+        return Response.json({
+          data: {
+            environmentVariable: {
+              createEnvironmentVariableForApp: {
+                id: 'ev_new',
+                name: input.name,
+                visibility: 'PUBLIC',
+              },
+            },
+          },
+        });
+      }
+      if (payload.query.includes('UpdateEnvironmentVariable')) {
+        const input = payload.variables.input as { id: string };
+        return Response.json({
+          data: {
+            environmentVariable: {
+              updateEnvironmentVariable: {
+                id: input.id,
+                name: 'API_BASE_URL',
+                visibility: 'PUBLIC',
+              },
+            },
+          },
+        });
+      }
+      if (payload.query.includes('DeleteEnvironmentVariable')) {
+        return Response.json({
+          data: {
+            environmentVariable: {
+              deleteEnvironmentVariable: { id: String(payload.variables.id) },
+            },
+          },
+        });
+      }
+      return Response.json({ data: null });
     };
 
     const scope = { projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4' };
@@ -364,9 +465,13 @@ describe('EAS GraphQL adapter', () => {
       retry: { fetch: fakeFetch, sleep: async () => undefined },
     });
 
-    // Preserves exact leading/trailing spaces without lossy text-column parsing.
+    // Preserves exact leading/trailing spaces and treats null visibility as protected.
     expect(read.current.get('STALE_VAR')).toBe('  padded value  ');
-    expect(read.skippedProtected.sort()).toEqual(['SENTRY_AUTH_TOKEN', 'SHARED_PREVIEW_VAR']);
+    expect(read.skippedProtected.sort()).toEqual([
+      'NULL_VISIBILITY_VAR',
+      'SENTRY_AUTH_TOKEN',
+      'SHARED_PREVIEW_VAR',
+    ]);
 
     const plan = computeReconcilePlan({
       targetId: 'eas:mobile',
@@ -388,18 +493,26 @@ describe('EAS GraphQL adapter', () => {
     expect(requests).toHaveLength(3);
     expect(requests[0]?.query).toContain('CreateEnvironmentVariableForApp');
     expect(requests[1]?.query).toContain('UpdateEnvironmentVariable');
+    // Value-only update sends ONLY { id, value } so visibility/environments are never overwritten.
     expect(requests[1]?.variables).toEqual({
       input: {
         id: 'ev_1',
-        name: 'API_BASE_URL',
         value: 'https://api.kilo.ai',
-        visibility: 'PUBLIC',
-        type: 'STRING',
-        environments: ['PRODUCTION'],
       },
     });
     expect(requests[2]?.query).toContain('DeleteEnvironmentVariable');
     expect(requests[2]?.variables).toEqual({ id: 'ev_4' });
+
+    // Missing mutation acknowledgment in GraphQL response must fail instead of returning success.
+    await expect(
+      applyEasPlan(scope, plan, read.records, {
+        expoToken: 'expo_tok',
+        retry: {
+          fetch: async () => Response.json({ data: null }),
+          sleep: async () => undefined,
+        },
+      })
+    ).rejects.toThrow(/unverified mutation acknowledgment/);
   });
 });
 
@@ -553,6 +666,11 @@ vars:
     const manifest = loadManifest(path.join(dir, 'config/env'));
     expect(spliceEnvironmentCatalog(docs, manifest)).toBe(docs);
 
+    // --docs aliasing a managed Wrangler file must be rejected before any write.
+    await expect(
+      runCli(['sync-files', '--repo-root', dir, '--docs', 'services/demo/wrangler.jsonc'], io)
+    ).rejects.toThrow(/aliases a managed Worker/);
+
     // Dangling symlink for --docs pointing outside repo must be blocked before write.
     const outsideNewFile = path.join(outsideDir, 'pwned.md');
     fs.symlinkSync(outsideNewFile, path.join(dir, 'DANGLING.md'));
@@ -560,5 +678,40 @@ vars:
       runCli(['sync-files', '--repo-root', dir, '--docs', 'DANGLING.md'], io)
     ).rejects.toThrow(/symlink/);
     expect(fs.existsSync(outsideNewFile)).toBe(false);
+
+    // Two Wrangler targets in the SAME file (root + env.local) must compose both edits without losing either!
+    fs.writeFileSync(
+      path.join(dir, 'services/demo/wrangler.jsonc'),
+      `{\n  "name": "demo",\n  "vars": {\n    "ROOT_VAR": "old-root",\n  },\n  "env": {\n    "local": {\n      "vars": {\n        "LOCAL_VAR": "old-local",\n      },\n    },\n  },\n}\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'config/env/env.yaml'),
+      `
+targets:
+  worker:demo:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+  worker:demo-local:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+    wranglerEnv: local
+vars:
+  ROOT_VAR:
+    description: Root var.
+    production: new-root
+    targets: [worker:demo]
+  LOCAL_VAR:
+    description: Local env var.
+    production: new-local
+    targets: [worker:demo-local]
+`,
+      'utf8'
+    );
+    expect(await runCli(['sync-files', '--repo-root', dir], io)).toBe(0);
+    expect(await runCli(['check-files', '--repo-root', dir], io)).toBe(0);
+    const composed = fs.readFileSync(path.join(dir, 'services/demo/wrangler.jsonc'), 'utf8');
+    expect(composed).toContain('"ROOT_VAR": "new-root"');
+    expect(composed).toContain('"LOCAL_VAR": "new-local"');
   });
 });

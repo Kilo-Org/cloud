@@ -147,8 +147,16 @@ export async function applyGithubPlan(
     throw new ProtectedVarConflictError(plan.targetId, plan.conflicts);
   }
 
-  // Validate every create and update BEFORE executing any delete so a rejected create can never
-  // leave an earlier delete committed.
+  // Validate final variable count against GitHub's quota (500 repo / 100 env) and validate every
+  // create and update BEFORE executing any delete so a rejected create cannot follow a delete.
+  const quotaCap = scope.kind === 'github-repo' ? 500 : 100;
+  const finalCount =
+    plan.unchanged.length + plan.updates.length + plan.creates.length + plan.skippedManual.length;
+  if (finalCount > quotaCap) {
+    throw new Error(
+      `GitHub target '${plan.targetId}' final variable count (${String(finalCount)}) exceeds GitHub's ${String(quotaCap)}-variable quota`
+    );
+  }
   for (const op of plan.updates) {
     assertValidGithubVariable(op.key, op.after);
   }

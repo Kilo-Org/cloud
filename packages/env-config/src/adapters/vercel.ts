@@ -19,12 +19,18 @@ const VercelEnvListResponseSchema = z.object({
   envs: z.array(VercelEnvRecordSchema),
 });
 
+const VercelCreatedItemSchema = z.object({
+  id: z.string().min(1),
+  key: z.string().min(1).optional(),
+  type: z.string().optional(),
+});
+
 const VercelCreateResponseSchema = z.object({
-  created: z.unknown().optional(),
+  created: z.union([VercelCreatedItemSchema, z.array(VercelCreatedItemSchema).min(1)]).optional(),
   failed: z
     .array(
       z.object({
-        error: z.object({ message: z.string().optional(), code: z.string().optional() }).optional(),
+        error: z.object({ code: z.string().optional() }).optional(),
       })
     )
     .optional(),
@@ -192,9 +198,18 @@ export async function applyVercelPlan(
         `Vercel create env '${op.key}' reported partial failure (${reason}) on ${scope.projectName}`
       );
     }
-    if (parsed.data.created === undefined && parsed.data.id === undefined) {
+    const createdItem = Array.isArray(parsed.data.created)
+      ? parsed.data.created[0]
+      : parsed.data.created;
+    const createdId = createdItem?.id ?? parsed.data.id;
+    if (!createdId) {
       throw new Error(
-        `Vercel create env '${op.key}' returned no created record on ${scope.projectName}`
+        `Vercel create env '${op.key}' returned no created record ID on ${scope.projectName}`
+      );
+    }
+    if (createdItem?.key !== undefined && createdItem.key !== op.key) {
+      throw new Error(
+        `Vercel create env '${op.key}' returned mismatched key on ${scope.projectName}`
       );
     }
   }
@@ -211,10 +226,9 @@ export async function applyVercelPlan(
       {
         method: 'PATCH',
         headers,
+        // Value-only PATCH: never re-specify type or target so an update cannot alter record protection.
         body: JSON.stringify({
           value: op.after,
-          target: ['production'],
-          type: 'plain',
         }),
       },
       deps.retry

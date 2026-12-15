@@ -44,11 +44,14 @@ function parseProviderRetryDelayMs(response: Response): number | undefined {
       return Math.max(0, timestamp - Date.now());
     }
   }
-  const resetEpoch = response.headers.get('x-ratelimit-reset');
-  if (resetEpoch) {
-    const seconds = Number(resetEpoch);
-    if (Number.isFinite(seconds) && seconds > 0) {
-      return Math.max(0, seconds * 1000 - Date.now());
+  // Only treat x-ratelimit-reset as a cooldown when the primary quota is actually exhausted.
+  if (response.headers.get('x-ratelimit-remaining') === '0') {
+    const resetEpoch = response.headers.get('x-ratelimit-reset');
+    if (resetEpoch) {
+      const seconds = Number(resetEpoch);
+      if (Number.isFinite(seconds) && seconds > 0) {
+        return Math.max(0, seconds * 1000 - Date.now());
+      }
     }
   }
   return undefined;

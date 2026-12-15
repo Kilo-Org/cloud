@@ -1319,7 +1319,7 @@ test('production manual and automatic benchmark paths alone select the guarded p
     assert.equal(guarded[0].env.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
     assert.equal(
       workflow.jobs[job]['timeout-minutes'],
-      `\${{ ${variable} == 'services/cloud-agent-next' && 90 || ${variable} == 'services/auto-routing-benchmark' && 60 || 25 }}`
+      `\${{ ${variable} == 'services/auto-routing-benchmark' && 60 || 25 }}`
     );
     const standard = steps.find(step => step.name === 'Deploy to Cloudflare Workers');
     assert.equal(standard.if, `${gate} && ${variable} != 'services/auto-routing-benchmark'`);

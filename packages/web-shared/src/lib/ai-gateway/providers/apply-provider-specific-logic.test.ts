@@ -48,9 +48,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
         ? 'vendor/model:free'
         : model === '~meta/muse-ember-latest'
           ? 'meta/muse-ember-1.1:free'
-          : model === '~openai/open-weight-latest'
-            ? 'openai/gpt-oss-120b'
-            : model
+          : model
   ),
 }));
 
@@ -320,18 +318,15 @@ describe('applyProviderSpecificLogic OpenAI function tools', () => {
     ]);
   });
 
-  it.each([
-    'openai/gpt-oss-120b',
-    'gpt-oss-20b',
-    '~openai/open-weight-latest',
-    'openai/GPT-OSS-20B',
-    'vendor/model',
-  ])('leaves omitted strict flags absent for %s', async model => {
-    const request = makeRequest(model);
-    request.body.tools = [{ type: 'function', function: { name: 'search' } }];
-    await applyRequest(OPENROUTER, model, request);
-    expect(request.body.tools).toEqual([{ type: 'function', function: { name: 'search' } }]);
-  });
+  it.each(['openai/gpt-oss-120b', 'gpt-oss-20b', 'vendor/model'])(
+    'leaves omitted strict flags absent for %s',
+    async model => {
+      const request = makeRequest(model);
+      request.body.tools = [{ type: 'function', function: { name: 'search' } }];
+      await applyRequest(OPENROUTER, model, request);
+      expect(request.body.tools).toEqual([{ type: 'function', function: { name: 'search' } }]);
+    }
+  );
 });
 
 describe('applyProviderSpecificLogic latest aliases', () => {

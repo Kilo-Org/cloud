@@ -12,14 +12,34 @@ const streamTicketErrorSchema = z.object({
   error: z.string().min(1).optional(),
 });
 
+const MAX_RETRY_AFTER_MS = 60_000;
+
+function parseRetryAfterMs(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS) : undefined;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isFinite(dateMs)) return undefined;
+  const deltaMs = dateMs - Date.now();
+  return deltaMs > 0 ? Math.min(deltaMs, MAX_RETRY_AFTER_MS) : undefined;
+}
+
 export class StreamTicketFetchError extends Error {
   /** True for network errors, 429 and 5xx; permanent refusals fail at once. */
   readonly retryable: boolean;
+  /** Optional server-advertised retry cooldown in milliseconds (from `Retry-After`). */
+  readonly retryAfterMs?: number;
 
-  constructor(message: string, retryable: boolean) {
+  constructor(message: string, retryable: boolean, retryAfterMs?: number) {
     super(message);
     this.name = 'StreamTicketFetchError';
     this.retryable = retryable;
+    if (retryAfterMs !== undefined) {
+      this.retryAfterMs = retryAfterMs;
+    }
   }
 }
 
@@ -45,14 +65,28 @@ export async function fetchStreamTicket(
   }
   if (!response.ok) {
     const retryable = response.status === 429 || response.status >= 500;
+    const retryAfterMs = retryable
+      ? parseRetryAfterMs(response.headers?.get('retry-after') ?? null)
+      : undefined;
     const rawError: unknown = await response.json().catch(() => null);
     const parsedError = streamTicketErrorSchema.safeParse(rawError);
     const message = parsedError.success
       ? (parsedError.data.error ?? 'Failed to get stream ticket')
       : 'Failed to get stream ticket';
-    throw new StreamTicketFetchError(message, retryable);
+    throw new StreamTicketFetchError(message, retryable, retryAfterMs);
   }
-  const rawPayload: unknown = await response.json().catch(() => null);
+  let rawText: string;
+  try {
+    rawText = await response.text();
+  } catch {
+    throw new StreamTicketFetchError('Failed to get stream ticket', true);
+  }
+  let rawPayload: unknown;
+  try {
+    rawPayload = JSON.parse(rawText);
+  } catch {
+    rawPayload = null;
+  }
   const envelope = streamTicketEnvelopeSchema.safeParse(rawPayload);
   if (!envelope.success) {
     throw new StreamTicketFetchError('Missing ticket in stream-ticket response', false);

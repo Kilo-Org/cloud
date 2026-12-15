@@ -52,6 +52,7 @@ function parseMessage(data: unknown): ParsedMessage | null {
 const MAX_RECONNECT_ATTEMPTS = 8;
 const MAX_TICKET_REFRESH_ATTEMPTS = 3;
 const TICKET_REFRESH_RETRY_MS = 500;
+const MAX_TICKET_REFRESH_RETRY_AFTER_MS = 60_000;
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_CAP_MS = 30000;
 const STABLE_CONNECTION_MS = 10000;
@@ -78,6 +79,7 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
   let reconnectAttempt = 0;
   let socketOpenedAt: number | null = null;
   let reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let ticketRefreshRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let intentionalDisconnect = false;
   let connectionEpoch = 0;
   let currentTicket: string | undefined = config.ticket;
@@ -115,8 +117,21 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
           typeof err === 'object' && err !== null && 'retryable' in err && err.retryable === true;
         if (attempt < MAX_TICKET_REFRESH_ATTEMPTS && retryable) {
           console.error('[WebSocketManager] Ticket refresh failed, retrying:', err);
+          const retryAfterMs =
+            typeof err === 'object' &&
+            err !== null &&
+            'retryAfterMs' in err &&
+            typeof err.retryAfterMs === 'number' &&
+            Number.isFinite(err.retryAfterMs) &&
+            err.retryAfterMs > 0
+              ? Math.min(err.retryAfterMs, MAX_TICKET_REFRESH_RETRY_AFTER_MS)
+              : 0;
+          const delayMs = Math.max(attempt * TICKET_REFRESH_RETRY_MS, retryAfterMs);
           const { promise, resolve } = Promise.withResolvers<void>();
-          setTimeout(resolve, attempt * TICKET_REFRESH_RETRY_MS);
+          ticketRefreshRetryTimeoutId = setTimeout(() => {
+            ticketRefreshRetryTimeoutId = null;
+            resolve();
+          }, delayMs);
           await promise;
           if (epoch !== connectionEpoch) return;
           continue;
@@ -261,6 +276,10 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
       clearTimeout(reconnectTimeoutId);
       reconnectTimeoutId = null;
     }
+    if (ticketRefreshRetryTimeoutId !== null) {
+      clearTimeout(ticketRefreshRetryTimeoutId);
+      ticketRefreshRetryTimeoutId = null;
+    }
     connectInternal();
   }
 
@@ -273,6 +292,10 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
     if (reconnectTimeoutId !== null) {
       clearTimeout(reconnectTimeoutId);
       reconnectTimeoutId = null;
+    }
+    if (ticketRefreshRetryTimeoutId !== null) {
+      clearTimeout(ticketRefreshRetryTimeoutId);
+      ticketRefreshRetryTimeoutId = null;
     }
 
     if (ws !== null) {

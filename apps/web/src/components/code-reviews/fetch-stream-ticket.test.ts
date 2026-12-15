@@ -53,15 +53,35 @@ describe('fetchStreamTicket', () => {
     });
 
     mockFetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: 'Rate limited' }), { status: 429 })
+      new Response(JSON.stringify({ error: 'Rate limited' }), {
+        status: 429,
+        headers: { 'Retry-After': '5' },
+      })
     );
     await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
       name: 'StreamTicketFetchError',
       message: 'Rate limited',
       retryable: true,
+      retryAfterMs: 5_000,
     });
 
     mockFetch.mockResolvedValueOnce(new Response('<html>Bad Gateway</html>', { status: 502 }));
+    await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Failed to get stream ticket',
+      retryable: true,
+    });
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError('stream aborted'));
+          },
+        }),
+        { status: 200 }
+      )
+    );
     await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
       name: 'StreamTicketFetchError',
       message: 'Failed to get stream ticket',

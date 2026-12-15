@@ -88,6 +88,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
     'https://pages-dev.kiloapps.io': 'pages-dev',
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
+    'https://sts.kilo-sts.dev': 'sts',
     'https://sts.kiloapps.io': 'sts',
     'https://internal-read-proxy.kiloapps.io': INTERNAL_READ_PROXY_AUDIENCE,
   },

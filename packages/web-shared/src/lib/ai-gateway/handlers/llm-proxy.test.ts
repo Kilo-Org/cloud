@@ -4498,7 +4498,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       const paid = await handleLlmProxyRequest(makeDiscoveryRequest(makeBody()));
       expect(paid.status).toBe(401);
       expect(paid.headers.get('www-authenticate')).toBe(
@@ -4520,7 +4520,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(makeBody('kilo-auto/custom/my-router'))
       );
@@ -4542,7 +4542,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(
           makeBody(),
@@ -4566,7 +4566,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       // `NextRequest` normalizes the empty delimiter away, so this raw request carries the URL the
       // handler must refuse: `URL.search` is empty for an explicit `?`, but it is not the resource.
       const request = new Request('https://ai-gateway.kilo.ai/api/v1/chat/completions?', {
@@ -4595,8 +4595,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'))
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'))
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       // The client used an alias origin, so the canonical document is not its resource.
       const aliasedOrigin = await handleLlmProxyRequest(
         makeDiscoveryRequest(makeBody(), 'https://app.kilo.ai/api/v1/chat/completions', {
@@ -4625,7 +4625,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kilo-sts.dev'));
       // Even with canonical host signals, a URL on another origin is not this resource.
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(

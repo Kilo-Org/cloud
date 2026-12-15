@@ -1,12 +1,13 @@
 import 'server-only';
 
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { STS_ISSUERS, stsAdditionalIssuers } from '@kilocode/sts-contracts';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource, type Verifier, type VerifyResult } from '@kilocode/verify';
 import {
   internalCredentialAcceptance,
   type InternalCredentialAcceptance,
 } from '@kilocode/worker-utils/internal-service-receiver';
+import { stsAdditionalIssuersOfDeployment } from '../../sts-deployment';
 import { waitUntil } from '@vercel/functions';
 
 /**
@@ -84,10 +85,10 @@ export function productionStsRoute(config: {
     async verify(authorization) {
       if (!isProduction()) return null;
       if (verifier === undefined) {
-        const additionalIssuers = stsAdditionalIssuers(
+        const additionalIssuers = stsAdditionalIssuersOfDeployment(
+          process.env,
           'production',
-          issuer,
-          process.env.STS_ISSUER_SECONDARY
+          issuer
         );
         // A misconfigured secondary fails closed: production is pinned to `sts-only`, so no
         // verifier here means the caller refuses the request instead of using a shared secret.

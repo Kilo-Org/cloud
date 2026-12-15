@@ -72,7 +72,7 @@ Routes: `POST /v1/bundle`, `POST /v1/token` (service tokens),
 `POST /v1/ci/db-migration-lease` and its `/revoke` (CI database migration leases),
 `GET /.well-known/jwks.json` (the service-token key
 set), `GET /manager-auth/.well-known/jwks.json` (the manager login key set), `POST /manager-webhook`
-(Infisical `secrets.modified`). Production is `https://sts.kiloapps.io`; a local run is
+(Infisical `secrets.modified`). Production is `https://sts.kilo-sts.dev`; a local run is
 `http://localhost:8825`.
 
 ## Service tokens
@@ -504,7 +504,7 @@ at the start of each entry.
 | Var | Meaning |
 |---|---|
 | `STS_ENVIRONMENT` | `production`, or `development` in the local block. Also the Durable Object name prefix. |
-| `STS_ISSUER` | Public base URL, `https://sts.kiloapps.io` in production. |
+| `STS_ISSUER` | Public base URL, `https://sts.kilo-sts.dev` in production. |
 | `STS_ISSUER_SECONDARY` | A second issuer origin whose `aud` provider tokens may carry during the dedicated-zone cutover ([runbook](#dedicated-sts-zone-cutover-runbook)). Empty: only `STS_ISSUER` is accepted (dormant). A non-empty value that is not a clean origin beside `STS_ISSUER` fails `readConfig`. |
 | `MANAGER_BASE_URL` | Infisical Cloud base URL, `https://eu.infisical.com`. |
 | `MANAGER_PROJECT_ID` | The Infisical project `kilo`. |
@@ -2551,11 +2551,11 @@ unchecked.
 
 STS moves from `sts.kiloapps.io` on the shared `kiloapps.io` zone to a hostname on a
 single-purpose Cloudflare zone, so no other tenant of the shared zone can route, resolve or
-firewall-exempt traffic for the STS hostname. Step 1 (the dedicated zone) and step 2
-(dual-accept) are in place: production `STS_ISSUER_SECONDARY` names the new origin on STS and
-every Worker receiver (`test/repo/issuer-defaults.test.ts` pins those manifests, and Vercel apps
-read the same var from Vercel production env), while `STS_ISSUER` still names the old origin and
-nothing mints under the new one yet. Each step keeps both issuers working while
+firewall-exempt traffic for the STS hostname. Steps 1 (the dedicated zone), 2 (dual-accept), and 3 (move the issuer) are in place: production
+`STS_ISSUER` names the new origin on STS and mints under it, while `STS_ISSUER_SECONDARY` names
+the old origin on STS and every Worker receiver (`test/repo/issuer-defaults.test.ts` pins those
+manifests, and Vercel apps read the same var from Vercel production env) until its five-minute
+tokens drain. Each step keeps both issuers working while
 five-minute service tokens drain, so no step needs a maintenance window; rolling a step back is
 restoring its previous var values.
 

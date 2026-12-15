@@ -847,7 +847,7 @@ the run id), never the token. The route works whether or not the flag is on.
 | Var | Production |
 |---|---|
 | `STS_CANARY_ENABLED` | `"true"` |
-| `STS_URL` | `https://sts.kiloapps.io` |
+| `STS_URL` | `https://sts.kilo-sts.dev` |
 | `STS_ENVIRONMENT` | `"production"` |
 | `WEB_STS_CANARY_URL` | `https://app.kilo.ai/api/internal/sts-canary` |
 

@@ -81,7 +81,7 @@ export const BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL =
   getEnvVariable('BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL') || '';
 export const LINKEDIN_CLIENT_ID = getEnvVariable('LINKEDIN_CLIENT_ID');
 export const USAGE_INGEST_URL = getEnvVariable('USAGE_INGEST_URL');
-// The STS issuer for this deployment: https://sts.kiloapps.io in production or the loopback
+// The STS issuer for this deployment: https://sts.kilo-sts.dev in production or the loopback
 // issuer in local development.
 export const STS_URL = getEnvVariable('STS_URL') || '';
 

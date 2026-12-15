@@ -37,7 +37,7 @@ const MINT_RESERVE_MS = 5_000;
 export const MINT_RESPONSE_MAX_BYTES = 256 * 1024;
 
 export type HttpServiceTokensOptions = {
-  /** Base URL of the STS Worker, for example `https://sts.kiloapps.io`. */
+  /** Base URL of the STS Worker, for example `https://sts.kilo-sts.dev`. */
   stsUrl: string;
   /**
    * Returns the caller's identity token for one attempt: a Vercel token exchanged for the STS

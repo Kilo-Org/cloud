@@ -17,7 +17,7 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
     expect(production.vars).toEqual({
       ENVIRONMENT: 'production',
       STS_ENVIRONMENT: 'production',
-      STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev',
+      STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
       STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
       EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only',
       KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',

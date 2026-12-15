@@ -10,7 +10,7 @@ import type {
 const mockIsProduction = jest.fn<boolean, []>();
 const mockInvalidate = jest.fn<Promise<boolean>, [string]>(async () => true);
 const mockDeploymentStsIdentity = jest.fn<IdentityTokenSource, []>();
-const mockConfig: { STS_URL: string } = { STS_URL: 'https://sts.kiloapps.io' };
+const mockConfig: { STS_URL: string } = { STS_URL: 'https://sts.kilo-sts.dev' };
 const mockGetCache = jest.fn();
 const mockGetRedisClient = jest.fn();
 
@@ -193,7 +193,7 @@ beforeEach(() => {
   mockInvalidate.mockResolvedValue(true);
   mockDeploymentStsIdentity.mockReset();
   mockDeploymentStsIdentity.mockReturnValue(identitySource());
-  mockConfig.STS_URL = 'https://sts.kiloapps.io';
+  mockConfig.STS_URL = 'https://sts.kilo-sts.dev';
 });
 
 afterEach(() => {
@@ -231,6 +231,20 @@ describe('the module token source', () => {
     expect(mockGetCache).not.toHaveBeenCalled();
   });
 
+  it('mints from the current primary when STS_URL still carries the pre-flip production issuer', async () => {
+    mockIsProduction.mockReturnValue(true);
+    mockConfig.STS_URL = 'https://sts.kiloapps.io';
+    const redis = fakeRedis();
+    mockGetRedisClient.mockResolvedValue(redis);
+    const fetchSpy = mockFetch(() =>
+      stsAnswer({ status: 'ok', token: 'ghs_installation', expiresAt: expiresIn(3600_000) })
+    );
+    const { getGitHubAdminStatsToken } = await importHelper();
+    await expect(getGitHubAdminStatsToken()).resolves.toBe('ghs_installation');
+    const [url] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe('https://sts.kilo-sts.dev/v1/ci/github-app-token');
+  });
+
   it('mints the installation token from STS and publishes it behind a pointer', async () => {
     mockIsProduction.mockReturnValue(true);
     process.env.GITHUB_ADMIN_STATS_TOKEN = 'static-pat';
@@ -243,7 +257,7 @@ describe('the module token source', () => {
     await expect(getGitHubAdminStatsToken()).resolves.toBe('ghs_installation');
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0] ?? [];
-    expect(url).toBe('https://sts.kiloapps.io/v1/ci/github-app-token');
+    expect(url).toBe('https://sts.kilo-sts.dev/v1/ci/github-app-token');
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer exchanged-identity');
     expect(init?.body).toBe('{}');
     expect(init?.redirect).toBe('manual');

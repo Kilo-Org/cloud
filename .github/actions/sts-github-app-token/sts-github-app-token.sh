@@ -34,8 +34,8 @@ sts_url=${INPUT_STS_URL-}
 
 # Only the production STS deployment: another origin would receive the job's OIDC token.
 case $sts_url in
-  https://sts.kiloapps.io) ;;
-  *) fail "input sts-url must be https://sts.kiloapps.io" ;;
+  https://sts.kilo-sts.dev) ;;
+  *) fail "input sts-url must be https://sts.kilo-sts.dev" ;;
 esac
 [[ -n ${GITHUB_OUTPUT-} && -f $GITHUB_OUTPUT ]] ||
   fail "GITHUB_OUTPUT is not set; run this action in a GitHub Actions job"

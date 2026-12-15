@@ -2397,7 +2397,7 @@ describe('server /internal/* credential mode', () => {
     expect(routesOnly.headers.get('cache-control')).toBe('public, max-age=300');
     await expect(routesOnly.json()).resolves.toEqual({
       resource: 'https://cloud-agent-next.kilosessions.ai/internal',
-      authorization_servers: ['https://sts.kiloapps.io'],
+      authorization_servers: ['https://sts.kilo-sts.dev'],
       scopes_supported: [
         'cloud-agent-next:code-review-billing.read',
         'cloud-agent-next:container-billing.read',

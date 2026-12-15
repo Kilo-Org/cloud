@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
 // STS_ENVIRONMENT, which picks the STS (audience and host).
 const SCRIPT = path.join(import.meta.dirname, 'ci', 'sts-deploy-token.sh');
 const CATALOG_AI_SCRIPT = path.join(import.meta.dirname, 'ci', 'check-catalog-workers-ai.sh');
-const AUDIENCE = 'https://sts.kiloapps.io';
+const AUDIENCE = 'https://sts.kilo-sts.dev';
 const MINT_PATH = '/v1/ci/cloudflare-deploy-token';
 const REVOKE_PATH = '/v1/ci/cloudflare-deploy-token/revoke';
 const ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';

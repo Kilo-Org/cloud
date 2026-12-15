@@ -14,7 +14,7 @@
   "vars": {
     "WORKER_ENV": "production",
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
+    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "STS_RESOURCE_ORIGIN": "https://events.kiloapps.io",
   },
   "routes": [

@@ -135,7 +135,7 @@ jobs:
           target: app-readonly
           ttl-seconds: ${{ inputs.lease_ttl_seconds }}
           statement-timeout-ms: ${{ inputs.statement_timeout_ms }}
-          sts-url: https://sts.kiloapps.io
+          sts-url: https://sts.kilo-sts.dev
 
       - name: Run operator script
         env:
@@ -165,7 +165,7 @@ jobs:
           lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
           fail-on-unconfirmed-revoke: 'true'
           max-total-seconds: '120'
-          sts-url: https://sts.kiloapps.io
+          sts-url: https://sts.kilo-sts.dev
 
       - name: Upload operator run summary
         if: always() && steps.db-lease.outputs.LEASE_ID != ''
@@ -257,7 +257,7 @@ jobs:
           target: app-dml
           ttl-seconds: ${{ inputs.lease_ttl_seconds }}
           statement-timeout-ms: ${{ inputs.statement_timeout_ms }}
-          sts-url: https://sts.kiloapps.io
+          sts-url: https://sts.kilo-sts.dev
 
       - name: Run operator script
         env:
@@ -287,7 +287,7 @@ jobs:
           lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
           fail-on-unconfirmed-revoke: 'true'
           max-total-seconds: '120'
-          sts-url: https://sts.kiloapps.io
+          sts-url: https://sts.kilo-sts.dev
 
       - name: Upload operator run summary
         if: always() && steps.db-lease.outputs.LEASE_ID != ''

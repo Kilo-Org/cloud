@@ -12,7 +12,7 @@ import { createHttpSecrets } from '../src/http';
 
 const ETAG_1 = '"0123456789abcdef"';
 const ETAG_2 = '"fedcba9876543210"';
-const STS_URL = 'https://sts.kiloapps.io';
+const STS_URL = 'https://sts.kilo-sts.dev';
 const SECRET = 'O11Y_CF_AE_API_TOKEN';
 const NOW = Date.parse('2026-11-25T01:00:00.000Z');
 

@@ -9,9 +9,9 @@ inputs:
     description: 'Newline-separated bundle keys; each must be in the bundle and declared under outputs, and becomes the output of the same name'
     required: true
   sts-url:
-    description: 'STS origin, https://sts.kiloapps.io; also the audience of the GitHub OIDC token'
+    description: 'STS origin, https://sts.kilo-sts.dev; also the audience of the GitHub OIDC token'
     required: false
-    default: 'https://sts.kiloapps.io'
+    default: 'https://sts.kilo-sts.dev'
 # One output per bundle key that a policy read by this repository's workflows grants, plus the
 # community dashboard's external cron caller (services/sts/policy/ci-*.yaml).
 # A composite action passes on only declared outputs, and the

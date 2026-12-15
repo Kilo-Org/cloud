@@ -9,7 +9,7 @@ import { stsVerifyConfig, RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS 
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
 import { usage } from './usage.test-fixture';
 
-const STS_URL = 'https://sts.kiloapps.io';
+const STS_URL = 'https://sts.kilo-sts.dev';
 const DEVELOPMENT = { STS_ENVIRONMENT: 'development', STS_URL: LOCAL_STS_ISSUER };
 const SECRET = 'synthetic-publish-secret';
 
@@ -139,20 +139,20 @@ describe('stsVerifyConfig', () => {
   it('names a clean secondary beside the primary and refuses a dirty one', () => {
     expect(
       stsVerifyConfig({
-        STS_URL: 'https://sts.kiloapps.io',
+        STS_URL: 'https://sts.kilo-sts.dev',
         STS_ENVIRONMENT: 'production',
-        STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev',
+        STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
       })
     ).toEqual({
-      stsUrl: 'https://sts.kiloapps.io',
+      stsUrl: 'https://sts.kilo-sts.dev',
       environment: 'production',
-      stsAdditionalIssuers: ['https://sts.kilo-sts.dev'],
+      stsAdditionalIssuers: ['https://sts.kiloapps.io'],
     });
     expect(
       stsVerifyConfig({
-        STS_URL: 'https://sts.kiloapps.io',
+        STS_URL: 'https://sts.kilo-sts.dev',
         STS_ENVIRONMENT: 'production',
-        STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
+        STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev',
       })
     ).toBeNull();
   });

@@ -8,7 +8,7 @@
 #   sts-deploy-token.sh revoke <id>   revokes the token with that id
 #
 # STS_ENVIRONMENT names the STS that holds the job's policy: `production`
-# (https://sts.kiloapps.io). It is both the OIDC audience and the host every request goes to.
+# (https://sts.kilo-sts.dev). It is both the OIDC audience and the host every request goes to.
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
 # STS_DEPLOY_SCRIPT names the one Worker this job deploys; the mint body then carries
@@ -29,7 +29,7 @@
 set -euo pipefail
 
 case ${STS_ENVIRONMENT:-} in
-  production) readonly AUDIENCE=https://sts.kiloapps.io ;;
+  production) readonly AUDIENCE=https://sts.kilo-sts.dev ;;
   *)
     printf '::error::STS_ENVIRONMENT must be production\n'
     exit 1

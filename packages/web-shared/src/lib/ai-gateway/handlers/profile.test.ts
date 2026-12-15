@@ -265,7 +265,7 @@ describe('handleGatewayProfileRequest', () => {
       VERCEL: '1',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
-      STS_URL: 'https://sts.kiloapps.io',
+      STS_URL: 'https://sts.kilo-sts.dev',
     };
     mockFindUserById.mockResolvedValue(baseUser);
     mockHasEffectiveOrganizationAccess.mockResolvedValue(true);

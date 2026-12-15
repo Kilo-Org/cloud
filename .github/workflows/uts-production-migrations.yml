@@ -106,7 +106,7 @@ jobs:
         uses: ./.github/actions/sts-db-lease
         with:
           target: uts
-          sts-url: https://sts.kiloapps.io
+          sts-url: https://sts.kilo-sts.dev
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -133,4 +133,4 @@ jobs:
         with:
           mode: revoke
           lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
-          sts-url: https://sts.kiloapps.io
+          sts-url: https://sts.kilo-sts.dev

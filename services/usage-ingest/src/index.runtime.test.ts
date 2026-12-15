@@ -40,7 +40,7 @@ it('starts the production Worker in workerd with strict STS publish admission', 
     expect(await metadata.json()).toEqual({
       resource: 'https://usage-ingest.engineering-e11.workers.dev',
       resource_name: 'Kilo usage ingest',
-      authorization_servers: ['https://sts.kiloapps.io'],
+      authorization_servers: ['https://sts.kilo-sts.dev'],
       scopes_supported: ['usage-ingest:usage.publish'],
       bearer_methods_supported: ['header'],
     });

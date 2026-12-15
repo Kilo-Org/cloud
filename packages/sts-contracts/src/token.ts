@@ -54,7 +54,7 @@ export const LOCAL_STS_ISSUER = 'http://localhost:8825';
 /** The `iss` of STS-issued tokens, per environment; equals `STS_ISSUER` in `services/sts/wrangler.jsonc`. */
 export const STS_ISSUERS: Readonly<Record<StsEnvironment, string>> = {
   development: LOCAL_STS_ISSUER,
-  production: 'https://sts.kiloapps.io',
+  production: 'https://sts.kilo-sts.dev',
 };
 
 /**

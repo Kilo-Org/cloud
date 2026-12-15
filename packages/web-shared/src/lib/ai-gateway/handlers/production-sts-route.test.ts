@@ -13,7 +13,7 @@ import { productionStsRoute } from './production-sts-route';
  * it. Synthetic keys only.
  */
 
-const SECONDARY = 'https://sts.kilo-sts.dev';
+const SECONDARY = 'https://sts.kiloapps.io';
 const KID = 'sts-test-0';
 let keys: Promise<{ privateKey: CryptoKey; jwk: Record<string, unknown> }> | null = null;
 function stsKeys() {
@@ -77,6 +77,28 @@ describe('productionStsRoute', () => {
 
     expect(result?.ok).toBe(true);
     expect(fetched).toEqual([`${STS_ISSUERS.production}${JWKS_PATH}`]);
+  });
+
+  test('accepts a draining-issuer token while STS_ISSUER_SECONDARY still holds the step-2 primary (rolling release)', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.STS_ISSUER_SECONDARY = STS_ISSUERS.production;
+    const { jwk } = await stsKeys();
+    globalThis.fetch = jest.fn(async () => Response.json({ keys: [jwk] })) as typeof fetch;
+
+    const result = await route().verify(`Bearer ${await token(SECONDARY)}`);
+
+    expect(result?.ok).toBe(true);
+  });
+
+  test('fails closed on an unclean secondary even during the rolling release', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.STS_ISSUER_SECONDARY = `${STS_ISSUERS.production}/x`;
+    const { jwk } = await stsKeys();
+    globalThis.fetch = jest.fn(async () => Response.json({ keys: [jwk] })) as typeof fetch;
+
+    const result = await route().verify(`Bearer ${await token(SECONDARY)}`);
+
+    expect(result).toBeNull();
   });
 
   test('refuses a secondary-issuer token when STS_ISSUER_SECONDARY is unset', async () => {

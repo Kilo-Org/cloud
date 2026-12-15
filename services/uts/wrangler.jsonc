@@ -41,7 +41,7 @@
   ],
   "vars": {
     "UTS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
+    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "UTS_DO_RPC_AUTH_MODE": "enforce",
     "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // Signer objects hold private keys, so production pins them to the EU.

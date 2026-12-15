@@ -152,6 +152,8 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 ^services/uts/test/runtime/third-party\.test\.ts$
 
 # Env-config secret-guard tests feed synthetic credential patterns (a Postgres URI, PEM header,
-# and provider-style tokens) into the detector. The initial branch commit held a literal synthetic
-# Postgres URI that is now built from parts, so exclude this test file so history does not fail.
+# and provider-style tokens) into the detector. Earlier branch commits held a literal synthetic
+# Postgres URI in the test file and in a doc comment of secret-guard.ts (both now removed/built
+# from parts), so exclude these paths so branch history does not fail the scan.
 ^packages/env-config/src/secret-guard\.test\.ts$
+^packages/env-config/src/secret-guard\.ts$

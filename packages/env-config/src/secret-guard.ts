@@ -210,9 +210,8 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
       return true;
     }
 
-    // Check whether credentials were truncated out of `candidate` by a quote, angle bracket, or
-    // line break (e.g. `postgres://user'name@db`, `postgres://app:1234'ss@db`,
-    // `postgres://app:1234\npass@db`) without flagging prose emails after a port-qualified URL
+    // Check whether credentials were truncated out of `candidate` by a quote, angle bracket, tab,
+    // or line break before `@` without flagging prose emails after a port-qualified URL
     // (e.g. `Connect to redis://localhost:6379 then contact ops@kilo.ai`).
     const candidateAuthorityLen = Math.min(
       rawAuthority.length,

@@ -195,19 +195,17 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
   let match: RegExpExecArray | null;
   while ((match = DB_URI_SCHEME_PREFIX.exec(value)) !== null) {
     const start = match.index;
-    const lineEndIdx = value.slice(start).search(/[\r\n]/);
-    const restOfLine =
-      lineEndIdx === -1 ? value.slice(start) : value.slice(start, start + lineEndIdx);
-    const schemeEnd = match[0].length;
-    const afterScheme = restOfLine.slice(schemeEnd);
-    const firstSlash = afterScheme.search(/[/?#]/);
-    const rawAuthority = firstSlash === -1 ? afterScheme : afterScheme.slice(0, firstSlash);
+    const tail = value.slice(start);
+    const afterScheme = tail.slice(match[0].length);
+    const firstDelim = afterScheme.search(/[/?#]/);
+    const rawAuthority = firstDelim === -1 ? afterScheme : afterScheme.slice(0, firstDelim);
 
-    // If the authority up to the first path/query delimiter contains `@`, credentials are present
-    // even if a quote or space inside the password would otherwise truncate a naive token regex.
-    const tokenEnd = restOfLine.search(/[\s"'<>]/);
-    const candidate = tokenEnd === -1 ? restOfLine : restOfLine.slice(0, tokenEnd);
-    const authorityHasAt = rawAuthority.includes('@');
+    const tokenEnd = tail.search(/[\s"'<>]/);
+    const candidate = tokenEnd === -1 ? tail : tail.slice(0, tokenEnd);
+
+    // Detect `user:pass@host` across quotes/spaces/newlines without tripping on prose like
+    // `Connect to redis://localhost then email ops@kilo.ai` (which has no `user:pass@` authority).
+    const rawHasUserPass = /^[^/?#\s"'<>:]+:[^/?#]*@[A-Za-z0-9._:[\]-]+/.test(rawAuthority);
 
     let parsed: URL;
     try {
@@ -216,11 +214,11 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
       return true;
     }
 
-    const hasCreds = authorityHasAt || parsed.username !== '' || parsed.password !== '';
+    const hasCreds = rawHasUserPass || parsed.username !== '' || parsed.password !== '';
     if (!hasCreds) continue;
 
-    // If credentials existed in rawAuthority but got truncated out of `candidate`, fail closed.
-    if (authorityHasAt && parsed.username === '' && parsed.password === '') {
+    // If `user:pass@host` existed in rawAuthority but got truncated out of `candidate`, fail closed.
+    if (rawHasUserPass && parsed.username === '' && parsed.password === '') {
       return true;
     }
     const host = parsed.hostname.toLowerCase();

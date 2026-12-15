@@ -250,6 +250,14 @@ vars:
     description: Password containing single quote truncating match before @ must still fail closed.
     production: "${fakeQuotedPassDb}"
     targets: [github:repo]
+  BENIGN_URI_WITH_EMAIL:
+    description: "Connect to redis://localhost then contact ops@kilo.ai for support."
+    production: benign
+    targets: [github:repo]
+  LEAKED_NEWLINE_SPLIT_DB:
+    description: "Split DB credentials across newline."
+    production: "postgres://app:pass\\n@db.prod.example:5432/app"
+    targets: [github:repo]
   LEAKED_SECOND_URI_ON_LINE:
     description: "Benign postgres://db.local/app followed by ${fakeRemoteDb} on the same line."
     production: benign
@@ -274,6 +282,7 @@ vars:
     expect(violations.map(v => `${v.key}:${v.kind}`).sort()).toEqual([
       'EXCLUDED_PROD_VALUE:secret_value_pattern',
       'LEAKED_DESCRIPTION:secret_value_pattern',
+      'LEAKED_NEWLINE_SPLIT_DB:secret_value_pattern',
       'LEAKED_PEM:secret_value_pattern',
       'LEAKED_PREFIX_BYPASS_DB:secret_value_pattern',
       'LEAKED_PROD_DB:secret_value_pattern',

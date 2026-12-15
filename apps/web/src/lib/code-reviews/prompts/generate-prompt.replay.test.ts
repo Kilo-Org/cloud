@@ -3,7 +3,9 @@ import {
   COUNCIL_SPECIALIST_PRESETS,
   presetToSpecialist,
 } from '@kilocode/worker-utils/code-review-council';
+import DEFAULT_PROMPT_TEMPLATE_BITBUCKET from './default-prompt-template-bitbucket.json';
 import DEFAULT_PROMPT_TEMPLATE_GITHUB from './default-prompt-template.json';
+import DEFAULT_PROMPT_TEMPLATE_GITLAB from './default-prompt-template-gitlab.json';
 import {
   FREE_MODEL_OUTPUT_BUDGET,
   composeProviderReviewPrompt,
@@ -18,6 +20,12 @@ const baseConfig = {
   custom_instructions: 'Check the auth boundary first.',
   model_slug: 'test-model',
 } satisfies CodeReviewAgentConfig;
+
+const council: CodeReviewCouncilConfig = {
+  enabled: true,
+  aggregation_strategy: 'majority',
+  specialists: COUNCIL_SPECIALIST_PRESETS.map(presetToSpecialist),
+};
 
 const guidanceContent =
   'The repository text wins on conflict.\n\n## Source: acme/guidelines:frontend.md\n\nShared frontend rules.\n\n## Source: acme/app:REVIEW.md\n\nRepository rules.';
@@ -58,6 +66,13 @@ function extractHardConstraints(prompt: string): string {
   return prompt.slice(start, end + endMarker.length);
 }
 
+function extractRestrictions(role: string): string {
+  const start = role.indexOf('RESTRICTIONS:');
+  const end = role.indexOf('\n\nYour role is advisory only');
+  if (start === -1 || end === -1) throw new Error('restrictions section not found');
+  return role.slice(start, end);
+}
+
 function severityDefinitionsFor(commentFormat: string): string {
   const line = commentFormat
     .split('\n')
@@ -70,8 +85,35 @@ function severityDefinitionsFor(commentFormat: string): string {
   return line;
 }
 
+const PROVIDER_DIRECTIVES = [
+  'Post inline comments',
+  'Post/update summary',
+  'Use `gh` CLI',
+  'Use the exact `glab` CLI',
+  'Use `bb` CLI',
+  'bitbucket-cloud-review',
+  'Before reviewing, read the current PR state with the Step 1 commands',
+  'Before reviewing, read the current MR state with the Step 1 commands',
+  'must not post comments',
+  'post the final inline comments/summary yourself',
+  'submit all inline comments in one call',
+  'publish the summary before any retry',
+  'inline comment',
+  'summary comment',
+  'gh api',
+  'glab api',
+  'bb comments',
+  '## Summary Command:',
+  '## Fix Link',
+  '## Existing Inline Comments',
+  '# RESOLVING FIXED REVIEW THREADS',
+  '## Summary Format',
+  '## Inline Comments API Call',
+  '# GITHUB DIFF LINE RULES',
+];
+
 describe('composeReplayReviewPrompt', () => {
-  it('shares policy sections byte-for-byte with the provider prompt', () => {
+  it('shares provider-neutral policy sections byte-for-byte with the provider prompt', () => {
     const plan = buildCodeReviewPlan({
       config: baseConfig,
       reviewType: 'standard',
@@ -83,15 +125,28 @@ describe('composeReplayReviewPrompt', () => {
     const severityDefinitions = severityDefinitionsFor(
       DEFAULT_PROMPT_TEMPLATE_GITHUB.commentFormat
     );
+    const sharedModelBudgetIntro = FREE_MODEL_OUTPUT_BUDGET.slice(
+      0,
+      FREE_MODEL_OUTPUT_BUDGET.indexOf('finish verifying')
+    );
+    const sharedModelBudgetTail = FREE_MODEL_OUTPUT_BUDGET.slice(
+      FREE_MODEL_OUTPUT_BUDGET.indexOf('- Do not deliberate')
+    );
+    const sharedSubAgentPolicy = (DEFAULT_PROMPT_TEMPLATE_GITHUB.subAgentGuidance as string).slice(
+      0,
+      (DEFAULT_PROMPT_TEMPLATE_GITHUB.subAgentGuidance as string).indexOf('Do not spawn')
+    );
 
     expect(provider.version).toBe(`${DEFAULT_PROMPT_TEMPLATE_GITHUB.version}-free`);
     expect(replay.version).toBe(`${DEFAULT_PROMPT_TEMPLATE_GITHUB.version}-replay`);
 
     for (const block of [
-      DEFAULT_PROMPT_TEMPLATE_GITHUB.systemRole,
+      extractRestrictions(DEFAULT_PROMPT_TEMPLATE_GITHUB.systemRole),
       '# CUSTOM INSTRUCTIONS\n\nCheck the auth boundary first.\n\n',
-      DEFAULT_PROMPT_TEMPLATE_GITHUB.subAgentGuidance,
-      FREE_MODEL_OUTPUT_BUDGET,
+      sharedSubAgentPolicy,
+      'Never delegate final responsibility',
+      sharedModelBudgetIntro,
+      sharedModelBudgetTail,
       formatRepositoryReviewInstructions(guidanceContent),
       '# FOCUS AREAS\n\nPay special attention to: security, testing\n\n',
       severityDefinitions,
@@ -102,7 +157,56 @@ describe('composeReplayReviewPrompt', () => {
     expect(provider.prompt.startsWith(DEFAULT_PROMPT_TEMPLATE_GITHUB.systemRole + '\n\n')).toBe(
       true
     );
-    expect(replay.prompt.startsWith(DEFAULT_PROMPT_TEMPLATE_GITHUB.systemRole + '\n\n')).toBe(true);
+    expect(
+      replay.prompt.startsWith(DEFAULT_PROMPT_TEMPLATE_GITHUB.replayPolicy.systemRole + '\n\n')
+    ).toBe(true);
+    expect(replay.prompt).toContain(DEFAULT_PROMPT_TEMPLATE_GITHUB.replayPolicy.subAgentGuidance!);
+  });
+
+  it('keeps standard and free-model replay prompts free of provider directives', () => {
+    for (const freeModel of [false, true]) {
+      const plan = buildCodeReviewPlan({
+        config: { ...baseConfig, model_slug: freeModel ? 'kilo-auto/free' : 'test-model' },
+        reviewType: 'standard',
+        frozenGuidance,
+        freeModel,
+      });
+      const replay = composeReplayReviewPrompt(plan, replayContext);
+
+      for (const directive of PROVIDER_DIRECTIVES) {
+        expect(replay.prompt).not.toContain(directive);
+      }
+      if (freeModel) {
+        expect(replay.prompt).toContain('FREE MODEL OUTPUT BUDGET');
+        expect(replay.prompt).toContain('submit the review with the `submit_eval_review` tool');
+        expect(replay.prompt).not.toContain(FREE_MODEL_OUTPUT_BUDGET);
+        expect(replay.prompt).not.toContain('inline comments');
+        expect(replay.prompt).not.toContain('publish the summary');
+      }
+    }
+  });
+
+  it('keeps replay prompts free of provider directives across all templates', () => {
+    const templates = [
+      { platform: 'github' as const, template: DEFAULT_PROMPT_TEMPLATE_GITHUB },
+      { platform: 'gitlab' as const, template: DEFAULT_PROMPT_TEMPLATE_GITLAB },
+      { platform: 'bitbucket' as const, template: DEFAULT_PROMPT_TEMPLATE_BITBUCKET },
+    ];
+    for (const { platform, template } of templates) {
+      const plan = buildCodeReviewPlan({
+        config: baseConfig,
+        reviewType: 'standard',
+        frozenGuidance: null,
+        freeModel: false,
+      });
+      const replay = composeReplayReviewPrompt(plan, { ...replayContext, platform });
+
+      expect(replay.prompt.startsWith(template.replayPolicy.systemRole + '\n\n')).toBe(true);
+      expect(replay.prompt).toContain(template.replayPolicy.subAgentGuidance!);
+      for (const directive of PROVIDER_DIRECTIVES) {
+        expect(replay.prompt).not.toContain(directive);
+      }
+    }
   });
 
   it('shares style guidance and severity definitions for every review style', () => {
@@ -190,27 +294,29 @@ describe('composeReplayReviewPrompt', () => {
     expect(replay.prompt).toContain(replayContext.prTitle);
     expect(replay.prompt).toContain(replayContext.prBody);
     expect(provider.prompt).toContain('gh api repos/acme/app/pulls/42/reviews');
+  });
 
-    for (const providerOnly of [
-      'gh api repos/acme/app/pulls/42/reviews',
-      '## Summary Command:',
-      '## Fix Link',
-      '## Existing Inline Comments',
-      '# RESOLVING FIXED REVIEW THREADS',
-      '## Summary Format',
-      '## Inline Comments API Call',
-      '# GITHUB DIFF LINE RULES',
-    ]) {
-      expect(replay.prompt).not.toContain(providerOnly);
+  it('documents capture limits and requires one successful submission with bounded correction', () => {
+    for (const councilConfig of [undefined, council]) {
+      const plan = buildCodeReviewPlan({
+        config: councilConfig ? { ...baseConfig, council: councilConfig } : baseConfig,
+        reviewType: councilConfig ? 'council' : 'standard',
+        frozenGuidance: null,
+        freeModel: false,
+      });
+      const replay = composeReplayReviewPrompt(plan, replayContext);
+
+      expect(replay.prompt).toContain('at most 50 entries');
+      expect(replay.prompt).toContain('at most 2,000 characters');
+      expect(replay.prompt).toContain('about 120 KB');
+      expect(replay.prompt).toContain('One `submit_eval_review` call must succeed');
+      expect(replay.prompt).toContain('at most two attempts after the first rejection');
+      expect(replay.prompt).toContain('never resend an unchanged rejected payload');
+      expect(replay.prompt).not.toContain('exactly once');
     }
   });
 
-  it('omits sub-agent guidance and the free-model budget for council runs', () => {
-    const council: CodeReviewCouncilConfig = {
-      enabled: true,
-      aggregation_strategy: 'majority',
-      specialists: COUNCIL_SPECIALIST_PRESETS.map(presetToSpecialist),
-    };
+  it('turns an active council replay into a coordinator that runs every specialist and submits their findings', () => {
     const plan = buildCodeReviewPlan({
       config: { ...baseConfig, model_slug: 'kilo-auto/free', council },
       reviewType: 'council',
@@ -219,8 +325,23 @@ describe('composeReplayReviewPrompt', () => {
     });
     const replay = composeReplayReviewPrompt(plan, replayContext);
 
+    expect(replay.prompt).toContain('# COUNCIL MODE');
+    expect(replay.prompt).toContain(
+      'You are the COORDINATOR of a review council. Do NOT review the code yourself.'
+    );
+    expect(replay.prompt).toContain('Run every specialist');
+    expect(replay.prompt).toContain(
+      'Every specialist finding must appear in the submitted findings.'
+    );
+    expect(replay.prompt).toContain('submit_eval_review');
+    for (const specialist of plan.council.specialists) {
+      expect(replay.prompt).toContain(`subagent_type "${specialist.id}"`);
+      expect(replay.prompt).toContain(`${specialist.name}: ${specialist.lens}`);
+    }
+    expect(replay.prompt).toContain(`(${plan.council.specialists.length} total:`);
     expect(replay.prompt).not.toContain('# SUB-AGENT USAGE');
-    expect(replay.prompt).not.toContain(FREE_MODEL_OUTPUT_BUDGET);
-    expect(replay.prompt).toContain('# WORKFLOW');
+    expect(replay.prompt).not.toContain('FREE MODEL OUTPUT BUDGET');
+    expect(replay.prompt).not.toContain('## Step 2: Analyze ALL Changed Files');
+    expect(replay.prompt).not.toContain('Read every changed file for context');
   });
 });

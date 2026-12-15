@@ -65,6 +65,12 @@ export const PromptTemplateSchema = z
     hardConstraints: z.string(),
     diffLineGuidance: z.string().optional(),
     subAgentGuidance: z.string().optional(),
+    replayPolicy: z
+      .object({
+        systemRole: z.string(),
+        subAgentGuidance: z.string().optional(),
+      })
+      .strict(),
     workflow: z.string(),
     whatToReview: z.string(),
     commentFormat: z.string(),
@@ -118,7 +124,7 @@ function sanitizePromptDataValue(value: string): string {
   return value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').replace(/([\\|`<>])/g, '\\$1');
 }
 
-export const FREE_MODEL_OUTPUT_BUDGET = `# FREE MODEL OUTPUT BUDGET
+const FREE_MODEL_OUTPUT_BUDGET_PREFIX = `# FREE MODEL OUTPUT BUDGET
 
 You are running on a free model with a limited output budget shared between reasoning and the
 response. Long internal analysis can use up that budget and leave no room for the review itself.
@@ -127,11 +133,20 @@ These rules apply alongside the workflow, hard constraints, and output format in
 they do not replace them:
 - Keep internal reasoning short. Verify with tools (read, grep, diff) instead of reasoning
   through the code at length.
-- Keep the normal order: finish verifying, submit all inline comments in one call, then update
-  the summary last. If the inline call fails, publish the summary before any retry.
+- Keep the normal order: `;
+
+const FREE_MODEL_OUTPUT_BUDGET_SUFFIX = `
 - Do not deliberate about these instructions, the review policy, or sub-agent tiers.
 - Do not recompute diff line numbers repeatedly; if a line number is uncertain, re-read the diff
   and apply the existing diff-line rules.`;
+
+const FREE_MODEL_PROVIDER_SUBMISSION_INSTRUCTION = `finish verifying, submit all inline comments in one call, then update
+  the summary last. If the inline call fails, publish the summary before any retry.`;
+
+const FREE_MODEL_REPLAY_SUBMISSION_INSTRUCTION = `finish verifying, submit the review with the \`submit_eval_review\` tool, then correct and resubmit
+  if the tool rejects the call.`;
+
+export const FREE_MODEL_OUTPUT_BUDGET = `${FREE_MODEL_OUTPUT_BUDGET_PREFIX}${FREE_MODEL_PROVIDER_SUBMISSION_INSTRUCTION}${FREE_MODEL_OUTPUT_BUDGET_SUFFIX}`;
 
 /**
  * GitLab-specific context for inline comments
@@ -214,8 +229,15 @@ function subAgentGuidanceBlock(plan: CodeReviewPlan, template: PromptTemplate): 
     : '';
 }
 
-function freeModelBudgetBlock(plan: CodeReviewPlan): string {
-  return plan.freeModel && !plan.council.active ? FREE_MODEL_OUTPUT_BUDGET + '\n\n' : '';
+function replaySubAgentGuidanceBlock(plan: CodeReviewPlan, template: PromptTemplate): string {
+  const guidance = template.replayPolicy.subAgentGuidance;
+  return guidance && !plan.council.active ? guidance + '\n\n' : '';
+}
+
+function replayFreeModelBudgetBlock(plan: CodeReviewPlan): string {
+  return plan.freeModel && !plan.council.active
+    ? `${FREE_MODEL_OUTPUT_BUDGET_PREFIX}${FREE_MODEL_REPLAY_SUBMISSION_INSTRUCTION}${FREE_MODEL_OUTPUT_BUDGET_SUFFIX}\n\n`
+    : '';
 }
 
 function whatToReviewText(plan: CodeReviewPlan, template: PromptTemplate): string {
@@ -295,17 +317,30 @@ function escapeUntrustedBlock(value: string, tag: string): string {
     .join(`[escaped ${tag} delimiter]`);
 }
 
-function replayWorkflowBlock(context: ReplayReviewPromptContext): string {
-  return `# WORKFLOW
-
-## Step 1: Inspect the sealed snapshot
-
-The working tree contains the reviewed head commit. Read the change and the changed files with local read-only commands:
+function replayLocalInspectionInstructions(context: ReplayReviewPromptContext): string {
+  return `The working tree contains the reviewed head commit. Read the change and the changed files with local read-only commands:
 \`\`\`bash
 git diff ${context.baseSha}..${context.headSha}
 \`\`\`
 
-You may also use \`git show\`, \`git log\`, \`git status\`, and read-only file search tools. Do not edit files, create commits, or execute repository code. No provider CLI (\`gh\`, \`glab\`, \`bb\`) is permitted, and no command may use the network or fetch from a remote. If a command or tool call is rejected, continue with the evidence you have and note the gap in the submitted summary.
+You may also use \`git show\`, \`git log\`, \`git status\`, and read-only file search tools. Do not edit files, create commits, or execute repository code. No provider CLI (\`gh\`, \`glab\`, \`bb\`) is permitted, and no command may use the network or fetch from a remote. If a command or tool call is rejected, continue with the evidence you have and note the gap in the submitted summary.`;
+}
+
+function replaySubmissionRules(): string {
+  return `- \`findings\`: at most 50 entries. Each entry needs \`path\`, \`lineStart\`, \`lineEnd\`, \`severity\`, \`category\`, \`title\`, \`body\`, and \`confidence\`; each \`body\` must be at most 2,000 characters.
+- Include \`summary\` and \`recommendation\` on every call.
+- Keep the complete payload under about 120 KB.
+- If you find no issues, submit an empty \`findings\` array and state that no issues were found in \`summary\`.
+- One \`submit_eval_review\` call must succeed; the evaluation captures only an accepted call, and a findings list in your final reply is not captured.
+- If the tool rejects a call, read its validation error, correct every reported problem, and resubmit. Keep corrections bounded to at most two attempts after the first rejection; never resend an unchanged rejected payload.`;
+}
+
+function replayStandardWorkflowBlock(context: ReplayReviewPromptContext): string {
+  return `# WORKFLOW
+
+## Step 1: Inspect the sealed snapshot
+
+${replayLocalInspectionInstructions(context)}
 
 ## Step 2: Analyze ALL Changed Files
 
@@ -317,12 +352,53 @@ For each potential issue, read the actual line and confirm the problem exists in
 
 ## Step 4: Submit the Review
 
-Call the \`submit_eval_review\` tool exactly once with the complete review. Do not post comments or summaries through any provider tool or command. Pass:
-- \`findings\`: one entry per verified issue with \`path\`, \`lineStart\`, \`lineEnd\`, \`severity\`, \`category\`, \`title\`, \`body\`, and \`confidence\`.
-- \`summary\`: a short summary of the change and the review outcome.
-- \`recommendation\`: the overall recommendation.
+Call the \`submit_eval_review\` tool with the complete review. The review is complete only after one submission call succeeds.
 
-If you find no issues, call \`submit_eval_review\` with an empty \`findings\` array and state that no issues were found in \`summary\`. The evaluation captures only the \`submit_eval_review\` call; a findings list in your final reply is not captured.`;
+${replaySubmissionRules()}`;
+}
+
+function replayCouncilWorkflowBlock(
+  plan: CodeReviewPlan,
+  context: ReplayReviewPromptContext
+): string {
+  const specialists = plan.council.specialists;
+  const roster = specialists
+    .map(
+      specialist => `- subagent_type "${specialist.id}" — ${specialist.name}: ${specialist.lens}`
+    )
+    .join('\n');
+  const specialistNames = specialists.map(specialist => specialist.name).join(', ');
+  return `# COUNCIL MODE
+
+You are the COORDINATOR of a review council. Do NOT review the code yourself.
+Delegate to every specialist sub-agent below using the task tool, passing the sealed snapshot context and the local diff command. Run every specialist and collect its findings.
+
+Specialists:
+${roster}
+
+## Step 1: Inspect the sealed snapshot
+
+${replayLocalInspectionInstructions(context)}
+
+## Step 2: Run every specialist
+
+Use the task tool to run every specialist listed above (${specialists.length} total: ${specialistNames}). Pass each specialist the sealed snapshot context, the base commit \`${context.baseSha}\`, the head commit \`${context.headSha}\`, the diff command, and its lens. Do not skip a specialist.
+
+## Step 3: Collect every specialist finding
+
+Collect each specialist's findings and preserve every finding and its severity. Do not drop a finding because another specialist reported the same line; combine findings that share a file and line when you submit them. Do not cast votes or write a council manifest.
+
+## Step 4: Submit the Review
+
+After every specialist reports, combine their findings into one review and call the \`submit_eval_review\` tool with the complete review. The review is complete only after one submission call succeeds. Every specialist finding must appear in the submitted findings.
+
+${replaySubmissionRules()}`;
+}
+
+function replayWorkflowBlock(plan: CodeReviewPlan, context: ReplayReviewPromptContext): string {
+  return plan.council.active && plan.council.specialists.length > 0
+    ? replayCouncilWorkflowBlock(plan, context)
+    : replayStandardWorkflowBlock(context);
 }
 
 function replayFindingFormatBlock(plan: CodeReviewPlan, template: PromptTemplate): string {
@@ -641,13 +717,13 @@ export function composeReplayReviewPrompt(
   const template = getPromptTemplate(platform);
 
   let prompt = '';
-  prompt += template.systemRole + '\n\n';
+  prompt += template.replayPolicy.systemRole + '\n\n';
   prompt += styleGuidanceBlock(plan, template);
   prompt += customInstructionsBlock(plan);
   prompt += buildReplayHardConstraints(template.hardConstraints) + '\n\n';
-  prompt += subAgentGuidanceBlock(plan, template);
-  prompt += replayWorkflowBlock(context) + '\n\n';
-  prompt += freeModelBudgetBlock(plan);
+  prompt += replaySubAgentGuidanceBlock(plan, template);
+  prompt += replayWorkflowBlock(plan, context) + '\n\n';
+  prompt += replayFreeModelBudgetBlock(plan);
   prompt += whatToReviewText(plan, template) + '\n\n';
   prompt += focusAreasBlock(plan);
   prompt += replayFindingFormatBlock(plan, template) + '\n\n';

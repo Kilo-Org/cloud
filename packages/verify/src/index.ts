@@ -57,6 +57,7 @@ export {
   FEED_REFRESH_AFTER_MS,
   FEED_RETRY_MS,
   FEED_SHARD_COUNT,
+  FEED_SHARD_FETCH_CONCURRENCY,
   FEED_WAIT_AFTER_MS,
   FeedHeadPayloadSchema,
   RevocationListWireSchema,

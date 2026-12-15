@@ -57,6 +57,19 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 export const FEED_SHARD_COUNT = 16;
 
 /**
+ * Maximum concurrent shard list fetches during one revocation refresh. Bounded so a cold or
+ * post-bootstrap verifier never bursts all 16 shards into `uts-feed` at once (protecting
+ * per-workload fill slots, zone-cache contention, and Workers outbound connection limits).
+ */
+export const FEED_SHARD_FETCH_CONCURRENCY = 4;
+/**
+ * Minimum time kept inside the attempt heartbeat for the whole-list fallback on a sharded
+ * refresh, so a slow head plus timed-out shard waves (and any unverified/mismatched inline list)
+ * still leave room for a single whole-list read.
+ */
+const FEED_WHOLE_LIST_FALLBACK_RESERVE_MS = 1_500;
+
+/**
  * The payload of a signed feed head (design 5.6): when a feed object signed it, as a JWT
  * NumericDate in seconds, and the base64url SHA-256 of the list bytes it covers. `shards`, when
  * the producer serves them, names the same list per shard; `list_hash` stays required, so a
@@ -266,6 +279,55 @@ export function createRevocationFeed(
     }
   }
 
+  async function fetchMissingShards(
+    missing: readonly string[],
+    parentSignal: AbortSignal
+  ): Promise<void> {
+    parentSignal.throwIfAborted();
+    const stage = new AbortController();
+    const abort = Promise.withResolvers<never>();
+    // Prevent an unhandled rejection if all workers finish before racing `abort.promise`.
+    abort.promise.catch(() => undefined);
+    let firstError: unknown = null;
+    const cancelStage = (reason: unknown) => {
+      if (stage.signal.aborted) return;
+      firstError = reason;
+      stage.abort(reason);
+      abort.reject(reason);
+    };
+    const onParentAbort = () =>
+      cancelStage(parentSignal.reason ?? new Error('shard fetch aborted'));
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    try {
+      const workers = Math.min(FEED_SHARD_FETCH_CONCURRENCY, missing.length);
+      let nextIndex = 0;
+      const runWorker = async (): Promise<void> => {
+        for (;;) {
+          if (stage.signal.aborted) return;
+          const shardHash = missing[nextIndex++];
+          if (shardHash === undefined) return;
+          const parsed = await parseRevocationList(
+            shardHash,
+            await source.list(shardHash, stage.signal)
+          );
+          cacheShard(shardHash, parsed);
+        }
+      };
+      const work = Promise.all(
+        Array.from({ length: workers }, () =>
+          runWorker().catch(error => {
+            cancelStage(error);
+          })
+        )
+      );
+      await Promise.race([work, abort.promise]);
+      if (firstError !== null) throw firstError;
+      if (stage.signal.aborted) throw stage.signal.reason ?? new Error('shard fetch aborted');
+    } finally {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  }
+
   /**
    * Records `done` as failed: past its timeout, answered with an error or a head that does not
    * count, or dropped because its request was cancelled. The retry wait doubles per consecutive
@@ -356,6 +418,10 @@ export function createRevocationFeed(
           kid => feedKey(kid, Date.now())
         );
         const inlineList = typeof headAnswer === 'string' ? undefined : headAnswer.list;
+        // Keep the attempt open up to the heartbeat deadline across post-head stages (shard fetch,
+        // inline-list verification, and fallback transition) so readLoop does not prematurely fail
+        // an attempt right when a shard stage times out before whole-list fallback begins.
+        started.deadlineAt = heartbeatDeadlineAt;
         const held = copy;
         let list: RevocationList | null = null;
         let shards: readonly RevocationList[] | undefined;
@@ -381,45 +447,43 @@ export function createRevocationFeed(
               shards = heldShards;
             }
           } else {
-            // One deadline for the whole shard stage: every distinct shard fetches in parallel
-            // under a single shared timeout, so a cold verifier pays one stage budget (2.5 s),
-            // not one per shard, and `started.deadlineAt` never resets mid-stage.
-            started.deadlineAt = Date.now() + FEED_FETCH_TIMEOUT_MS;
-            // Seed the cross-attempt cache from every held shard by hash (not only same-index):
-            // hash equality already guarantees identical content.
-            if (heldHashes !== undefined && heldShards !== undefined) {
-              for (let index = 0; index < heldHashes.length; index += 1) {
-                const hash = heldHashes[index];
-                const parsed = heldShards[index];
-                if (hash !== undefined && parsed !== undefined) cacheShard(hash, parsed);
+            // One deadline for the whole shard stage, capped to the attempt heartbeat deadline,
+            // with bounded concurrency so a cold or post-bootstrap verifier never bursts all 16
+            // shards into the feed Worker at once.
+            const remainingForShardsMs =
+              heartbeatDeadlineAt - Date.now() - FEED_WHOLE_LIST_FALLBACK_RESERVE_MS;
+            if (remainingForShardsMs > 0) {
+              const shardStageTimeoutMs = Math.min(FEED_FETCH_TIMEOUT_MS, remainingForShardsMs);
+              // Seed the cross-attempt cache from every held shard by hash (not only same-index):
+              // hash equality already guarantees identical content.
+              if (heldHashes !== undefined && heldShards !== undefined) {
+                for (let index = 0; index < heldHashes.length; index += 1) {
+                  const hash = heldHashes[index];
+                  const parsed = heldShards[index];
+                  if (hash !== undefined && parsed !== undefined) cacheShard(hash, parsed);
+                }
               }
-            }
-            const headShards = head.shards;
-            const distinct = [...new Set(headShards)];
-            try {
-              shards = await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, async signal => {
-                await Promise.all(
-                  distinct.map(async shardHash => {
-                    if (shardCache.has(shardHash)) return;
-                    const parsed = await parseRevocationList(
-                      shardHash,
-                      await source.list(shardHash, signal)
-                    );
-                    cacheShard(shardHash, parsed);
-                  })
-                );
-                return headShards.map(shardHash => {
-                  const parsed = shardCache.get(shardHash);
-                  if (parsed === undefined) throw new Error('signed head names a missing shard');
-                  return parsed;
+              const headShards = head.shards;
+              const distinct = [...new Set(headShards)];
+              try {
+                shards = await withTimeoutSignal(shardStageTimeoutMs, async signal => {
+                  const missing = distinct.filter(shardHash => !shardCache.has(shardHash));
+                  if (missing.length > 0) {
+                    await fetchMissingShards(missing, signal);
+                  }
+                  return headShards.map(shardHash => {
+                    const parsed = shardCache.get(shardHash);
+                    if (parsed === undefined) throw new Error('signed head names a missing shard');
+                    return parsed;
+                  });
                 });
-              });
-              list = unionLists(shards);
-            } catch {
-              // Fall through to the dual-served whole-list stage below (hash-verified against
-              // head.listHash); if that also fails, the outer catch keeps the held copy fail-closed.
-              shards = undefined;
-              list = null;
+                list = unionLists(shards);
+              } catch {
+                // Fall through to the dual-served whole-list stage below (hash-verified against
+                // head.listHash); if that also fails, the outer catch keeps the held copy fail-closed.
+                shards = undefined;
+                list = null;
+              }
             }
           }
         } else if (held !== null && held.head.listHash === head.listHash) {

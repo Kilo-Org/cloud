@@ -7,8 +7,11 @@ import {
 } from '@kilocode/uts-contracts';
 import type { FeedConfig } from '../../src/env';
 import {
+  HTTPS_MAX_HELD_LIST_BYTES,
+  MAX_LIST_SLOTS_PER_WORKLOAD,
   encodedListForHash,
   feedCacheKey,
+  getHeldList,
   resetFeedFailures,
   serveList,
 } from '../../src/revocation';
@@ -264,6 +267,287 @@ describe('serveList zone-cache streaming cap', () => {
       expect(reads.list).toHaveBeenCalledTimes(1);
     } finally {
       unblockWebDeny();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it('admits a full 16-shard refresh plus whole-list fallback concurrently and keeps all 17 in L1', async () => {
+    resetFeedFailures();
+    const entries = await Promise.all(
+      Array.from({ length: 17 }, async (_, index) => {
+        const text = JSON.stringify({ v: 1, entries: [`item-${index}`] });
+        const hash = await feedListHash(new Uint8Array(new TextEncoder().encode(text)));
+        return { text, hash };
+      })
+    );
+    const byHash = new Map(entries.map(entry => [entry.hash, entry.text]));
+
+    const { promise: releaseGate, resolve: releaseReads } = Promise.withResolvers<void>();
+    let startedReads = 0;
+    const { promise: allStarted, resolve: markAllStarted } = Promise.withResolvers<void>();
+    const matchSpy = vi.spyOn(caches.default, 'match').mockResolvedValue(undefined);
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async (_feed: number, hash: string) => {
+        startedReads += 1;
+        if (startedReads === entries.length) markAllStarted();
+        await releaseGate;
+        const text = byHash.get(hash);
+        return text === undefined ? { status: 'not_found' } : { status: 'ok', list: text };
+      }),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+
+    try {
+      const inflight = entries.map(entry =>
+        serveList(reads, config, entry.hash, ctx, undefined, 'git-token-service')
+      );
+      await allStarted;
+      releaseReads();
+      const results = await Promise.all(inflight);
+      await Promise.all(pending);
+
+      expect(results.every(result => result.status === 'ok')).toBe(true);
+      expect(reads.list).toHaveBeenCalledTimes(entries.length);
+
+      // All 17 entries (16 shards + whole list) must stay resident in L1 itself (checked via
+      // `getHeldList`, which reads only L1 and cannot mask eviction behind the 1 s slot cache).
+      for (const entry of entries) {
+        const held = getHeldList(config, entry.hash);
+        expect(held).not.toBeNull();
+        expect(new TextDecoder().decode(held!)).toBe(entry.text);
+      }
+      expect(reads.list).toHaveBeenCalledTimes(entries.length);
+    } finally {
+      releaseReads();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it('still enforces MAX_LIST_SLOTS_PER_WORKLOAD while admitting peer workloads', async () => {
+    resetFeedFailures();
+    const total = MAX_LIST_SLOTS_PER_WORKLOAD + 2;
+    const entries = await Promise.all(
+      Array.from({ length: total }, async (_, index) => {
+        const text = JSON.stringify({ v: 1, entries: [`slot-${index}`] });
+        const hash = await feedListHash(new Uint8Array(new TextEncoder().encode(text)));
+        return { text, hash };
+      })
+    );
+    const byHash = new Map(entries.map(entry => [entry.hash, entry.text]));
+
+    const { promise: releaseGate, resolve: releaseReads } = Promise.withResolvers<void>();
+    let started = 0;
+    const { promise: capFilled, resolve: markCapFilled } = Promise.withResolvers<void>();
+    const matchSpy = vi.spyOn(caches.default, 'match').mockResolvedValue(undefined);
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async (_feed: number, hash: string) => {
+        started += 1;
+        if (started === MAX_LIST_SLOTS_PER_WORKLOAD) markCapFilled();
+        await releaseGate;
+        const text = byHash.get(hash);
+        return text === undefined ? { status: 'not_found' } : { status: 'ok', list: text };
+      }),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+
+    try {
+      const active = entries
+        .slice(0, MAX_LIST_SLOTS_PER_WORKLOAD)
+        .map(entry => serveList(reads, config, entry.hash, ctx, undefined, 'git-token-service'));
+      await capFilled;
+
+      const overflow = await serveList(
+        reads,
+        config,
+        entries[MAX_LIST_SLOTS_PER_WORKLOAD]!.hash,
+        ctx,
+        undefined,
+        'git-token-service'
+      );
+      expect(overflow).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+
+      // A different workload still gets admitted from the shared pool.
+      const peerEntry = entries[MAX_LIST_SLOTS_PER_WORKLOAD + 1]!;
+      const peerPromise = serveList(
+        reads,
+        config,
+        peerEntry.hash,
+        ctx,
+        undefined,
+        'session-ingest'
+      );
+      releaseReads();
+      const [peerResult, ...activeResults] = await Promise.all([peerPromise, ...active]);
+      await Promise.all(pending);
+
+      expect(peerResult.status).toBe('ok');
+      expect(activeResults.every(result => result.status === 'ok')).toBe(true);
+    } finally {
+      releaseReads();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it('evicts oldest completed results when byte pressure exceeds HTTPS_MAX_HELD_LIST_BYTES while preserving a joined waiter', async () => {
+    resetFeedFailures();
+    const sixtyPctPayload = 'x'.repeat(Math.floor(HTTPS_MAX_HELD_LIST_BYTES * 0.6));
+    const listA = JSON.stringify({ v: 1, pad: `a-${sixtyPctPayload}` });
+    const listB = JSON.stringify({ v: 1, pad: `b-${sixtyPctPayload}` });
+    const hashA = await feedListHash(new Uint8Array(new TextEncoder().encode(listA)));
+    const hashB = await feedListHash(new Uint8Array(new TextEncoder().encode(listB)));
+
+    const { promise: startedA, resolve: markStartedA } = Promise.withResolvers<void>();
+    const { promise: gateA, resolve: releaseA } = Promise.withResolvers<void>();
+    const { promise: startedB, resolve: markStartedB } = Promise.withResolvers<void>();
+    const { promise: gateB, resolve: releaseB } = Promise.withResolvers<void>();
+    const matchSpy = vi.spyOn(caches.default, 'match').mockResolvedValue(undefined);
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async (_feed: number, hash: string) => {
+        if (hash === hashA) {
+          markStartedA();
+          await gateA;
+          return { status: 'ok', list: listA };
+        }
+        markStartedB();
+        await gateB;
+        return { status: 'ok', list: listB };
+      }),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+
+    try {
+      const ownerA = serveList(reads, config, hashA, ctx, undefined, 'git-token-service');
+      await startedA;
+      // Join the in-flight slot for hashA before it completes, and start hashB concurrently.
+      const waiterA = serveList(reads, config, hashA, ctx, undefined, 'session-ingest');
+      const ownerB = serveList(reads, config, hashB, ctx, undefined, 'git-token-service');
+      await startedB;
+
+      // Complete A, then immediately complete B so byte-pressure eviction removes A's slot
+      // from the map while waiterA is still polling its direct slot reference.
+      releaseA();
+      const resA = await ownerA;
+      releaseB();
+      const [resB, joinedA] = await Promise.all([ownerB, waiterA]);
+      await Promise.all(pending);
+
+      expect(resA.status).toBe('ok');
+      expect(resB.status).toBe('ok');
+      expect(joinedA.status).toBe('ok');
+      if (joinedA.status === 'ok') {
+        expect(new TextDecoder().decode(joinedA.bytes)).toBe(listA);
+      }
+      expect(reads.list).toHaveBeenCalledTimes(2);
+      expect(getHeldList(config, hashA)).toBeNull();
+      expect(getHeldList(config, hashB)).not.toBeNull();
+
+      // A subsequent read of hashA must miss both L1 and the completed-slot map.
+      const resAAgain = await serveList(reads, config, hashA, ctx, undefined, 'git-token-service');
+      await Promise.all(pending);
+      expect(resAAgain.status).toBe('ok');
+      expect(reads.list).toHaveBeenCalledTimes(3);
+    } finally {
+      releaseA();
+      releaseB();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it('evicts the earlier-completed slot when fills finish out of start order', async () => {
+    resetFeedFailures();
+    const sixtyPctPayload = 'y'.repeat(Math.floor(HTTPS_MAX_HELD_LIST_BYTES * 0.6));
+    const listA = JSON.stringify({ v: 1, pad: `a-${sixtyPctPayload}` });
+    const listB = JSON.stringify({ v: 1, pad: `b-${sixtyPctPayload}` });
+    const hashA = await feedListHash(new Uint8Array(new TextEncoder().encode(listA)));
+    const hashB = await feedListHash(new Uint8Array(new TextEncoder().encode(listB)));
+
+    const { promise: startedA, resolve: markStartedA } = Promise.withResolvers<void>();
+    const { promise: gateA, resolve: releaseA } = Promise.withResolvers<void>();
+    const { promise: startedB, resolve: markStartedB } = Promise.withResolvers<void>();
+    const { promise: gateB, resolve: releaseB } = Promise.withResolvers<void>();
+    const matchSpy = vi.spyOn(caches.default, 'match').mockResolvedValue(undefined);
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async (_feed: number, hash: string) => {
+        if (hash === hashA) {
+          markStartedA();
+          await gateA;
+          return { status: 'ok', list: listA };
+        }
+        markStartedB();
+        await gateB;
+        return { status: 'ok', list: listB };
+      }),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+
+    try {
+      // A starts before B, but B finishes first and A finishes second.
+      const ownerA = serveList(reads, config, hashA, ctx, undefined, 'git-token-service');
+      await startedA;
+      const ownerB = serveList(reads, config, hashB, ctx, undefined, 'git-token-service');
+      await startedB;
+
+      releaseB();
+      const resB = await ownerB;
+      releaseA();
+      const resA = await ownerA;
+      await Promise.all(pending);
+
+      expect(resA.status).toBe('ok');
+      expect(resB.status).toBe('ok');
+      expect(reads.list).toHaveBeenCalledTimes(2);
+      expect(getHeldList(config, hashB)).toBeNull();
+      expect(getHeldList(config, hashA)).not.toBeNull();
+
+      // B completed first, so byte-pressure eviction must have removed B from completed slots
+      // rather than the newly completed A.
+      const resBAgain = await serveList(reads, config, hashB, ctx, undefined, 'git-token-service');
+      await Promise.all(pending);
+      expect(resBAgain.status).toBe('ok');
+      expect(reads.list).toHaveBeenCalledTimes(3);
+    } finally {
+      releaseA();
+      releaseB();
       matchSpy.mockRestore();
       putSpy.mockRestore();
     }

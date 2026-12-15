@@ -1917,11 +1917,7 @@ test('the Chrome e2e shards install the extension closure and run ten shards', (
     "pnpm install --frozen-lockfile --filter 'kilo-extension...' --filter kilocode-monorepo",
     'a shard installs the extension closure and the root project'
   );
-  assert.deepEqual(
-    job.strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-    'ten shards run'
-  );
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'ten shards run');
   assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/10)');
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');

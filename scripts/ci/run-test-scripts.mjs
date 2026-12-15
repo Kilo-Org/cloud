@@ -55,9 +55,7 @@ const selected = shard
       .filter((_, index) => index % shard.total === shard.shard - 1)
   : SUITES;
 if (shard && selected.length === 0 && SUITES.length > 0) {
-  process.stderr.write(
-    `[test:scripts] shard ${shard.shard}/${shard.total} matched no suites\n`
-  );
+  process.stderr.write(`[test:scripts] shard ${shard.shard}/${shard.total} matched no suites\n`);
   process.exit(1);
 }
 

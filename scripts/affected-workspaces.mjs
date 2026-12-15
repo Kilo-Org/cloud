@@ -1191,9 +1191,7 @@ function workspacePackageNames() {
 }
 
 export function packageTypecheckGroups(names) {
-  const sorted = [...new Set(names)]
-    .filter(name => !PACKAGES_GROUP_EXCLUDED.includes(name))
-    .sort();
+  const sorted = [...new Set(names)].filter(name => !PACKAGES_GROUP_EXCLUDED.includes(name)).sort();
   return {
     'packages-1': sorted.filter((_, index) => index % 2 === 0),
     'packages-2': sorted.filter((_, index) => index % 2 === 1),

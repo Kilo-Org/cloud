@@ -710,7 +710,12 @@ describe.each(
       STS_URL: LOCAL_STS_ISSUER,
     });
     mockFetch.mockImplementation(async () => edge.answer());
-    const call = await load(edge, SECRET, { [variable]: loopback });
+    const call = await load(edge, SECRET, {
+      [variable]: loopback,
+      ...(variable === 'SESSION_SYNC_WORKER_URL'
+        ? { SESSION_INGEST_WORKER_URL: 'http://localhost:8821' }
+        : {}),
+    });
     await call();
 
     expect(mockMint).toHaveBeenCalledWith({ tokens: [edge.target] });

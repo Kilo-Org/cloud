@@ -34,6 +34,7 @@ type ResolvedSender = 'legacy' | 'sts' | 'local-sts';
 export const CLOUD_AGENT_NEXT_CANONICAL_URL = 'https://cloud-agent-next.kilosessions.ai';
 
 const localWorkerOrigin = resourceOriginOf('development', 'cloud-agent-next');
+const localWorkerPort = localWorkerOrigin === null ? null : Number(new URL(localWorkerOrigin).port);
 
 function resolveSender(url: string, route: 'trpc' | 'internal'): ResolvedSender {
   const production = isConfirmedProductionRuntime();
@@ -54,7 +55,16 @@ function resolveSender(url: string, route: 'trpc' | 'internal'): ResolvedSender 
     // receiver does not recognize.
     isLocalStsIssuer(getEnvVariable('STS_URL'))
   ) {
-    if (!isWebStsWorkload() || url !== localWorkerOrigin) {
+    const offset = Number(process.env.KILO_PORT_OFFSET ?? 0);
+    const port = localWorkerPort === null ? 0 : localWorkerPort + offset;
+    if (
+      !isWebStsWorkload() ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      port <= 0 ||
+      port > 65_535 ||
+      (url !== `http://localhost:${port}` && url !== `http://127.0.0.1:${port}`)
+    ) {
       throw new Error('Cloud Agent Next STS requires the Web workload and canonical local URL');
     }
     return 'local-sts';

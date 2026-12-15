@@ -32,6 +32,7 @@ function harness(overrides: Record<string, string | undefined> = {}) {
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
     KILO_STS_WORKLOAD: 'web',
+    KILO_PORT_OFFSET: undefined,
     CLOUD_AGENT_NEXT_API_URL: base,
     ...overrides,
   });
@@ -169,39 +170,48 @@ describe('Cloud Agent Next Web sender', () => {
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
-  it('mints the exact prepare scope from the pinned local STS issuer to the pinned loopback Worker in development', async () => {
+  it.each([
+    ['http://localhost:8794', undefined],
+    ['http://localhost:8994', '200'],
+    ['http://127.0.0.1:8994', '200'],
+  ])('mints the local prepare scope for %s with offset %s', async (origin, offset) => {
     const { mint, legacyRead, fetch, CloudAgentNextClient } = harness({
       VERCEL: undefined,
       VERCEL_ENV: undefined,
       VERCEL_TARGET_ENV: undefined,
       STS_URL: 'http://localhost:8825',
-      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+      CLOUD_AGENT_NEXT_API_URL: origin,
+      KILO_PORT_OFFSET: offset,
     });
     fetch.mockResolvedValue(Response.json({ result: { data: {} } }));
     await prepare(new CloudAgentNextClient(userBearer, { delegatedAuthority: true }));
     const request = wireRequest(fetch);
     expect(`${new URL(request.url).origin}${new URL(request.url).pathname}`).toBe(
-      'http://localhost:8794/trpc/prepareSession'
+      `${origin}/trpc/prepareSession`
     );
     expect(request.redirect).toBe('error');
     expect(request.headers.get(actionHeader)).toBe('Bearer cloud-agent-next:session.prepare');
     expect(request.headers.get('x-internal-api-key')).toBeNull();
-    // This local grant is separate from the production grant.
     expect(mint.mock.calls).toEqual([
       ['development', { audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
     ]);
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
-  it.each(['https://cloud-agent-next.example.test', 'http://localhost:9999'])(
-    'refuses a noncanonical local tRPC destination %s before reading credentials',
-    async url => {
+  it.each([
+    ['https://cloud-agent-next.example.test', undefined],
+    ['http://localhost:9999', undefined],
+    ['http://localhost:8794', '200'],
+  ])(
+    'refuses a noncanonical local tRPC destination %s with offset %s before reading credentials',
+    async (url, offset) => {
       const { mint, legacyRead, fetch, CloudAgentNextClient } = harness({
         VERCEL: undefined,
         VERCEL_ENV: undefined,
         VERCEL_TARGET_ENV: undefined,
         STS_URL: 'http://localhost:8825',
         CLOUD_AGENT_NEXT_API_URL: url,
+        KILO_PORT_OFFSET: offset,
       });
       await expect(prepare(new CloudAgentNextClient(userBearer))).rejects.toThrow();
       expect(mint).not.toHaveBeenCalled();

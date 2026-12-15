@@ -77,12 +77,11 @@ function classifyDoRpcHmacKey(name: string, value: string | null | undefined): D
 }
 
 /**
- * Reads the optional DO RPC HMAC keys. A valid direct env binding wins per key (test/local
- * override); otherwise the STS bundle answers and is the production source when no direct
- * value is set. Missing/ungranted/empty values are absent keys; present-but-malformed values
- * are reported in `invalid` so callers fail closed. A bundle transport failure throws UNLESS
- * a direct key already resolved, in which case the resolved keys proceed and only the
- * optional previous-key grace is skipped.
+ * Reads the optional DO RPC HMAC keys. When direct Worker secret `env.IRP_DO_RPC_HMAC_KEY` is
+ * valid (the production source synced via Infisical Secret Sync), returns synchronously from
+ * `env` and skips the STS bundle completely (so rotation must provision `_PREVIOUS` via the
+ * direct/Infisical path while a direct current is set). Otherwise falls back to the STS bundle
+ * for absent keys. Present-but-malformed values are reported in `invalid` so callers fail closed.
  */
 export async function readDoRpcHmacSecrets(
   env: Env,
@@ -93,6 +92,18 @@ export async function readDoRpcHmacSecrets(
     'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
     env.IRP_DO_RPC_HMAC_KEY_PREVIOUS
   );
+  // Direct Worker secrets are the production source of truth (synced via Infisical Secret Sync):
+  // when `IRP_DO_RPC_HMAC_KEY` is present in `env`, return synchronously without calling the STS
+  // bundle for an absent optional `_PREVIOUS` key (which otherwise triggers `do_rpc_keys_read_timeout`
+  // on cold cron revocation sweeps).
+  if (directCurrent.kind === 'valid') {
+    const invalid = directPrevious.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] : [];
+    return {
+      current: directCurrent.value,
+      ...(directPrevious.kind === 'valid' ? { previous: directPrevious.value } : {}),
+      ...(invalid.length === 0 ? {} : { invalid }),
+    };
+  }
   const needed: InternalReadProxySecretName[] = [
     ...(directCurrent.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY'] as const) : []),
     ...(directPrevious.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] as const) : []),
@@ -102,7 +113,7 @@ export async function readDoRpcHmacSecrets(
     try {
       bundled = (await workerSecretsFor(env.STS).getMany(needed, ctx)).values;
     } catch (error) {
-      if (directCurrent.kind !== 'valid' && directPrevious.kind !== 'valid') throw error;
+      if (directPrevious.kind !== 'valid') throw error;
       console.warn(
         JSON.stringify({
           event: 'irp.do_rpc.bundle_skipped',

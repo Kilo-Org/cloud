@@ -377,10 +377,12 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
       },
     };
     expect(await readDoRpcHmacSecrets(bundleDown)).toEqual({ current: TEST_KEY });
+    expect(bundleDown.STS?.getBundle).not.toHaveBeenCalled();
     const token = await createDoRpcAuthToken(TEST_KEY, 'TokenLedgerDO', 'mint', 'object-unit-1');
     expect(await verifyDoRpcAuth(bundleDown, { ...input, auth: token })).toEqual({
       mode: 'verified',
     });
+    expect(bundleDown.STS?.getBundle).not.toHaveBeenCalled();
   });
 
   it('bounds a slow bundle read and answers unavailable instead of stalling', async () => {

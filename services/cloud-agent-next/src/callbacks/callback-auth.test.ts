@@ -7,8 +7,18 @@ import {
   selectWebhookCallbackAuth,
   webhookCallbackSenderAuth,
 } from './callback-auth.js';
-import { deliverCallbackJob } from './delivery.js';
+import {
+  CALLBACK_DELIVERY_ATTEMPT_HEADER,
+  CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
+} from '@kilocode/worker-utils/callback-delivery-attempt';
+import { CALLBACK_DELIVERY_MAX_ATTEMPTS, deliverCallbackJob } from './delivery.js';
 import type { ExecutionCallbackPayload } from './types.js';
+
+/** The delivery counters every HTTP callback request carries. */
+const deliveryHeaders = (attempt: number) => ({
+  [CALLBACK_DELIVERY_ATTEMPT_HEADER]: String(attempt),
+  [CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER]: String(CALLBACK_DELIVERY_MAX_ATTEMPTS),
+});
 
 const MINTED = 'minted.callback.token';
 const BOT_URL = 'https://app.kilo.ai/api/internal/bot-session-callback/bot-1?currentStep=2';
@@ -266,7 +276,10 @@ describe('callbackAuth', () => {
       expect(STS.mintTokens).not.toHaveBeenCalled();
       expect(fetch).toHaveBeenCalledWith(WEBHOOK_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...target.headers },
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          ...target.headers,
+        }),
         body: JSON.stringify(payload),
         signal: expect.any(AbortSignal),
         redirect: 'manual',
@@ -370,6 +383,7 @@ describe('callbackAuth', () => {
         'Content-Type': 'application/json',
         'X-Callback-Token': 'derived',
         'X-Webhook-Request-Id': 'request',
+        ...deliveryHeaders(1),
       });
       expect(STS.mintTokens).not.toHaveBeenCalled();
       const sends = log.mock.calls.filter(
@@ -447,11 +461,13 @@ describe('callbackAuth', () => {
           'Content-Type': 'application/json',
           'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
           Authorization: `Bearer ${MINTED}`,
+          ...deliveryHeaders(1),
         },
         {
           'Content-Type': 'application/json',
           'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
           Authorization: `Bearer ${MINTED}`,
+          ...deliveryHeaders(2),
         },
       ]);
     } finally {
@@ -545,6 +561,7 @@ describe('deliverCallbackJob under sts', () => {
             'Content-Type': 'application/json',
             [proofHeader]: 'proof',
             Authorization: `Bearer ${MINTED}`,
+            ...deliveryHeaders(1),
           },
         })
       );

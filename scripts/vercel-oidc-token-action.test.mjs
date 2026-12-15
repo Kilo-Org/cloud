@@ -79,7 +79,10 @@ function run({ oidc, exchange, inputs = {}, trace = false } = {}) {
         writeStep(prefix, value);
       }
     };
-    answer(join(dir, 'oidc'), Array.isArray(oidc) ? oidc : { body: { value: OIDC_TOKEN }, ...oidc });
+    answer(
+      join(dir, 'oidc'),
+      Array.isArray(oidc) ? oidc : { body: { value: OIDC_TOKEN }, ...oidc }
+    );
     answer(
       join(dir, 'exchange'),
       Array.isArray(exchange)
@@ -310,7 +313,7 @@ test('fails closed when the GitHub OIDC request cannot reach GitHub', () => {
   assertNoLeak(result);
 });
 
-test('retries transient HTTP 500 on Vercel token exchange and succeeds without leaking secrets', () => {
+test('retries transient HTTP 500 on Vercel token exchange and succeeds', () => {
   const result = run({
     exchange: [
       { status: 500, body: { error: 'internal', echo: MARKER } },
@@ -320,7 +323,10 @@ test('retries transient HTTP 500 on Vercel token exchange and succeeds without l
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.stdout, `::add-mask::${ACCESS_TOKEN}\n`);
   assert.equal(result.argv.trim().split('\n').length, 3);
-  assert.match(result.stderr, /Vercel token exchange returned HTTP 500 \(attempt 1 of 3\); retrying/);
+  assert.match(
+    result.stderr,
+    /Vercel token exchange returned HTTP 500 \(attempt 1 of 3\); retrying/
+  );
   assertNoLeak(result, [OIDC_TOKEN, MARKER]);
 });
 

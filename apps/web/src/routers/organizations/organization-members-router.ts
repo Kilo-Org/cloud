@@ -1,5 +1,5 @@
 import { AUTHORITY_HOLD_CHUNK_SIZE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
+
 import {
   organizationMembershipRemoval,
   removeUserFromOrganization,
@@ -47,23 +47,16 @@ import {
 import {
   assertOrganizationSso,
   assertSignedOrganizationTarget,
-  observeMembershipRole,
   OrganizationIdInputSchema,
   organizationAdminMutationProcedure,
   organizationBillingMutationProcedure,
   organizationMemberProcedure,
   organizationAccessRole,
-  requireLiveOrganization,
-  requireOrganizationStaffAuthority,
   resolveOrganizationAccess,
   type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
-import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import {
-  organizationTarget,
-  recordKiloAdminElevation,
-} from '@kilocode/web-shared/lib/admin/admin-access-log';
+
 import {
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
@@ -190,10 +183,8 @@ async function withOwnerAuthorityAudit<T>(
  * halves are required: allowing only one would let an admin strip every owner
  * while being unable to appoint a replacement, leaving the org with no owner.
  *
- * Kilo staff whose own membership is below owner get owner authority only
- * where the legacy staff policy grants it (support access off), through the
- * staff admission for this organization. With support access on, a grant
- * never stands in over a membership, so they are refused like any admin.
+ * Kilo staff whose own membership is below owner are refused like any admin:
+ * a support grant never stands in over a membership.
  *
  * The returned flag says the owner authority came from a staff or support
  * admission, so a caller that acts on it can record the elevation.
@@ -216,8 +207,9 @@ async function requireOwnerAuthority(
   if (access.kind === 'member') {
     if (access.role === 'owner') return { elevated: false, staffAdmitted: false };
     if (!targetOwner) return { elevated: false, staffAdmitted: false };
-    return requirePlatformAdminOwnerBypass(ctx, organizationId);
+    throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
   }
+
   if (!ORGANIZATION_MANAGE_ROLES.some(role => role === organizationAccessRole(ctx, access))) {
     throw ownerRoleDenied();
   }
@@ -232,24 +224,6 @@ function ownerRoleDenied(): TRPCError {
     code: 'UNAUTHORIZED',
     message: 'You do not have the required organizational role to access this feature',
   });
-}
-
-/**
- * The platform-admin escape hatch for an organization admin acting on an
- * owner. Reuses the staff admission, so the caller's owner authority is the
- * one this request measured.
- */
-async function requirePlatformAdminOwnerBypass(
-  ctx: OrganizationAccessContext,
-  organizationId: string
-): Promise<OwnerAuthority> {
-  if (!ctx.user.is_admin || isSupportAccessEnabled()) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
-  }
-  await requireOrganizationStaffAuthority(ctx, organizationId, undefined, async () => {
-    await requireLiveOrganization(organizationId);
-  });
-  return { elevated: true, staffAdmitted: true };
 }
 
 async function getDirectOrganizationRole(
@@ -581,13 +555,10 @@ export const organizationsMembersRouter = createTRPCRouter({
       const { organizationId, memberId } = input;
       const childOrganizationIds = Array.from(new Set(input.childOrganizationIds));
 
-      // Everyone but legacy staff passes the shared billing guard before the
-      // direct-role read; legacy staff are first judged by their direct role.
-      const legacyStaff = user.is_admin && !isSupportAccessEnabled();
-      if (!legacyStaff) await requireBillingWriteAccess(ctx, organizationId);
+      await requireBillingWriteAccess(ctx, organizationId);
       const directRole = await getDirectOrganizationRole(organizationId, user.id);
-      const needsStaffGrant = !ORGANIZATION_BILLING_ROLES.some(role => role === directRole);
-      if (needsStaffGrant && !legacyStaff) {
+      const hasBillingRole = ORGANIZATION_BILLING_ROLES.some(role => role === directRole);
+      if (!hasBillingRole) {
         // A caller the billing guard admits through an inherited role still
         // lacks the direct role this needs.
         throw new TRPCError({
@@ -595,50 +566,13 @@ export const organizationsMembersRouter = createTRPCRouter({
           message: 'You do not have the required organizational role to access this feature',
         });
       }
-      if (legacyStaff && !needsStaffGrant) await requireBillingWriteAccess(ctx, organizationId);
+      const targets = await readChildMembershipTargets(
+        organizationId,
+        memberId,
+        childOrganizationIds
+      );
+      const { parentMemberEmail, childIds } = targets;
 
-      const validated: { targets: ChildMembershipTargets | null } = { targets: null };
-      if (needsStaffGrant) {
-        // Legacy staff: the role, session and network checks run first, then
-        // these, and the operation proof is spent only once they pass. The
-        // audited write below starts only after this admission.
-        const staff = await requireOrganizationStaffAuthority(
-          ctx,
-          organizationId,
-          'support_write',
-          async () => {
-            await requireLiveOrganization(organizationId);
-            await requireActiveSubscriptionOrTrial(organizationId);
-            validated.targets = await readChildMembershipTargets(
-              organizationId,
-              memberId,
-              childOrganizationIds
-            );
-          }
-        );
-        const { membershipRole } = await observeMembershipRole(() =>
-          loadEffectiveMembershipRows(staff.user.id, organizationId)
-        );
-        await recordKiloAdminElevation(
-          { ...ctx, user: staff.user },
-          {
-            reason: 'organization_access',
-            target: organizationTarget(organizationId),
-            membershipRole,
-            wouldPassWithoutAdmin: false,
-          }
-        );
-      } else {
-        validated.targets = await readChildMembershipTargets(
-          organizationId,
-          memberId,
-          childOrganizationIds
-        );
-      }
-      if (!validated.targets) {
-        throw new Error('Child membership targets were not validated');
-      }
-      const { parentMemberEmail, childIds } = validated.targets;
       const selectedChildOrganizationIds = new Set(childOrganizationIds);
 
       return runElevatedOrganizationWrite(
@@ -854,9 +788,8 @@ export const organizationsMembersRouter = createTRPCRouter({
       const { user } = ctx;
       const { organizationId, memberId } = input;
 
-      // Only staff may remove themselves, and only with a verified grant.
       const isSelfRemoval = user.id === memberId;
-      if (isSelfRemoval && (!user.is_admin || isSupportAccessEnabled())) {
+      if (isSelfRemoval) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'You cannot remove yourself from the organization',
@@ -879,10 +812,8 @@ export const organizationsMembersRouter = createTRPCRouter({
         });
       }
 
-      // Spend the staff proof only once the target is known to be removable.
-      if (isSelfRemoval) await requireOrganizationStaffAuthority(ctx, organizationId);
-
       // Only an owner may act on an existing owner's membership; admins match
+
       // owners everywhere else.
       await requireOwnerAuthority(ctx, organizationId, { currentRole: targetMember.role });
 
@@ -890,16 +821,10 @@ export const organizationsMembersRouter = createTRPCRouter({
         ctx,
         {
           organizationId,
-          // Only Kilo admins may remove themselves, so self-removal is always a
-          // bypass regardless of the roles they held.
-          requiredRoles:
-            memberId === user.id
-              ? []
-              : targetMember.role === 'owner'
-                ? ['owner']
-                : ORGANIZATION_MANAGE_ROLES,
+          requiredRoles: targetMember.role === 'owner' ? ['owner'] : ORGANIZATION_MANAGE_ROLES,
           action: 'organization.member.remove',
-          message: memberId === user.id ? 'Removed self from organization' : 'Removed member',
+          message: 'Removed member',
+
           metadata: { memberKiloUserId: memberId, previousRole: targetMember.role },
         },
         async () => {

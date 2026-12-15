@@ -27,8 +27,6 @@ describe('getOnboardingChecklist procedure', () => {
   it.each([
     ['owner', () => owner, createCallerForUser],
     ['billing manager', () => billingManager, createCallerForUser],
-    // Staff authority is admitted only for a browser session.
-    ['Kilo admin', () => admin, createSessionCallerForUser],
   ] as const)(
     'allows an %s to read semantic checklist state',
     async (_label, getUser, createCaller) => {
@@ -50,6 +48,14 @@ describe('getOnboardingChecklist procedure', () => {
       });
     }
   );
+
+  it('refuses a Kilo admin outside the organization without a support grant', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.organizations.getOnboardingChecklist({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
 
   it('rejects an ordinary organization member', async () => {
     const caller = await createCallerForUser(member.id);

@@ -71,12 +71,14 @@ import {
   runAdminAuditScope,
   type AdminAuditSpec,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
+
 import {
   freshUtsSessionStepUpState,
   stepUpDecisionCovers,
 } from '@kilocode/web-shared/lib/admin/step-up-guard';
-import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+
 import { captureMessage, setTag, trpcMiddleware } from '@sentry/nextjs';
 import {
   AccountBlockedError,
@@ -1012,6 +1014,7 @@ function adminProcedureProof(params: {
     target: async () => {
       const unbound: PrivilegedTarget = { kind: params.targetKind, id: null };
       if (!isAdminStepUpEnabled() || !isOperationStepUpClass(params.actionClass)) return unbound;
+
       const derived = derivedTargetForAdminProcedure(params.path);
       if (derived !== null) {
         const id = derived.id(await params.getRawInput());

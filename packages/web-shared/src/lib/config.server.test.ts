@@ -3,6 +3,7 @@ import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-
 import type * as ConfigServer from './config.server';
 import {
   isAdminStepUpEnabled,
+  setAdminStepUpEnabledForTest,
   resolveInstanceUrlTemplate,
   resolveLegacyWorkerUrl,
   resolveProductionDefaultedUrl,
@@ -255,6 +256,51 @@ describe('Gateway credentials at configuration import', () => {
   });
 });
 
+describe('isAdminStepUpEnabled', () => {
+  function withEnv(overrides: Partial<NodeJS.ProcessEnv>, use: () => void): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      ...overrides,
+    });
+    try {
+      use();
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('always enforces step-up in the confirmed production deployment', () => {
+    withEnv(production, () => {
+      expect(isAdminStepUpEnabled()).toBe(true);
+    });
+  });
+
+  it('ignores the test override in the confirmed production deployment', () => {
+    withEnv(production, () => {
+      setAdminStepUpEnabledForTest(false);
+      try {
+        expect(isAdminStepUpEnabled()).toBe(true);
+      } finally {
+        setAdminStepUpEnabledForTest(undefined);
+      }
+    });
+  });
+
+  it('leaves step-up off outside the confirmed production deployment', () => {
+    withEnv({}, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
+    withEnv({ VERCEL_ENV: 'preview' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
+    withEnv({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
+  });
+});
+
 describe('production-pinned sender switches that bypass resolveServiceSenderAuth', () => {
   // These senders read the switch directly, so the production pin must live in the export itself.
   const pinned = ['AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH'] as const;
@@ -295,45 +341,5 @@ describe('production-pinned sender switches that bypass resolveServiceSenderAuth
         for (const name of pinned) expect(config[name]).toBe('legacy');
       }
     );
-  });
-});
-
-describe('isAdminStepUpEnabled', () => {
-  function withEnv(overrides: Partial<NodeJS.ProcessEnv>, use: () => void): void {
-    const replacement = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      VERCEL_ENV: undefined,
-      VERCEL_TARGET_ENV: undefined,
-      ADMIN_STEP_UP_ENABLED: undefined,
-      ...overrides,
-    });
-    try {
-      use();
-    } finally {
-      replacement.restore();
-    }
-  }
-
-  it('always enforces step-up in the confirmed production deployment', () => {
-    for (const value of [undefined, '', 'false', 'TRUE', 'nonsense']) {
-      withEnv({ ...production, ADMIN_STEP_UP_ENABLED: value }, () => {
-        expect(isAdminStepUpEnabled()).toBe(true);
-      });
-    }
-  });
-
-  it('keeps the opt-in switch outside the confirmed production deployment', () => {
-    withEnv({}, () => {
-      expect(isAdminStepUpEnabled()).toBe(false);
-    });
-    withEnv({ VERCEL_ENV: 'preview' }, () => {
-      expect(isAdminStepUpEnabled()).toBe(false);
-    });
-    withEnv({ ADMIN_STEP_UP_ENABLED: 'true' }, () => {
-      expect(isAdminStepUpEnabled()).toBe(true);
-    });
-    withEnv({ ADMIN_STEP_UP_ENABLED: 'TRUE' }, () => {
-      expect(isAdminStepUpEnabled()).toBe(false);
-    });
   });
 });

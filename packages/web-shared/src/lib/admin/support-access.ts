@@ -365,22 +365,6 @@ export function supportEntrySatisfiesRoles(
 }
 
 /**
- * Support access is binary. Only the exact string `true` enables enforcement;
- * unset, `false`, or any other value is OFF — except in a confirmed Vercel
- * production deployment, where enforcement is pinned on so a missing or
- * misspelled value cannot restore unconditional platform-admin owner access,
- * mirroring `isAdminStepUpEnabled`. This module stays dependency-free, so it
- * reads the deployment identity from the environment directly instead of
- * importing `isConfirmedProductionRuntime` from the server-only config.
- */
-export function isSupportAccessEnabled(): boolean {
-  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
-    return true;
-  }
-  return process.env.SUPPORT_ACCESS_ENABLED === 'true';
-}
-
-/**
  * Narrow step-up port. The implementation lives in `support-step-up.ts` and
  * delegates to PR2's session-bound guard.
  */

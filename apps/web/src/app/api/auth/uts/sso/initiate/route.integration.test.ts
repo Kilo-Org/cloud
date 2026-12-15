@@ -38,6 +38,7 @@ const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
 const SWITCHES = [
   'UTS_BROWSER_SESSIONS',
   'UTS_KILO_WEB_CLIENT_KEY',
+  'UTS_SSO_IDP_INITIATE',
   'VERCEL',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
@@ -52,6 +53,7 @@ beforeAll(async () => {
   key = await generateKiloWebTestKey();
   process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
+  process.env.UTS_SSO_IDP_INITIATE = 'on';
   delete process.env.VERCEL;
   delete process.env.VERCEL_TARGET_ENV;
   process.env.VERCEL_ENV = 'development';

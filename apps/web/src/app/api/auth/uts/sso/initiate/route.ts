@@ -57,7 +57,7 @@ function isDocumentNavigation(request: Request): boolean {
   return (dest === null || dest === 'document') && (mode === null || mode === 'navigate');
 }
 
-/** The Enterprise SSO entry page when there is no usable tile initiation. */
+/** The legacy Enterprise SSO page: where this deployment signs in until UTS serves it. */
 function signInPage(setup: { appOrigin: string } | null): Response {
   const origin = setup?.appOrigin ?? APP_URL;
   return browserSessionResponse({ status: 303, location: `${origin}/users/sign_in?sso=true` });
@@ -86,7 +86,8 @@ function startUnavailable(
 export async function GET(request: NextRequest): Promise<Response> {
   const setup = browserSessionSetup();
   const retryHref = `/api/auth/uts/sso/initiate${request.nextUrl.search}`;
-  // When UTS browser sign-in is unavailable, use the canonical app origin (never the Host).
+  // No UTS browser sign-in in this deployment (off, or an emergency rollback): the app's
+  // Enterprise SSO page signs the employee in, on the canonical app origin (never the Host).
   if (setup === null) return signInPage(null);
   if (!isAppOriginRequest(setup, request, new URL(request.url)) || !isDocumentNavigation(request)) {
     return browserProblemResponse({
@@ -107,6 +108,12 @@ export async function GET(request: NextRequest): Promise<Response> {
 
   const connectionId = idpConnectionId(request.nextUrl.searchParams);
   if (connectionId === null) return signInPage(setup);
+
+  // Deploy and rollback skew: an older UTS issuer ignores `connection_id` and would silently
+  // approve whatever live issuer session the browser holds. Only mint a connection-bearing start
+  // where the issuer that shows the confirmation card is live; otherwise the Enterprise SSO page
+  // signs the employee in exactly as it did before this route existed.
+  if (process.env.UTS_SSO_IDP_INITIATE !== 'on') return signInPage(setup);
 
   // A browser that already holds a Kilo session keeps it: a cross-site tile click never silently
   // overwrites or switches a signed-in session. An unanswerable check starts nothing either.

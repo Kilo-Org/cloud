@@ -358,7 +358,7 @@ describe('verifyNativeAppleIdToken', () => {
     );
   });
 
-  it.each([undefined, ''])('rejects a missing nonce (%p) even without a nonce claim', async nonce => {
+  it.each([undefined, ''])('rejects a missing nonce (%p)', async nonce => {
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
       applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
     );

@@ -223,9 +223,13 @@ describe('getDailySavings', () => {
   });
 
   test('a window starting before the savings start covers and reads no hour before it', async () => {
+    // Coverage starts before the savings cutoff, so the hour just before the savings start,
+    // Dec 3 23:00, can be verified.
     await recordRoutingHours('2026-12-03T05:00:00.000Z', '2026-12-03T08:00:00.000Z', 2);
+    await recordRoutingHours('2026-12-03T23:00:00.000Z', '2026-12-04T00:00:00.000Z', 2);
     await recordRoutingHours('2026-12-04T05:00:00.000Z', '2026-12-04T06:00:00.000Z', 2);
     await answers({ hour: '2026-12-03T05:00:00.000Z', autoAnswerCount: 7 });
+    await answers({ hour: '2026-12-03T23:00:00.000Z', autoAnswerCount: 4 });
     await answers({ hour: '2026-12-04T05:00:00.000Z', autoAnswerCount: 2 });
 
     const result = await dailySavings({ startDate: '2026-12-03T00:00:00.000Z' });
@@ -243,6 +247,35 @@ describe('getDailySavings', () => {
       ['2026-12-05', 0],
       ['2026-12-06', 0],
     ]);
+  });
+
+  test('a savings start mid-day after a gap reads no answer before it on that day', async () => {
+    // Dec 5 05:00, 06:00 and 08:00 carry the measures, and a gap at 07:00 moves the savings
+    // start to 08:00. The gap hour has no routing build, so 06:00 is the closest verified hour
+    // before the savings start.
+    await recordRoutingHours('2026-12-05T05:00:00.000Z', '2026-12-05T07:00:00.000Z', 2);
+    await recordRoutingHours('2026-12-05T08:00:00.000Z', '2026-12-05T09:00:00.000Z', 2);
+    await db.execute(
+      sql`DELETE FROM auto_routing_usage_hourly_hours WHERE hour = '2026-12-05T07:00:00.000Z'`
+    );
+    await answers({ hour: '2026-12-05T05:00:00.000Z', autoAnswerCount: 7, autoAnswerCost: 70_000 });
+    await answers({ hour: '2026-12-05T06:00:00.000Z', autoAnswerCount: 5, autoAnswerCost: 50_000 });
+    await answers({ hour: '2026-12-05T08:00:00.000Z', autoAnswerCount: 3, autoAnswerCost: 30_000 });
+    await answers({ autoAnswerCount: 2, autoAnswerCost: 40_000 });
+
+    const result = await dailySavings();
+
+    expect(result.dataAvailableSince).toBe('2026-12-05T08:00:00.000Z');
+    // 08:00, 10:00 and 11:00 are covered.
+    expect(result.days.map(day => [day.day, day.coveredHours, day.expectedHours])).toEqual([
+      ['2026-12-05', 3, 24],
+      ['2026-12-06', 12, 12],
+    ]);
+    expect(
+      result.cells
+        .filter(cell => cell.day === '2026-12-05' && cell.router === 'efficient')
+        .map(cell => [cell.answerCount, cell.billedCostMicrodollars, cell.savingsMicrodollars])
+    ).toEqual([[5, 70_000, 180_000]]);
   });
 
   test('a window of live hours only has no days but reports the savings start', async () => {

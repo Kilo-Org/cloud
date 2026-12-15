@@ -12,6 +12,8 @@ import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-l
 import { customRouterModelId, isCustomRouterModelId } from '@kilocode/auto-routing-contracts';
 import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { isUnreadableOrganizationError, organizationMemberCatalog } from './organization-catalog';
+import { tagPersonalByokAvailability } from './personal-catalog';
+import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
 
 type ValidationResult = { valid: true } | { valid: false; reason: 'unavailable' };
 
@@ -85,15 +87,21 @@ export async function isGatewayModelAvailable(params: {
   if (!Array.isArray(models.data)) {
     throw new Error('Model catalog returned invalid data');
   }
+  // Validation only needs the requested model. Check personal keys and connections only if
+  // the BYOK-only rules would otherwise hide it from the caller's list.
+  const matches = models.data.filter(model => model.id === modelId);
+  if ((await withoutUnservableByokOnlyModels(matches)).length > 0) return true;
+  if (payer && matches.length > 0) {
+    const tagged = await tagPersonalByokAvailability(payer.kiloUserId, matches);
+    if (tagged.some(model => model.hasUserByokAvailable)) return true;
+  }
   const byokModels = payer ? await getDirectByokModelsForUser(payer.kiloUserId) : [];
   const customRouters =
     payer && isCustomRouterModelId(modelId)
       ? await listUsableCustomRouters({ userId: payer.kiloUserId, organizationId: null })
       : [];
   return (
-    appendLocalFakeDeterministicCatalogModels(models.data.concat(byokModels)).some(
-      model => model.id === modelId
-    ) ||
+    appendLocalFakeDeterministicCatalogModels(byokModels).some(model => model.id === modelId) ||
     customRouters.some(router => customRouterModelId(router.ownerType, router.slug) === modelId)
   );
 }

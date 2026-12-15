@@ -154,7 +154,7 @@ the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
 
 Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
 `routeRejection`, `gateway-settings-candidates.ts`,
-`kiloRoutesExhaustedFor` (auto routing and organization model lists), and the
+`kiloRoutesExhaustedFor` (auto routing and anonymous, personal and organization model lists), and the
 Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
 
 ## Client-facing error statuses

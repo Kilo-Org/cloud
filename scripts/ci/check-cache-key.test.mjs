@@ -199,16 +199,19 @@ test('group targets hash every workspace in the group', t => {
   const packagesOneArgs = argsFor('packages-1', 'typecheck');
   const packagesTwoArgs = argsFor('packages-2', 'typecheck');
   const restArgs = argsFor('rest', 'lint');
+  const webLintArgs = argsFor('web', 'lint');
   const trpcLintArgs = argsFor('trpc', 'lint');
   const webBase = run(repo.root, webArgs).key;
   const packagesOneBase = run(repo.root, packagesOneArgs).key;
   const packagesTwoBase = run(repo.root, packagesTwoArgs).key;
   const restBase = run(repo.root, restArgs).key;
+  const webLintBase = run(repo.root, webLintArgs).key;
   const trpcLintBase = run(repo.root, trpcLintArgs).key;
 
   repo.write('apps/web/src/index.ts', 'export const web = 2;\n');
   repo.commit('web');
   assert.notEqual(run(repo.root, webArgs).key, webBase, 'web group hashes apps/web');
+  assert.notEqual(run(repo.root, webLintArgs).key, webLintBase, 'web lint hashes apps/web');
   assert.equal(
     run(repo.root, packagesOneArgs).key,
     packagesOneBase,
@@ -220,11 +223,13 @@ test('group targets hash every workspace in the group', t => {
     'packages-2 excludes apps/web'
   );
   const restAfterWeb = run(repo.root, restArgs).key;
-  assert.notEqual(restAfterWeb, restBase, 'rest lint hashes apps/web');
+  const webLintAfterWeb = run(repo.root, webLintArgs).key;
+  assert.equal(restAfterWeb, restBase, 'rest lint excludes apps/web');
 
   repo.write('apps/mobile/src/index.ts', 'export const mobile = 2;\n');
   repo.commit('mobile');
   assert.equal(run(repo.root, restArgs).key, restAfterWeb, 'rest lint excludes apps/mobile');
+  assert.equal(run(repo.root, webLintArgs).key, webLintAfterWeb, 'web lint excludes apps/mobile');
   assert.notEqual(run(repo.root, trpcLintArgs).key, trpcLintBase, 'trpc lint includes apps/mobile');
 
   repo.write('packages/unrelated/src/index.ts', 'export const unrelated = 4;\n');

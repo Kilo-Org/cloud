@@ -165,7 +165,7 @@ test('the dev scripts the web typecheck reads select the web workspace', () => {
         dirs: selection.dirs,
         packages: selection.packages,
       }),
-      { typecheck_groups: ['web'], lint_groups: ['rest'] },
+      { typecheck_groups: ['web'], lint_groups: ['web'] },
       file
     );
   }
@@ -285,7 +285,7 @@ test('a lint-only input lints every workspace and typechecks none', () => {
     );
     assert.deepEqual(
       selectGroups(result),
-      { typecheck_groups: [], lint_groups: ['trpc', 'rest'] },
+      { typecheck_groups: [], lint_groups: ['trpc', 'web', 'rest'] },
       file
     );
   }
@@ -334,7 +334,7 @@ test('a selection that affects the extension leaves both trpc rows out', () => {
   };
   assert.deepEqual(groups(reachedFromMobile), {
     typecheck_groups: ['web'],
-    lint_groups: ['rest'],
+    lint_groups: ['web', 'rest'],
   });
   assert.deepEqual(
     groups({
@@ -354,7 +354,7 @@ test('a full check keeps every group, including both trpc rows', () => {
     }),
     {
       typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
-      lint_groups: ['trpc', 'rest'],
+      lint_groups: ['trpc', 'web', 'rest'],
     }
   );
 });
@@ -366,14 +366,14 @@ test('a check-script change keeps that check full and leaves the other quiet', (
   });
   assert.deepEqual(groups({ full_checks: ['lint'] }), {
     typecheck_groups: [],
-    lint_groups: ['trpc', 'rest'],
+    lint_groups: ['trpc', 'web', 'rest'],
   });
 });
 
 test('a partial selection keeps only the groups its workspaces need', () => {
   assert.deepEqual(groups({ packages: ['web'], dirs: ['apps/web'] }), {
     typecheck_groups: ['web'],
-    lint_groups: ['rest'],
+    lint_groups: ['web'],
   });
   assert.deepEqual(groups({ packages: ['@kilocode/storybook'], dirs: ['apps/storybook'] }), {
     typecheck_groups: ['web'],
@@ -416,7 +416,7 @@ test('the groups mode prints the groups for a selection on standard input', () =
   });
   assert.deepEqual(JSON.parse(full), {
     typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
-    lint_groups: ['trpc', 'rest'],
+    lint_groups: ['trpc', 'web', 'rest'],
   });
 });
 

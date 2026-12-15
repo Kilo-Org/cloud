@@ -39,10 +39,7 @@ jobs:
       # `github.event.before`, and no blobs up front: the diff is tree-only,
       # while the objects `scripts/affected-workspaces.mjs` reads come from the
       # public repository on demand.
-      # Direct checkout leaves out the Blacksmith mirror's post step.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
           filter: blob:none

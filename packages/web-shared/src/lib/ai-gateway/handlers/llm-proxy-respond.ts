@@ -188,6 +188,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
         logging: input.logging,
         responseTransforms: provider.responseTransforms,
         providerMetadataCapture: usageContext.providerMetadataCapture,
+        onUsageLimit: upstream.onUsageLimit,
         keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
       }),
       model,

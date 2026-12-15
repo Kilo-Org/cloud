@@ -24,6 +24,7 @@ import type {
   ResponseUsageContext,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import type { ChatGptSharingLimitCode } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import { rewriteModelResponse_ChatCompletions } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.chatCompletions';
 import { rewriteModelResponse_Messages } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.messages';
 import { rewriteModelResponse_Responses } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.responses';
@@ -62,6 +63,7 @@ export type RewriteModelResponseParams = {
     AiProviderMetadataCapture,
     'captureUpstreamId' | 'captureUpstreamErrorCode'
   >;
+  onUsageLimit?: (code: ChatGptSharingLimitCode) => void;
   /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
   keepAliveUntilFirstByte?: boolean;
 };
@@ -210,6 +212,7 @@ export async function rewriteModelResponse({
   logging,
   responseTransforms,
   providerMetadataCapture,
+  onUsageLimit,
   keepAliveUntilFirstByte,
 }: RewriteModelResponseParams): Promise<NextResponse> {
   const capture = await createRequestLogCapture(response, model, logging, null);
@@ -244,6 +247,7 @@ export async function rewriteModelResponse({
   if (kind === 'responses') {
     return rewriteModelResponse_Responses({
       onUpstreamErrorCode: code => {
+        onUsageLimit?.(code);
         providerMetadataCapture?.captureUpstreamErrorCode(code);
         capture?.setErrorCode(code);
       },

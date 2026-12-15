@@ -3353,33 +3353,72 @@ describe('api_request_log_2 storage', () => {
     message: 'Provider text',
   };
 
-  test.each([
-    { type: 'error', error: limit },
-    { type: 'error', code: limit.code, message: limit.message },
-    { type: 'response.failed', response: { status: 'failed', error: limit } },
-  ])('logs a final ChatGPT $type limit even in errors-only mode (case %#)', async event => {
+  function responseEvents(...events: object[]) {
+    return sseResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  }
+
+  async function logFinalResponse(providerId: 'openai-chatgpt' | 'openrouter', response: Response) {
     mockedOptIn.mockResolvedValueOnce('errors_only');
     const captureUpstreamErrorCode = jest.fn();
+    const onUsageLimit = jest.fn();
+    const stream = response.headers.get('content-type') === 'text/event-stream';
     const model = 'openai/gpt-4o';
     const result = await rewriteModelResponse({
       providerMetadataCapture: { captureUpstreamId: jest.fn(), captureUpstreamErrorCode },
-      response: sseResponse(`data: ${JSON.stringify(event)}\n\n`),
+      onUsageLimit,
+      response,
       model,
-      providerId: 'openai-chatgpt',
+      providerId,
       kind: 'responses',
       isFree: false,
       userByok: true,
       customLlmPricing: null,
       logging: storageLogging({
-        request: { kind: 'responses', body: { model, input: 'Hello', stream: true } },
+        request: { kind: 'responses', body: { model, input: 'Hello', stream } },
       }),
       responseTransforms: null,
     });
-    expect(await readOutputStream(result)).toContain(limit.message);
+    expect(stream ? await readOutputStream(result) : await result.text()).toContain(limit.message);
     await runScheduledLogInsert();
+    return { captureUpstreamErrorCode, onUsageLimit };
+  }
+
+  test.each([
+    ['nested error', responseEvents({ type: 'error', error: limit })],
+    ['native error', responseEvents({ type: 'error', code: limit.code, message: limit.message })],
+    [
+      'response.failed',
+      responseEvents({ type: 'response.failed', response: { status: 'failed', error: limit } }),
+    ],
+    ['failed JSON', jsonResponse({ status: 'failed', error: limit })],
+  ] as const)('logs a final ChatGPT limit in errors-only mode: %s', async (_, response) => {
+    const { captureUpstreamErrorCode, onUsageLimit } = await logFinalResponse(
+      'openai-chatgpt',
+      response
+    );
     expect(captureUpstreamErrorCode).toHaveBeenCalledWith(limit.code);
+    expect(onUsageLimit).toHaveBeenCalledWith(limit.code);
     expect(storedBlob(await selectLoggedRow()).error).toEqual({ error_code: limit.code });
   });
+
+  test.each([
+    ['openrouter', { type: 'error', error: limit }],
+    ['openai-chatgpt', { type: 'error', error: { ...limit, code: 'rate_limit_exceeded' } }],
+  ] as const)(
+    'ignores a non-sharing error or provider and any event after it (%s)',
+    async (provider, event) => {
+      const { captureUpstreamErrorCode, onUsageLimit } = await logFinalResponse(
+        provider,
+        responseEvents(event, {
+          type: 'response.failed',
+          response: { status: 'failed', error: limit },
+        })
+      );
+      expect(captureUpstreamErrorCode).not.toHaveBeenCalled();
+      expect(onUsageLimit).not.toHaveBeenCalled();
+      expect(await selectLoggedRows()).toHaveLength(0);
+    }
+  );
 
   test('does not log anonymous requests, even when an opt-in matches', async () => {
     const enkrypt = jest.fn(async (_captureResponse?: boolean): Promise<EnkryptRequestLog[]> => []);

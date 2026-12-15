@@ -217,9 +217,12 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
     );
   }
   if (routing.upstream_error_code) {
+    const provider = finalAttempt?.provider_type ?? result.provider_type;
     return (
       <FlowNode tone="rejected" icon={Flag} isLast>
-        <span className="text-sm font-medium">ChatGPT usage limit reached</span>
+        <span className="text-sm font-medium">
+          {provider === 'openai-chatgpt' ? 'ChatGPT usage limit reached' : 'Provider error'}
+        </span>
         <p className="text-muted-foreground font-mono text-xs break-all">
           {routing.upstream_error_code}
         </p>

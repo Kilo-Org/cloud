@@ -257,10 +257,16 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   assert.notEqual(onlyB, bothAB, 'direct root selection changes key even within same closure');
 
   // Partial web typecheck includes dev/.
-  const webPartialBefore = run(repo.root, argsFor('web', 'typecheck', ['--dirs', '["apps/web"]'])).key;
+  const webPartialBefore = run(
+    repo.root,
+    argsFor('web', 'typecheck', ['--dirs', '["apps/web"]'])
+  ).key;
   repo.write('dev/helper.ts', 'export const h = 2;\n');
   repo.commit('dev change');
-  const webPartialAfter = run(repo.root, argsFor('web', 'typecheck', ['--dirs', '["apps/web"]'])).key;
+  const webPartialAfter = run(
+    repo.root,
+    argsFor('web', 'typecheck', ['--dirs', '["apps/web"]'])
+  ).key;
   assert.notEqual(webPartialBefore, webPartialAfter, 'partial web typecheck hashes dev/');
 
   // Root drizzle plugin and tools/oxlint rules invalidate lint keys.

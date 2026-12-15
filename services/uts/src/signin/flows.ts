@@ -115,7 +115,9 @@ export function signInChoices(
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';
-  const tiles = UTS_OAUTH_PROVIDERS.filter(provider => settings.providers[provider].status === 'on')
+  const tiles = UTS_OAUTH_PROVIDERS.filter(
+    provider => provider !== 'anthropic' && settings.providers[provider].status === 'on'
+  )
     .sort((left, right) => PROVIDER_TILES[left].place - PROVIDER_TILES[right].place)
     .map(provider => ({ provider, name: PROVIDER_TILES[provider].name }));
   return {

@@ -274,28 +274,32 @@ const plainFeeds = new WeakMap<object, NonNullable<Env['UTS_FEED']>>();
 type WidgetRevocations = NonNullable<NonNullable<Env['UTS_FEED']>['widgetRevocations']>;
 
 /**
- * The binding's widget-grant read. An RPC binding answers every property access with a stub
- * method, so the contract's optional method reads as present on one and absent on a plain test
- * binding.
+ * Whether the binding exposes its widget-grant read. An RPC binding answers every property access
+ * with a stub method, so the contract's optional method reads as present on one and absent on a
+ * plain test binding.
  */
-function widgetRevocationsOf(feed: NonNullable<Env['UTS_FEED']>): WidgetRevocations | undefined {
+function hasWidgetRevocations(feed: NonNullable<Env['UTS_FEED']>): boolean {
   const method: unknown = Reflect.get(feed, 'widgetRevocations');
-  return typeof method === 'function' ? (method as WidgetRevocations) : undefined;
+  return typeof method === 'function';
 }
 
 /** The feed binding's forwarder, created once per binding object. */
 function plainFeedFor(feed: NonNullable<Env['UTS_FEED']>): NonNullable<Env['UTS_FEED']> {
   const held = plainFeeds.get(feed);
   if (held !== undefined) return held;
-  const widgetRevocations = widgetRevocationsOf(feed);
   const plain: NonNullable<Env['UTS_FEED']> = {
     head: (...args) => feed.head(...args),
     list: (...args) => feed.list(...args),
     bootstrap: (...args) => feed.bootstrap(...args),
     jwks: (...args) => feed.jwks(...args),
-    ...(widgetRevocations === undefined
-      ? {}
-      : { widgetRevocations: (...args) => widgetRevocations(...args) }),
+    // An RPC method runs only when it is called on its stub, so this keeps the call on `feed`
+    // rather than invoking a function extracted from it.
+    ...(hasWidgetRevocations(feed)
+      ? {
+          widgetRevocations: (...args: Parameters<WidgetRevocations>) =>
+            (feed.widgetRevocations as WidgetRevocations)(...args),
+        }
+      : {}),
   };
   plainFeeds.set(feed, plain);
   return plain;

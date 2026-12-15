@@ -88,6 +88,11 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
     );
   }
 
+  /** The widget-grant read the plain forwarder carries, through this instrumented `env`. */
+  async feedWidgetRevocations(sids: readonly string[]): Promise<unknown> {
+    return await probeFeed(this.env).widgetRevocations?.(sids);
+  }
+
   /** One session record check, the read the socket recheck runs before its gate decides. */
   async utsSessionCheck(refresh: boolean): Promise<RecordCheckResult> {
     return await probeGate.checkSession(

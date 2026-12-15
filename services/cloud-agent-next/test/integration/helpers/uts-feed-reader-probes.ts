@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import type { FeedReaderHead } from '@kilocode/uts-contracts';
+import type { FeedReaderBootstrap, FeedReaderHead } from '@kilocode/uts-contracts';
 import { FeedReader } from '../../../../uts-feed/src/reader.js';
 import type { Env as FeedReaderEnv } from '../../../../uts-feed/src/env.js';
 import type { Env as CloudAgentEnv } from '../../../src/types.js';
@@ -139,22 +139,32 @@ export class FeedReadsDownProbe extends WorkerEntrypoint {
   }
 }
 
-/** The reader's own `head` calls, so a test can see a verifier refresh reach it. */
-const READER_CALLS = { head: 0 };
+/**
+ * The reader's own admitted `head` and `bootstrap` reads, so a test can see a verifier read reach
+ * it. A refused answer counts nothing, which keeps a malformed-auth refusal from reading as one.
+ */
+const READER_CALLS = { head: 0, bootstrap: 0 };
 
 /**
  * The feed Worker's own `FeedReader` entrypoint, bound locally with this Worker's
  * `props.caller`, so the suite exercises the deployed reader's gate rather than a copy of it.
  */
 export class ProductionFeedReader extends FeedReader {
-  /** The head reads so far, beside the feed the entrypoint serves. */
-  async reads(): Promise<{ head: number }> {
+  /** The head and bootstrap reads so far, beside the feed the entrypoint serves. */
+  async reads(): Promise<{ head: number; bootstrap: number }> {
     return { ...READER_CALLS };
   }
 
   async head(options?: unknown, auth?: unknown): Promise<FeedReaderHead> {
-    READER_CALLS.head += 1;
-    return await super.head(options, auth);
+    const answer = await super.head(options, auth);
+    if (answer.status !== 'refused') READER_CALLS.head += 1;
+    return answer;
+  }
+
+  async bootstrap(options?: unknown, auth?: unknown): Promise<FeedReaderBootstrap> {
+    const answer = await super.bootstrap(options, auth);
+    if (answer.status !== 'refused') READER_CALLS.bootstrap += 1;
+    return answer;
   }
 }
 

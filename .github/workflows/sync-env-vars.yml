@@ -1,0 +1,153 @@
+name: Sync Non-Secret Env Vars
+
+# Validates centralized non-secret env manifests on PRs and reconciles / drift-checks
+# hosted platforms (GitHub Actions vars, EAS production plaintext) on main.
+# Vercel production vars are synced before staging inside deploy-production.yml.
+on:
+  pull_request:
+    paths:
+      - 'config/env/**'
+      - 'packages/env-config/**'
+      - 'ENVIRONMENT.md'
+      - '**/wrangler.jsonc'
+  push:
+    branches: [main]
+    paths:
+      - 'config/env/**'
+  schedule:
+    # Daily read-only drift check (alerts/fails without silently overwriting manual incident hotfixes).
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Mode: plan (read-only drift check) or apply (reconcile to targets)'
+        required: true
+        default: 'plan'
+        type: choice
+        options:
+          - plan
+          - apply
+      kind:
+        description: 'Target kind to reconcile'
+        required: true
+        default: 'github'
+        type: choice
+        options:
+          - github
+          - vercel
+          - eas
+      allow_eas_prune:
+        description: 'Explicitly permit EAS deletion during an exclusive maintenance window'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  check-manifest-present:
+    if: github.repository == 'Kilo-Org/cloud'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+    steps:
+      - name: Checkout repository
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check whether config/env manifest exists
+        id: check
+        run: |
+          if [ -d config/env ] && [ -n "$(find config/env -maxdepth 3 \( -name '*.yaml' -o -name '*.yml' \) -print -quit)" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  validate:
+    needs: check-manifest-present
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.event_name == 'pull_request' &&
+      needs.check-manifest-present.outputs.present == 'true'
+    uses: ./.github/workflows/reconcile-env-vars.yml
+    with:
+      mode: validate
+      manifest_path: config/env
+      docs_path: ENVIRONMENT.md
+      visibility: public
+      source_sha: ${{ github.event.pull_request.head.sha }}
+
+  reconcile-github:
+    needs: check-manifest-present
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check-manifest-present.outputs.present == 'true' &&
+      vars.ENV_SYNC_GITHUB_ENABLED == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.kind == 'github'))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reconcile-env-vars.yml
+    with:
+      mode: ${{ github.event_name == 'schedule' && 'plan' || (github.event_name == 'workflow_dispatch' && inputs.mode || 'apply') }}
+      manifest_path: config/env
+      visibility: public
+      kind: github
+      fail_on_diff: true
+      target_environment: production-env-sync
+      sts_github_repo: Kilo-Org/cloud
+
+  reconcile-eas:
+    needs: check-manifest-present
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check-manifest-present.outputs.present == 'true' &&
+      vars.ENV_SYNC_EAS_ENABLED == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.kind == 'eas'))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reconcile-env-vars.yml
+    with:
+      mode: ${{ github.event_name == 'schedule' && 'plan' || (github.event_name == 'workflow_dispatch' && inputs.mode || 'apply') }}
+      manifest_path: config/env
+      visibility: public
+      kind: eas
+      fail_on_diff: true
+      allow_eas_prune: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_eas_prune || false }}
+      target_environment: production-env-sync
+      sts_eas_workload: ci-env-sync-eas
+
+  drift-vercel:
+    needs: check-manifest-present
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check-manifest-present.outputs.present == 'true' &&
+      vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != '' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.kind == 'vercel'))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reconcile-env-vars.yml
+    with:
+      mode: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'plan' }}
+      manifest_path: config/env
+      visibility: public
+      kind: vercel
+      fail_on_diff: true
+      target_environment: production-vercel-env-sync
+      vercel_oidc_policy_id: ${{ vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID }}
+      vercel_team_id: ${{ vars.VERCEL_ORG_ID }}

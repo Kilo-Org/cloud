@@ -1,0 +1,275 @@
+name: Reconcile Non-Secret Env Vars
+
+# Shared reusable workflow callable by Kilo-Org/cloud and sibling Kilo-Org repos
+# (pinned by commit SHA: `uses: Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@<sha>`).
+#
+# Security model:
+# - Executes `@kilocode/env-config` strictly from the trusted workflow revision
+#   (`github.workflow_sha`), never executing candidate PR code.
+# - Reads the caller repository's manifest (`config/env/` or `env.yaml`) as pure data.
+# - `validate` runs with `contents: read` only (no OIDC/id-token permission).
+# - `plan` and `apply` mint only the short-lived tokens needed for the requested `kind`
+#   (STS GitHub App token, Vercel OIDC token, or STS EXPO_TOKEN) and unset GitHub OIDC
+#   request env vars before running the CLI.
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: 'Operation mode: validate | plan | apply'
+        required: true
+        type: string
+      manifest_path:
+        description: 'Repo-relative manifest directory or single env.yaml path'
+        required: false
+        default: 'config/env'
+        type: string
+      docs_path:
+        description: 'Optional repo-relative Markdown catalog file to verify (e.g. ENVIRONMENT.md)'
+        required: false
+        default: ''
+        type: string
+      visibility:
+        description: 'Caller-enforced repository visibility ceiling: public | private'
+        required: false
+        default: 'public'
+        type: string
+      kind:
+        description: 'Optional remote target kind filter for plan/apply: github | vercel | eas'
+        required: false
+        default: ''
+        type: string
+      target:
+        description: 'Optional comma-separated target ID filter'
+        required: false
+        default: ''
+        type: string
+      fail_on_diff:
+        description: 'Exit non-zero when plan detects drift'
+        required: false
+        default: true
+        type: boolean
+      allow_eas_prune:
+        description: 'Explicitly opt in to EAS pruning during an exclusive maintenance window'
+        required: false
+        default: false
+        type: boolean
+      source_sha:
+        description: 'Caller commit SHA to read manifest data from (defaults to github.sha)'
+        required: false
+        default: ''
+        type: string
+      target_environment:
+        description: 'Optional GitHub environment name bound to STS/OIDC policies'
+        required: false
+        default: ''
+        type: string
+      vercel_oidc_policy_id:
+        description: 'Vercel OIDC policy ID (pol_...) when reconciling Vercel targets'
+        required: false
+        default: ''
+        type: string
+      vercel_team_id:
+        description: 'Vercel team ID (team_...) when reconciling Vercel targets'
+        required: false
+        default: 'team_ItxRShuUkJaEd9GmXMEEgunb'
+        type: string
+      sts_github_repo:
+        description: 'Repository (owner/repo) to request actions_variables token for via STS'
+        required: false
+        default: ''
+        type: string
+      sts_eas_workload:
+        description: 'STS workload name holding EXPO_TOKEN when reconciling EAS targets'
+        required: false
+        default: ''
+        type: string
+      sts_url:
+        description: 'Kilo STS origin'
+        required: false
+        default: 'https://sts.kilo-sts.dev'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: env-config-reconcile-${{ github.repository }}-${{ inputs.mode }}-${{ inputs.kind || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: inputs.mode == 'validate'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout trusted env-config engine
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          repository: Kilo-Org/cloud
+          ref: ${{ github.workflow_sha || 'main' }}
+          path: engine
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout target repository as data
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          path: target-repo
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: engine/.nvmrc
+
+      - name: Install env-config engine dependencies
+        working-directory: engine
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @kilocode/env-config --filter kilocode-monorepo
+
+      - name: Validate manifest, secret-leak guardrails, and tracked files
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          DOCS_PATH: ${{ inputs.docs_path }}
+          VISIBILITY: ${{ inputs.visibility }}
+          TARGET_FILTER: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          target_root="$PWD/target-repo"
+          args=(--repo-root "$target_root" --manifest "$MANIFEST_PATH" --visibility "$VISIBILITY")
+          if [ -d "$target_root/services/sts/policy" ]; then
+            args+=(--sts-policy-dir "$target_root/services/sts/policy")
+          fi
+          if [ -n "$TARGET_FILTER" ]; then
+            args+=(--target "$TARGET_FILTER")
+          fi
+
+          engine/node_modules/.bin/tsx engine/packages/env-config/src/cli.ts validate "${args[@]}"
+
+          check_args=("${args[@]}")
+          if [ -n "$DOCS_PATH" ]; then
+            check_args+=(--docs "$DOCS_PATH")
+          fi
+          engine/node_modules/.bin/tsx engine/packages/env-config/src/cli.ts check-files "${check_args[@]}"
+
+  reconcile:
+    if: >-
+      (inputs.mode == 'plan' || inputs.mode == 'apply') &&
+      github.repository_owner == 'Kilo-Org' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.target_environment }}
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout trusted env-config engine
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          repository: Kilo-Org/cloud
+          ref: ${{ github.workflow_sha || 'main' }}
+          path: engine
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout target repository
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          path: target-repo
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: engine/.nvmrc
+
+      - name: Mint STS GitHub App token (actions_variables)
+        id: sts_github
+        if: inputs.sts_github_repo != '' && (inputs.kind == '' || inputs.kind == 'github')
+        uses: ./engine/.github/actions/sts-github-app-token
+        with:
+          repositories: ${{ inputs.sts_github_repo }}
+          permissions: "${{ inputs.mode == 'apply' && 'actions_variables: write' || 'actions_variables: read' }}"
+          sts-url: ${{ inputs.sts_url }}
+
+      - name: Exchange GitHub OIDC token for Vercel token
+        id: vercel_oidc
+        if: inputs.vercel_oidc_policy_id != '' && (inputs.kind == '' || inputs.kind == 'vercel')
+        uses: ./engine/.github/actions/vercel-oidc-token
+        with:
+          policy-id: ${{ inputs.vercel_oidc_policy_id }}
+          team-id: ${{ inputs.vercel_team_id }}
+
+      - name: Read EXPO_TOKEN from STS
+        id: sts_eas
+        if: inputs.sts_eas_workload != '' && (inputs.kind == '' || inputs.kind == 'eas')
+        uses: ./engine/.github/actions/sts-bundle
+        with:
+          workload: ${{ inputs.sts_eas_workload }}
+          secrets: EXPO_TOKEN
+          sts-url: ${{ inputs.sts_url }}
+
+      - name: Install env-config engine dependencies
+        working-directory: engine
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          pnpm install --frozen-lockfile --ignore-scripts --filter @kilocode/env-config --filter kilocode-monorepo
+
+      - name: Run env-config reconciliation
+        env:
+          MODE: ${{ inputs.mode }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          VISIBILITY: ${{ inputs.visibility }}
+          KIND_FILTER: ${{ inputs.kind }}
+          TARGET_FILTER: ${{ inputs.target }}
+          FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
+          ALLOW_EAS_PRUNE: ${{ inputs.allow_eas_prune }}
+          GITHUB_TOKEN: ${{ steps.sts_github.outputs.token }}
+          VERCEL_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
+          EXPO_TOKEN: ${{ steps.sts_eas.outputs.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          target_root="$PWD/target-repo"
+          args=(--repo-root "$target_root" --manifest "$MANIFEST_PATH" --visibility "$VISIBILITY")
+          if [ -d "$target_root/services/sts/policy" ]; then
+            args+=(--sts-policy-dir "$target_root/services/sts/policy")
+          fi
+          if [ -n "$KIND_FILTER" ]; then
+            args+=(--kind "$KIND_FILTER")
+          fi
+          if [ -n "$TARGET_FILTER" ]; then
+            args+=(--target "$TARGET_FILTER")
+          fi
+          if [ "$MODE" = "plan" ] && [ "$FAIL_ON_DIFF" = "true" ]; then
+            args+=(--fail-on-diff)
+          fi
+          if [ "$MODE" = "apply" ] && [ "$ALLOW_EAS_PRUNE" = "true" ]; then
+            args+=(--allow-eas-prune)
+          fi
+
+          engine/node_modules/.bin/tsx engine/packages/env-config/src/cli.ts "$MODE" "${args[@]}"

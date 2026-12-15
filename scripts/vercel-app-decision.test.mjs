@@ -124,6 +124,61 @@ test('a change nothing builds stages nothing', () =>
     assert.match(decide('app', base).reason, /inputs unchanged/);
   }));
 
+test('a config/env change stages only the Vercel app whose resolved production vars changed', () =>
+  withFixture(({ write, commit, decide }) => {
+    const renderManifest = (appVal, sharedVal, ghVal) => `version: 1
+visibility: public
+targets:
+  vercel:kilocode-app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+  vercel:kilocode-ai-gateway:
+    kind: vercel
+    projectName: kilocode-ai-gateway
+    projectId: prj_cFtsRYRBCm4qa8D35LC2j183FohC
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  APP_ONLY:
+    description: Web app only var.
+    production: ${appVal}
+    targets: [vercel:kilocode-app]
+  SHARED_VAR:
+    description: Shared between app and gateway.
+    production: ${sharedVal}
+    targets: [vercel:kilocode-app, vercel:kilocode-ai-gateway]
+  GH_ONLY:
+    description: CI var only.
+    production: ${ghVal}
+    targets: [github:repo]
+`;
+
+    write('config/env/targets.yaml', renderManifest('v1', 's1', 'ci1'));
+    const baseline = commit('add env manifest');
+
+    // Changing only GH_ONLY stages NEITHER Vercel app.
+    write('config/env/targets.yaml', renderManifest('v1', 's1', 'ci2'));
+    const ghChanged = commit('change github var');
+    assert.equal(decide('app', baseline).deploy, false);
+    assert.equal(decide('ai_gateway', baseline).deploy, false);
+
+    // Changing APP_ONLY stages ONLY app, not ai_gateway.
+    write('config/env/targets.yaml', renderManifest('v2', 's1', 'ci2'));
+    const appChanged = commit('change app var');
+    const appDecision = decide('app', ghChanged);
+    assert.equal(appDecision.deploy, true);
+    assert.match(appDecision.reason, /vercel:kilocode-app/);
+    assert.equal(decide('ai_gateway', ghChanged).deploy, false);
+
+    // Changing SHARED_VAR stages BOTH app and ai_gateway.
+    write('config/env/targets.yaml', renderManifest('v2', 's2', 'ci2'));
+    commit('change shared var');
+    assert.equal(decide('app', appChanged).deploy, true);
+    assert.equal(decide('ai_gateway', appChanged).deploy, true);
+  }));
+
 test('a module moved out of apps/web still stages the app', () =>
   withFixture(({ directory, git, commit, base, decide }) => {
     // A real two-commit move: the file leaves apps/web for a neutral directory.

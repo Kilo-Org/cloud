@@ -180,7 +180,10 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
             `${location} must disable the checkout mirror with secrets or OIDC write`
           );
         }
-        if (typeof options?.path === 'string' && options.repository === undefined) {
+        if (
+          typeof options?.path === 'string' &&
+          (options.repository === undefined || options.repository === 'Kilo-Org/cloud')
+        ) {
           roots.add(`${options.path}/`);
         }
       }
@@ -1105,6 +1108,7 @@ test('production Vercel stage calls accept only the canonical main ref', () => {
   const needs = {
     'check-changes': { outputs: { should_deploy: 'true' } },
     'decide-apps': { outputs: { app: 'true', ai_gateway: 'true' } },
+    'sync-vercel-env': { result: 'success' },
   };
   const stageJobs = [production, redeploy, secureProxy].flatMap(document =>
     Object.entries(document.jobs).filter(([, job]) =>
@@ -1142,7 +1146,12 @@ test('deploy callers forward no rollback secrets', () => {
 
 test('ai-gateway deploys with each scheduled release and its promotion waits for the gate', () => {
   const stageAiGateway = production.jobs['stage-ai-gateway'];
-  assert.deepEqual(stageAiGateway.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
+  assert.deepEqual(stageAiGateway.needs, [
+    'check-changes',
+    'decide-apps',
+    'vercel-cli',
+    'sync-vercel-env',
+  ]);
   assert.match(stageAiGateway.if, /should_deploy == 'true'/);
   assert.equal(stageAiGateway.with.target_environment, 'production');
   assert.equal(stageAiGateway.with.vercel_project, 'ai-gateway');
@@ -1380,7 +1389,12 @@ test('a Vercel app stages only when its own build inputs changed', () => {
 
     for (const [id, output] of legs) {
       const job = deployment.jobs[id];
-      assert.deepEqual(job.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
+      assert.deepEqual(job.needs, [
+        'check-changes',
+        'decide-apps',
+        'vercel-cli',
+        'sync-vercel-env',
+      ]);
       assert.ok(job.if.includes(`${output} != 'false'`), `${id} gates on ${output}`);
       assert.ok(job.if.includes('!cancelled()'), `${id} runs when the decision failed`);
       const condition = job.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
@@ -1391,6 +1405,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
           needs: {
             'check-changes': { outputs: { should_deploy: shouldDeploy } },
             'decide-apps': value === undefined ? { outputs: {} } : { outputs: { [output]: value } },
+            'sync-vercel-env': { result: 'skipped' },
           },
         });
       assert.equal(evaluate('true', 'true'), true, id);
@@ -4021,6 +4036,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
           ? [
               ['deploy-github-app-relay', 'write'],
               ['kilo-mcp-release', 'write'],
+              ['sync-vercel-env', 'write'],
             ]
           : []),
       ].sort(),

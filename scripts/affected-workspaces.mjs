@@ -103,6 +103,9 @@ const OWNED = [
   [/^scripts\/harness-sdk-build-key\.mjs$/, 'packages/harness-sdk'],
   [/^\.github\/actions\/trpc-declarations\//, 'packages/trpc'],
   [/^scripts\/trpc-declaration-key\.mjs$/, 'packages/trpc'],
+  // Centralized non-secret env manifests belong to packages/env-config for CI validation;
+  // Vercel app rebuilds are decided per-app from resolved target digests in vercel-app-decision.mjs.
+  [/^config\/env\//, 'packages/env-config'],
 ];
 
 // [pattern, workspace]: files whose change affects a workspace's build and

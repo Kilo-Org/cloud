@@ -79,6 +79,16 @@ vi.mock('@kilocode/db/client', () => ({
   })),
 }));
 
+/** A failure shaped like Drizzle's wrapper, so the SQL and parameters are in the message. */
+function failedAccountQuery(cause: unknown): Error {
+  return Object.assign(
+    new Error(
+      'Failed query: select "api_token_pepper", "blocked_at" from "kilocode_users" where "id" = $1\nparams: usr_123'
+    ),
+    { name: 'DrizzleQueryError', cause }
+  );
+}
+
 type TicketSession = { sub: string; sid: string; issuedAt: number; expiresAt: number };
 type StoredTicket = {
   tenant: 'account';
@@ -768,9 +778,8 @@ describe('kiloJwtAuthMiddleware', () => {
 
   it('repeats a terminated connection on the account read instead of answering 503', async () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
-    dbState.accountFailures.push(
-      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' })
-    );
+    // The driver reports a dropped socket as a message only.
+    dbState.accountFailures.push(new Error('Connection terminated unexpectedly'));
     const token = await signUserToken('pepper-current');
 
     const res = await makeApp().fetch(
@@ -783,20 +792,64 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(dbState.queries).toBe(2);
   });
 
+  it('repeats a terminated connection on the signed-token account read', async () => {
+    const fixture = await (developmentFixture ??= createUtsFixture());
+    const env: TestEnv = {
+      ...makeEnv(null),
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    dbState.accountFailures.push(new Error('Connection terminated unexpectedly'));
+    const token = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:sessions.read',
+    });
+
+    const res = await request(token, { env }).response;
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user_id: 'usr_123' });
+    expect(dbState.queries).toBe(2);
+  });
+
   it('keeps the 503 without a repeat when the account read fails with a query fault', async () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
     dbState.accountFailures.push(
-      Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+      failedAccountQuery(
+        Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+      )
     );
     const token = await signUserToken('pepper-current');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const res = await makeApp().fetch(
-      new Request('http://local/api/me', { headers: { Authorization: `Bearer ${token}` } }),
-      makeEnv(TEST_JWT_SECRET)
-    );
+    try {
+      const res = await makeApp().fetch(
+        new Request('http://local/api/me', { headers: { Authorization: `Bearer ${token}` } }),
+        makeEnv(TEST_JWT_SECRET)
+      );
 
-    expect(res.status).toBe(503);
-    expect(dbState.queries).toBe(1);
+      expect(res.status).toBe(503);
+      expect(dbState.queries).toBe(1);
+      // The database read reports itself with safe fields. The legacy catch does not repeat it,
+      // so the Drizzle message, which quotes SQL and bound parameters, never reaches the log.
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith({
+        event: 'db_operation_failed',
+        operation: 'kilo_user_pepper_read',
+        attempt: 1,
+        errorClass: 'DrizzleQueryError',
+        sqlState: '57014',
+        reason: 'statement_timeout',
+      });
+      const logged = JSON.stringify(log.mock.calls);
+      expect(logged).not.toContain('api_token_pepper');
+      expect(logged).not.toContain('usr_123');
+      expect(logged).not.toContain('Auth infrastructure failure');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('rejects missing Authorization header', async () => {

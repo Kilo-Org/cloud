@@ -84,6 +84,26 @@ describe('readKiloUserPepper', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it('repeats a connection termination that the driver reports as a message only', async () => {
+    const failure = failedQuery(new Error('Connection terminated unexpectedly'));
+    findKiloUserPepper.mockRejectedValueOnce(failure).mockResolvedValueOnce(account);
+
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
+
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+    expect(loggedLines(warn)).toEqual([
+      {
+        event: 'db_operation_retry',
+        operation: 'kilo_user_pepper_read',
+        attempt: 1,
+        errorClass: 'DrizzleQueryError',
+        sqlState: null,
+        reason: 'connection_lost',
+      },
+    ]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it('repeats the connection layer failure class once', async () => {
     const failure = failedQuery({ code: '58000' });
     findKiloUserPepper.mockRejectedValueOnce(failure).mockResolvedValueOnce(account);

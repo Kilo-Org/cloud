@@ -13,6 +13,7 @@ const streamTicketErrorSchema = z.object({
 });
 
 const MAX_RETRY_AFTER_MS = 60_000;
+const STREAM_TICKET_TIMEOUT_MS = 15_000;
 
 function parseRetryAfterMs(headerValue: string | null): number | undefined {
   if (!headerValue) return undefined;
@@ -45,8 +46,15 @@ export class StreamTicketFetchError extends Error {
 
 export async function fetchStreamTicket(
   sessionId: string,
-  organizationId?: string
+  organizationId?: string,
+  options?: { signal?: AbortSignal }
 ): Promise<{ ticket: string; expiresAt: number }> {
+  const callerSignal = options?.signal;
+  if (callerSignal?.aborted) {
+    throw new StreamTicketFetchError('Review stream disconnected', false);
+  }
+  const timeoutSignal = AbortSignal.timeout(STREAM_TICKET_TIMEOUT_MS);
+  const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
   const body: { cloudAgentSessionId: string; organizationId?: string } = {
     cloudAgentSessionId: sessionId,
   };
@@ -59,8 +67,12 @@ export async function fetchStreamTicket(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
     });
   } catch {
+    if (callerSignal?.aborted) {
+      throw new StreamTicketFetchError('Review stream disconnected', false);
+    }
     throw new StreamTicketFetchError('Failed to get stream ticket', true);
   }
   if (!response.ok) {
@@ -79,6 +91,9 @@ export async function fetchStreamTicket(
   try {
     rawText = await response.text();
   } catch {
+    if (callerSignal?.aborted) {
+      throw new StreamTicketFetchError('Review stream disconnected', false);
+    }
     throw new StreamTicketFetchError('Failed to get stream ticket', true);
   }
   let rawPayload: unknown;

@@ -42,6 +42,7 @@ describe('fetchStreamTicket', () => {
         cloudAgentSessionId: 'workspace_123',
         organizationId: 'org_456',
       }),
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -130,6 +131,23 @@ describe('fetchStreamTicket', () => {
     await expect(fetchStreamTicket('workspace_123')).rejects.toMatchObject({
       name: 'StreamTicketFetchError',
       message: 'Missing ticket in stream-ticket response',
+      retryable: false,
+    });
+
+    const teardownController = new AbortController();
+    mockFetch.mockImplementationOnce(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        })
+    );
+    const pending = fetchStreamTicket('workspace_123', undefined, {
+      signal: teardownController.signal,
+    });
+    teardownController.abort();
+    await expect(pending).rejects.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Review stream disconnected',
       retryable: false,
     });
   });

@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import { get } from 'node:http';
+import { get, request as httpRequest } from 'node:http';
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { connect as connectTls } from 'node:tls';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -101,6 +101,63 @@ describe('transparent HTTP ingress', () => {
         'denied',
         'denied',
       ]);
+    } finally {
+      proxy.close();
+      f.leases.close();
+    }
+  });
+
+  it('rejects TRACE with 400 and keeps serving later requests', async () => {
+    const f = fixture({ allowlist: ['example.com'] });
+    const forward = vi.fn(async (_request: Request, _address: string) => new Response('ok'));
+    const proxy = createTransparentHttpServer({
+      leases: f.leases,
+      resolve: async () => ['1.1.1.1'],
+      forward,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const address = proxy.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+    const throughMethod = (method: string) =>
+      new Promise<{ status?: number; connection?: string; body: string }>(
+        (resolvePromise, rejectPromise) => {
+          const request = httpRequest(
+            {
+              hostname: '127.0.0.1',
+              port: address.port,
+              path: '/artifact',
+              method,
+              headers: { host: 'example.com' },
+            },
+            async response => {
+              try {
+                const chunks: Buffer[] = [];
+                for await (const chunk of response) chunks.push(chunk);
+                resolvePromise({
+                  status: response.statusCode,
+                  connection: response.headers.connection,
+                  body: Buffer.concat(chunks).toString(),
+                });
+              } catch (error) {
+                rejectPromise(error);
+              }
+            }
+          );
+          request.once('error', rejectPromise);
+          request.end();
+        }
+      );
+    try {
+      const rejected = await throughMethod('TRACE');
+      expect(rejected.status).toBe(400);
+      expect(rejected.connection).toBe('close');
+      expect(forward).not.toHaveBeenCalled();
+      expect(f.control.audit).not.toHaveBeenCalled();
+      const allowed = await throughMethod('GET');
+      expect(allowed.status).toBe(200);
+      expect(allowed.body).toBe('ok');
+      expect(forward).toHaveBeenCalledTimes(1);
     } finally {
       proxy.close();
       f.leases.close();

@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   modelsByProvider,
@@ -777,7 +777,7 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
     });
   });
 
-  test('strips only the obsolete version on Teams and deleted orgs even without a catalog change', async () => {
+  test('preserves settings on Teams and deleted orgs when the catalog is unchanged', async () => {
     const owner = await insertTestUser();
     const settings = {
       model_allow_list: ['z-ai/glm-4.0'],
@@ -787,10 +787,6 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
     };
     const teams = await createTestOrganization('Legacy Teams', owner.id, 0, settings, true);
     const deleted = await createTestOrganization('Legacy Deleted', owner.id, 0, settings);
-    await db
-      .update(organizations)
-      .set({ settings: sql`${organizations.settings} || '{"model_allow_list_version": 1}'::jsonb` })
-      .where(inArray(organizations.id, [teams.id, deleted.id]));
     await db
       .update(organizations)
       .set({ deleted_at: new Date().toISOString() })

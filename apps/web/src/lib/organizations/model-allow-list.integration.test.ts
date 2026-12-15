@@ -6,7 +6,6 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getPostgresErrorCode } from '@/lib/db-errors';
-import { cleanupModelAllowListSettings } from '@/lib/organizations/model-allow-list-cleanup';
 import {
   classifyModelAccessLists,
   computeModelAllowList,
@@ -79,28 +78,6 @@ describe('reconcileModelAllowLists', () => {
     await db.delete(organizations);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(modelsByProvider);
-  });
-
-  test('strips only the obsolete version across plans, skipping busy rows until the next pass', async () => {
-    const settings = { model_allow_list: [], model_deny_list: ['openai/gpt-4o'] };
-    const org = await createOrg('Cleanup Enterprise', settings);
-    const teams = await createTestOrganization('Cleanup Teams', ownerId, 0, settings, true);
-    await db
-      .update(organizations)
-      .set({ settings: sql`${organizations.settings} || '{"model_allow_list_version": 1}'::jsonb` })
-      .where(inArray(organizations.id, [org.id, teams.id]));
-
-    expect(await cleanupModelAllowListSettings(0)).toBe('budget_exhausted');
-    expect(await settingsOf(teams.id)).toHaveProperty('model_allow_list_version', 1);
-    await db.transaction(async tx => {
-      await tx.select().from(organizations).where(eq(organizations.id, org.id)).for('update');
-      expect(await cleanupModelAllowListSettings(Number.POSITIVE_INFINITY)).toBe(1);
-    });
-    expect(await settingsOf(teams.id)).toEqual(settings);
-    expect(await settingsOf(org.id)).toHaveProperty('model_allow_list_version', 1);
-    expect(await cleanupModelAllowListSettings(Number.POSITIVE_INFINITY)).toBe(1);
-    expect(await settingsOf(org.id)).toEqual(settings);
-    expect(await cleanupModelAllowListSettings(Number.POSITIVE_INFINITY)).toBe(0);
   });
 
   test('initializes missing allow lists once for active enterprise orgs', async () => {

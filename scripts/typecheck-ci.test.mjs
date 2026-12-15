@@ -398,7 +398,12 @@ test('the required CI check runs the scoped webhook execution callback fixtures'
 
 for (const [file, name, command, condition] of [
   ['ci.yml', 'typecheck-groups', 'scripts/typecheck-all.sh --group "$GROUP"'],
-  ['ci.yml', 'typecheck-trpc', 'scripts/typecheck-all.sh --group trpc'],
+  [
+    'ci.yml',
+    'trpc-checks',
+    'scripts/typecheck-all.sh --group trpc',
+    "steps.plan.outputs.any == 'true'",
+  ],
   ['ci.yml', 'harness-sdk', 'pnpm --filter @kilocode/harness-sdk check:ci'],
   [
     'ci.yml',
@@ -413,7 +418,9 @@ for (const [file, name, command, condition] of [
     const installIndex = steps.findIndex(step =>
       /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
     );
-    const buildIndex = steps.findIndex(step => step.run === command);
+    const buildIndex = steps.findIndex(
+      step => step.run === command || (step.run ?? '').includes(command)
+    );
     assert.ok(installIndex >= 0 && cacheIndex > installIndex && buildIndex > cacheIndex);
     const cache = steps[cacheIndex];
     // The harness-sdk row of workspace-tests is the only saver; these jobs
@@ -486,8 +493,8 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
 const harnessBuildGuards = [
   [
     'ci.yml',
-    'lint-trpc',
-    "contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.check_cache.outputs.cache-hit != 'true'",
+    'trpc-checks',
+    "contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.plan.outputs.lint == 'true'",
   ],
   [
     'explorer-ios-release.yml',
@@ -982,10 +989,7 @@ test('kilo-app CI installs the closure the declaration action needs', () => {
     /^pnpm install --frozen-lockfile --filter '@kilocode\/trpc\.\.\.' --filter 'web\.\.\.' --filter kilocode-monorepo$/,
     'the producer installs the declaration closure, not the whole workspace'
   );
-  for (const [file, job] of [
-    ['ci.yml', 'trpc-declarations'],
-    ['mobile-native-build.yml', trpcProducer],
-  ]) {
+  for (const [file, job] of [['mobile-native-build.yml', trpcProducer]]) {
     assert.equal(
       producerInstall,
       install(file, job),
@@ -1250,135 +1254,140 @@ test('the compiler plugin cache action restores under one plugin-scoped key', ()
   assert.equal(pluginCacheActionYaml.outputs.key.value, '${{ steps.key.outputs.key }}');
 });
 
-// One job compiles the tRPC declarations per commit. The typecheck and lint
-// matrices both relied on the same cache key and started together, so a miss
-// compiled the program twice and both jobs raced to save one key. The producer
-// keeps the cache, and only the two trpc rows download its artifact: the web
-// and packages typecheck rows and the lint-rest row must not wait for it.
-test('one job builds the tRPC declarations and only the trpc rows download them', () => {
+// One job compiles the tRPC declarations per commit and runs both trpc rows:
+// one checkout, one install, one declaration build, then typecheck and lint
+// concurrently in one step. Each check keeps its own content-addressed cache
+// entry and its exit code is captured independently, so one failure never
+// masks the other.
+test('one trpc-checks job builds the declarations once and runs typecheck and lint concurrently', () => {
   const trpcAction = './.github/actions/trpc-declarations';
   const ci = workflows['ci.yml'];
-  const producerName = 'trpc-declarations';
+  const jobName = 'trpc-checks';
   const actionUsers = Object.entries(ci.jobs)
     .filter(([, job]) => (job.steps ?? []).some(step => step.uses === trpcAction))
     .map(([name]) => name);
-  assert.deepEqual(actionUsers, [producerName], 'only the producer builds the declarations');
+  assert.deepEqual(actionUsers, [jobName], 'only trpc-checks builds the declarations');
+  assert.equal(ci.jobs['trpc-declarations'], undefined, 'the separate producer is gone');
+  assert.equal(ci.jobs['typecheck-trpc'], undefined, 'the separate typecheck row is gone');
+  assert.equal(ci.jobs['lint-trpc'], undefined, 'the separate lint row is gone');
 
-  const producer = ci.jobs[producerName];
-  assert.equal(producer.needs, 'changes');
+  const job = ci.jobs[jobName];
+  assert.equal(job.needs, 'changes');
   assert.equal(
-    producer.if,
+    job.if,
     "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
-    'a run that selects neither trpc row must not pay for the producer'
+    'a run that selects neither trpc check must not pay for the job'
   );
-  const producerInstall = producer.steps.findIndex(step =>
+  assert.equal(
+    job['runs-on'],
+    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"
+  );
+  assert.equal(
+    job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,
+    1,
+    'one checkout'
+  );
+  assert.equal(
+    job.steps.filter(step => step.uses === './.github/actions/pnpm-store').length,
+    1,
+    'one pnpm store mount'
+  );
+  assert.equal(
+    job.steps.filter(step => String(step.uses).startsWith('actions/setup-node@')).length,
+    1,
+    'one node setup'
+  );
+  assert.equal(
+    job.steps.filter(
+      step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'
+    ).length,
+    1,
+    'one pnpm setup'
+  );
+  const installs = job.steps.filter(step =>
     /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
   );
-  const producerAction = producer.steps.findIndex(step => step.uses === trpcAction);
-  assert.ok(producerInstall >= 0 && producerAction > producerInstall);
-  const upload = producer.steps.find(step =>
-    String(step.uses).startsWith('actions/upload-artifact@')
+  assert.equal(installs.length, 1, 'one install');
+  assert.equal(installs[0].run, 'pnpm install --frozen-lockfile');
+  assert.equal(installs[0].if, "steps.plan.outputs.any == 'true'");
+
+  const installIndex = job.steps.indexOf(installs[0]);
+  const actionIndex = job.steps.findIndex(step => step.uses === trpcAction);
+  assert.equal(
+    job.steps.filter(step => step.uses === trpcAction).length,
+    1,
+    'the declarations action runs once'
   );
-  assert.equal(upload.with.name, 'trpc-declarations');
-  assert.equal(upload.with.path, 'packages/trpc/dist');
-  assert.equal(upload.with['retention-days'], 1);
-  assert.equal(upload.with['if-no-files-found'], 'error');
+  assert.ok(actionIndex > installIndex, 'the declarations build after install');
+  assert.deepEqual(
+    job.steps.filter(step => /^actions\/(?:upload|download)-artifact@/.test(String(step.uses))),
+    [],
+    'the built tree stays in the job; no artifact upload or download'
+  );
+  assert.equal(
+    job.steps[actionIndex].if,
+    "steps.plan.outputs.any == 'true'",
+    'a run with both cache hits skips the declaration build'
+  );
+
+  const run = job.steps.find(step => step.id === 'trpc_run');
+  assert.ok(run, 'one step runs both checks');
+  assert.match(
+    run.run,
+    /KILO_TYPECHECK_TRPC_BUILT=1 scripts\/typecheck-all\.sh --group trpc &/
+  );
+  assert.match(run.run, /scripts\/lint-all\.sh --group trpc &/);
+  assert.match(run.run, /wait "\$tc_pid" \|\| tc_status=\$\?/);
+  assert.match(run.run, /wait "\$lint_pid" \|\| lint_status=\$\?/);
+  assert.match(
+    run.run,
+    /if \[ "\$tc_status" -ne 0 \] \|\| \[ "\$lint_status" -ne 0 \]; then/
+  );
+  assert.equal(run.env.KILO_AFFECTED, '${{ needs.changes.outputs.affected }}');
+  assert.equal(run.env.RUN_TYPECHECK, '${{ steps.plan.outputs.typecheck }}');
+  assert.equal(run.env.RUN_LINT, '${{ steps.plan.outputs.lint }}');
+
+  const otherTypecheck = ci.jobs['typecheck-groups'].steps.find(step =>
+    (step.run ?? '').startsWith('scripts/typecheck-all.sh')
+  );
+  assert.equal(otherTypecheck.env.KILO_TYPECHECK_TRPC_BUILT, undefined);
 
   // The rows that read no declarations depend on `changes` alone.
   for (const [name, matrix] of [
     ['typecheck-groups', 'typecheck_groups_non_trpc'],
     ['lint-groups', 'lint_groups_non_trpc'],
   ]) {
-    const job = ci.jobs[name];
-    assert.equal(job.needs, 'changes', `${name} must not wait for the producer`);
+    const groupJob = ci.jobs[name];
+    assert.equal(groupJob.needs, 'changes', `${name} must not wait for trpc-checks`);
     assert.equal(
-      job.if,
+      groupJob.if,
       `needs.changes.outputs.${matrix} != '[]'`,
       `${name} runs whenever its own list is non-empty`
     );
     assert.equal(
-      job.strategy.matrix.group,
+      groupJob.strategy.matrix.group,
       `\${{ fromJSON(needs.changes.outputs.${matrix}) }}`,
       `${name} lists only the rows that need no declarations`
     );
     assert.deepEqual(
-      job.steps.filter(step => String(step.uses).startsWith('actions/download-artifact@')),
+      groupJob.steps.filter(step => String(step.uses).startsWith('actions/download-artifact@')),
       [],
       `${name} never downloads the declarations`
     );
     assert.deepEqual(
-      job.steps.filter(step => step.uses === trpcAction),
+      groupJob.steps.filter(step => step.uses === trpcAction),
       [],
       `${name} never builds the declarations itself`
     );
   }
 
-  // A run that selects the trpc group still fails the required check when the
-  // producer fails: the trpc rows always run and their download fails.
-  for (const [name, guard, groupOutput, checkName, command] of [
-    [
-      'typecheck-trpc',
-      "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc')",
-      'typecheck_groups',
-      'typecheck (trpc)',
-      'scripts/typecheck-all.sh --group trpc',
-    ],
-    [
-      'lint-trpc',
-      "contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
-      'lint_groups',
-      'lint (trpc)',
-      'scripts/lint-all.sh --group trpc',
-    ],
-  ]) {
-    const job = ci.jobs[name];
-    assert.deepEqual(job.needs, ['changes', producerName], `${name} waits for the producer`);
-    assert.equal(
-      job.if,
-      `always() && needs.changes.result == 'success' && ${guard}`,
-      `${name} runs even when the producer is skipped or failed`
-    );
-    assert.equal(job.name, checkName, `${name} keeps the check name of the row it replaced`);
-    assert.deepEqual(
-      job.steps.filter(step => step.uses === trpcAction),
-      [],
-      `${name} never builds the declarations itself`
-    );
-    const downloadIndex = job.steps.findIndex(step =>
-      String(step.uses).startsWith('actions/download-artifact@')
-    );
-    const download = job.steps[downloadIndex];
-    assert.equal(download.with.name, 'trpc-declarations');
-    assert.equal(download.with.path, 'packages/trpc/dist');
-    assert.equal(download.if, undefined, `${name} always needs the artifact`);
-    const installIndex = job.steps.findIndex(step =>
-      /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
-    );
-    assert.ok(downloadIndex > installIndex, `${name} downloads after install`);
-    const step = job.steps.find(candidate => candidate.run === command);
-    assert.ok(step, `${name} runs ${command}`);
-    assert.equal(step.env.KILO_AFFECTED, '${{ needs.changes.outputs.affected }}');
-    assert.ok(
-      ci.jobs.changes.outputs[groupOutput],
-      `the producer and ${name} select themselves from ${groupOutput}`
-    );
-  }
+  assert.ok(ci.jobs.changes.outputs.typecheck_groups, 'trpc-checks selects from typecheck_groups');
+  assert.ok(ci.jobs.changes.outputs.lint_groups, 'trpc-checks selects from lint_groups');
 
-  // The trpc typecheck row consumes the declarations, so its group script
-  // skips its own build there.
-  const typecheck = ci.jobs['typecheck-trpc'].steps.find(step =>
-    (step.run ?? '').startsWith('scripts/typecheck-all.sh')
-  );
-  assert.equal(typecheck.env.KILO_TYPECHECK_TRPC_BUILT, '1');
-  const otherTypecheck = ci.jobs['typecheck-groups'].steps.find(step =>
-    (step.run ?? '').startsWith('scripts/typecheck-all.sh')
-  );
-  assert.equal(otherTypecheck.env.KILO_TYPECHECK_TRPC_BUILT, undefined);
-
-  // The required aggregators wait for both halves, so a failed producer or a
-  // failed trpc row fails the check instead of vanishing as a skipped job.
-  assert.deepEqual(ci.jobs.typecheck.needs, ['changes', 'typecheck-groups', 'typecheck-trpc']);
-  assert.deepEqual(ci.jobs.lint.needs, ['changes', 'lint-groups', 'lint-trpc']);
+  // The required aggregators wait for both halves, so a failed trpc-checks
+  // job fails the check instead of vanishing as a skipped job.
+  assert.deepEqual(ci.jobs.typecheck.needs, ['changes', 'typecheck-groups', 'trpc-checks']);
+  assert.deepEqual(ci.jobs.lint.needs, ['changes', 'lint-groups', 'trpc-checks']);
 });
 
 // Which rows run is one decision, and the affected detector owns it: it keeps
@@ -1590,6 +1599,20 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
   assert.match(other.run, /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/);
   assert.match(other.run, /awk -v shard="\$SHARD" '\(\(NR - 1\) % 3 \+ 1\) == shard'/);
+
+  for (let shard = 1; shard <= 10; shard += 1) {
+    assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
+  }
+  for (const part of ['unit-1', 'unit-2']) {
+    assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
+  }
+  assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
+  const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
+  assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
+  assert.match(workers.run, /"\$SHARD\/10"/);
+  const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
+  assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
+  assert.match(unit.run, /--shard="\$SHARD\/2"/);
 });
 
 test('workspace-tests defaults to the medium runner', () => {
@@ -2236,8 +2259,6 @@ test('the local checks restore and save a content-addressed check cache', () => 
     ['workspace-tests', 'test'],
     ['typecheck-groups', 'typecheck'],
     ['lint-groups', 'lint'],
-    ['typecheck-trpc', 'typecheck'],
-    ['lint-trpc', 'lint'],
   ];
   const restoreUse = 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7';
   const saveUse = 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7';
@@ -2266,20 +2287,6 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.group }}');
       assert.match(key.run, /--shard full/);
       assert.match(key.run, /--shard partial --dirs/);
-    } else if (name === 'typecheck-trpc') {
-      assert.equal(key.env.CHECK_TARGET, 'trpc');
-      assert.match(key.run, /mode="delegated"/);
-      assert.match(key.run, /mode="direct"/);
-      assert.match(key.run, /--shard "\$\{mode\}-full"/);
-      assert.match(key.run, /--shard "\$\{mode\}-partial" --dirs/);
-    } else {
-      assert.equal(key.env.CHECK_TARGET, 'trpc');
-      assert.equal(
-        key.env.CHECK_MODE,
-        "${{ github.event_name == 'merge_group' && 'merge-group' || 'pr' }}"
-      );
-      assert.match(key.run, /--shard "\$\{CHECK_MODE\}-full"/);
-      assert.match(key.run, /--shard "\$\{CHECK_MODE\}-partial" --dirs/);
     }
     const restore = steps.find(step => step.id === 'check_cache');
     assert.equal(restore.uses, restoreUse, `${name} restores the check cache`);
@@ -2324,6 +2331,54 @@ test('the local checks restore and save a content-addressed check cache', () => 
     ]) {
       assert.ok(save.if.includes(fragment), `${name} save condition includes ${fragment}`);
     }
+  }
+});
+
+test('trpc-checks restores and saves both check cache entries independently', () => {
+  const steps = ciJobs['trpc-checks'].steps;
+  const restoreUse = 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  const saveUse = 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  for (const [kind, keyId, cacheId] of [
+    ['typecheck', 'typecheck_key', 'typecheck_cache'],
+    ['lint', 'lint_key', 'lint_cache'],
+  ]) {
+    const key = steps.find(step => step.id === keyId);
+    assert.ok(key, `${kind} computes its own check cache key`);
+    assert.equal(key.env.CHECK_KIND, kind);
+    assert.equal(key.env.CHECK_TARGET, 'trpc');
+    assert.match(key.run, /scripts\/ci\/check-cache-key\.mjs/);
+    if (kind === 'typecheck') {
+      assert.match(key.run, /mode="delegated"/);
+      assert.match(key.run, /mode="direct"/);
+      assert.match(key.run, /--shard "\$\{mode\}-full"/);
+      assert.match(key.run, /--shard "\$\{mode\}-partial" --dirs/);
+    } else {
+      assert.equal(
+        key.env.CHECK_MODE,
+        "${{ github.event_name == 'merge_group' && 'merge-group' || 'pr' }}"
+      );
+      assert.match(key.run, /--shard "\$\{CHECK_MODE\}-full"/);
+      assert.match(key.run, /--shard "\$\{CHECK_MODE\}-partial" --dirs/);
+    }
+    const restore = steps.find(step => step.id === cacheId);
+    assert.equal(restore.uses, restoreUse);
+    assert.equal(
+      restore.with.path,
+      `.ci-check-cache/\${{ steps.${keyId}.outputs.key }}.pass`
+    );
+    assert.equal(restore.with.key, `\${{ steps.${keyId}.outputs.key }}`);
+    const marker = steps.find(step => step.name === `Write ${kind} check cache marker`);
+    assert.ok(marker, `${kind} writes its own marker`);
+    assert.equal(marker.env.CHECK_KEY, `\${{ steps.${keyId}.outputs.key }}`);
+    assert.match(marker.if, new RegExp(`steps\\.plan\\.outputs\\.${kind} == 'true'`));
+    assert.match(marker.if, new RegExp(`steps\\.trpc_run\\.outputs\\.${kind} == 'success'`));
+    const save = steps.find(step => step.uses === saveUse && step.name === `Save ${kind} check cache`);
+    assert.ok(save, `${kind} saves its own cache entry`);
+    assert.equal(save.with.path, `.ci-check-cache/\${{ steps.${keyId}.outputs.key }}.pass`);
+    assert.equal(save.with.key, `\${{ steps.${keyId}.outputs.key }}`);
+    assert.match(save.if, /always\(\) && !cancelled\(\)/);
+    assert.match(save.if, new RegExp(`steps\\.plan\\.outputs\\.${kind} == 'true'`));
+    assert.match(save.if, new RegExp(`steps\\.trpc_run\\.outputs\\.${kind} == 'success'`));
   }
 });
 

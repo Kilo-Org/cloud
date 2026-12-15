@@ -50,7 +50,11 @@ import {
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
 import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
-import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
+import {
+  isGitHubRepositoryAccessDenialReason,
+  ScmCapabilityIssueError,
+  type GitHubCapabilityDenialReason,
+} from '../../scm-broker/failure.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 
 export type RouteDatabase = ReturnType<typeof drizzle>;
@@ -515,6 +519,17 @@ export async function failCurrentAttempt(
 const ATTEMPT_POLICY_ATTEMPTS = 2;
 
 /**
+ * The route reason for a GitHub denial. The three installation-lookup denials
+ * name one account fix, so they share the repository-access reason; the
+ * capability denials keep their own reasons.
+ */
+function githubDenialFailureReason(
+  reason: GitHubCapabilityDenialReason
+): ControlPlaneFailureReason {
+  return isGitHubRepositoryAccessDenialReason(reason) ? 'github_repository_access_denied' : reason;
+}
+
+/**
  * The failure reason and diagnostic stage for an error that grant issuance
  * threw. A repository of the environment that cannot be accessed has its own
  * reason, and its stage names the repository; an organization membership that
@@ -529,9 +544,12 @@ export function grantIssueFailure(
     error instanceof ScmCapabilityIssueError &&
     error.githubCapabilityDenialReason !== undefined
   ) {
-    // GitHub answered and refused the installation token. The attempt fails and
-    // a later attempt may succeed once the organization's access policy changes.
-    return { reason: error.githubCapabilityDenialReason, stage: fallbackStage };
+    // GitHub answered and refused repository access. The attempt fails and
+    // a later attempt may succeed once the account's access policy changes.
+    return {
+      reason: githubDenialFailureReason(error.githubCapabilityDenialReason),
+      stage: fallbackStage,
+    };
   }
   if (error instanceof NetworkSecretConfigurationError) {
     return {
@@ -553,14 +571,18 @@ export function grantIssueFailure(
     return { reason: 'credential_upgrade_required', stage: 'credential_upgrade_required' };
   }
   if (error instanceof EnvironmentMemberCredentialError) {
-    // A member's bounded denial keeps the member stage; every other member
-    // failure keeps the existing repository-access reason.
+    // A member's bounded capability denial keeps the member stage and its own
+    // reason. A lookup denial names a repository of the environment rather than
+    // the route's repository, so it keeps the existing repository-access reason.
     const deniedReason =
       error.cause instanceof ScmCapabilityIssueError
         ? error.cause.githubCapabilityDenialReason
         : undefined;
     return {
-      reason: deniedReason ?? 'repository_access_failed',
+      reason:
+        deniedReason === undefined || isGitHubRepositoryAccessDenialReason(deniedReason)
+          ? 'repository_access_failed'
+          : deniedReason,
       stage: memberCredentialFailureStage(error),
     };
   }

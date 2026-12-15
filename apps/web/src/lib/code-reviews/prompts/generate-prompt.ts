@@ -358,15 +358,26 @@ Call the \`submit_eval_review\` tool with the complete review. The review is com
 ${replaySubmissionRules()}`;
 }
 
+function replayDiffLineRulesBlock(context: ReplayReviewPromptContext): string {
+  return `# DIFF LINE RULES
+
+Use the NEW-side file line numbers from \`git diff ${context.baseSha}..${context.headSha}\`.
+- Added lines (\`+\`) and context lines (\` \`) are valid; deleted lines (\`-\`) are not.
+- For a hunk header like \`@@ -45,8 +45,10 @@\`, the new file starts at line 45; count only added and context lines when determining new-side line numbers.
+- \`lineStart\` and \`lineEnd\` must point within a diff hunk on the new side. Ignore findings whose actual issue is outside the changed lines of this review.`;
+}
+
 function replayCouncilWorkflowBlock(
   plan: CodeReviewPlan,
   context: ReplayReviewPromptContext
 ): string {
   const specialists = plan.council.specialists;
   const roster = specialists
-    .map(
-      specialist => `- subagent_type "${specialist.id}" — ${specialist.name}: ${specialist.lens}`
-    )
+    .map(specialist => {
+      const line = `- subagent_type "${specialist.id}" — ${specialist.name}: ${specialist.lens}`;
+      const instructions = specialist.instructions?.trim();
+      return instructions ? `${line}\n  Additional instructions: ${instructions}` : line;
+    })
     .join('\n');
   const specialistNames = specialists.map(specialist => specialist.name).join(', ');
   return `# COUNCIL MODE
@@ -383,7 +394,11 @@ ${replayLocalInspectionInstructions(context)}
 
 ## Step 2: Run every specialist
 
-Use the task tool to run every specialist listed above (${specialists.length} total: ${specialistNames}). Pass each specialist the sealed snapshot context, the base commit \`${context.baseSha}\`, the head commit \`${context.headSha}\`, the diff command, its lens, and the complete review policy from this prompt: the review style guidance, custom instructions, focus areas, the WHAT TO REVIEW or REVIEW.md instructions, and the hard constraints. Pass this policy verbatim; do not omit or summarize it. Do not skip a specialist.
+Use the task tool to run every specialist listed above (${specialists.length} total: ${specialistNames}). Pass each specialist the sealed snapshot context, the base commit \`${context.baseSha}\`, the head commit \`${context.headSha}\`, the diff command, its lens, and the complete review policy from this prompt: the review style guidance, custom instructions, focus areas, the WHAT TO REVIEW or REVIEW.md instructions, the hard constraints, and the DIFF LINE RULES. Pass this policy verbatim; do not omit or summarize it. Do not skip a specialist.
+
+Require every specialist to return its findings as a single JSON object (no prose) in this shape:
+{"findings":[{"path":"...","lineStart":<number>,"lineEnd":<number>,"severity":"critical|warning|suggestion|nitpick","category":"<category>","title":"<short title>","rationale":"<why the issue exists and how to fix it>","confidence":<number from 0 to 1>}]}
+Every finding must include path, lineStart, lineEnd, severity, category, title, rationale, and confidence. Use an empty "findings" array when the specialist found nothing. Map each specialist's \`rationale\` to the submitted finding's \`body\`.
 
 ## Step 3: Collect every specialist finding
 
@@ -724,6 +739,7 @@ export function composeReplayReviewPrompt(
   prompt += buildReplayHardConstraints(template.hardConstraints) + '\n\n';
   prompt += replaySubAgentGuidanceBlock(plan, template);
   prompt += replayWorkflowBlock(plan, context) + '\n\n';
+  prompt += replayDiffLineRulesBlock(context) + '\n\n';
   prompt += replayFreeModelBudgetBlock(plan);
   prompt += whatToReviewText(plan, template) + '\n\n';
   prompt += focusAreasBlock(plan);

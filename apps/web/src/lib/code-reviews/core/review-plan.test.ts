@@ -1,4 +1,8 @@
-import type { CodeReviewAgentConfig, CodeReviewCouncilConfig } from '@kilocode/db/schema-types';
+import type {
+  CodeReviewAgentConfig,
+  CodeReviewCouncilConfig,
+  CouncilSpecialist,
+} from '@kilocode/db/schema-types';
 import {
   COUNCIL_SPECIALIST_PRESETS,
   presetToSpecialist,
@@ -88,6 +92,79 @@ describe('buildCodeReviewPlan', () => {
     expect(plan.thinkingEffort).toBeNull();
     expect(plan.council.active).toBe(false);
     expect(plan.council.specialists).toEqual([]);
+  });
+
+  it('changes planHash for every hashed plan field', () => {
+    type PlanInput = Parameters<typeof buildCodeReviewPlan>[0];
+    const baseInput: PlanInput = {
+      config: { ...baseConfig, council },
+      reviewType: 'council',
+      frozenGuidance,
+      freeModel: false,
+    };
+    const baseHash = buildCodeReviewPlan(baseInput).planHash;
+    const withSpecialist = (update: Partial<CouncilSpecialist>): CodeReviewCouncilConfig => ({
+      ...council,
+      specialists: council.specialists.map((specialist, index) =>
+        index === 0 ? { ...specialist, ...update } : specialist
+      ),
+    });
+    const withConfig = (
+      update: Partial<PlanInput['config']> & {
+        council?: CodeReviewCouncilConfig;
+      }
+    ): PlanInput => ({
+      ...baseInput,
+      config: { ...baseInput.config, ...update },
+    });
+    const withGuidance = (update: Partial<FrozenReviewGuidance>): PlanInput => ({
+      ...baseInput,
+      frozenGuidance: { ...frozenGuidance, ...update },
+    });
+
+    const variants: Array<[string, PlanInput]> = [
+      ['resolvedModel', withConfig({ model_slug: 'other-model' })],
+      ['thinkingEffort', withConfig({ thinking_effort: 'low' })],
+      ['reviewStyle', withConfig({ review_style: 'strict' })],
+      ['focusAreas', withConfig({ focus_areas: ['security'] })],
+      ['customInstructions', withConfig({ custom_instructions: 'Other instructions.' })],
+      ['councilActive', { ...baseInput, reviewType: 'standard' }],
+      [
+        'councilAggregation',
+        withConfig({ council: { ...council, aggregation_strategy: 'unanimous' } }),
+      ],
+      ['councilSpecialistId', withConfig({ council: withSpecialist({ id: 'security-custom' }) })],
+      ['councilSpecialistRole', withConfig({ council: withSpecialist({ role: 'performance' }) })],
+      ['councilSpecialistName', withConfig({ council: withSpecialist({ name: 'Security Plus' }) })],
+      ['councilSpecialistEnabled', withConfig({ council: withSpecialist({ enabled: false }) })],
+      ['councilSpecialistRequired', withConfig({ council: withSpecialist({ required: true }) })],
+      ['councilSpecialistLens', withConfig({ council: withSpecialist({ lens: 'Changed lens.' }) })],
+      [
+        'councilSpecialistInstructions',
+        withConfig({ council: withSpecialist({ instructions: 'Extra custom instructions.' }) }),
+      ],
+      [
+        'councilSpecialistModelSlug',
+        withConfig({ council: withSpecialist({ model_slug: 'other-model' }) }),
+      ],
+      [
+        'councilSpecialistThinkingEffort',
+        withConfig({ council: withSpecialist({ thinking_effort: 'low' }) }),
+      ],
+      ['guidanceContent', withGuidance({ content: '# Other policy' })],
+      ['guidanceUsed', withGuidance({ used: false })],
+      ['guidanceRef', withGuidance({ ref: 'release' })],
+      ['guidanceTruncated', withGuidance({ truncated: true })],
+      ['guidanceImports', withGuidance({ imports: [] })],
+      ['freeModel', { ...baseInput, freeModel: true }],
+    ];
+
+    for (const [field, input] of variants) {
+      expect({ field, hash: buildCodeReviewPlan(input).planHash }).not.toEqual({
+        field,
+        hash: baseHash,
+      });
+    }
   });
 
   it('changes planHash when frozen guidance content or metadata changes', () => {

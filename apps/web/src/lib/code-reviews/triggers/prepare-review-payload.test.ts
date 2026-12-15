@@ -176,6 +176,7 @@ function expectComposedPrompt(
     repository?: unknown;
     prNumber?: unknown;
     guidanceContent?: unknown;
+    freeModel?: boolean;
   } = {}
 ) {
   const call = mockComposeProviderReviewPrompt.mock.calls.at(-1);
@@ -183,6 +184,9 @@ function expectComposedPrompt(
   const [plan, context] = call as [CodeReviewPlan, ProviderReviewPromptContext];
   if ('guidanceContent' in params) {
     expect(plan.guidance.content).toEqual(params.guidanceContent);
+  }
+  if ('freeModel' in params) {
+    expect(plan.freeModel).toBe(params.freeModel);
   }
   expect(context).toEqual(
     expect.objectContaining({
@@ -2015,6 +2019,43 @@ describe('prepareReviewPayload', () => {
     expect(mockReadGitHubThreadResolutionState).not.toHaveBeenCalled();
     expect(mockSelectGitHubCandidates).not.toHaveBeenCalled();
     expect(mockGenerateGitHubInstallationToken).not.toHaveBeenCalled();
+    expect(mockIsFreeModel).not.toHaveBeenCalled();
+    expectComposedPrompt({ freeModel: false, context: { outputMode: 'kilo' } });
+  });
+
+  it('passes the resolved free-model flag and configured model slug to the plan', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id))
+      .returning();
+    mockIsFreeModel.mockResolvedValueOnce(true);
+
+    await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: { ...baseAgentConfig, model_slug: 'kilo-auto/free' } },
+      platform: 'github',
+    });
+
+    expect(mockIsFreeModel).toHaveBeenCalledWith('kilo-auto/free');
+    expectComposedPrompt({ freeModel: true });
+  });
+
+  it('uses the default model slug for the free-model lookup when model_slug is empty', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id))
+      .returning();
+
+    await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: { ...baseAgentConfig, model_slug: '' } },
+      platform: 'github',
+    });
+
+    expect(mockIsFreeModel).toHaveBeenCalledWith('anthropic/claude-sonnet-4.6');
+    expectComposedPrompt({ freeModel: false });
   });
 
   it('prepares an organization review with the organization integration', async () => {

@@ -100,6 +100,14 @@ const PROVIDER_DIRECTIVES = [
   'publish the summary before any retry',
   'inline comment',
   'summary comment',
+  'You can ONLY read files and post comments',
+  'A rejected or failed read never blocks the summary',
+  'Before commenting, check',
+  'Post or update the summary exactly ONCE',
+  'ALL inline comments in a SINGLE API call',
+  'Post inline comments one at a time',
+  'For GitLab access, EXACTLY these forms are permitted',
+  'Use only `bb` for Bitbucket provider reads and writes',
   'gh api',
   'glab api',
   'bb comments',
@@ -193,6 +201,72 @@ describe('composeReplayReviewPrompt', () => {
       { platform: 'bitbucket' as const, template: DEFAULT_PROMPT_TEMPLATE_BITBUCKET },
     ];
     for (const { platform, template } of templates) {
+      for (const councilConfig of [undefined, council]) {
+        const plan = buildCodeReviewPlan({
+          config: councilConfig ? { ...baseConfig, council: councilConfig } : baseConfig,
+          reviewType: councilConfig ? 'council' : 'standard',
+          frozenGuidance: null,
+          freeModel: false,
+        });
+        const replay = composeReplayReviewPrompt(plan, { ...replayContext, platform });
+
+        expect(replay.prompt.startsWith(template.replayPolicy.systemRole + '\n\n')).toBe(true);
+        if (!councilConfig) {
+          expect(replay.prompt).toContain(template.replayPolicy.subAgentGuidance!);
+        }
+        expect(replay.prompt).not.toContain('existing comments');
+        expect(replay.prompt).not.toContain('existing discussions');
+        for (const directive of PROVIDER_DIRECTIVES) {
+          expect(replay.prompt).not.toContain(directive);
+        }
+      }
+    }
+  });
+
+  it('finds and removes every expected publication hard-constraint title for each template', () => {
+    const expectedPublicationTitles: Record<string, string[]> = {
+      github: [
+        'READ-ONLY MODE',
+        'CONTINUE AFTER REJECTIONS',
+        'NEVER duplicate comments',
+        'ONE summary only',
+        'Atomic comments',
+      ],
+      gitlab: [
+        'READ-ONLY MODE',
+        'CONTINUE AFTER REJECTIONS',
+        'NEVER duplicate comments',
+        'ONE summary only',
+        'Atomic comments',
+        'USE ONLY THE COMMANDS SHOWN IN THIS PROMPT',
+      ],
+      bitbucket: [
+        'READ-ONLY MODE',
+        'BITBUCKET TRUST BOUNDARY',
+        'CONTINUE AFTER REJECTIONS',
+        'NEVER duplicate comments',
+        'ONE summary only',
+      ],
+    };
+    const templates = [
+      { platform: 'github' as const, template: DEFAULT_PROMPT_TEMPLATE_GITHUB },
+      { platform: 'gitlab' as const, template: DEFAULT_PROMPT_TEMPLATE_GITLAB },
+      { platform: 'bitbucket' as const, template: DEFAULT_PROMPT_TEMPLATE_BITBUCKET },
+    ];
+    for (const { platform, template } of templates) {
+      const titles = template.hardConstraints
+        .split('\n')
+        .map(line => /^\d+\. \*\*(.+?)\*\*/.exec(line)?.[1])
+        .filter((title): title is string => title !== undefined);
+      const publicationLines = template.hardConstraints.split('\n').filter(line => {
+        const title = /^\d+\. \*\*(.+?)\*\*/.exec(line)?.[1];
+        return title !== undefined && expectedPublicationTitles[platform]!.includes(title);
+      });
+      expect(publicationLines).toHaveLength(expectedPublicationTitles[platform]!.length);
+      for (const title of expectedPublicationTitles[platform]!) {
+        expect(titles).toContain(title);
+      }
+
       const plan = buildCodeReviewPlan({
         config: baseConfig,
         reviewType: 'standard',
@@ -200,15 +274,33 @@ describe('composeReplayReviewPrompt', () => {
         freeModel: false,
       });
       const replay = composeReplayReviewPrompt(plan, { ...replayContext, platform });
-
-      expect(replay.prompt.startsWith(template.replayPolicy.systemRole + '\n\n')).toBe(true);
-      expect(replay.prompt).toContain(template.replayPolicy.subAgentGuidance!);
-      expect(replay.prompt).not.toContain('existing comments');
-      expect(replay.prompt).not.toContain('existing discussions');
-      for (const directive of PROVIDER_DIRECTIVES) {
-        expect(replay.prompt).not.toContain(directive);
+      const replayHardConstraints = extractHardConstraints(replay.prompt);
+      for (const line of publicationLines) {
+        expect(replayHardConstraints).not.toContain(line);
       }
     }
+  });
+
+  it('adds replay diff-line rules without provider CLI wording', () => {
+    const plan = buildCodeReviewPlan({
+      config: baseConfig,
+      reviewType: 'standard',
+      frozenGuidance: null,
+      freeModel: false,
+    });
+    const replay = composeReplayReviewPrompt(plan, replayContext);
+
+    expect(replay.prompt).toContain('# DIFF LINE RULES');
+    expect(replay.prompt).toContain(
+      `Use the NEW-side file line numbers from \`git diff ${replayContext.baseSha}..${replayContext.headSha}\`.`
+    );
+    expect(replay.prompt).toContain(
+      'Added lines (`+`) and context lines (` `) are valid; deleted lines (`-`) are not.'
+    );
+    expect(replay.prompt).toContain('@@ -45,8 +45,10 @@');
+    expect(replay.prompt).toContain(
+      '`lineStart` and `lineEnd` must point within a diff hunk on the new side.'
+    );
   });
 
   it('shares style guidance and severity definitions for every review style', () => {
@@ -383,14 +475,45 @@ describe('composeReplayReviewPrompt', () => {
 
     expect(replay.prompt).toContain('Pass each specialist the sealed snapshot context');
     expect(replay.prompt).toContain(
-      'the complete review policy from this prompt: the review style guidance, custom instructions, focus areas, the WHAT TO REVIEW or REVIEW.md instructions, and the hard constraints'
+      'the complete review policy from this prompt: the review style guidance, custom instructions, focus areas, the WHAT TO REVIEW or REVIEW.md instructions, the hard constraints, and the DIFF LINE RULES'
     );
     expect(replay.prompt).toContain('Pass this policy verbatim; do not omit or summarize it.');
+    expect(replay.prompt).toContain(
+      'Require every specialist to return its findings as a single JSON object (no prose) in this shape:'
+    );
+    expect(replay.prompt).toContain(
+      'Every finding must include path, lineStart, lineEnd, severity, category, title, rationale, and confidence.'
+    );
+    expect(replay.prompt).toContain(
+      '{"findings":[{"path":"...","lineStart":<number>,"lineEnd":<number>,"severity":"critical|warning|suggestion|nitpick","category":"<category>","title":"<short title>","rationale":"<why the issue exists and how to fix it>","confidence":<number from 0 to 1>}]}'
+    );
     expect(replay.prompt).toContain('ROAST MODE ACTIVATED');
     expect(replay.prompt).toContain('Check the auth boundary first.');
     expect(replay.prompt).toContain('Pay special attention to: security, documentation');
     expect(replay.prompt).toContain('Flag verified regressions only.');
     expect(replay.prompt).toContain('# REVIEW.md code review instructions');
+  });
+
+  it('includes a specialist custom instructions block in the council delegation roster', () => {
+    const customInstruction = 'Check token parsing edge cases.';
+    const councilWithInstructions: CodeReviewCouncilConfig = {
+      ...council,
+      specialists: council.specialists.map((specialist, index) =>
+        index === 0 ? { ...specialist, instructions: customInstruction } : specialist
+      ),
+    };
+    const plan = buildCodeReviewPlan({
+      config: { ...baseConfig, council: councilWithInstructions },
+      reviewType: 'council',
+      frozenGuidance: null,
+      freeModel: false,
+    });
+    const replay = composeReplayReviewPrompt(plan, replayContext);
+
+    expect(replay.prompt).toContain(`Additional instructions: ${customInstruction}`);
+    expect(replay.prompt).toContain(
+      `- subagent_type "${plan.council.specialists[0].id}" — ${plan.council.specialists[0].name}: ${plan.council.specialists[0].lens}\n  Additional instructions: ${customInstruction}`
+    );
   });
 
   it('turns an active council replay into a coordinator that runs every specialist and submits their findings', () => {

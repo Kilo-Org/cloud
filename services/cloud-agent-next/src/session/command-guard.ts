@@ -365,6 +365,19 @@ const CODE_REVIEW_REPLAY_ALLOWED_COMMANDS = [
 
 const CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS = ['diff', 'log', 'show', 'status', 'rev-parse'];
 
+// `/proc` carries the process environment. Permission patterns are whole-command
+// globs with no path normalization, so cover absolute paths with redundant
+// separators or dot segments, bare `/proc`, cwd-relative `proc/...` after a
+// `cd /`, and quoted relative segments before the shell removes the quotes.
+const CODE_REVIEW_REPLAY_PROC_DENIED_PATTERNS = [
+  '*/proc *',
+  '*/proc/*',
+  '* proc *',
+  '* proc/*',
+  '* "proc/*',
+  "* 'proc/*",
+];
+
 const CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS = [
   // `find`, `sort`, `uniq` and the git reads keep the live review option denials.
   'sort -o *',
@@ -394,11 +407,13 @@ const CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS = [
   'sort * --output*',
   'sort *--compress-program*',
   'sort *--co*',
-  'uniq * *',
+  // A trailing ` *` is compiled as an optional group that matches one operand,
+  // so the `?` on the last wildcard keeps `uniq README.md` allowed while
+  // refusing the two-operand form that writes its second path.
+  'uniq * *?',
   'rg *--pre*',
   'rg *--pre-glob*',
-  '* /proc/*',
-  '* /proc/*/environ*',
+  ...CODE_REVIEW_REPLAY_PROC_DENIED_PATTERNS,
   'gh',
   'glab',
   'bb',
@@ -427,8 +442,7 @@ const CODE_REVIEW_REPLAY_GIT_READ_DENIED_OPTION_PATTERNS = [
   'git log *--text*',
   'git show *--text*',
   'git log *--all*',
-  '* /proc/*',
-  '* /proc/*/environ*',
+  ...CODE_REVIEW_REPLAY_PROC_DENIED_PATTERNS,
 ];
 
 const CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS = [

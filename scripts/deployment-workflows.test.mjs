@@ -1589,6 +1589,76 @@ test('sync-env-vars protects all deployment control-plane variables and isolates
   assert.equal(driftJob.with.target_environment, 'production-vercel-env-drift');
   assert.match(String(driftJob.with.vercel_oidc_policy_id), /ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID/);
   assert.match(String(production.jobs['sync-vercel-env'].if), /has_env_manifest == 'true'/);
+
+  // Verify every `vars.*` read by deploy-production.yml is protected from GitHub pruning/writes.
+  const deployRaw = readFileSync(
+    new URL('../.github/workflows/deploy-production.yml', import.meta.url),
+    'utf8'
+  );
+  for (const match of deployRaw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
+    assert.ok(
+      protectedKeys.has(match[1]),
+      `deploy-production.yml variable vars.${match[1]} must be in sync-github protected_keys`
+    );
+  }
+
+  // Verify reusable-workflow caller/callee input contracts match declarations.
+  const validateWf = workflow('validate-env-vars');
+  const reconcileWf = workflow('reconcile-env-vars');
+  const declaredValidateInputs = new Set(Object.keys(validateWf.on.workflow_call.inputs));
+  for (const key of Object.keys(syncWf.jobs.validate.with)) {
+    assert.ok(
+      declaredValidateInputs.has(key),
+      `sync-env-vars validate passes undeclared input '${key}'`
+    );
+  }
+  const declaredReconcileInputs = new Set(Object.keys(reconcileWf.on.workflow_call.inputs));
+  for (const jobName of ['sync-github', 'sync-eas', 'drift-vercel']) {
+    for (const key of Object.keys(syncWf.jobs[jobName].with)) {
+      assert.ok(
+        declaredReconcileInputs.has(key),
+        `sync-env-vars ${jobName} passes undeclared input '${key}'`
+      );
+    }
+  }
+  for (const key of Object.keys(production.jobs['sync-vercel-env'].with)) {
+    assert.ok(
+      declaredReconcileInputs.has(key),
+      `deploy-production sync-vercel-env passes undeclared input '${key}'`
+    );
+  }
+
+  // Verify composite action input contracts and OIDC scrub in reconcile-env-vars.yml.
+  const actionInputs = name =>
+    new Set(
+      Object.keys(
+        load(
+          readFileSync(new URL(`../.github/actions/${name}/action.yml`, import.meta.url), 'utf8')
+        ).inputs
+      )
+    );
+  const reconcileSteps = reconcileWf.jobs.reconcile.steps;
+  for (const [stepId, actionName] of [
+    ['gh-token', 'sts-github-app-token'],
+    ['vercel-token', 'vercel-oidc-token'],
+    ['eas-bundle', 'sts-bundle'],
+  ]) {
+    const step = reconcileSteps.find(s => s.id === stepId);
+    assert.ok(step, `reconcile-env-vars must define step id '${stepId}'`);
+    const allowed = actionInputs(actionName);
+    for (const key of Object.keys(step.with)) {
+      assert.ok(
+        allowed.has(key),
+        `reconcile step '${stepId}' passes undeclared input '${key}' to ${actionName}`
+      );
+    }
+  }
+  const runStep = reconcileSteps.find(s => s.name === 'Run remote env reconciliation');
+  assert.ok(runStep, 'Run remote env reconciliation step must exist');
+  assert.equal(runStep.env.GITHUB_TOKEN, '${{ steps.gh-token.outputs.token }}');
+  assert.match(runStep.run, /unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL/);
+  assert.match(runStep.run, /--manifest "\$MANIFEST_PATH"/);
+  assert.doesNotMatch(runStep.run, /--manifest "target-repo\//);
 });
 
 test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {

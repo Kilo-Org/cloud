@@ -86,6 +86,8 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: engine/.nvmrc
+          cache: 'pnpm'
+          cache-dependency-path: engine/pnpm-lock.yaml
 
       - name: Install env-config engine dependencies
         working-directory: engine

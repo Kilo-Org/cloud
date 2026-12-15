@@ -239,8 +239,22 @@ jobs:
           else
             echo "github_app_relay_changed=true" >> "$GITHUB_OUTPUT"
           fi
-          if git ls-tree -r --name-only "$target_sha" -- config/env | grep -q .; then
-            echo "has_env_manifest=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_env_manifest=false" >> "$GITHUB_OUTPUT"
-          fi
+          has_env_manifest=$(node -e '
+            const { execFileSync } = require("node:child_process");
+            const raw = execFileSync("git", ["ls-tree", "-r", "-z", process.argv[1], "--", "config/env"], {
+              encoding: "utf8",
+              maxBuffer: 16 * 1024 * 1024,
+            });
+            const found = raw.split("\0").filter(Boolean).some(entry => {
+              const tab = entry.indexOf("\t");
+              if (tab === -1) return false;
+              const mode = entry.slice(0, entry.indexOf(" "));
+              const rel = entry.slice(tab + 1);
+              if (mode !== "100644" && mode !== "100755") return false;
+              const segs = rel.split("/");
+              if (segs.some(s => s.startsWith("."))) return false;
+              return rel.endsWith(".yaml") || rel.endsWith(".yml");
+            });
+            process.stdout.write(found ? "true" : "false");
+          ' "$target_sha")
+          echo "has_env_manifest=$has_env_manifest" >> "$GITHUB_OUTPUT"

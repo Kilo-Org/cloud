@@ -36,6 +36,11 @@ on:
         options:
           - plan
           - apply
+      allow_eas_prune:
+        description: 'Maintenance-only: allow pruning removed plaintext EAS env vars during apply'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -78,13 +83,13 @@ jobs:
       manifest_path: config/env
       visibility: public
       source_sha: ${{ github.sha }}
-      check_files: true
+      check_tracked_files: true
       docs_path: ENVIRONMENT.md
 
   # Reconcile GitHub Actions repository variables on main push (apply) or schedule (plan --fail-on-diff).
-  # Gated by vars.ENV_SYNC_GITHUB_ENABLED == 'true' until GitHub App actions_variables:write grant is provisioned.
-  # Every deployment & control-plane variable is protected independently of the manifest so
-  # reconciliation can never write or prune production deployment controls.
+  # Gated by vars.ENV_SYNC_GITHUB_ENABLED == 'true' until GitHub App actions_variables grant is provisioned.
+  # Every deployment, trust-anchor, and control-plane variable is protected independently of the
+  # manifest so reconciliation can never write or prune production deployment controls.
   sync-github:
     needs: [detect-manifest, validate]
     if: >-
@@ -104,9 +109,8 @@ jobs:
       visibility: public
       kind: github-repo
       fail_on_diff: ${{ github.event_name == 'schedule' }}
-      protected_keys: DEPLOY_RECONCILER_PAUSED,ENV_SYNC_GITHUB_ENABLED,ENV_SYNC_EAS_ENABLED,ENV_SYNC_VERCEL_OIDC_POLICY_ID,ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID,VERCEL_ORG_ID,VERCEL_PROJECT_ID,VERCEL_PROJECT_ID_APP,VERCEL_PROJECT_ID_AI_GATEWAY,VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY,VERCEL_PROJECT_ID_GLOBAL_APP,VERCEL_FIREWALL_OIDC_POLICY_ID,VERCEL_FIREWALL_PR_OIDC_POLICY_ID,RUNNER_DEFAULT_LABEL,RUNNER_MEDIUM_LABEL,RUNNER_LARGE_LABEL
+      protected_keys: DEPLOY_RECONCILER_PAUSED,ENV_SYNC_GITHUB_ENABLED,ENV_SYNC_EAS_ENABLED,ENV_SYNC_VERCEL_OIDC_POLICY_ID,ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID,DATABASE_CA,GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT,GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER,KWF_IOS_UPLOAD_SERVICE_ACCOUNT,KWF_IOS_WORKLOAD_IDENTITY_PROVIDER,AWS_GITHUB_EGRESS_BAKE_BUCKET,AWS_GITHUB_EGRESS_BAKE_SG_ID,AWS_GITHUB_EGRESS_BAKE_SUBNET_ID,AWS_GITHUB_EGRESS_BUILDER_INSTANCE_PROFILE_ARN,AWS_GITHUB_EGRESS_DEPLOY_ROLE_ARN,VERCEL_ORG_ID,VERCEL_PROJECT_ID,VERCEL_PROJECT_ID_APP,VERCEL_PROJECT_ID_AI_GATEWAY,VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY,VERCEL_PROJECT_ID_GLOBAL_APP,VERCEL_FIREWALL_OIDC_POLICY_ID,VERCEL_FIREWALL_PR_OIDC_POLICY_ID,RUNNER_DEFAULT_LABEL,RUNNER_MEDIUM_LABEL,RUNNER_LARGE_LABEL
       target_environment: production-env-sync
-      sts_workload: kilo-maintainer
 
   # Reconcile EAS plaintext environment variables on main push (apply) or schedule (plan --fail-on-diff).
   # Gated by vars.ENV_SYNC_EAS_ENABLED == 'true' until EAS STS bundle policy is provisioned.
@@ -129,6 +133,7 @@ jobs:
       visibility: public
       kind: eas
       fail_on_diff: ${{ github.event_name == 'schedule' }}
+      allow_eas_prune: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_eas_prune || false }}
       target_environment: production-eas-env-sync
       sts_workload: ci-kilo-app-release
       sts_bundle_key: EXPO_TOKEN

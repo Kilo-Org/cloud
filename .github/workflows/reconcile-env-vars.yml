@@ -12,8 +12,10 @@ name: Reconcile Non-Secret Env Vars
 # 2. `reconcile` (permissions: contents: read, id-token: write) independently verifies that
 #    `engine_ref` is an ancestor of `Kilo-Org/cloud`'s protected `main` branch before minting any
 #    OIDC token, verifies the artifact SHA-256 before unpacking, rejects stale automatic `push`
-#    applies when `target_sha` is no longer `HEAD` of `main`, and mints only the single OIDC token
-#    required for `inputs.kind`.
+#    applies whenever a newer `main` commit modified the manifest, mints only the single
+#    least-privilege OIDC token required for `inputs.kind` (`read` for `plan`, `write` for `apply`),
+#    and unsets `ACTIONS_ID_TOKEN_REQUEST_TOKEN` / `ACTIONS_ID_TOKEN_REQUEST_URL` before running
+#    the CLI.
 # 3. `kind` accepts `github-repo`, `vercel`, or `eas` (environment-scoped `github-env` requires a
 #    separate `environments` grant and is explicitly refused here).
 # 4. Read-only PR validation lives in the OIDC-free `.github/workflows/validate-env-vars.yml`.
@@ -73,7 +75,7 @@ on:
         required: true
         type: string
       sts_workload:
-        description: 'STS workload name for GitHub App token or EAS bundle mint (required for github-repo/eas)'
+        description: 'STS workload name for EAS bundle mint (required for kind=eas)'
         required: false
         default: ''
         type: string
@@ -97,6 +99,7 @@ on:
         required: false
         default: https://sts.kilo-sts.dev
         type: string
+
 permissions: {}
 
 concurrency:
@@ -153,9 +156,11 @@ jobs:
             exit 1
           fi
           case "$KIND" in
-            github-repo|eas)
+            github-repo)
+              ;;
+            eas)
               if [[ -z "$STS_WORKLOAD" ]]; then
-                echo "::error::sts_workload is required for kind='$KIND'" >&2
+                echo "::error::sts_workload is required for kind='eas'" >&2
                 exit 1
               fi
               ;;
@@ -190,6 +195,8 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: engine/.nvmrc
+          cache: 'pnpm'
+          cache-dependency-path: engine/pnpm-lock.yaml
 
       - name: Install env-config engine
         run: pnpm --dir engine install --frozen-lockfile --ignore-scripts --filter @kilocode/env-config --filter kilocode-monorepo
@@ -214,7 +221,8 @@ jobs:
           compression-level: 0
 
   # Phase 2: Verify `engine_ref` provenance against `Kilo-Org/cloud` `main`, verify artifact digest,
-  # enforce monotonic freshness on automatic push applies, mint the single OIDC token, and execute.
+  # enforce manifest freshness on automatic push applies, mint the single OIDC token, scrub OIDC
+  # request env vars, and execute.
   reconcile:
     needs: prepare-engine
     if: >-
@@ -245,16 +253,30 @@ jobs:
             exit 1
           fi
 
-      - name: Enforce monotonic freshness for automatic push apply
+      - name: Enforce manifest freshness for automatic push apply
         if: inputs.mode == 'apply' && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ inputs.source_sha || github.sha }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
         run: |
           set -euo pipefail
-          live_main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
-          if [[ "$TARGET_SHA" != "$live_main" ]]; then
-            echo "::error::Refusing stale automatic apply for $TARGET_SHA (live main is $live_main). Use manual workflow_dispatch for explicit rollback." >&2
+          compare_json=$(gh api "repos/$GITHUB_REPOSITORY/compare/${TARGET_SHA}...main")
+          status=$(jq -r '.status' <<< "$compare_json")
+          if [[ "$status" == "identical" ]]; then
+            exit 0
+          fi
+          if [[ "$status" != "ahead" ]]; then
+            echo "::error::Refusing automatic apply for non-ancestor SHA $TARGET_SHA (status '$status' vs main)" >&2
+            exit 1
+          fi
+          # Allow an unrelated main push after this env push as long as no newer commit touched
+          # the manifest path (or packages/env-config/); refuse if a newer manifest exists on main.
+          newer_manifest_change=$(jq -r --arg mp "${MANIFEST_PATH%/}" '
+            [.files[].filename | select(. == $mp or startswith($mp + "/") or startswith("packages/env-config/"))] | length
+          ' <<< "$compare_json")
+          if [[ "$newer_manifest_change" != "0" ]]; then
+            echo "::error::Refusing stale automatic apply for $TARGET_SHA: a newer commit on main modified $MANIFEST_PATH or packages/env-config. Use manual workflow_dispatch for explicit rollback." >&2
             exit 1
           fi
 
@@ -300,9 +322,8 @@ jobs:
         id: gh-token
         uses: ./engine-actions/.github/actions/sts-github-app-token
         with:
-          workload: ${{ inputs.sts_workload }}
-          repository: ${{ github.repository }}
-          permissions: '{"actions_variables":"write"}'
+          repositories: ${{ github.repository }}
+          permissions: "${{ inputs.mode == 'apply' && 'actions_variables: write' || 'actions_variables: read' }}"
           sts-url: ${{ inputs.sts_url }}
 
       - name: Mint Vercel OIDC token
@@ -319,7 +340,7 @@ jobs:
         uses: ./engine-actions/.github/actions/sts-bundle
         with:
           workload: ${{ inputs.sts_workload }}
-          keys: ${{ inputs.sts_bundle_key }}
+          secrets: ${{ inputs.sts_bundle_key }}
           sts-url: ${{ inputs.sts_url }}
 
       - name: Checkout target repo manifest (read-only)
@@ -341,20 +362,23 @@ jobs:
           PROTECTED_KEYS: ${{ inputs.protected_keys }}
           FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
           ALLOW_EAS_PRUNE: ${{ inputs.allow_eas_prune }}
-          GITHUB_ENV_SYNC_TOKEN: ${{ steps.gh-token.outputs.token }}
+          GITHUB_TOKEN: ${{ steps.gh-token.outputs.token }}
           VERCEL_TOKEN: ${{ steps.vercel-token.outputs.token }}
           VERCEL_TEAM_ID: ${{ inputs.vercel_team_id }}
           EXPO_TOKEN: ${{ inputs.kind == 'eas' && steps.eas-bundle.outputs[inputs.sts_bundle_key] || '' }}
         run: |
           set -euo pipefail
+          # Keep the runner's raw OIDC request capability out of the CLI and its dependencies.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+
           args=(
-            --manifest "target-repo/$MANIFEST_PATH"
+            --manifest "$MANIFEST_PATH"
             --repo-root target-repo
             --visibility "$VISIBILITY"
             --kind "$KIND"
           )
           if [[ -d target-repo/services/sts/policy ]]; then
-            args+=(--sts-policy-dir target-repo/services/sts/policy)
+            args+=(--sts-policy-dir services/sts/policy)
           fi
           if [[ -n "$TARGET_FILTER" ]]; then
             args+=(--target "$TARGET_FILTER")

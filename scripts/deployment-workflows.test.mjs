@@ -932,13 +932,13 @@ test('change-detection gates keep full history and blobs lazy', () => {
   // deployment. The CI change detectors are read-only and use the mirror, which
   // serves their history locally. Every gate leaves blobs lazy because its diffs
   // compare trees only.
-  const kiloAppCi = loadWorkflow('kilo-app-ci.yml');
+  const kiloAppCi = workflow('kilo-app-ci');
   for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree] of [
     [gate, 'check', 0, blacksmithCheckout, true],
     [workers, 'detect-changes', 0, blacksmithCheckout, true],
     [ci, 'changes', 2, mirrorCheckout, false],
     [extensionCi, 'changes', 0, mirrorCheckout, false],
-    [kiloAppCi, 'mobile-changes', 0, mirrorCheckout, false],
+    [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false],
   ]) {
     const name = `${workflow.name} ${job}`;
     const steps = workflow.jobs[job].steps;

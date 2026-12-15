@@ -63,9 +63,9 @@ export const FEED_SHARD_COUNT = 16;
  */
 export const FEED_SHARD_FETCH_CONCURRENCY = 4;
 /**
- * Minimum time kept inside the attempt heartbeat for the whole-list fallback when a sharded
- * refresh has no inline list, so a slow head plus timed-out shard waves still leave room for a
- * single whole-list read.
+ * Minimum time kept inside the attempt heartbeat for the whole-list fallback on a sharded
+ * refresh, so a slow head plus timed-out shard waves (and any unverified/mismatched inline list)
+ * still leave room for a single whole-list read.
  */
 const FEED_WHOLE_LIST_FALLBACK_RESERVE_MS = 1_500;
 
@@ -418,6 +418,10 @@ export function createRevocationFeed(
           kid => feedKey(kid, Date.now())
         );
         const inlineList = typeof headAnswer === 'string' ? undefined : headAnswer.list;
+        // Keep the attempt open up to the heartbeat deadline across post-head stages (shard fetch,
+        // inline-list verification, and fallback transition) so readLoop does not prematurely fail
+        // an attempt right when a shard stage times out before whole-list fallback begins.
+        started.deadlineAt = heartbeatDeadlineAt;
         const held = copy;
         let list: RevocationList | null = null;
         let shards: readonly RevocationList[] | undefined;
@@ -446,13 +450,10 @@ export function createRevocationFeed(
             // One deadline for the whole shard stage, capped to the attempt heartbeat deadline,
             // with bounded concurrency so a cold or post-bootstrap verifier never bursts all 16
             // shards into the feed Worker at once.
-            const hasUsableInlineList =
-              inlineList !== undefined && inlineList.byteLength <= FEED_INLINE_LIST_MAX_BYTES;
-            const fallbackReserveMs = hasUsableInlineList ? 0 : FEED_WHOLE_LIST_FALLBACK_RESERVE_MS;
-            const remainingForShardsMs = heartbeatDeadlineAt - Date.now() - fallbackReserveMs;
+            const remainingForShardsMs =
+              heartbeatDeadlineAt - Date.now() - FEED_WHOLE_LIST_FALLBACK_RESERVE_MS;
             if (remainingForShardsMs > 0) {
               const shardStageTimeoutMs = Math.min(FEED_FETCH_TIMEOUT_MS, remainingForShardsMs);
-              started.deadlineAt = Date.now() + shardStageTimeoutMs;
               // Seed the cross-attempt cache from every held shard by hash (not only same-index):
               // hash equality already guarantees identical content.
               if (heldHashes !== undefined && heldShards !== undefined) {

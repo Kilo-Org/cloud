@@ -1132,6 +1132,61 @@ describe('sharded heads', () => {
     expect(answer.list.revokedSids.has('grant-199')).toBe(true);
   });
 
+  it('still reserves whole-list fallback budget when head carries a mismatched inline list', async () => {
+    const { feed, revocation } = await shardFeed();
+    feed.sharded = true;
+    feed.rev = 1;
+    feed.list = {
+      ...emptyList(),
+      revokedSids: new Set(Array.from({ length: 200 }, (_, index) => `grant-${index}`)),
+    };
+    const originalHead = feed.source.head.bind(feed.source);
+    const originalList = feed.source.list.bind(feed.source);
+    const attemptStart = Date.now();
+    // Simulate a slow head (2.45 s) carrying an in-cap inline list whose bytes do not match
+    // head.listHash: without an unconditional fallback reserve, the shard stage would consume
+    // the full 2.5 s timeout and exhaust the 5 s heartbeat before source.list can run.
+    feed.source.head = async (signal, heldListHash) => {
+      advance(2_450);
+      const answer = await originalHead(signal, heldListHash);
+      const head = typeof answer === 'string' ? answer : answer.head;
+      return { head, list: new Uint8Array([1, 2, 3]) };
+    };
+    let shardStageStartMs: number | null = null;
+    let shardElapsedMs = 0;
+    let wholeListRemainingBudgetMs = 0;
+    let wholeListFetched = false;
+    feed.source.list = async (hash, signal) => {
+      if (hash === feed.wholeHash) {
+        wholeListFetched = true;
+        wholeListRemainingBudgetMs = attemptStart + FEED_FETCH_TIMEOUT_MS * 2 - Date.now();
+        return await originalList(hash, signal);
+      }
+      if (shardStageStartMs === null) shardStageStartMs = performance.now();
+      return await new Promise<Uint8Array<ArrayBuffer>>((_resolve, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            if (shardElapsedMs === 0 && shardStageStartMs !== null) {
+              shardElapsedMs = performance.now() - shardStageStartMs;
+              advance(Math.ceil(shardElapsedMs));
+            }
+            reject(signal.reason ?? new Error('aborted'));
+          },
+          { once: true }
+        );
+      });
+    };
+
+    const answer = await revocation.read(newCallScope(), true);
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    expect(wholeListFetched).toBe(true);
+    expect(shardElapsedMs).toBeLessThan(1_500);
+    expect(wholeListRemainingBudgetMs).toBeGreaterThanOrEqual(1_000);
+    expect(answer.list.revokedSids.has('grant-0')).toBe(true);
+    expect(answer.list.revokedSids.has('grant-199')).toBe(true);
+  });
+
   it('falls back to the hash-verified whole list when a shard fetch fails', async () => {
     const { feed, revocation } = await shardFeed();
     feed.sharded = true;

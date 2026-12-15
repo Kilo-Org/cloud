@@ -1,6 +1,7 @@
 import { apiKindLabel } from '@/lib/api-kind-labels';
 import { byokKeyLabel, getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
+import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 import type {
   RequestLogByokFailoverAttempt,
@@ -11,6 +12,13 @@ import type {
 } from '@/lib/request-logs/routing-details';
 
 export type StepTone = 'selected' | 'skipped' | 'rejected' | 'deferred' | 'info';
+
+export function upstreamErrorLabel(provider: string | undefined, code: string): string {
+  if (provider === 'openai-chatgpt' && ChatGptSharingLimitCodeSchema.safeParse(code).success) {
+    return 'ChatGPT usage limit reached';
+  }
+  return 'Provider error';
+}
 
 type DescribedStep = {
   title: string;

@@ -26,6 +26,7 @@ import {
   partnerInferenceProviderOf,
   partnerName,
   resultOfFinalAttempt,
+  upstreamErrorLabel,
 } from './routing-labels';
 
 const TONE_ICONS: Record<StepTone, typeof CircleCheck> = {
@@ -217,11 +218,11 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
     );
   }
   if (routing.upstream_error_code) {
-    const provider = finalAttempt?.provider_type ?? result.provider_type;
+    const provider = finalAttempt ? finalAttempt.provider_type : result.provider_type;
     return (
       <FlowNode tone="rejected" icon={Flag} isLast>
         <span className="text-sm font-medium">
-          {provider === 'openai-chatgpt' ? 'ChatGPT usage limit reached' : 'Provider error'}
+          {upstreamErrorLabel(provider, routing.upstream_error_code)}
         </span>
         <p className="text-muted-foreground font-mono text-xs break-all">
           {routing.upstream_error_code}

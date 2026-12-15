@@ -852,6 +852,18 @@ describe('RoutingSections Kilo credits fallback', () => {
     expect(text).not.toContain('Paid by:');
   });
 
+  it('does not infer the final provider from the initial ChatGPT selection after failover', () => {
+    const text = render({
+      ...subscriptionRouting('chatgpt', [
+        chatGptFailed,
+        { byok_provider_ids: [], outcome: 'failed', kilo_credits_fallback: true },
+      ]),
+      upstream_error_code: 'subscription_sharing_usage_limit_exceeded',
+    }).body.textContent;
+    expect(text).toContain('Provider error');
+    expect(text).not.toContain('ChatGPT usage limit reached');
+  });
+
   it('does not call a failed ChatGPT connection a BYOK route before the Kilo fallback', () => {
     const document = render({
       ...subscriptionRouting('chatgpt', [chatGptFailed, kiloServed]),

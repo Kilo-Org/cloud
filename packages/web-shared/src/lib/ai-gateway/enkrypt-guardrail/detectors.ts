@@ -1,4 +1,5 @@
 import {
+  defaultEnkryptPiiGroups,
   ENKRYPT_DETECTOR_IDS,
   type EnkryptDetectorId,
   type EnkryptInputDetectors,
@@ -59,7 +60,7 @@ type EnkryptSharedDetectorDefaults = {
  */
 function enkryptDetectorDefaults(): EnkryptSharedDetectorDefaults {
   return {
-    pii: { enabled: false, groups: ['api_key', 'credentials'] },
+    pii: { enabled: false, groups: defaultEnkryptPiiGroups() },
     keyword_detector: { enabled: false, banned_keywords: [] },
     topic_detector: { enabled: false, topic: [] },
     policy_violation: {

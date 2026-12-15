@@ -126,13 +126,23 @@ describe('resolveEnkryptInputGuardrail', () => {
     });
   });
 
-  it('requires a new selection instead of guessing groups for legacy PII settings', () => {
+  it('uses the recommended groups when none were configured and keeps the blocking action', () => {
     const detectors = {
       ...createDefaultEnkryptInputDetectors(),
       pii: { enabled: true, action: 'block', entities: ['secrets'] },
     };
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toEqual({
-      status: 'invalid',
+      status: 'ready',
+      detectors: {
+        injection_attack: { enabled: true, need_explanation: false },
+        pii: {
+          enabled: true,
+          entities: [],
+          groups: ['api_key', 'credentials'],
+          exclude: ['password'],
+        },
+      },
+      blockingDetectors: ['pii'],
     });
   });
 

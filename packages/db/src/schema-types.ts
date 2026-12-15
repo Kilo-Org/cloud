@@ -1432,6 +1432,10 @@ export const ENKRYPT_PII_GROUPS = [
 export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
 export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
 
+export function defaultEnkryptPiiGroups(): EnkryptPiiGroup[] {
+  return ['api_key', 'credentials'];
+}
+
 /*
  * Policy violation detection is no longer supported: the gateway never sends it to Enkrypt and
  * admins cannot configure it. The policy constants and schemas below stay because saved detectors
@@ -1572,10 +1576,13 @@ const enkryptPolicyFields = {
     .max(ENKRYPT_SAVED_RULES_LIMIT, `Add up to ${enkryptLimits.rules} rules.`),
 };
 
-const EnkryptPiiDetectorSchema = z.strictObject({
+const EnkryptPiiDetectorSchema = z.object({
   enabled: z.boolean(),
   action: EnkryptReviseDetectorActionSchema,
-  groups: z.array(EnkryptPiiGroupSchema).max(ENKRYPT_PII_GROUPS.length),
+  groups: z
+    .array(EnkryptPiiGroupSchema)
+    .max(ENKRYPT_PII_GROUPS.length)
+    .default(defaultEnkryptPiiGroups),
 });
 
 const EnkryptKeywordDetectorSchema = z.strictObject({

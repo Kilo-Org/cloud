@@ -12,6 +12,8 @@ import { ANONYMOUS_SAFETY_CURSOR } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { BACKFILL_BATCH_SIZE, BACKFILL_BATCHES_PER_REQUEST } from './batch';
 
+const RECHECK_PAGES_PER_RUN = 10;
+
 function identifiersForIp(id: number, ip: string) {
   const userId = getAnonymousUserId(ip);
   const upstream = generateOpenRouterUpstreamSafetyIdentifier(userId);
@@ -71,13 +73,13 @@ async function readCheckpoint() {
 export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
   let cache = await readCheckpoint();
   const cursor = cache?.cursor;
-  // A lost checkpoint must replay at backfill speed, even across pages already indexed.
   const rechecking = cursor?.[1] === 'recheck';
   let before = Number(cursor?.[2] ?? 0);
   let newest = Number(cursor?.[3] ?? 0);
   // Seed from the newest page. Then catch up in ascending order so a burst spanning
   // multiple runs never overwrites the separate descending historical checkpoint.
   let catchingUp = newest > 0;
+  let historicalPages = 0;
   let processed = 0;
   let sweepComplete = false;
   for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
@@ -89,6 +91,7 @@ export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
     if (catchingUp) {
       newest = page.last ?? newest;
     } else {
+      historicalPages++;
       if (!newest) newest = page.first ?? 0;
       sweepComplete = !page.full;
       before = page.full ? (page.last ?? 0) : 0;
@@ -109,7 +112,8 @@ export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
         continue;
       }
     }
-    if (sweepComplete || (rechecking && !catchingUp && page.processed === 0)) break;
+    // Limit routine sweeps without slowing new IPs, the initial backfill or outage recovery.
+    if (sweepComplete || (cache && rechecking && historicalPages >= RECHECK_PAGES_PER_RUN)) break;
     if (!page.full) catchingUp = false;
   }
   return { processed, sweepComplete };

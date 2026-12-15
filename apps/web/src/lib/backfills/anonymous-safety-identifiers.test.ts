@@ -2,8 +2,13 @@ import { eq } from 'drizzle-orm';
 import { anonymous_safety_identifiers as identifiers, http_ip } from '@kilocode/db';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { backfillAnonymousSafetyIdentifiers } from './anonymous-safety-identifiers';
+import * as batch from './batch';
 
-jest.mock('./batch', () => ({ BACKFILL_BATCH_SIZE: 2, BACKFILL_BATCHES_PER_REQUEST: 3 }));
+jest.mock('./batch', () => ({
+  __esModule: true,
+  BACKFILL_BATCH_SIZE: 2,
+  BACKFILL_BATCHES_PER_REQUEST: 3,
+}));
 
 let cursor: string | null;
 const checkpoint = jest.fn(async (_key: string, value: string) => {
@@ -36,12 +41,22 @@ it('prioritizes new IPs, resumes across sparse IDs, and revisits late commits', 
   await insertIps(5, 10);
   expect(await run()).toEqual({ processed: 2, sweepComplete: true });
   expect(await db.select().from(identifiers).where(eq(identifiers.http_ip_id, 10))).toHaveLength(1);
-  expect(await run()).toEqual({ processed: 0, sweepComplete: false });
+  // The two fully indexed pages ahead of the late commit fit in one maintenance run.
   expect(await run()).toEqual({ processed: 0, sweepComplete: false });
   expect(await run()).toEqual({ processed: 1, sweepComplete: false });
   expect(await db.select().from(identifiers)).toHaveLength(9);
   await db.delete(http_ip).where(eq(http_ip.http_ip_id, 5));
   expect(await db.select().from(identifiers)).toHaveLength(8);
+});
+
+it('caps maintenance at ten historical pages in addition to new IPs', async () => {
+  jest.replaceProperty(batch, 'BACKFILL_BATCHES_PER_REQUEST', 50);
+  await insertIps(...Array.from({ length: 21 }, (_, index) => index + 1));
+  expect(await run()).toEqual({ processed: 21, sweepComplete: true });
+  await insertIps(22, 23, 24);
+  expect(await run()).toEqual({ processed: 3, sweepComplete: false });
+  expect(cursor).toBe('recheck:5:24');
+  expect(await run()).toEqual({ processed: 0, sweepComplete: true });
 });
 
 it('finishes a burst larger than the run budget before completing the older sweep', async () => {

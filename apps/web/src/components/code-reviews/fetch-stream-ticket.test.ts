@@ -138,7 +138,9 @@ describe('fetchStreamTicket', () => {
     mockFetch.mockImplementationOnce(
       (_input, init) =>
         new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError'))
+          );
         })
     );
     const pending = fetchStreamTicket('workspace_123', undefined, {

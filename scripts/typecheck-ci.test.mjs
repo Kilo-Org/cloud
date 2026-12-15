@@ -2741,9 +2741,7 @@ test('the web group checks its programs when the selection names them', t => {
     'tsgo --noEmit -p apps/web/tsconfig.json --incremental false',
     'tsgo --noEmit -p dev/tsconfig.json',
   ]);
-  assert.deepEqual(result.commands.slice(2), [
-    'pnpm --filter @kilocode/storybook run typecheck',
-  ]);
+  assert.deepEqual(result.commands.slice(2), ['pnpm --filter @kilocode/storybook run typecheck']);
 });
 
 test('the web group stays out of a selection that names neither program', t => {

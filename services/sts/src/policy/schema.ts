@@ -514,6 +514,7 @@ export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
     'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-audit-relay.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-internal-read-proxy.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-cloud-agent-next.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main',
   ],
 } as const;

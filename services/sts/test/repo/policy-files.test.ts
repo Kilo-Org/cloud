@@ -504,6 +504,43 @@ describe('lazy policy index', () => {
       )
     ).toThrow(/reserved for ci-deploy-internal-read-proxy/);
 
+    // 2d. Non-dedicated workload claiming cloud-agent-next under another tag, or its tag
+    // under another script name: both directions stay exclusive to
+    // ci-deploy-cloud-agent-next.
+    const cloudAgentNextDoc = documents['ci-deploy-cloud-agent-next.yaml'];
+    expect(cloudAgentNextDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-cloud-agent-next.yaml': {
+            ...cloudAgentNextDoc,
+            workload: 'rogue-cloud-agent-next',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the cloud-agent-next script tag; only ci-deploy-cloud-agent-next may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...cloudAgentNextDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': 'c9d11be997b14c28934f5ba5161bfa96' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-cloud-agent-next/);
+
     // 3. Duplicate Cloudflare script tag across two policies
     const o11yDoc = documents['o11y.yaml'];
     expect(o11yDoc).toBeDefined();

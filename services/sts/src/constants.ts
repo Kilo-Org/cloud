@@ -350,7 +350,7 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
  *   each, keyed by tag. The loader refuses a grant that maps a reserved tag under any other
  *   workload or script name, and the deploy-token object refuses (and the reaper withdraws)
  * a mint that selects one outside its owner, so a policy or a direct stub call cannot deploy
- * STS, UTS, UTS-Feed, audit-relay or internal-read-proxy from another workload's scoped token.
+ * STS, UTS, UTS-Feed, audit-relay, internal-read-proxy or cloud-agent-next from another workload's scoped token.
  * The object also refuses and withdraws an account-wide Workers Scripts Write grant (`scriptsWriteGroupId` with no
  *   `scriptTags`, or with no tags selected) for every workload except the sole two
  *   `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` exceptions below: `ci-deploy-o11y` (Cloudflare 10164 on
@@ -436,8 +436,8 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
     name: 'Individual Workers Editor',
   },
-  // The immutable production script tags of the five dedicated deploy policies
-  // (`policy/ci-deploy-{sts,uts,uts-feed,audit-relay,internal-read-proxy}.yaml`). No staging deploy policies exist.
+  // The immutable production script tags of the six dedicated deploy policies
+  // (`policy/ci-deploy-{sts,uts,uts-feed,audit-relay,internal-read-proxy,cloud-agent-next}.yaml`). No staging deploy policies exist.
   reservedScriptTags: {
     '1c85818c62ee49379f27b2592db9330a': { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
     b9f7077af4ae4addbe235d82385fe75f: { script: 'uts', ownerWorkload: 'ci-deploy-uts' },
@@ -452,6 +452,10 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     cec5847b0e364a1389272729d561a5cf: {
       script: 'internal-read-proxy',
       ownerWorkload: 'ci-deploy-internal-read-proxy',
+    },
+    c9d11be997b14c28934f5ba5161bfa96: {
+      script: 'cloud-agent-next',
+      ownerWorkload: 'ci-deploy-cloud-agent-next',
     },
   },
 };

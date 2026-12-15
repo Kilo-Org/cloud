@@ -233,45 +233,39 @@ const PREDEPLOY =
   '[ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi';
 
 test('Cloud Agent source maps stage for the STS uploader without masking build or deploy failures', () => {
-  for (const [job, selector] of [
-    ['deploy-manual-sts', 'inputs.worker'],
-    ['deploy-changed-sts', 'matrix.worker'],
-    ['deploy-cloud-agent-after-dependencies-sts', undefined],
-  ]) {
-    const steps = workers.jobs[job].steps;
-    const deploy = steps.find(step => step.id === (selector ? 'deploy' : 'deploy-cloud-agent'));
-    const retry = steps.find(step => step.name?.endsWith('(retry)'));
-    const stage = steps.find(step => step.id === 'sentry-stage');
-    assert.equal(
-      steps.some(step => step.name === 'Upload Cloud Agent Sentry source maps'),
-      false,
-      `${job} keeps no legacy Sentry upload`
-    );
-    assert.equal(stage['continue-on-error'], true);
-    const worker = selector ? ` && ${selector} == 'services/cloud-agent-next'` : '';
-    assert.equal(stage.if, `github.ref == 'refs/heads/main'${worker}`);
-    assert.doesNotMatch(stage.if ?? '', /always\(|failure\(/);
-    assert.ok(steps.indexOf(stage) > steps.indexOf(retry));
-    assert.match(stage.run, /pnpm run sentry:sourcemaps "\$stage"/);
-    assert.doesNotMatch(JSON.stringify(stage), /SENTRY_AUTH_TOKEN|secrets\./);
-    assert.equal(retry.if, `steps.${deploy.id}.outcome == 'failure'`);
-    assert.equal(retry['continue-on-error'], undefined);
-    assert.equal(deploy['continue-on-error'], true);
-    assert.equal(workers.jobs[job]['continue-on-error'], undefined);
-    assert.equal(retry.with.command, deploy.with.command);
-    for (const upload of [deploy, retry]) {
-      assert.equal(upload.env.CLOUD_AGENT_DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}');
-      assert.equal(upload.with.preCommands.trim(), PREDEPLOY);
-    }
+  const job = workflow('deploy-cloud-agent-next').jobs.deploy;
+  const steps = job.steps;
+  const deploy = steps.find(step => step.id === 'deploy-cloud-agent');
+  const retry = steps.find(step => step.name?.endsWith('(retry)'));
+  const stage = steps.find(step => step.id === 'sentry-stage');
+  assert.equal(
+    steps.some(step => step.name === 'Upload Cloud Agent Sentry source maps'),
+    false,
+    'deploy-cloud-agent-next keeps no legacy Sentry upload'
+  );
+  assert.equal(stage['continue-on-error'], true);
+  assert.equal(stage.if, "github.ref == 'refs/heads/main' && inputs.pinned_version_id == ''");
+  assert.doesNotMatch(stage.if ?? '', /always\(|failure\(/);
+  assert.ok(steps.indexOf(stage) > steps.indexOf(retry));
+  assert.match(stage.run, /pnpm run sentry:sourcemaps "\$stage"/);
+  assert.doesNotMatch(JSON.stringify(stage), /SENTRY_AUTH_TOKEN|secrets\./);
+  assert.equal(retry.if, `steps.${deploy.id}.outcome == 'failure'`);
+  assert.equal(retry['continue-on-error'], undefined);
+  assert.equal(deploy['continue-on-error'], true);
+  assert.equal(job['continue-on-error'], undefined);
+  assert.equal(retry.with.command, deploy.with.command);
+  for (const upload of [deploy, retry]) {
+    assert.equal(upload.env.CLOUD_AGENT_DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}');
+    assert.equal(upload.with.preCommands.trim(), PREDEPLOY);
   }
 });
 
 test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   const file = 'cloud-agent-sentry-sourcemaps.yml';
   const jobs = Object.keys(workers.jobs).filter(id =>
-    /^(?:deploy-manual-sts|deploy-changed-sts|deploy-cloud-agent-after-dependencies-sts)$/.test(id)
+    /^(?:deploy-cloud-agent-next-sts|deploy-cloud-agent-after-dependencies-sts)$/.test(id)
   );
-  assert.equal(jobs.length, 3);
+  assert.equal(jobs.length, 2);
   const callers = readdirSync(new URL('../.github/workflows/', import.meta.url))
     .filter(name => /\.ya?ml$/.test(name))
     .flatMap(name => {
@@ -288,8 +282,8 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   assert.ok(caller.if.includes("github.ref == 'refs/heads/main' &&"));
   assert.doesNotMatch(caller.if, /SENTRY_CI_SECRET_SOURCE|secrets\./);
   assert.equal(caller.secrets, undefined);
-  for (const id of jobs) {
-    const { steps } = workers.jobs[id];
+  {
+    const { steps } = workflow('deploy-cloud-agent-next').jobs.deploy;
     const stage = steps.find(step => step.id === 'sentry-stage');
     const handoff = steps.find(step => step.name === 'Hand over Cloud Agent Sentry source maps');
     assert.match(stage.if, /^github\.ref == 'refs\/heads\/main'/);
@@ -474,47 +468,36 @@ test('both Worker deployment paths prepare usage queues before direct consumer d
     assert.doesNotMatch(steps[consumerIndex].if, /always\(|failure\(/);
     assert.equal(
       steps[consumerIndex].with.command,
-      `\${{ ${selector} == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || 'deploy') || (steps.runtime.outputs.command || 'deploy') }} ` +
-        "${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} " +
+      "deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} " +
         "${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}"
     );
   }
 });
 
 test('both upload attempts preserve prepared commands and append artifacts only for Cloud Agent', () => {
-  for (const job of [
-    'deploy-manual-sts',
-    'deploy-changed-sts',
-    'deploy-cloud-agent-after-dependencies-sts',
-  ]) {
-    const uploads = workers.jobs[job].steps.filter(step =>
-      step.uses?.startsWith('cloudflare/wrangler-action@')
-    );
-    assert.equal(uploads.length, 2);
-    for (const step of uploads) {
-      const expression = step.with.command.match(/^\$\{\{ (.*?) \}\}/)[1];
-      const selectedWorkers =
-        job === 'deploy-cloud-agent-after-dependencies-sts'
-          ? ['services/cloud-agent-next']
-          : ['services/cloud-agent-next', 'services/usage-ingest', 'services/other-worker'];
-      for (const worker of selectedWorkers) {
-        for (const prepared of [undefined, 'deploy --config prepared.jsonc']) {
-          const actual = runInNewContext(expression, {
-            inputs: { worker },
-            matrix: { worker },
-            steps: { runtime: { outputs: { command: prepared } } },
-            format: (template, ...values) =>
-              template.replace(/\{(\d+)\}/g, (_, index) => values[Number(index)]),
-          });
-          const command = prepared || 'deploy';
-          assert.equal(
-            actual,
-            worker === 'services/cloud-agent-next'
-              ? `${command} dist/worker/index.js --no-bundle --upload-source-maps`
-              : command
-          );
-        }
-      }
+  const uploads = workflow('deploy-cloud-agent-next').jobs.deploy.steps.filter(step =>
+    step.uses?.startsWith('cloudflare/wrangler-action@')
+  );
+  assert.equal(uploads.length, 2);
+  for (const step of uploads) {
+    const expression = step.with.command.match(/^\$\{\{ (.*?) \}\}/)[1];
+    for (const prepared of [undefined, 'deploy --config prepared.jsonc']) {
+      const actual = runInNewContext(expression, {
+        steps: { runtime: { outputs: { command: prepared } } },
+        format: (template, ...values) =>
+          template.replace(/\{(\d+)\}/g, (_, index) => values[Number(index)]),
+      });
+      const command = prepared || 'deploy';
+      assert.equal(actual, `${command} dist/worker/index.js --no-bundle --upload-source-maps`);
+    }
+  }
+  // The shared jobs no longer special-case Cloud Agent: their uploads are a plain deploy.
+  for (const job of ['deploy-manual-sts', 'deploy-changed-sts']) {
+    for (const step of workers.jobs[job].steps.filter(candidate =>
+      candidate.uses?.startsWith('cloudflare/wrangler-action@')
+    )) {
+      assert.ok(step.with.command.startsWith('deploy '), `${job}: ${step.name}`);
+      assert.doesNotMatch(step.with.command, /cloud-agent|runtime\.outputs/);
     }
   }
 });
@@ -908,6 +891,7 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
     workflow('deploy-uts-feed'),
     workflow('deploy-audit-relay'),
     workflow('deploy-internal-read-proxy'),
+    workflow('deploy-cloud-agent-next'),
     mobile,
     workflow('sts-deployment-watch'),
   ]) {
@@ -1744,6 +1728,7 @@ test('every Worker deploy job retries a failed dependency install at most three 
       'deploy-uts-feed',
       'deploy-audit-relay',
       'deploy-internal-read-proxy',
+      'deploy-cloud-agent-next',
     ]) {
       for (const { steps } of Object.values(workflow(file).jobs)) {
         installRuns.push(...steps.filter(step => (step.run ?? '').includes('pnpm install')));
@@ -1792,7 +1777,6 @@ test('every Worker deploy job installs only the Worker closure and the root proj
     ['deploy-changed-sts', '${{ matrix.worker }}'],
     ['deploy-session-ingest-sts', 'services/session-ingest'],
     ['deploy-session-sync-sts', 'services/session-sync'],
-    ['deploy-cloud-agent-after-dependencies-sts', 'services/cloud-agent-next'],
   ]) {
     const installs = workers.jobs[job].steps.filter(step =>
       (step.run ?? '').includes('pnpm install')
@@ -1814,6 +1798,7 @@ test('every Worker deploy job installs only the Worker closure and the root proj
     ['deploy-uts-feed', 'services/uts-feed'],
     ['deploy-audit-relay', 'services/audit-relay'],
     ['deploy-internal-read-proxy', 'services/internal-read-proxy'],
+    ['deploy-cloud-agent-next', 'services/cloud-agent-next'],
   ]) {
     const document = workflow(file);
     assert.equal(document.env.WORKER, directory);
@@ -1927,6 +1912,10 @@ test('Worker detection and deploy run beside the Vercel chain', () => {
       deploy.with.deploy_internal_read_proxy,
       '${{ needs.detect-workers.outputs.deploy-internal-read-proxy }}'
     );
+    assert.equal(
+      deploy.with.deploy_cloud_agent_next,
+      '${{ needs.detect-workers.outputs.deploy-cloud-agent-next }}'
+    );
     assert.equal(deploy.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
     assert.equal(deploy.with.base_sha, undefined, `${name} deploy call must not run detection`);
   }
@@ -2005,6 +1994,10 @@ test('Worker detection and deploy run beside the Vercel chain', () => {
   assert.equal(
     workers.on.workflow_call.outputs['deploy-internal-read-proxy'].value,
     '${{ jobs.detect-changes.outputs.deploy-internal-read-proxy }}'
+  );
+  assert.equal(
+    workers.on.workflow_call.outputs['deploy-cloud-agent-next'].value,
+    '${{ jobs.detect-changes.outputs.deploy-cloud-agent-next }}'
   );
   const changed = workers.jobs['deploy-changed-sts'];
   assert.equal(changed.needs, 'deploy-sts-first-sts');
@@ -2335,7 +2328,6 @@ test('every Worker deployment path retries a deploy once', () => {
     ['deploy-changed-sts', 'Deploy to Cloudflare Workers', 'deploy'],
     ['deploy-session-ingest-sts', 'Deploy to Cloudflare Workers', 'deploy'],
     ['deploy-session-sync-sts', 'Deploy to Cloudflare Workers', 'deploy'],
-    ['deploy-cloud-agent-after-dependencies-sts', 'Deploy cloud-agent-next', 'deploy-cloud-agent'],
   ]) {
     const steps = workers.jobs[name].steps;
     const first = steps.findIndex(step => step.name === deployName);
@@ -2367,6 +2359,18 @@ test('every Worker deployment path retries a deploy once', () => {
     assert.deepEqual(retry.env, steps[first].env);
     assert.equal(retry['working-directory'], steps[first]['working-directory']);
   }
+  {
+    const steps = workflow('deploy-cloud-agent-next').jobs.deploy.steps;
+    const first = steps.findIndex(step => step.name === 'Deploy cloud-agent-next');
+    assert.ok(first >= 0, 'deploy-cloud-agent-next must deploy the Worker');
+    assert.equal(steps[first].id, 'deploy-cloud-agent');
+    assert.equal(steps[first]['continue-on-error'], true);
+    const retry = steps[first + 1];
+    assert.equal(retry.name, 'Deploy cloud-agent-next (retry)');
+    assert.equal(retry.if, "steps.deploy-cloud-agent.outcome == 'failure'");
+    assert.equal(retry.with.command, steps[first].with.command);
+    assert.equal(retry.with.workingDirectory, steps[first].with.workingDirectory);
+  }
 });
 
 test('production deploys cloud-agent-next after the session-ingest job', () => {
@@ -2394,12 +2398,18 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
 
   const ordered = workers.jobs['deploy-cloud-agent-after-dependencies-sts'];
   assert.deepEqual([ordered.needs].flat(), [
+    'deploy-sts-first-sts',
     'deploy-session-ingest-sts',
     'deploy-session-sync-sts',
   ]);
   assert.match(ordered.if, /deploy_cloud_agent_after_session_ingest == 'true'/);
   assert.match(ordered.if, /needs\.deploy-session-ingest-sts\.result == 'success'/);
-  assert.equal(ordered.environment, '${{ inputs.target_environment }}');
+  assert.match(ordered.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
+  assert.equal(ordered.uses, './.github/workflows/deploy-cloud-agent-next.yml');
+  assert.deepEqual(ordered.with, {
+    target_environment: '${{ inputs.target_environment }}',
+    source_sha: '${{ inputs.source_sha || github.sha }}',
+  });
 
   // The order is a job dependency, so no job holds a runner while it waits: no
   // step reads the run's jobs or sleeps.
@@ -2411,14 +2421,15 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
     }
   }
 
-  const prepare = ordered.steps.findIndex(step => step.id === 'runtime');
-  const deploy = ordered.steps.findIndex(step => step.name === 'Deploy cloud-agent-next');
+  const cloudAgentSteps = workflow('deploy-cloud-agent-next').jobs.deploy.steps;
+  const prepare = cloudAgentSteps.findIndex(step => step.id === 'runtime');
+  const deploy = cloudAgentSteps.findIndex(step => step.name === 'Deploy cloud-agent-next');
   assert.ok(prepare >= 0 && prepare < deploy);
 
   // A source SHA may not define `predeploy`; an unguarded call fails the deploy.
   const guardedPredeploy = `${PREDEPLOY}\n`;
-  assert.equal(ordered.steps[deploy].with.preCommands, guardedPredeploy);
-  assert.equal(ordered.steps[deploy + 1].with.preCommands, guardedPredeploy);
+  assert.equal(cloudAgentSteps[deploy].with.preCommands, guardedPredeploy);
+  assert.equal(cloudAgentSteps[deploy + 1].with.preCommands, guardedPredeploy);
 });
 
 test('the ordered and dedicated production paths take their workers out of the parallel matrix', () => {
@@ -2459,10 +2470,10 @@ test('the ordered and dedicated production paths take their workers out of the p
   );
   assert.deepEqual(
     filter(['services/session-ingest', 'services/cloud-agent-next'], 'false'),
-    ['services/session-ingest', 'services/cloud-agent-next'],
-    'every other deployment path keeps both workers in the matrix'
+    ['services/session-ingest'],
+    'cloud-agent-next always deploys through its own workflow, never the matrix'
   );
-  // uts, uts-feed, audit-relay, internal-read-proxy, sts and o11y deploy from their own workflows
+  // uts, uts-feed, audit-relay, internal-read-proxy, cloud-agent-next, sts and o11y deploy from their own workflows
   // and STS identities, so they never
   // ride the shared matrix, whether or not an ordered prerequisite is selected.
   assert.deepEqual(filter(['services/uts', 'services/uts-feed', 'services/scim-sync']), [
@@ -2475,6 +2486,10 @@ test('the ordered and dedicated production paths take their workers out of the p
   assert.deepEqual(filter(['services/internal-read-proxy', 'services/scim-sync']), [
     'services/scim-sync',
   ]);
+  assert.deepEqual(filter(['services/cloud-agent-next']), []);
+  assert.deepEqual(filter(['services/cloud-agent-next', 'services/scim-sync']), [
+    'services/scim-sync',
+  ]);
   assert.deepEqual(filter(['services/o11y', 'services/scim-sync']), ['services/scim-sync']);
   assert.deepEqual(
     filter(['services/session-sync', 'services/cloud-agent-next'], 'false', 'true'),
@@ -2483,7 +2498,6 @@ test('the ordered and dedicated production paths take their workers out of the p
   );
   assert.deepEqual(filter(['services/session-sync', 'services/cloud-agent-next'], 'false'), [
     'services/session-sync',
-    'services/cloud-agent-next',
   ]);
   assert.deepEqual(
     filter(
@@ -2795,6 +2809,125 @@ test('internal-read-proxy deploys from its own workflow and STS identity outside
   const pin = deploy.steps.find(step => step.id === 'pin');
   assert.match(pin.run, /services\/internal-read-proxy\/node_modules\/\.bin\/wrangler/);
   assert.match(pin.run, /--name internal-read-proxy/);
+});
+
+test('cloud-agent-next deploys from its own workflow and STS identity outside the shared matrix', () => {
+  const detect = workers.jobs['detect-changes'];
+  assert.equal(
+    detect.outputs['deploy-cloud-agent-next'],
+    '${{ steps.set-matrix.outputs.deploy-cloud-agent-next }}'
+  );
+  assert.equal(workers.on.workflow_call.inputs.deploy_cloud_agent_next.default, '');
+  // The manually selected cloud-agent-next folder skips the shared manual and pinned jobs.
+  assert.match(
+    workers.jobs['deploy-manual-sts'].if,
+    /inputs\.worker != 'services\/cloud-agent-next'/
+  );
+  assert.match(
+    workers.jobs['deploy-pinned-version'].if,
+    /inputs\.pinned_worker != 'cloud-agent-next'/
+  );
+
+  const script = detect.steps.find(step => step.id === 'set-matrix').run;
+  const decideCloudAgentNext = changed =>
+    execFileSync(
+      'bash',
+      [
+        '--noprofile',
+        '--norc',
+        '-eo',
+        'pipefail',
+        '-c',
+        [
+          `CHANGED=(${changed.map(dir => `'${dir}'`).join(' ')})`,
+          script.slice(
+            script.indexOf('DEPLOY_CLOUD_AGENT_NEXT=false'),
+            script.indexOf('echo "deploy-cloud-agent-next=')
+          ),
+          'echo "$DEPLOY_CLOUD_AGENT_NEXT"',
+        ].join('\n'),
+      ],
+      { encoding: 'utf8' }
+    ).trim();
+  assert.equal(decideCloudAgentNext(['services/cloud-agent-next']), 'true');
+  assert.equal(decideCloudAgentNext(['services/uts', 'services/cloud-agent-next']), 'true');
+  assert.equal(decideCloudAgentNext(['services/uts']), 'false');
+  assert.equal(decideCloudAgentNext(['services/cloud-agent-next-other']), 'false');
+  assert.equal(decideCloudAgentNext([]), 'false');
+
+  const job = workers.jobs['deploy-cloud-agent-next-sts'];
+  assert.deepEqual([job.needs].flat(), ['deploy-sts-first-sts']);
+  assert.match(job.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
+  assert.match(job.if, /inputs\.deploy_cloud_agent_next == 'true'/);
+  assert.match(job.if, /inputs\.worker == 'services\/cloud-agent-next'/);
+  assert.equal(job.uses, './.github/workflows/deploy-cloud-agent-next.yml');
+  assert.deepEqual(job.permissions, {
+    contents: 'read',
+    actions: 'read',
+    'id-token': 'write',
+  });
+  assert.deepEqual(job.with, {
+    target_environment: '${{ inputs.target_environment }}',
+    source_sha: '${{ inputs.source_sha || github.sha }}',
+    manual: "${{ inputs.worker == 'services/cloud-agent-next' }}",
+  });
+  const runs = inputs =>
+    jobRuns(job, {
+      vars: {},
+      target_environment: 'production',
+      inputs: {
+        deploy_cloud_agent_after_session_ingest: 'false',
+        deploy_cloud_agent_after_session_sync: 'false',
+        worker_matrix: '[]',
+        ...inputs,
+      },
+    });
+  assert.equal(runs({ deploy_cloud_agent_next: 'true' }), true);
+  assert.equal(
+    runs({ deploy_cloud_agent_next: 'false', worker: 'services/cloud-agent-next' }),
+    true
+  );
+  assert.equal(runs({ deploy_cloud_agent_next: 'false' }), false);
+  // An ordered selection deploys through deploy-cloud-agent-after-dependencies-sts alone.
+  assert.equal(
+    runs({
+      deploy_cloud_agent_next: 'true',
+      deploy_cloud_agent_after_session_ingest: 'true',
+    }),
+    false
+  );
+
+  const deploy = workflow('deploy-cloud-agent-next').jobs.deploy;
+  assert.equal(deploy.environment, '${{ inputs.target_environment }}');
+  assert.deepEqual(deploy.permissions, {
+    contents: 'read',
+    actions: 'read',
+    'id-token': 'write',
+  });
+  const mintSteps = deploy.steps.filter(
+    step => step.run === 'bash scripts/ci/sts-deploy-token.sh mint'
+  );
+  assert.equal(mintSteps.length, 2, 'runtime and deploy tokens mint in sequence');
+  for (const mintStep of mintSteps) {
+    assert.equal(mintStep.env.STS_DEPLOY_SCRIPT, 'cloud-agent-next');
+    assert.equal(mintStep.env.STS_ENVIRONMENT, '${{ inputs.target_environment }}');
+  }
+  // cloud-agent-next has no UTS migration gate.
+  assert.equal(
+    deploy.steps.some(step => step.name === 'Require UTS migrations for the checked-out SHA'),
+    false
+  );
+  const pin = deploy.steps.find(step => step.id === 'pin');
+  assert.match(pin.run, /services\/cloud-agent-next\/node_modules\/\.bin\/wrangler/);
+  assert.match(pin.run, /--name cloud-agent-next/);
+  // A pin skips every runtime-preparation step.
+  for (const id of ['sts_runtime', 'r2', 'runtime']) {
+    assert.equal(
+      deploy.steps.find(step => step.id === id).if,
+      "inputs.pinned_version_id == ''",
+      id
+    );
+  }
 });
 
 test('the STS Worker deploys before every Worker that reads its secret bundle', () => {
@@ -3836,11 +3969,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
 
 const runtimePublish = workflow('cloud-agent-runtime-publish');
 const mcpCatalog = workflow('kilo-mcp-catalog');
-const ORDERED_WORKER_DEPLOYS = [
-  'deploy-session-ingest-sts',
-  'deploy-session-sync-sts',
-  'deploy-cloud-agent-after-dependencies-sts',
-];
+const ORDERED_WORKER_DEPLOYS = ['deploy-session-ingest-sts', 'deploy-session-sync-sts'];
 /** Jobs that hand the deployment to a dedicated workflow and therefore hold no steps of their own. */
 const DEDICATED_DEPLOY_CALLS = [
   'deploy-sts-first-sts',
@@ -3848,6 +3977,8 @@ const DEDICATED_DEPLOY_CALLS = [
   'deploy-uts-feed-after-uts-sts',
   'deploy-audit-relay-sts',
   'deploy-internal-read-proxy-sts',
+  'deploy-cloud-agent-next-sts',
+  'deploy-cloud-agent-after-dependencies-sts',
   'deploy-o11y-sts',
 ];
 const WORKER_DEPLOY_JOBS = ['deploy-manual-sts', 'deploy-changed-sts', ...ORDERED_WORKER_DEPLOYS];
@@ -3884,7 +4015,6 @@ test('every deploy-workers mint names the Worker it deploys', () => {
     'deploy-pinned-version': '${{ inputs.pinned_worker }}',
     'deploy-session-ingest-sts': 'session-ingest',
     'deploy-session-sync-sts': 'session-sync',
-    'deploy-cloud-agent-after-dependencies-sts': 'cloud-agent-next',
   };
   for (const [id, script] of Object.entries(fixed)) {
     const mints = workers.jobs[id].steps.filter(
@@ -3909,12 +4039,25 @@ test('every deploy-workers mint names the Worker it deploys', () => {
     assert.equal(mints.length, 1, `${file} mints once`);
     assert.equal(mints[0].env.STS_DEPLOY_SCRIPT, script, file);
   }
-  // The manual and matrix jobs keep cloud-agent-next's runtime mint literal and resolve every
-  // other Worker's name from its own config before the deploy mint.
+  // cloud-agent-next mints twice in its own workflow (runtime, then deploy), each naming it.
+  {
+    const mints = workflow('deploy-cloud-agent-next').jobs.deploy.steps.filter(
+      step => step.run === 'bash scripts/ci/sts-deploy-token.sh mint'
+    );
+    assert.equal(mints.length, 2, 'deploy-cloud-agent-next mints runtime and deploy tokens');
+    for (const mint of mints) {
+      assert.equal(mint.env.STS_DEPLOY_SCRIPT, 'cloud-agent-next', mint.id);
+    }
+  }
+  // The manual and matrix jobs resolve every Worker's name from its own config before the
+  // deploy mint, and hold no runtime mint of their own.
   for (const id of ['deploy-manual-sts', 'deploy-changed-sts']) {
     const steps = workers.jobs[id].steps;
-    const runtime = steps.findIndex(step => step.id === 'sts_runtime');
-    assert.equal(steps[runtime].env.STS_DEPLOY_SCRIPT, 'cloud-agent-next', `${id} runtime`);
+    assert.equal(
+      steps.some(step => step.id === 'sts_runtime'),
+      false,
+      `${id} keeps no Cloud Agent runtime mint`
+    );
     const resolve = steps.findIndex(step => step.name === 'Resolve the Worker script name');
     const deploy = steps.findIndex(step => step.id === 'sts');
     assert.ok(resolve >= 0 && resolve < deploy, `${id} resolves the name before minting`);
@@ -4052,6 +4195,7 @@ const satisfiedConditions = {
     deploy_uts_feed: 'true',
     deploy_audit_relay: 'true',
     deploy_internal_read_proxy: 'true',
+    deploy_cloud_agent_next: 'true',
     deploy_sts_first: 'false',
     deploy_o11y: 'false',
     target_environment: 'production',
@@ -4138,6 +4282,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       'deploy-uts-feed',
       'deploy-audit-relay',
       'deploy-internal-read-proxy',
+      'deploy-cloud-agent-next',
     ].map(name => [name, workflow(name)])
   );
   const dedicatedFiles = Object.values(ded);
@@ -4224,12 +4369,8 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
 });
 
 test('cloud-agent-next mints its deploy token after the runtime handoff wait', () => {
-  for (const id of [
-    'deploy-manual-sts',
-    'deploy-changed-sts',
-    'deploy-cloud-agent-after-dependencies-sts',
-  ]) {
-    const steps = workers.jobs[id].steps;
+  for (const id of ['deploy-cloud-agent-next']) {
+    const steps = workflow(id).jobs.deploy.steps;
     const at = predicate => steps.findIndex(predicate);
     const publisherWait = at(
       step => step.name === 'Wait for the pinned runtime publisher before minting credentials'
@@ -4275,8 +4416,12 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
       /scripts\/prepare-runtime-deploy\.ts "\$TARGET_ENVIRONMENT" "\$SOURCE_SHA" "\$PWD"/
     );
     assert.equal(steps[handoff]['working-directory'], 'services/cloud-agent-next');
-    assert.match(String(workers.jobs[id]['timeout-minutes']), /\b90\b/);
+    assert.match(String(workflow(id).jobs.deploy['timeout-minutes']), /\b90\b/);
     assert.ok(deployMint > handoff, `${id}: the deploy token is minted after the handoff step`);
+    assert.ok(
+      deployMint > runtimeRevoke,
+      `${id}: the runtime token is revoked before the deploy mint (maxActive 1)`
+    );
     assert.equal(steps[runtimeRevoke].if, "always() && steps.sts_runtime.outputs.token_id != ''");
     assert.equal(steps[r2].env.CLOUDFLARE_API_TOKEN, '${{ steps.sts_runtime.outputs.token }}');
     assert.equal(steps[r2].env.RUNTIME_R2_PERMISSION, 'object-read-only', `${id} only reads R2`);
@@ -4480,6 +4625,7 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
     'uts-feed',
     'audit-relay',
     'internal-read-proxy',
+    'cloud-agent-next',
   ]) {
     const context = {
       ...satisfiedConditions,
@@ -4487,7 +4633,14 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
     };
     const generic =
       worker !== 'o11y' &&
-      !['sts', 'uts', 'uts-feed', 'audit-relay', 'internal-read-proxy'].includes(worker);
+      ![
+        'sts',
+        'uts',
+        'uts-feed',
+        'audit-relay',
+        'internal-read-proxy',
+        'cloud-agent-next',
+      ].includes(worker);
     assert.equal(evaluateExpression(pinnedWorker.jobs.deploy.if, context), generic, worker);
     assert.equal(evaluateExpression(pin.if, context), worker === 'o11y', worker);
   }
@@ -4498,6 +4651,7 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
     ['deploy-uts-feed', 'deploy-uts-feed', 'uts-feed'],
     ['deploy-audit-relay', 'deploy-audit-relay', 'audit-relay'],
     ['deploy-internal-read-proxy', 'deploy-internal-read-proxy', 'internal-read-proxy'],
+    ['deploy-cloud-agent-next', 'deploy-cloud-agent-next', 'cloud-agent-next'],
   ]) {
     const dedicatedPin = pinnedWorker.jobs[id];
     assert.equal(dedicatedPin.uses, `./.github/workflows/${file}.yml`);
@@ -4518,6 +4672,7 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
       'uts-feed',
       'audit-relay',
       'internal-read-proxy',
+      'cloud-agent-next',
     ]) {
       assert.equal(
         evaluateExpression(dedicatedPin.if, {
@@ -4569,12 +4724,18 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
       workflow: 'deploy-internal-read-proxy.yml',
       tag: 'cec5847b0e364a1389272729d561a5cf',
     },
+    {
+      policy: read('ci-deploy-cloud-agent-next.yaml'),
+      name: 'cloud-agent-next',
+      workflow: 'deploy-cloud-agent-next.yml',
+      tag: 'c9d11be997b14c28934f5ba5161bfa96',
+    },
   ];
   const [cloudGrant] = cloud.dynamic;
   const [o11yGrant] = o11y.dynamic;
   // o11y keeps the account-wide Workers Scripts Write group in its own policy and identity, so
-  // the shared deploy policy never lists it; sts, uts, uts-feed, audit-relay and
-  // internal-read-proxy scope theirs to one script
+  // the shared deploy policy never lists it; sts, uts, uts-feed, audit-relay,
+  // internal-read-proxy and cloud-agent-next scope theirs to one script
   // tag each, so no shared deploy job can mint them either.
   assert.deepEqual(o11yGrant.intendedScripts, ['o11y']);
   assert.equal(o11yGrant.scriptTags, undefined);
@@ -4587,7 +4748,15 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
     ].sort(),
     [...names].sort()
   );
-  for (const worker of ['o11y', 'sts', 'uts', 'uts-feed', 'audit-relay', 'internal-read-proxy']) {
+  for (const worker of [
+    'o11y',
+    'sts',
+    'uts',
+    'uts-feed',
+    'audit-relay',
+    'internal-read-proxy',
+    'cloud-agent-next',
+  ]) {
     assert.equal(cloudGrant.scriptTags?.[worker], undefined, worker);
     assert.ok(!cloudGrant.intendedScripts.includes(worker), worker);
   }
@@ -5128,10 +5297,17 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
   assert.deepEqual(jobs('worker-version-deploy', selection, 'success'), [pinned]);
   assert.deepEqual(jobs('worker-version-deploy', selection, 'failure'), [pinned]);
   assert.deepEqual(jobs('deploy-workers', selection, 'skipped'), ['missing-selection']);
-  // A pin for sts, uts, uts-feed, audit-relay or internal-read-proxy never runs the shared pinned
+  // A pin for sts, uts, uts-feed, audit-relay, internal-read-proxy or cloud-agent-next never runs the shared pinned
   // job, whose identity cannot mint
   // it: the call falls to the selection guard, and worker-version-deploy routes it to its own workflow.
-  for (const worker of ['sts', 'uts', 'uts-feed', 'audit-relay', 'internal-read-proxy']) {
+  for (const worker of [
+    'sts',
+    'uts',
+    'uts-feed',
+    'audit-relay',
+    'internal-read-proxy',
+    'cloud-agent-next',
+  ]) {
     assert.deepEqual(
       jobs('deploy-workers', { ...selection, pinned_worker: worker }, 'skipped'),
       ['missing-selection'],
@@ -5158,6 +5334,10 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
     ),
     ['deploy-internal-read-proxy-sts']
   );
+  assert.deepEqual(jobs('deploy-workers', { worker: 'services/cloud-agent-next' }, 'skipped'), [
+    'upload-cloud-agent-sentry',
+    'deploy-cloud-agent-next-sts',
+  ]);
 });
 
 test('pinned Worker requires an allowlisted operator to start or rerun before any deploy work', () => {
@@ -5237,7 +5417,10 @@ test('ci-deploy-cloud covers exactly the zones of production routes and custom d
     readFileSync(new URL('../services/sts/policy/ci-deploy-cloud.yaml', import.meta.url), 'utf8')
   );
   const [grant] = policy.dynamic;
-  const configs = deployableWorkers().map(({ config }) => config);
+  const sharedNames = new Set(grant.intendedScripts);
+  const configs = deployableWorkers()
+    .filter(({ production }) => sharedNames.has(production))
+    .map(({ config }) => config);
   for (const worker of PRODUCTION_MANUAL_ONLY_WORKERS) {
     const source = readFileSync(
       new URL(`../services/${worker}/wrangler.jsonc`, import.meta.url),

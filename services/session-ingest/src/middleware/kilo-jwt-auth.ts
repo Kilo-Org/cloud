@@ -8,7 +8,6 @@ import {
   SESSION_INGEST_USER_DELETION_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
-  findKiloUserPepper,
   verifyKiloBearerOrInternalAssertionAgainstCurrentPepper,
   type KiloBearerRefusal,
 } from '@kilocode/worker-utils/kilo-token-auth';
@@ -37,6 +36,8 @@ import { PAT_PREFIX } from '@kilocode/verify';
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
+import { readKiloUserPepper } from '../services/kilo-user-pepper';
+import { isDbFailureReported } from '../util/db-failure';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
 import { liveRosterEnabled } from '../services/live-roster';
 import type { CliRelayGrant } from '../dos/cli-relay-grant';
@@ -481,7 +482,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       const userId = decision.caller.userId;
       let account;
       try {
-        account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+        account = await readKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
       } catch {
         return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
           'cache-control': 'no-store',
@@ -621,6 +622,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         connectionString: c.env.HYPERDRIVE.connectionString,
         audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
         allowBlocked: true,
+        getUserPepper: readKiloUserPepper,
       });
       // Only a verified deletion credential is confined to a leaf delete.
       if (auth) {
@@ -641,6 +643,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         nextAuthSecret,
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: SESSION_INGEST_AUDIENCE, mode: 'allow-legacy' },
+        getUserPepper: readKiloUserPepper,
         getActiveDeviceSession: async (...args) => {
           try {
             return await findActiveDeviceSession(...args);
@@ -670,11 +673,15 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     // the client its credential is bad and stop it from retrying.
     const response = c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
     if (activeRead) return observeActiveSessionsAuthRefusal(response, 'verification_unavailable');
-    console.error('Auth infrastructure failure', {
-      operation: 'kilo-bearer-verify',
-      errorClass: error instanceof Error ? error.name : typeof error,
-      errorMessage: error instanceof Error ? error.message : String(error),
-    });
+    // A database read already reported its own failure with safe fields. Repeating it here would
+    // log the Drizzle message, which quotes SQL and bound parameters.
+    if (!isDbFailureReported(error)) {
+      console.error('Auth infrastructure failure', {
+        operation: 'kilo-bearer-verify',
+        errorClass: error instanceof Error ? error.name : typeof error,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
     return response;
   }
 

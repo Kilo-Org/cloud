@@ -497,6 +497,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
@@ -509,7 +512,15 @@ jobs:
           CHECK_TARGET: ${{ matrix.group }}
           CHECK_OS: ${{ runner.os }}
           CHECK_ARCH: ${{ runner.arch }}
-        run: node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
+        run: |
+          args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
+          if jq -e '(.full_checks // []) | index("typecheck") != null' <<< "$KILO_AFFECTED" > /dev/null; then
+            args+=(--shard full)
+          else
+            args+=(--shard partial --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
+          fi
+          node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
       - name: Restore check cache
         id: check_cache
@@ -522,10 +533,6 @@ jobs:
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/pnpm-store
 
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -584,6 +591,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
@@ -596,7 +606,16 @@ jobs:
           CHECK_TARGET: trpc
           CHECK_OS: ${{ runner.os }}
           CHECK_ARCH: ${{ runner.arch }}
-        run: node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+          CHECK_MODE: ${{ github.event_name == 'merge_group' && 'merge-group' || 'pr' }}
+          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
+        run: |
+          args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
+          if jq -e '(.full_checks // []) | index("typecheck") != null' <<< "$KILO_AFFECTED" > /dev/null; then
+            args+=(--shard "${CHECK_MODE}-full")
+          else
+            args+=(--shard "${CHECK_MODE}-partial" --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
+          fi
+          node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
       - name: Restore check cache
         id: check_cache
@@ -609,10 +628,6 @@ jobs:
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/pnpm-store
 
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -694,6 +709,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
@@ -706,7 +724,15 @@ jobs:
           CHECK_TARGET: ${{ matrix.group }}
           CHECK_OS: ${{ runner.os }}
           CHECK_ARCH: ${{ runner.arch }}
-        run: node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
+        run: |
+          args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
+          if jq -e '(.full_checks // []) | index("lint") != null' <<< "$KILO_AFFECTED" > /dev/null; then
+            args+=(--shard full)
+          else
+            args+=(--shard partial --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
+          fi
+          node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
       - name: Restore check cache
         id: check_cache
@@ -719,10 +745,6 @@ jobs:
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/pnpm-store
 
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -774,6 +796,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
@@ -786,7 +811,16 @@ jobs:
           CHECK_TARGET: trpc
           CHECK_OS: ${{ runner.os }}
           CHECK_ARCH: ${{ runner.arch }}
-        run: node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+          CHECK_MODE: ${{ github.event_name == 'merge_group' && 'merge-group' || 'pr' }}
+          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
+        run: |
+          args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
+          if jq -e '(.full_checks // []) | index("lint") != null' <<< "$KILO_AFFECTED" > /dev/null; then
+            args+=(--shard "${CHECK_MODE}-full")
+          else
+            args+=(--shard "${CHECK_MODE}-partial" --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
+          fi
+          node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
       - name: Restore check cache
         id: check_cache
@@ -799,10 +833,6 @@ jobs:
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/pnpm-store
 
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -1960,6 +1990,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
@@ -1967,12 +2000,13 @@ jobs:
 
       - name: Compute check cache key
         id: check_key
+        if: matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'
         env:
           CHECK_KIND: test
           CHECK_TARGET: ${{ matrix.workspace.name }}
           CHECK_OS: ${{ runner.os }}
           CHECK_ARCH: ${{ runner.arch }}
-          CHECK_SHARD: ${{ matrix.workspace.suite || '' }}
+          CHECK_SHARD: ${{ matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && 'with-heartbeat' || matrix.workspace.suite || '' }}
         run: |
           args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
           if [ -n "$CHECK_SHARD" ]; then
@@ -1991,10 +2025,6 @@ jobs:
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/pnpm-store
 
       # A full install: several workspace suites import other workspaces
       # without declaring them (kiloclaw reaches kiloclaw-billing and

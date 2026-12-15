@@ -1600,7 +1600,7 @@ test('workspace-tests defaults to the medium runner', () => {
   assert.match(step.run, /else\s+\(\. \+ \{runner:\$med\}\)/, 'other rows get the 4vCPU runner');
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ matrix.workspace.runner || vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-2404' }}"
+    "${{ matrix.workspace.runner || vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
   );
 });
 
@@ -1764,8 +1764,8 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.equal(
     heartbeat.if,
-    "matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true'",
-    'the workspace row keeps that suite only when test-scripts-db skips it'
+    "matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
+    'the workspace row keeps that suite only when test-scripts-db skips it and check cache misses'
   );
 
   assert.ok(ciJobs.test.needs.includes('test-scripts'));
@@ -1919,7 +1919,7 @@ test('the Chrome e2e shards install the extension closure and run six shards', (
   assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/6)');
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
-  assert.match(run.run, /--shard="\$SHARD\/6"/);
+  assert.match(run.run, /"--shard=\$SHARD\/6"/);
 });
 
 // The account database job runs the root `drizzle` script, which executes

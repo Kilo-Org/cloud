@@ -14,7 +14,6 @@ import {
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_ENDPOINTS,
   UTS_PAT_LOOKUP_PATH,
-  SANDBOX_V1_SCOPES,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_SIGNUP_JA4_SCOPE,
@@ -33,7 +32,7 @@ import type { UtsConfig } from '../../src/env';
 import type { StsCallerVerifier } from '../../src/exchange/endpoint';
 import { handleRequest } from '../../src/http';
 import { hexOfHash } from '../pat-format-support';
-import { handleBotKeyLookup, handlePatLookup } from '../../src/pat/http';
+import { handlePatLookup } from '../../src/pat/http';
 import { type PatRow, lookupPatHash } from '../../src/pat/lookup';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { env } from '../runtime/test-env';

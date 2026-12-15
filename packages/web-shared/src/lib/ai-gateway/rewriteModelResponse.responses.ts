@@ -51,8 +51,8 @@ export async function rewriteModelResponse_Responses({
   reasoningEffort,
   vercelRequestId,
   keepAliveUntilFirstByte,
-  onChatGptLimit,
-}: RewriteResponseParams & { onChatGptLimit?: (code: ChatGptSharingLimitCode) => void }) {
+  onUpstreamErrorCode,
+}: RewriteResponseParams & { onUpstreamErrorCode?: (code: ChatGptSharingLimitCode) => void }) {
   const headers = getOutputHeaders(response);
 
   if (headers.get('content-type')?.includes('application/json')) {
@@ -124,7 +124,7 @@ export async function rewriteModelResponse_Responses({
             const code = ChatGptSharingLimitCodeSchema.safeParse(
               json.type === 'error' ? (json.error?.code ?? json.code) : json.response?.error?.code
             );
-            if (code.success) onChatGptLimit?.(code.data);
+            if (code.success) onUpstreamErrorCode?.(code.data);
           }
           if (json.sequence_number !== undefined) {
             nextSequenceNumber = Math.max(nextSequenceNumber, json.sequence_number + 1);

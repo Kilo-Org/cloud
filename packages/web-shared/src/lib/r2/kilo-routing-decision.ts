@@ -1,5 +1,4 @@
 import type { EnkryptGuardrailReport } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
-import type { ChatGptSharingLimitCode } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import type {
   ByokFailoverAttempt,
   KiloRoutingDecisionRecord,
@@ -27,7 +26,9 @@ export type AiProviderMetadataCapture = UpstreamIdCapture & {
   captureEnkryptReport: (report: () => Promise<EnkryptGuardrailReport | null>) => void;
   /** Awaited at upload time, after the response. */
   captureByokFailoverAttempts: (attempts: Promise<readonly ByokFailoverAttempt[]>) => void;
-  captureChatGptLimit: (code: ChatGptSharingLimitCode) => void;
+  captureUpstreamErrorCode: (
+    code: NonNullable<KiloRoutingDecisionRecord['upstream_error_code']>
+  ) => void;
   waitFor: (promise: Promise<unknown>) => void;
 };
 
@@ -101,8 +102,8 @@ export function createAiProviderMetadataCapture(
     captureByokFailoverAttempts(attempts) {
       byokFailoverAttempts = () => attempts;
     },
-    captureChatGptLimit(code) {
-      if (record) record.chatgpt_limit_code = code;
+    captureUpstreamErrorCode(code) {
+      if (record) record.upstream_error_code = code;
     },
     captureUpstreamId(id) {
       upstreamId ??= id;

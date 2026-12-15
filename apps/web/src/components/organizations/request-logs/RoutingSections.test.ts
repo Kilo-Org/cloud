@@ -841,7 +841,7 @@ describe('RoutingSections Kilo credits fallback', () => {
     const details = parseRoutingDetails(
       JSON.stringify({
         ...subscriptionRouting('chatgpt', []),
-        chatgpt_limit_code: code,
+        upstream_error_code: code,
       })
     );
     if (!details) throw new Error('Missing routing details');

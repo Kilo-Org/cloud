@@ -3359,10 +3359,10 @@ describe('api_request_log_2 storage', () => {
     { type: 'response.failed', response: { status: 'failed', error: limit } },
   ])('logs a final ChatGPT $type limit even in errors-only mode (case %#)', async event => {
     mockedOptIn.mockResolvedValueOnce('errors_only');
-    const captureChatGptLimit = jest.fn();
+    const captureUpstreamErrorCode = jest.fn();
     const model = 'openai/gpt-4o';
     const result = await rewriteModelResponse({
-      providerMetadataCapture: { captureUpstreamId: jest.fn(), captureChatGptLimit },
+      providerMetadataCapture: { captureUpstreamId: jest.fn(), captureUpstreamErrorCode },
       response: sseResponse(`data: ${JSON.stringify(event)}\n\n`),
       model,
       providerId: 'openai-chatgpt',
@@ -3377,7 +3377,7 @@ describe('api_request_log_2 storage', () => {
     });
     expect(await readOutputStream(result)).toContain(limit.message);
     await runScheduledLogInsert();
-    expect(captureChatGptLimit).toHaveBeenCalledWith(limit.code);
+    expect(captureUpstreamErrorCode).toHaveBeenCalledWith(limit.code);
     expect(storedBlob(await selectLoggedRow()).error).toEqual({ error_code: limit.code });
   });
 
@@ -4582,7 +4582,7 @@ describe('response ids', () => {
         async isStream => {
           const providerMetadataCapture = {
             captureUpstreamId: jest.fn(),
-            captureChatGptLimit: jest.fn(),
+            captureUpstreamErrorCode: jest.fn(),
           };
           const logging = makeLogging({ usage_id: USAGE_ID });
           const result = await rewriteModelResponse({

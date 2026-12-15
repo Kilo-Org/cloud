@@ -60,7 +60,7 @@ export type RewriteModelResponseParams = {
   responseTransforms: ProviderResponseTransforms | null;
   providerMetadataCapture?: Pick<
     AiProviderMetadataCapture,
-    'captureUpstreamId' | 'captureChatGptLimit'
+    'captureUpstreamId' | 'captureUpstreamErrorCode'
   >;
   /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
   keepAliveUntilFirstByte?: boolean;
@@ -243,8 +243,8 @@ export async function rewriteModelResponse({
   }
   if (kind === 'responses') {
     return rewriteModelResponse_Responses({
-      onChatGptLimit: code => {
-        providerMetadataCapture?.captureChatGptLimit(code);
+      onUpstreamErrorCode: code => {
+        providerMetadataCapture?.captureUpstreamErrorCode(code);
         capture?.setErrorCode(code);
       },
       response,

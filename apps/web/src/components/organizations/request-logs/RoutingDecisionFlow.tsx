@@ -216,12 +216,12 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
       </FlowNode>
     );
   }
-  if (routing.chatgpt_limit_code) {
+  if (routing.upstream_error_code) {
     return (
       <FlowNode tone="rejected" icon={Flag} isLast>
         <span className="text-sm font-medium">ChatGPT usage limit reached</span>
         <p className="text-muted-foreground font-mono text-xs break-all">
-          {routing.chatgpt_limit_code}
+          {routing.upstream_error_code}
         </p>
       </FlowNode>
     );
@@ -307,8 +307,8 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
       : failedOver;
 
   const firstRouteFailure =
-    routing.chatgpt_limit_code && attempts.length === 0
-      ? { providerType: 'openai-chatgpt', next: 'none' as const }
+    routing.upstream_error_code && routing.result?.provider_type && attempts.length === 0
+      ? { providerType: routing.result.provider_type, next: 'none' as const }
       : firstRouteFailureOf(attempts);
 
   return (

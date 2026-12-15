@@ -62,6 +62,17 @@ const expectedEnkrypt = {
 };
 
 describe('parseRoutingDetails', () => {
+  test('discards arbitrary provider text in the final error code without losing the route', () => {
+    const details = parseRoutingDetails(
+      JSON.stringify({
+        upstream_error_code: 'Provider message with request content',
+        result: expectedResult,
+      })
+    );
+    expect(details?.upstream_error_code).toBeUndefined();
+    expect(details?.result).toEqual(expectedResult);
+  });
+
   test('summarizes a production record', () => {
     expect(parseRoutingDetails(productionRecord)).toEqual({
       requested_model: 'anthropic/claude-haiku-4.5',

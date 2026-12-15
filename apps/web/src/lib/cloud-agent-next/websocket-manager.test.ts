@@ -256,6 +256,29 @@ describe('cloud-agent-next websocket-manager', () => {
     expect(new URL(socketAt(1).url).searchParams.get('ticket')).toBe('replacement-after-cooldown');
   });
 
+  it('cancels a pending ticket-refresh cooldown cleanly on disconnect without further retries', async () => {
+    const onRefreshTicket = jest
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Cooldown'), { retryable: true, retryAfterMs: 10_000 })
+      )
+      .mockResolvedValue('should-not-be-used');
+    const manager = createWebSocketManager(createConfig({ onRefreshTicket }));
+
+    manager.connect();
+    socketAt(0).simulateMessage(eventMessage(2269));
+    socketAt(0).simulateClose(1000);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(onRefreshTicket).toHaveBeenCalledTimes(1);
+
+    manager.disconnect();
+    await jest.advanceTimersByTimeAsync(20_000);
+
+    expect(onRefreshTicket).toHaveBeenCalledTimes(1);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(manager.getState()).toEqual({ status: 'disconnected' });
+  });
+
   it('gives up after three retryable single-use ticket refreshes', async () => {
     const onRefreshTicket = jest
       .fn()

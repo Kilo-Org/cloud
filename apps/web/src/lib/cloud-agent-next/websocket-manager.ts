@@ -79,7 +79,7 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
   let reconnectAttempt = 0;
   let socketOpenedAt: number | null = null;
   let reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let ticketRefreshRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let cancelTicketRefreshRetry: (() => void) | null = null;
   let intentionalDisconnect = false;
   let connectionEpoch = 0;
   let currentTicket: string | undefined = config.ticket;
@@ -128,10 +128,15 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
               : 0;
           const delayMs = Math.max(attempt * TICKET_REFRESH_RETRY_MS, retryAfterMs);
           const { promise, resolve } = Promise.withResolvers<void>();
-          ticketRefreshRetryTimeoutId = setTimeout(() => {
-            ticketRefreshRetryTimeoutId = null;
+          const timerId = setTimeout(() => {
+            cancelTicketRefreshRetry = null;
             resolve();
           }, delayMs);
+          cancelTicketRefreshRetry = () => {
+            clearTimeout(timerId);
+            cancelTicketRefreshRetry = null;
+            resolve();
+          };
           await promise;
           if (epoch !== connectionEpoch) return;
           continue;
@@ -276,10 +281,7 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
       clearTimeout(reconnectTimeoutId);
       reconnectTimeoutId = null;
     }
-    if (ticketRefreshRetryTimeoutId !== null) {
-      clearTimeout(ticketRefreshRetryTimeoutId);
-      ticketRefreshRetryTimeoutId = null;
-    }
+    cancelTicketRefreshRetry?.();
     connectInternal();
   }
 
@@ -293,10 +295,7 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
       clearTimeout(reconnectTimeoutId);
       reconnectTimeoutId = null;
     }
-    if (ticketRefreshRetryTimeoutId !== null) {
-      clearTimeout(ticketRefreshRetryTimeoutId);
-      ticketRefreshRetryTimeoutId = null;
-    }
+    cancelTicketRefreshRetry?.();
 
     if (ws !== null) {
       ws.close();

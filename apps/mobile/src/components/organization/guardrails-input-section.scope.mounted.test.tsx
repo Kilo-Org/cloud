@@ -110,6 +110,7 @@ function draftFor(
 }
 
 const GROUP = { id: 'group-1', name: 'Group One' };
+const PII_DESCRIPTION = 'Names, email addresses, phone numbers. API keys, tokens.';
 
 /** The strings a node's text descendants render, in render order. */
 function textOf(node: TestNode): string {
@@ -247,8 +248,7 @@ describe('InputGuardrailsSection detectors', () => {
     expect(detectors).toHaveLength(2);
     expect(detectors[0]).toContain(i18n.t('organizationGuardrails.detector.promptInjection.label'));
     expect(detectors[1]).toContain(i18n.t('organizationGuardrails.detector.pii.label'));
-    expect(detectors[1]).toContain(i18n.t('organizationGuardrails.pii.personalData.description'));
-    expect(detectors[1]).toContain(i18n.t('organizationGuardrails.pii.secrets.description'));
+    expect(detectors[1]).toContain(PII_DESCRIPTION);
   });
 
   it('offers the group choices only while PII detection is on', async () => {
@@ -301,9 +301,7 @@ describe('InputGuardrailsSection Block notice', () => {
     // After the cards, so choosing Block never moves the control just pressed.
     const text = textOf(renderer.root);
     expect(text).toContain(notice());
-    expect(text.indexOf(notice())).toBeGreaterThan(
-      text.indexOf(i18n.t('organizationGuardrails.pii.secrets.description'))
-    );
+    expect(text.indexOf(notice())).toBeGreaterThan(text.indexOf(PII_DESCRIPTION));
   });
 
   it('shows while PII detection blocks', async () => {

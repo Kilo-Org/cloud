@@ -5096,10 +5096,13 @@
         "description": "Na-achọpụta mbọ iji kagbuo ntụziaka ma ọ bụ gbanarị njide ihe nlere."
       },
       "pii": {
-        "label": "PII na ihe nzuzo"
+        "label": "PII na ihe nzuzo",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Igodo API",
+      "contactInformation": "Ozi kọntaktị",
       "personalData": {
         "label": "Ozi onwe onye",
         "description": "Aha, adreesị ozi-e, nọmba ekwentị."

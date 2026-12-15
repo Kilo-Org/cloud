@@ -5098,10 +5098,13 @@
         "description": "Ń wárí àwọn ìgbìyànjú láti yí àwọn ìtọ́nisọ́nà padà tàbí láti tú àwòṣe sílẹ̀."
       },
       "pii": {
-        "label": "PII àti àwọn àṣírí"
+        "label": "PII àti àwọn àṣírí",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Àwọn kọ́kọ́rọ́ API",
+      "contactInformation": "Àlàyé ìkànsí",
       "personalData": {
         "label": "Dátà àdáni",
         "description": "Àwọn orúkọ, àwọn àdírẹ́sì ìmẹ́èlì, àwọn nọ́mbà fọ́nù."

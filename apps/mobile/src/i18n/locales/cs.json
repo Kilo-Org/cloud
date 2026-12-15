@@ -5366,10 +5366,13 @@
         "description": "Detekuje pokusy přepsat instrukce nebo obejít omezení modelu (jailbreak)."
       },
       "pii": {
-        "label": "Osobní a tajné údaje"
+        "label": "Osobní a tajné údaje",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Klíče API",
+      "contactInformation": "Kontaktní údaje",
       "personalData": {
         "label": "Osobní údaje",
         "description": "Jména, e-mailové adresy, telefonní čísla."

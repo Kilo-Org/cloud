@@ -5460,10 +5460,13 @@
         "description": "Brathann sé iarrachtaí treoracha a shárú nó an tsamhail a scaoileadh saor óna teorainneacha."
       },
       "pii": {
-        "label": "PII agus rúin"
+        "label": "PII agus rúin",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Eochracha API",
+      "contactInformation": "Sonraí teagmhála",
       "personalData": {
         "label": "Sonraí pearsanta",
         "description": "Ainmneacha, seoltaí ríomhphoist, uimhreacha guthán."

@@ -5178,10 +5178,13 @@
         "description": "Нұсқауларды елемеуге немесе модельді шектеулерден шығаруға әрекеттерді анықтайды."
       },
       "pii": {
-        "label": "PII және құпиялар"
+        "label": "PII және құпиялар",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API кілттері",
+      "contactInformation": "Байланыс мәліметтері",
       "personalData": {
         "label": "Жеке деректер",
         "description": "Есімдер, электрондық пошта мекенжайлары, телефон нөмірлері."

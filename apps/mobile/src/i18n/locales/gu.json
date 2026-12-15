@@ -5178,10 +5178,13 @@
         "description": "સૂચનાઓને ઓવરરાઇડ કરવાના અથવા મોડેલને જેલબ્રેક કરવાના પ્રયાસો શોધે છે."
       },
       "pii": {
-        "label": "PII અને ગુપ્ત માહિતી"
+        "label": "PII અને ગુપ્ત માહિતી",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API કી",
+      "contactInformation": "સંપર્કની વિગતો",
       "personalData": {
         "label": "વ્યક્તિગત ડેટા",
         "description": "નામો, ઇમેઇલ સરનામાં, ફોન નંબરો."

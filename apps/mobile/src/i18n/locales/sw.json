@@ -5178,10 +5178,13 @@
         "description": "Hutambua majaribio ya kubatilisha maagizo au kuvunja ulinzi wa modeli."
       },
       "pii": {
-        "label": "PII na siri"
+        "label": "PII na siri",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Funguo za API",
+      "contactInformation": "Maelezo ya mawasiliano",
       "personalData": {
         "label": "Taarifa binafsi",
         "description": "Majina, anwani za barua pepe, namba za simu."

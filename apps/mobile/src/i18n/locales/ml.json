@@ -5178,10 +5178,13 @@
         "description": "നിർദ്ദേശങ്ങൾ അതിലംഘിക്കാനുള്ള അല്ലെങ്കിൽ മോഡലിനെ ജയിൽബ്രേക്ക് ചെയ്യാനുള്ള ശ്രമങ്ങൾ കണ്ടെത്തുന്നു."
       },
       "pii": {
-        "label": "PII ഉം രഹസ്യങ്ങളും"
+        "label": "PII ഉം രഹസ്യങ്ങളും",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API കീകൾ",
+      "contactInformation": "ബന്ധപ്പെടാനുള്ള വിവരങ്ങൾ",
       "personalData": {
         "label": "വ്യക്തിഗത ഡാറ്റ",
         "description": "പേരുകൾ, ഇമെയിൽ വിലാസങ്ങൾ, ഫോൺ നമ്പറുകൾ."

@@ -5366,10 +5366,13 @@
         "description": "Zazna poskuse prepisovanja navodil ali izogibanja omejitvam modela."
       },
       "pii": {
-        "label": "PII in skrivnosti"
+        "label": "PII in skrivnosti",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Ključi API",
+      "contactInformation": "Kontaktni podatki",
       "personalData": {
         "label": "Osebni podatki",
         "description": "Imena, e-poštni naslovi, telefonske številke."

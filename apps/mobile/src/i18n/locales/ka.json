@@ -5178,10 +5178,13 @@
         "description": "აღმოაჩენს ინსტრუქციების გადაფარვის ან მოდელის ჯეილბრეიკის მცდელობებს."
       },
       "pii": {
-        "label": "PII და საიდუმლოები"
+        "label": "PII და საიდუმლოები",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API გასაღებები",
+      "contactInformation": "საკონტაქტო ინფორმაცია",
       "personalData": {
         "label": "პირადი მონაცემები",
         "description": "სახელები, ელფოსტის მისამართები, ტელეფონის ნომრები."

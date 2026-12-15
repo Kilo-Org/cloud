@@ -5178,10 +5178,13 @@
         "description": "Tuvastab katseid juhiseid üle kirjutada või mudeli piiranguid murda."
       },
       "pii": {
-        "label": "Isikuandmed ja saladused"
+        "label": "Isikuandmed ja saladused",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-võtmed",
+      "contactInformation": "Kontaktandmed",
       "personalData": {
         "label": "Isikuandmed",
         "description": "Nimed, e-posti aadressid, telefoninumbrid."

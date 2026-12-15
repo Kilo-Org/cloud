@@ -5092,10 +5092,13 @@
         "description": "Mengesan percubaan untuk mengatasi arahan atau membebaskan model daripada kekangan."
       },
       "pii": {
-        "label": "PII dan rahsia"
+        "label": "PII dan rahsia",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Kunci API",
+      "contactInformation": "Maklumat hubungan",
       "personalData": {
         "label": "Data peribadi",
         "description": "Nama, alamat e-mel, nombor telefon."

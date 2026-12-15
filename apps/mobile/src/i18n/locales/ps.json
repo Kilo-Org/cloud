@@ -5178,10 +5178,13 @@
         "description": "د لارښوونو د لغوه کولو یا ماډل له محدودیتونو د وتلو هڅې کشفوي."
       },
       "pii": {
-        "label": "PII او رازونه"
+        "label": "PII او رازونه",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "د API کیلي",
+      "contactInformation": "د اړیکې معلومات",
       "personalData": {
         "label": "شخصي معلومات",
         "description": "نومونه، برېښنالیک پتې، تلیفون شمېرې."

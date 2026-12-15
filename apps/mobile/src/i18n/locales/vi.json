@@ -5178,10 +5178,13 @@
         "description": "Phát hiện các nỗ lực ghi đè hướng dẫn hoặc vượt qua rào chắn mô hình."
       },
       "pii": {
-        "label": "PII và bí mật"
+        "label": "PII và bí mật",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Khóa API",
+      "contactInformation": "Thông tin liên hệ",
       "personalData": {
         "label": "Dữ liệu cá nhân",
         "description": "Tên, địa chỉ thư điện tử, số điện thoại."

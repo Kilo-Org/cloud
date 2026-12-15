@@ -5178,10 +5178,13 @@
         "description": "Mamantatra fikasana hamafa na hanova toromarika na handositra ny modely."
       },
       "pii": {
-        "label": "PII sy tsiambaratelo"
+        "label": "PII sy tsiambaratelo",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Fanalahidin'ny API",
+      "contactInformation": "Antsipirian'ny fifandraisana",
       "personalData": {
         "label": "Angona manokana",
         "description": "Anarana, adiresy mailaka, nomeraon-telefaona."

@@ -5178,10 +5178,13 @@
         "description": "Detekte tantativ pou chanje enstriksyon yo oswa pou fè modèl la soti nan kad li."
       },
       "pii": {
-        "label": "PII ak sekrè"
+        "label": "PII ak sekrè",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Kle API",
+      "contactInformation": "Enfòmasyon pou kontakte",
       "personalData": {
         "label": "Done pèsonèl",
         "description": "Non, adrès imèl, nimewo telefòn."

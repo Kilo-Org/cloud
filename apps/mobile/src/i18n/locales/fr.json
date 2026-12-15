@@ -5272,10 +5272,13 @@
         "description": "Détecte les tentatives de contournement des instructions ou de jailbreak du modèle."
       },
       "pii": {
-        "label": "Données personnelles et secrets"
+        "label": "Données personnelles et secrets",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Clés API",
+      "contactInformation": "Coordonnées",
       "personalData": {
         "label": "Données personnelles",
         "description": "Noms, adresses e-mail, numéros de téléphone."

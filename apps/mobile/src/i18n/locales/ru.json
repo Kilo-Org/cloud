@@ -5366,10 +5366,13 @@
         "description": "Обнаруживает попытки переопределить инструкции или вывести модель из безопасного режима."
       },
       "pii": {
-        "label": "PII и секреты"
+        "label": "PII и секреты",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Ключи API",
+      "contactInformation": "Контактная информация",
       "personalData": {
         "label": "Персональные данные",
         "description": "Имена, адреса электронной почты, номера телефонов."

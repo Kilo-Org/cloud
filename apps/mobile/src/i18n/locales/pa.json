@@ -5178,10 +5178,13 @@
         "description": "ਹਦਾਇਤਾਂ ਨੂੰ ਓਵਰਰਾਈਡ ਕਰਨ ਜਾਂ ਮਾਡਲ ਨੂੰ ਜੇਲਬ੍ਰੇਕ ਕਰਨ ਦੀਆਂ ਕੋਸ਼ਿਸ਼ਾਂ ਨੂੰ ਪਛਾਣਦਾ ਹੈ।"
       },
       "pii": {
-        "label": "PII ਅਤੇ ਗੁਪਤ ਜਾਣਕਾਰੀਆਂ"
+        "label": "PII ਅਤੇ ਗੁਪਤ ਜਾਣਕਾਰੀਆਂ",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API ਕੁੰਜੀਆਂ",
+      "contactInformation": "ਸੰਪਰਕ ਦੀ ਜਾਣਕਾਰੀ",
       "personalData": {
         "label": "ਨਿੱਜੀ ਡੇਟਾ",
         "description": "ਨਾਮ, ਈਮੇਲ ਪਤੇ, ਫ਼ੋਨ ਨੰਬਰ।"

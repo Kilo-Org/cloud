@@ -5272,10 +5272,13 @@
         "description": "Atklāj mēģinājumus ignorēt norādījumus vai apiet modeļa drošības ierobežojumus."
       },
       "pii": {
-        "label": "PII un noslēpumi"
+        "label": "PII un noslēpumi",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API atslēgas",
+      "contactInformation": "Kontaktinformācija",
       "personalData": {
         "label": "Personas dati",
         "description": "Vārdi, e-pasta adreses, tālruņu numuri."

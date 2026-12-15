@@ -5178,10 +5178,13 @@
         "description": "Yaaliin ajaja jijjiiruu yookaan moodela cufaa keessaa ba'uu qorata."
       },
       "pii": {
-        "label": "PII fi iccitii"
+        "label": "PII fi iccitii",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Furtuuwwan API",
+      "contactInformation": "Odeeffannoo quunnamtii",
       "personalData": {
         "label": "Daataa dhuunfaa",
         "description": "Maqoota, teessoo imeelii, lakkoofsa bilbilaa."

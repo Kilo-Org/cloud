@@ -5366,10 +5366,13 @@
         "description": "Detekuje pokusy prepísať pokyny alebo obísť bezpečnostné obmedzenia modelu."
       },
       "pii": {
-        "label": "PII a tajomstvá"
+        "label": "PII a tajomstvá",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API kľúče",
+      "contactInformation": "Kontaktné údaje",
       "personalData": {
         "label": "Osobné údaje",
         "description": "Mená, e-mailové adresy, telefónne čísla."

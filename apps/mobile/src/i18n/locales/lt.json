@@ -5366,10 +5366,13 @@
         "description": "Aptinka bandymus nepaisyti instrukcijų arba apeiti modelio apsaugą."
       },
       "pii": {
-        "label": "PII ir slaptieji duomenys"
+        "label": "PII ir slaptieji duomenys",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API raktai",
+      "contactInformation": "Kontaktinė informacija",
       "personalData": {
         "label": "Asmens duomenys",
         "description": "Vardai, el. pašto adresai, telefono numeriai."

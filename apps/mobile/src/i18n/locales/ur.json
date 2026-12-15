@@ -5178,10 +5178,13 @@
         "description": "ہدایات کو اوور رائیڈ کرنے یا ماڈل کو جیل بریک کرنے کی کوششوں کا پتہ لگاتا ہے۔"
       },
       "pii": {
-        "label": "PII اور خفیہ معلومات"
+        "label": "PII اور خفیہ معلومات",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API کیز",
+      "contactInformation": "رابطے کی معلومات",
       "personalData": {
         "label": "ذاتی ڈیٹا",
         "description": "نام، ای میل پتے، فون نمبر۔"

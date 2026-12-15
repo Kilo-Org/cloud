@@ -94,13 +94,14 @@ describe('DetectorCard options body', () => {
 });
 
 describe('PiiGroupsField', () => {
-  it('renders the four native groups as separate chips', () => {
+  it('renders translated chip labels and toggles the native group IDs', () => {
+    const onToggle = vi.fn();
     act(() => {
       renderer = TestRenderer.create(
         createElement(PiiGroupsField, {
           groups: ['api_key', 'credentials'],
           disabled: false,
-          onToggle: () => undefined,
+          onToggle,
         })
       );
     });
@@ -109,10 +110,23 @@ describe('PiiGroupsField', () => {
     }
     const chips = renderer.root.findAllByType('FilterChip');
     expect(chips.map(chip => [chip.props.label, chip.props.selected])).toEqual([
-      ['api_key', true],
-      ['credentials', true],
-      ['personal_info', false],
-      ['contact_info', false],
+      ['organizationGuardrails.pii.apiKeys', true],
+      ['organizationGuardrails.pii.secrets.label', true],
+      ['organizationGuardrails.pii.personalData.label', false],
+      ['organizationGuardrails.pii.contactInformation', false],
+    ]);
+
+    act(() => {
+      for (const chip of chips) {
+        const onPress = chip.props.onPress as () => void;
+        onPress();
+      }
+    });
+    expect(onToggle.mock.calls).toEqual([
+      ['api_key'],
+      ['credentials'],
+      ['personal_info'],
+      ['contact_info'],
     ]);
   });
 });

@@ -5178,10 +5178,13 @@
         "description": "Ko'rsatmalarni bekor qilish yoki modelni cheklovlardan chiqarishga urinishlarni aniqlaydi."
       },
       "pii": {
-        "label": "PII va maxfiy ma'lumotlar"
+        "label": "PII va maxfiy ma'lumotlar",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API kalitlari",
+      "contactInformation": "Aloqa ma'lumotlari",
       "personalData": {
         "label": "Shaxsiy ma'lumotlar",
         "description": "Ismlar, elektron pochta manzillari, telefon raqamlari."

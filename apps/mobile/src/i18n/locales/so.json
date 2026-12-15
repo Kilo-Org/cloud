@@ -5178,10 +5178,13 @@
         "description": "Waxay ogaanaysaa isku dayo lagu beddelayo tilmaamaha ama lagu jebinayo xayndaabka moodeelka."
       },
       "pii": {
-        "label": "PII iyo sirta"
+        "label": "PII iyo sirta",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Furayaasha API",
+      "contactInformation": "Macluumaadka xiriirka",
       "personalData": {
         "label": "Xogta shakhsiyeed",
         "description": "Magacyo, ciwaannada iimaylka, lambarrada telefoonka."

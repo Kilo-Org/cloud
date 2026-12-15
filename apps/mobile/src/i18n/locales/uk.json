@@ -5366,10 +5366,13 @@
         "description": "Виявляє спроби перевизначити інструкції або обійти захисні механізми моделі."
       },
       "pii": {
-        "label": "PII та секрети"
+        "label": "PII та секрети",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Ключі API",
+      "contactInformation": "Контактні дані",
       "personalData": {
         "label": "Персональні дані",
         "description": "Імена, адреси електронної пошти, номери телефонів."

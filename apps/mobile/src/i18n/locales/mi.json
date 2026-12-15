@@ -5178,10 +5178,13 @@
         "description": "Ka kite i ngā ngana ki te whakakore i ngā tohutohu, ki te mawhiti rānei i te tauira."
       },
       "pii": {
-        "label": "PII me ngā mea huna"
+        "label": "PII me ngā mea huna",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Ngā kī API",
+      "contactInformation": "Pārongo whakapā",
       "personalData": {
         "label": "Raraunga whaiaro",
         "description": "Ngā ingoa, ngā wāhitau īmēra, ngā nama waea."

@@ -5178,10 +5178,13 @@
         "description": "Зааврыг давах эсвэл загварын хязгаарлалтыг тойрох оролдлогыг илрүүлнэ."
       },
       "pii": {
-        "label": "PII ба нууц мэдээлэл"
+        "label": "PII ба нууц мэдээлэл",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API түлхүүрүүд",
+      "contactInformation": "Холбоо барих мэдээлэл",
       "personalData": {
         "label": "Хувийн өгөгдөл",
         "description": "Нэр, имэйл хаяг, утасны дугаар."

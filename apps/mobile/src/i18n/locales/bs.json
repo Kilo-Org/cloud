@@ -5272,10 +5272,13 @@
         "description": "Otkriva pokušaje zaobilaženja uputa ili jailbreaka modela."
       },
       "pii": {
-        "label": "Lični i povjerljivi podaci"
+        "label": "Lični i povjerljivi podaci",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API ključevi",
+      "contactInformation": "Podaci za kontakt",
       "personalData": {
         "label": "Lični podaci",
         "description": "Imena, adrese e-pošte, brojevi telefona."

@@ -5178,10 +5178,13 @@
         "description": "Հայտնաբերում է հրահանգները վերափոխելու կամ մոդելի սահմանափակումները շրջանցելու փորձերը։"
       },
       "pii": {
-        "label": "PII և գաղտնիքներ"
+        "label": "PII և գաղտնիքներ",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API բանալիներ",
+      "contactInformation": "Կապի տվյալներ",
       "personalData": {
         "label": "Անձնական տվյալներ",
         "description": "Անուններ, էլեկտրոնային փոստի հասցեներ, հեռախոսահամարներ։"

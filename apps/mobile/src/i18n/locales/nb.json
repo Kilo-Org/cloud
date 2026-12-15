@@ -5178,10 +5178,13 @@
         "description": "Oppdager forsøk på å overstyre instruksjoner eller omgå modellens sikkerhet."
       },
       "pii": {
-        "label": "PII og hemmeligheter"
+        "label": "PII og hemmeligheter",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-nøkler",
+      "contactInformation": "Kontaktinformasjon",
       "personalData": {
         "label": "Personopplysninger",
         "description": "Navn, e-postadresser, telefonnumre."

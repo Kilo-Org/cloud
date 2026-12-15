@@ -5095,10 +5095,13 @@
         "description": "ກວດຈັບຄວາມພະຍາຍາມທີ່ຈະຂຽນທັບຄຳແນະນຳ ຫຼື ຫຼອກລັດຕົວແບບ."
       },
       "pii": {
-        "label": "PII ແລະ ຄວາມລັບ"
+        "label": "PII ແລະ ຄວາມລັບ",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "ກະແຈ API",
+      "contactInformation": "ຂໍ້ມູນຕິດຕໍ່",
       "personalData": {
         "label": "ຂໍ້ມູນສ່ວນຕົວ",
         "description": "ຊື່, ທີ່ຢູ່ອີເມວ, ເບີໂທລະສັບ."

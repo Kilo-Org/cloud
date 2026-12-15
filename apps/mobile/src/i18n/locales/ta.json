@@ -5178,10 +5178,13 @@
         "description": "வழிமுறைகளை மீறும் அல்லது மாடலை சிறை உடைக்கும் முயற்சிகளைக் கண்டறிகிறது."
       },
       "pii": {
-        "label": "PII மற்றும் ரகசியங்கள்"
+        "label": "PII மற்றும் ரகசியங்கள்",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API விசைகள்",
+      "contactInformation": "தொடர்பு விவரங்கள்",
       "personalData": {
         "label": "தனிப்பட்ட தரவு",
         "description": "பெயர்கள், மின்னஞ்சல் முகவரிகள், தொலைபேசி எண்கள்."

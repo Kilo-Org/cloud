@@ -5091,10 +5091,13 @@
         "description": "រកឃើញការប៉ុនប៉ងផ្លាស់ប្តូរការណែនាំ ឬគេចចេញពីការគ្រប់គ្រងម៉ូដែល។"
       },
       "pii": {
-        "label": "PII និងព័ត៌មានសម្ងាត់"
+        "label": "PII និងព័ត៌មានសម្ងាត់",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "សោ API",
+      "contactInformation": "ព័ត៌មានទំនាក់ទំនង",
       "personalData": {
         "label": "ទិន្នន័យផ្ទាល់ខ្លួន",
         "description": "ឈ្មោះ អាសយដ្ឋានអ៊ីមែល និងលេខទូរស័ព្ទ។"

@@ -5178,10 +5178,13 @@
         "description": "Spoor pogings op om instruksies te oorskryf of die model te jailbreak."
       },
       "pii": {
-        "label": "PII en geheime"
+        "label": "PII en geheime",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-sleutels",
+      "contactInformation": "Kontakinligting",
       "personalData": {
         "label": "Persoonlike data",
         "description": "Name, e-posadresse, telefoonnommers."

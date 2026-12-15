@@ -5180,10 +5180,13 @@
         "description": "సూచనలను ఓవర్రైడ్ చేయడానికి లేదా మోడల్ను జైల్బ్రేక్ చేయడానికి చేసే ప్రయత్నాలను గుర్తిస్తుంది."
       },
       "pii": {
-        "label": "PII మరియు రహస్యాలు"
+        "label": "PII మరియు రహస్యాలు",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API కీలు",
+      "contactInformation": "సంప్రదింపు వివరాలు",
       "personalData": {
         "label": "వ్యక్తిగత డేటా",
         "description": "పేర్లు, ఇమెయిల్ చిరునామాలు, ఫోన్ నంబర్లు."

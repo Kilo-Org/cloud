@@ -5554,10 +5554,13 @@
         "description": "Mae'n canfod ymdrechion i ddiystyru cyfarwyddiadau neu i jailbreakio'r model."
       },
       "pii": {
-        "label": "PII a chyfrinachau"
+        "label": "PII a chyfrinachau",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Allweddi API",
+      "contactInformation": "Manylion cyswllt",
       "personalData": {
         "label": "Data personol",
         "description": "Enwau, cyfeiriadau e-bost, rhifau ffôn."

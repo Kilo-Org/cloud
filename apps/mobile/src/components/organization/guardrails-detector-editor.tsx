@@ -11,6 +11,13 @@ import {
   type PiiGroup,
 } from '@/lib/organization/guardrails-draft';
 
+const PII_GROUP_LABELS = {
+  api_key: 'organizationGuardrails.pii.apiKeys',
+  credentials: 'organizationGuardrails.pii.secrets.label',
+  personal_info: 'organizationGuardrails.pii.personalData.label',
+  contact_info: 'organizationGuardrails.pii.contactInformation',
+} as const satisfies Record<PiiGroup, string>;
+
 /**
  * Whether the children hold anything to paint. A caller that passes one
  * conditional child per option hands this card an array, and an array of
@@ -85,7 +92,7 @@ export function PiiGroupsField({
         {PII_GROUPS.map(group => (
           <FilterChip
             key={group}
-            label={group}
+            label={t(PII_GROUP_LABELS[group])}
             selected={groups.includes(group)}
             disabled={disabled}
             onPress={() => {

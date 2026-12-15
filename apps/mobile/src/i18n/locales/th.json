@@ -5092,10 +5092,13 @@
         "description": "ตรวจจับความพยายามที่จะเขียนทับคำสั่งหรือหลบเลี่ยงข้อจำกัดของโมเดล"
       },
       "pii": {
-        "label": "PII และข้อมูลลับ"
+        "label": "PII และข้อมูลลับ",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "คีย์ API",
+      "contactInformation": "ข้อมูลติดต่อ",
       "personalData": {
         "label": "ข้อมูลส่วนบุคคล",
         "description": "ชื่อ ที่อยู่อีเมล หมายเลขโทรศัพท์"

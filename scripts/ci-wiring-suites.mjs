@@ -41,6 +41,7 @@ export const wiringSuites = [
   'scripts/ci/match-path-filters.test.mjs',
   'scripts/pnpm-store-node-cache.test.mjs',
   'scripts/ci/check-cache-key.test.mjs',
+  'scripts/ci/check-uts-migrations-needed.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

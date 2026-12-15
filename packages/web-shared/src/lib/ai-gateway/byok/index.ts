@@ -39,7 +39,6 @@ import {
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
-import { isKiloFundedModel } from '@kilocode/web-shared/lib/ai-gateway/kilo-funded-model';
 import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
 import { hasEnabledUserByokForModel } from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
@@ -68,24 +67,11 @@ async function deriveModelInferenceUserByokProviders(
   return providers;
 }
 
-/**
- * Free models stay on Kilo's own accounts: they are served through
- * Kilo-specific routes or paid for by Kilo, so a gateway key must not take
- * them over. A model Kilo funds (free, or the Kilo-funded auto-small fallback)
- * stays on Kilo's accounts the same way. A custom LLM can share an id with a
- * gateway catalog model, so callers that may see custom LLM ids exclude them
- * separately.
- */
-export async function isGatewayUserByokEligibleModel(modelId: string): Promise<boolean> {
-  return !(await isKiloFundedModel(modelId));
-}
-
+/** Gateway keys follow the upstream catalog regardless of price. Auto Small's fallback is internal. */
 export async function getModelGatewayUserByokProviders(
   modelId: string
 ): Promise<GatewayUserByokProviderId[]> {
-  if (!(await isGatewayUserByokEligibleModel(modelId))) {
-    return [];
-  }
+  if (isAutoSmallFreeModel(modelId)) return [];
   const [vercelModels, vercelModelId, isOpenRouterModel] = await Promise.all([
     getVercelLanguageModelIdsFromDatabase(),
     mapModelIdToVercel(modelId),
@@ -516,10 +502,6 @@ const NO_ALLOWED_PROVIDERS: ReadonlySet<string> = new Set();
  * keys are decided per provider instead (see `getAllowedDirectByokCatalogModelIds`).
  * Catalog passes call this once per model, so it writes no per-model record of its own; the shared
  * metadata lookup still reports a missing Vercel metadata.
- *
- * This guard follows the route plan, which excludes only the auto-small fallback because that is the
- * Kilo-funded id the inference providers can be routed to; the gateway and catalog-mode predicates
- * exclude every Kilo-funded model instead.
  */
 export async function hasInferenceProviderUserByokForModel(
   modelId: string,

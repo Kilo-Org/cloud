@@ -49,6 +49,7 @@ import { ai_gateway_metadata_cache, modelStats } from '@kilocode/db/schema';
 import { GET as statsGET } from '@/app/api/models/stats/route';
 import { GET as statGET } from '@/app/api/models/stats/[slug]/route';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getVercelLanguageModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as Byok from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as CustomLlmCatalog from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
@@ -225,6 +226,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   ),
   getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
   getVercelModelsMetadataFromDatabase: jest.fn(async () => ({})),
+  getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set<string>()),
 }));
 
 jest.mock(
@@ -336,6 +338,7 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(realDirectByok.getDirectByokModelsForUser);
   jest.mocked(getUserByokProviderIds).mockReset().mockResolvedValue([]);
+  jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set());
   jest.mocked(getEnabledByokProviders).mockReset().mockResolvedValue([]);
   jest.mocked(getAvailableModelsForOrganization).mockReset().mockResolvedValue({ data: [] });
   jest.mocked(getCustomLlmsById).mockReset().mockResolvedValue(new Map());
@@ -454,6 +457,19 @@ describe('GET /api/v1/models', () => {
         await expect(validate(restricted)).resolves.toEqual({ valid: true });
       }
     );
+
+    test('a free BYOK-only model becomes visible and valid with a personal Vercel gateway key', async () => {
+      jest.mocked(isFreeModel).mockImplementation(async id => id === restricted);
+      jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set([restricted]));
+
+      await expect(validate(restricted)).resolves.toEqual({ valid: false, reason: 'unavailable' });
+      jest.mocked(getUserByokProviderIds).mockResolvedValue(['vercel-ai-gateway']);
+
+      expect((await listModels()).find(model => model.id === restricted)).toMatchObject({
+        hasUserByokAvailable: true,
+      });
+      await expect(validate(restricted)).resolves.toEqual({ valid: true });
+    });
 
     test('personal catalog keeps a restricted model served by a direct catalog key', async () => {
       jest

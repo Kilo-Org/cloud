@@ -69,7 +69,7 @@ export type BalanceCheckModelEligibility = {
  * minimum for the chosen model.
  *
  * Skips the check when either:
- * - the model is Kilo-funded (free for the user), or
+ * - the model is free for the user, or
  * - the user has a BYOK credential that serves it: a Vercel-routed inference
  *   provider key, a gateway key, a direct BYOK key or organization private provider
  *   (bespoke or catalog mode), a "Sign in with ChatGPT" connection, or a

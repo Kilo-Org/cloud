@@ -46,21 +46,21 @@ describe('isKiloCatalogModelId', () => {
 });
 
 describe('isByokServableCatalogModelId', () => {
-  test('serves current paid catalog ids', async () => {
+  test('serves current catalog ids regardless of price', async () => {
     await expect(isByokServableCatalogModelId('anthropic/claude-sonnet-4.6')).resolves.toBe(true);
+    await expect(isByokServableCatalogModelId('vendor/model:free')).resolves.toBe(true);
     await expect(isByokServableCatalogModelId('vendor/vercel-only')).resolves.toBe(true);
   });
 
   test.each([
     ['a retired id', 'vendor/retired'],
-    ['a free model', 'vendor/model:free'],
     ['the auto small free model', AUTO_SMALL_TARGET_MODELS.free],
   ])('never serves %s', async (_name, modelId) => {
     await expect(isByokServableCatalogModelId(modelId)).resolves.toBe(false);
   });
 
-  test('checks the catalog only for ids Kilo does not pay for', async () => {
-    await isByokServableCatalogModelId('vendor/model:free');
+  test('does not resolve the internal Auto Small fallback to its paid target', async () => {
+    await isByokServableCatalogModelId(AUTO_SMALL_TARGET_MODELS.free);
     expect(isValidOpenRouterModelId).not.toHaveBeenCalled();
   });
 });

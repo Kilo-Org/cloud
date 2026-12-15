@@ -142,37 +142,32 @@ describe('catalog mode support', () => {
 
     expect(entries.map(({ catalogModelId, model }) => [catalogModelId, model.id])).toEqual([
       ['moonshotai/kimi-k2.6', 'hf:moonshotai/Kimi-K2.6'],
+      [FREE_CATALOG_MODEL_ID, 'hf:vendor/free-model'],
     ]);
   });
 });
 
 describe('free models in catalog mode', () => {
-  test('does not list a free catalog id or the auto small free model', async () => {
-    const entries = await listCatalogModelsOfProvider(provider('synthetic'));
-
-    expect(entries.map(({ catalogModelId }) => catalogModelId)).toEqual(['moonshotai/kimi-k2.6']);
-  });
-
-  test('does not mark a free catalog id as served, and still marks paid ids', async () => {
+  test('marks a free catalog id as served but excludes the internal Auto Small fallback', async () => {
     mockedKeys.mockResolvedValueOnce(keys({ synthetic: true }));
 
     const catalogIds = await getDirectByokCatalogModelIds({ type: 'user', id: 'user-id' });
 
-    expect(catalogIds.has(FREE_CATALOG_MODEL_ID)).toBe(false);
+    expect(catalogIds.has(FREE_CATALOG_MODEL_ID)).toBe(true);
     expect(catalogIds.has(AUTO_SMALL_TARGET_MODELS.free)).toBe(false);
     expect(catalogIds.has('moonshotai/kimi-k2.6')).toBe(true);
   });
 
-  test('does not route a free catalog id, and still routes paid ids', async () => {
-    await expect(findDirectByokCatalogModels(FREE_CATALOG_MODEL_ID)).resolves.toEqual([]);
+  test('routes ordinary free catalog ids but not the internal Auto Small fallback', async () => {
+    await expect(findDirectByokCatalogModels(FREE_CATALOG_MODEL_ID)).resolves.toHaveLength(1);
     await expect(findDirectByokCatalogModels(AUTO_SMALL_TARGET_MODELS.free)).resolves.toEqual([]);
     await expect(findDirectByokCatalogModels('moonshotai/kimi-k2.6')).resolves.not.toEqual([]);
   });
 
-  test('does not map a bespoke model to a free catalog id', async () => {
+  test('maps a bespoke model to a free catalog id', async () => {
     await expect(
       getDirectByokCatalogModelId(mockModel('hf:vendor/free-model', FREE_CATALOG_MODEL_ID))
-    ).resolves.toBeNull();
+    ).resolves.toBe(FREE_CATALOG_MODEL_ID);
     await expect(
       getDirectByokCatalogModelId(mockModel('hf:moonshotai/Kimi-K2.6', 'moonshotai/kimi-k2.6'))
     ).resolves.toBe('moonshotai/kimi-k2.6');
@@ -201,7 +196,11 @@ describe('direct BYOK model lists in catalog mode', () => {
 
     const catalogIds = await getDirectByokCatalogModelIds({ type: 'user', id: 'user-id' });
 
-    expect([...catalogIds]).toEqual(['moonshotai/kimi-k2.6', '~moonshotai/kimi-latest']);
+    expect([...catalogIds]).toEqual([
+      'moonshotai/kimi-k2.6',
+      FREE_CATALOG_MODEL_ID,
+      '~moonshotai/kimi-latest',
+    ]);
   });
 
   test('lists the policy slug and APIs of each key serving a catalog id, aliases included', async () => {
@@ -226,7 +225,7 @@ describe('direct BYOK model lists in catalog mode', () => {
 
     const catalogIds = await getDirectByokCatalogModelIds({ type: 'user', id: 'user-id' });
 
-    expect([...catalogIds]).toEqual(['moonshotai/kimi-k2.6']);
+    expect([...catalogIds]).toEqual(['moonshotai/kimi-k2.6', FREE_CATALOG_MODEL_ID]);
   });
 
   test.each([
@@ -234,7 +233,7 @@ describe('direct BYOK model lists in catalog mode', () => {
       'z-ai',
       ['moonshotai/kimi-k2.6', 'z-ai/glm-5.2', '~moonshotai/kimi-latest', '~z-ai/glm-latest'],
     ],
-    ['synthetic', ['moonshotai/kimi-k2.6', '~moonshotai/kimi-latest']],
+    ['synthetic', ['moonshotai/kimi-k2.6', FREE_CATALOG_MODEL_ID, '~moonshotai/kimi-latest']],
   ])(
     'lists only catalog ids a serving key provider passes the check for (%s)',
     async (allowedProviderId, expected) => {

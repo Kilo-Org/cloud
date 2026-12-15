@@ -281,7 +281,7 @@ async function directByokRoute(
   directByokModel: DirectByokModel,
   credential: BYOKResult,
   request: GatewayRequest,
-  servesCatalogId: boolean
+  catalog: ServedModel | null
 ): Promise<ProviderRoute> {
   const upstream = await directByok.resolveUpstream({
     credential: credential.decryptedAPIKey,
@@ -290,15 +290,15 @@ async function directByokRoute(
   });
   return {
     provider: createDirectByokGatewayProvider(directByok, directByokModel, upstream, {
-      servesCatalogId,
+      servesCatalogId: catalog !== null,
     }),
     userByok: [{ decryptedAPIKey: credential.decryptedAPIKey, providerId: credential.providerId }],
-    // The key's owner pays its upstream, never Kilo, whatever the id looks like: a bespoke id is
-    // named by its provider or organization, and catalog-mode keys never serve free models.
-    isFree: false,
+    // A bespoke id can look free without being a catalog model. Catalog routes keep the
+    // served model's classification across key and gateway fallbacks.
+    isFree: catalog?.isFree ?? false,
     // Organization model and provider policies cover catalog ids. A bespoke id is only served by a
     // key outside catalog mode, which stays exempt as before.
-    bypassAccessCheck: !servesCatalogId,
+    bypassAccessCheck: catalog === null,
     directByokPolicyTarget: getDirectByokPolicyTarget(directByok),
   };
 }
@@ -385,7 +385,7 @@ async function resolveDirectByokModel(
       directByokModel,
       decryption.credential,
       request,
-      false
+      null
     );
   } catch (error) {
     if (!(error instanceof InvalidByokPrivateProviderCredentialsError)) throw error;
@@ -676,6 +676,8 @@ export type GetProviderInput = {
    * different account. Organization model and provider policy still apply.
    */
   managedRoutesOnly?: boolean;
+  /** Auto Free can use partner routes, but never the caller's keys or billing connections. */
+  autoFree?: boolean;
   /** The provider routing settings, from the organization or group policy and otherwise the
    * request's own `provider`. Decides whether the Vercel AI Gateway key serves and which gateway
    * Kilo's route uses. Direct BYOK and custom LLM routes do not use it. */
@@ -835,7 +837,8 @@ async function selectProvider(
     (storedKeys ??=
       input.loadStoredByokKeys?.() ??
       getStoredByokKeys(readDb, byokOwner(user.id, organizationId)));
-  const loadKeys = isAnonymousContext(user) ? null : async () => (await loadStoredKeys()).keys;
+  const loadKeys =
+    isAnonymousContext(user) || input.autoFree ? null : async () => (await loadStoredKeys()).keys;
 
   const model = await classifyRequestedModel(requestedModel, loadKeys);
   if (model.kind === 'custom-llm') {
@@ -868,7 +871,7 @@ async function selectProvider(
       model.provider,
       model.model,
       request,
-      isAnonymousContext(user) ? null : await loadStoredKeys(),
+      loadKeys ? await loadStoredKeys() : null,
       decision
     );
     if (result) return result;
@@ -914,12 +917,14 @@ async function selectProvider(
       : routes,
   });
 
-  const claudeBilling = await checkClaudeBilling({
-    request,
-    requestedModel,
-    userId: isAnonymousContext(user) ? null : user.id,
-    organizationId,
-  });
+  const claudeBilling = input.autoFree
+    ? null
+    : await checkClaudeBilling({
+        request,
+        requestedModel,
+        userId: isAnonymousContext(user) ? null : user.id,
+        organizationId,
+      });
   if (claudeBilling?.kind === 'reconnect' || claudeBilling?.kind === 'unavailable') {
     decision.step({ step: 'claude-billing', outcome: 'rejected', reason: claudeBilling.kind });
     fallback.note({ route: 'claude-billing', reason: claudeBilling.kind });
@@ -961,7 +966,7 @@ async function selectProvider(
     onExcludedByPolicy: excluded =>
       decision.step({ step: 'organization-policy', excluded_provider_ids: excluded }),
   } satisfies RoutePlanInputs;
-  const plan = await planRoutes(planInputs);
+  const plan: RoutePlanStep[] = input.autoFree ? [{ route: 'kilo' }] : await planRoutes(planInputs);
   const keySteps = plan.filter(isKeyPlanStep);
   decision.recordByokCandidates(keySteps);
 
@@ -986,7 +991,7 @@ async function selectProvider(
     const decryption = await decryptKey(step);
     if (decryption.kind === 'unreadable') return null;
     return step.route === 'direct-byok'
-      ? directByokRoute(step.provider, step.model, decryption.credential, request, true)
+      ? directByokRoute(step.provider, step.model, decryption.credential, request, served)
       : gatewayRoutedByokRoute(step, decryption.credential, isFree);
   };
 

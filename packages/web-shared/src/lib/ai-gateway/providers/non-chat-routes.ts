@@ -1,11 +1,11 @@
 import type { User } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { isAnonymousContext, type AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
+import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import {
   BYOK_KEYS_UNREADABLE,
   byokOwner,
   getStoredByokKeys,
-  isGatewayUserByokEligibleModel,
   type ByokDecryption,
   type ByokKeyState,
   type ByokKeysUnreadable,
@@ -110,8 +110,8 @@ function byokRefusal(
  * - the owner's OpenRouter key, which serves any model OpenRouter does,
  * - the owner's Vercel AI Gateway key, when Vercel serves the mapped model.
  *
- * Direct BYOK keys never serve these endpoints. Free models are Kilo-funded, so gateway keys never
- * serve them, as on chat.
+ * Direct BYOK keys never serve these endpoints. Only the internal Auto Small free target skips
+ * BYOK; other free models follow the same route order as paid models.
  * Without a key Kilo pays: through OpenRouter, or through Kilo's Vercel AI Gateway when the
  * organization disabled OpenRouter and Vercel serves the mapped model. Kilo's Vercel opt-out list
  * does not apply to these endpoints; the gateway settings decide afterwards whether the route may
@@ -143,7 +143,6 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
 
   if (!isAnonymousContext(user)) {
     const allowedProviderIds = await getAllowedGatewayRoutedByokProviders(requestedModel, {
-      includeGatewayKeys: await isGatewayUserByokEligibleModel(requestedModel),
       getAllowedProviders: async () => input.allowedProviders,
     });
     if (allowedProviderIds.length > 0) {
@@ -234,7 +233,7 @@ export async function resolveTranscriptionRoute(input: {
   const { requestedModel, user, organizationId, kiloCreditsFallback } = input;
   const reasons: ByokUnservableReason[] = [];
   let firstError: { error: unknown } | undefined;
-  if (!isAnonymousContext(user) && (await isGatewayUserByokEligibleModel(requestedModel))) {
+  if (!isAnonymousContext(user) && !isAutoSmallFreeModel(requestedModel)) {
     const { keys, decrypt } = await loadKeysInRouteOrder(user, organizationId);
     const key = keys.find(candidate => candidate.providerId === 'openrouter');
     // A key the owner turned off does not count as configured.

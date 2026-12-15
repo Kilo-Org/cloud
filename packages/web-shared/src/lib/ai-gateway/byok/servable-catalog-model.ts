@@ -1,4 +1,4 @@
-import { isKiloFundedModel } from '@kilocode/web-shared/lib/ai-gateway/kilo-funded-model';
+import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import {
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
@@ -18,11 +18,7 @@ export async function isKiloCatalogModelId(modelId: string): Promise<boolean> {
   );
 }
 
-/**
- * Whether a catalog-mode key may serve `modelId`: like a gateway key, it never takes over a model
- * Kilo funds (free, or the Kilo-funded auto-small fallback), and it serves only current catalog ids,
- * as the catalog can drift between syncs.
- */
+/** Catalog-mode keys serve current catalog ids, excluding Auto Small's internal fallback. */
 export async function isByokServableCatalogModelId(modelId: string): Promise<boolean> {
-  return !(await isKiloFundedModel(modelId)) && (await isKiloCatalogModelId(modelId));
+  return !isAutoSmallFreeModel(modelId) && (await isKiloCatalogModelId(modelId));
 }

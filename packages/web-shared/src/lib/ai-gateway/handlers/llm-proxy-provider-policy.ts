@@ -66,7 +66,10 @@ import {
   isConfiguredUnavailableModel,
   isUnavailableModel,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
-import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import {
+  KILO_AUTO_FREE_MODEL,
+  ORG_AUTO_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveModelProviderAccess } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
 import {
@@ -191,6 +194,10 @@ export async function resolveProviderAndPolicy(
       ? modelResolution.routingTarget
       : null;
   const poolRouted = modelResolution.kind === 'routed' && modelResolution.poolRouted;
+  const autoFree =
+    modelResolution.kind === 'routed' &&
+    (modelResolution.autoModel === KILO_AUTO_FREE_MODEL.id ||
+      orgAutoRouteTarget === KILO_AUTO_FREE_MODEL.id);
 
   let accessCheck: ReturnType<typeof resolveAccessCheck> | undefined;
   const getAccessCheck = () => (accessCheck ??= resolveAccessCheck(input));
@@ -252,6 +259,7 @@ export async function resolveProviderAndPolicy(
       managedRoutesOnly: input.managedRoutesOnly,
       onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
       loadStoredByokKeys: input.loadStoredByokKeys,
+      autoFree,
       byokKiloCreditsFallback,
       // An auto model always may fall back; see `GetProviderInput.autoModel`.
       autoModel: modelResolution.kind === 'routed',

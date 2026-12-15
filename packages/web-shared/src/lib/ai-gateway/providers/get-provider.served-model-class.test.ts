@@ -2,7 +2,6 @@ import { describe, expect, test } from '@jest/globals';
 import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import { onlyRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
-import type * as byokModule from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as directByokModule from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { User } from '@kilocode/db/schema';
@@ -27,10 +26,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
     organizationId ? { type: 'organization', id: organizationId } : { type: 'user', id: userId },
   getModelInferenceUserByokProviders: jest.fn().mockResolvedValue([]),
   getModelGatewayUserByokProviders: jest.fn().mockResolvedValue([]),
-  isGatewayUserByokEligibleModel: (modelId: string) =>
-    jest
-      .requireActual<typeof byokModule>('@kilocode/web-shared/lib/ai-gateway/byok')
-      .isGatewayUserByokEligibleModel(modelId),
   getByokCredentials: jest.fn().mockResolvedValue({ kind: 'credentials', credentials: [] }),
   getStoredByokKeys: jest.fn(async () => ({
     keys: [],

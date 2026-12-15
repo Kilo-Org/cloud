@@ -127,13 +127,12 @@ describe('getModelUserByokProviders', () => {
     expect(getVercelModelsMetadataFromDatabase).not.toHaveBeenCalled();
   });
 
-  test('keeps free models on Kilo accounts', async () => {
+  test('offers both gateway keys for a free model both gateways serve', async () => {
     const modelId = 'vendor/model:free';
     jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set([modelId]));
 
     const providers = await getModelUserByokProviders(modelId);
 
-    expect(providers).not.toContain('vercel-ai-gateway');
-    expect(providers).not.toContain('openrouter');
+    expect(providers).toEqual(['vercel-ai-gateway', 'openrouter']);
   });
 });

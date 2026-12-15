@@ -5,7 +5,7 @@ import {
   KILO_AUTO_SMALL_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 
-/** Kilo funds this fallback, so it must never use a user's BYOK key. */
+/** Auto Small's internal fallback uses a managed route, never a user's BYOK key. */
 export function isAutoSmallFreeModel(model: string): boolean {
   return model === AUTO_SMALL_TARGET_MODELS.free;
 }

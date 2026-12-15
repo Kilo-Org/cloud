@@ -553,7 +553,7 @@ async function resolveAutoModelId(
         ) {
           return false;
         }
-        // Free models are served on Kilo's own accounts, so BYOK keys are not considered.
+        // Auto Free never uses caller keys, even if a direct request for this model could.
         return (await builtInRouteDenials(ctx, routing, async () => [modelId], true)).length === 0;
       },
     },

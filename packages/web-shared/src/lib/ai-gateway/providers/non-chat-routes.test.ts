@@ -11,6 +11,7 @@ import {
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { createAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
+import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   getModelInferenceUserByokProviders,
   getStoredByokKeys,
@@ -451,24 +452,36 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
   });
 
   describe('free models', () => {
-    it('never use a gateway key', async () => {
-      const decrypt = storeKeys(key('vercel-ai-gateway'), key('openrouter'));
-      vercelServes('embedding', freeModel);
+    it.each(['embedding', 'evaluation'] as const)(
+      'use the first eligible gateway key for a free %s model',
+      async modelType => {
+        storeKeys(key('vercel-ai-gateway'), key('openrouter'));
+        vercelServes(modelType, freeModel);
 
-      const route = await resolveEmbedding({ requestedModel: freeModel });
+        const route = await resolveEmbedding({ requestedModel: freeModel, modelType });
 
-      expect(route).toEqual({ provider: OPENROUTER, userByok: null });
-      expect(decrypt).not.toHaveBeenCalled();
-      expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
-    });
+        expect(route.provider).toMatchObject({ type: 'vercel', apiKey: 'sk-vercel-ai-gateway' });
+        expect(route.userByok).toEqual([credential('vercel-ai-gateway')]);
+      }
+    );
 
-    it('stay on Kilo’s route when OpenRouter is disabled', async () => {
+    it('use the owner’s OpenRouter key when OpenRouter is disabled for Kilo', async () => {
       storeKeys(key('openrouter'));
       vercelServes('embedding', freeModel);
 
       const route = await resolveEmbedding({ requestedModel: freeModel, openRouterDisabled: true });
 
-      expect(route).toEqual({ provider: VERCEL_AI_GATEWAY, userByok: null });
+      expect(route.provider).toMatchObject({ type: 'openrouter', apiKey: 'sk-openrouter' });
+      expect(route.userByok).toEqual([credential('openrouter')]);
+    });
+
+    it('skip BYOK for the internal Auto Small free target', async () => {
+      storeKeys(key('openrouter'));
+
+      const route = await resolveEmbedding({ requestedModel: AUTO_SMALL_TARGET_MODELS.free });
+
+      expect(route).toEqual({ provider: OPENROUTER, userByok: null });
+      expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
     });
   });
 
@@ -625,13 +638,17 @@ describe('resolveEmbeddingOrDecisionRoute and the Kilo-credits fallback setting'
       });
     });
 
-    it('is unaffected for a free model', async () => {
-      storeKeys(key('openrouter', { isEnabled: false }));
+    it('honors the setting for a free model with an unreadable gateway key', async () => {
+      storeKeys(key('openrouter')).mockResolvedValue(unreadable);
 
-      expect(await resolveEmbedding({ requestedModel: freeModel, kiloCreditsFallback })).toEqual({
-        provider: OPENROUTER,
-        userByok: null,
+      const route = await resolveEmbeddingOrUnreadable({
+        requestedModel: freeModel,
+        kiloCreditsFallback,
       });
+
+      expect(route).toEqual(
+        kiloCreditsFallback ? { provider: OPENROUTER, userByok: null } : unreadable
+      );
     });
   });
 
@@ -1117,10 +1134,19 @@ describe('resolveTranscriptionRoute', () => {
     expect(decrypt).not.toHaveBeenCalled();
   });
 
-  it('does not use a key for a free model', async () => {
+  it('uses the owner’s OpenRouter key for a free model', async () => {
     storeKeys(key('openrouter'));
 
     const route = await resolveTranscription({ requestedModel: 'openai/whisper-1:free' });
+
+    expect(route.provider).toMatchObject({ type: 'openrouter', apiKey: 'sk-openrouter' });
+    expect(route.userByok).toEqual([credential('openrouter')]);
+  });
+
+  it('skips BYOK for the internal Auto Small free target', async () => {
+    storeKeys(key('openrouter'));
+
+    const route = await resolveTranscription({ requestedModel: AUTO_SMALL_TARGET_MODELS.free });
 
     expect(route).toEqual({ provider: OPENROUTER, userByok: null });
     expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
@@ -1157,16 +1183,26 @@ describe('resolveTranscriptionRoute', () => {
       });
     });
 
-    it('is unaffected for an anonymous caller and a free model', async () => {
-      storeKeys(key('openrouter', { isEnabled: false }));
+    it('is unaffected for an anonymous caller', async () => {
+      storeKeys(key('openrouter'));
 
       expect(await resolveTranscription({ user: anonymous, kiloCreditsFallback })).toEqual({
         provider: OPENROUTER,
         userByok: null,
       });
-      expect(
-        await resolveTranscription({ requestedModel: 'openai/whisper-1:free', kiloCreditsFallback })
-      ).toEqual({ provider: OPENROUTER, userByok: null });
+    });
+
+    it('honors the setting for a free model with an unreadable OpenRouter key', async () => {
+      storeKeys(key('openrouter')).mockResolvedValue(unreadable);
+
+      const route = await resolveTranscriptionOrUnreadable({
+        requestedModel: 'openai/whisper-1:free',
+        kiloCreditsFallback,
+      });
+
+      expect(route).toEqual(
+        kiloCreditsFallback ? { provider: OPENROUTER, userByok: null } : unreadable
+      );
     });
   });
 
@@ -1227,11 +1263,12 @@ describe('getEmbeddingProvider', () => {
       userByok: null,
       isFree: false,
     });
+    storeKeys(key('openrouter'));
     expect(
       await getEmbeddingProvider(freeModel, user, undefined, { kiloCreditsFallback: false })
-    ).toEqual({
-      provider: OPENROUTER,
-      userByok: null,
+    ).toMatchObject({
+      provider: { type: 'openrouter', apiKey: 'sk-openrouter' },
+      userByok: [credential('openrouter')],
       isFree: true,
     });
   });

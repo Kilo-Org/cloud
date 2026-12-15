@@ -12,7 +12,6 @@ import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-s
 import {
   getModelGatewayUserByokProviders,
   getModelInferenceUserByokProviders,
-  isGatewayUserByokEligibleModel,
   type ByokKeyState,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { createByokRouteRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
@@ -37,7 +36,6 @@ import {
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { isByokServableCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
 import {
   getByokPrivateProviderIdOfModel,
   type ByokPrivateProviderId,
@@ -154,24 +152,6 @@ export type RoutePlanInputs = {
 };
 
 /**
- * The providers whose stored key could serve a catalog model through a gateway, unlike direct
- * BYOK, where the model ID itself names the provider.
- */
-async function getGatewayRoutedByokCandidateProviders(
-  requestedModel: string,
-  { includeGatewayKeys }: { includeGatewayKeys: boolean }
-): Promise<UserByokProviderId[]> {
-  // Kilo pays for the auto small free model, so no user key may serve it.
-  if (isAutoSmallFreeModel(requestedModel)) return [];
-  return [
-    ...(await getModelInferenceUserByokProviders(requestedModel)),
-    ...(includeGatewayKeys && (await isGatewayUserByokEligibleModel(requestedModel))
-      ? GatewayUserByokProviderIdSchema.options
-      : []),
-  ];
-}
-
-/**
  * The providers whose keys may serve the model through a gateway. Keys for providers outside the
  * organization allow-list are never decrypted, so a later route that honors the allow-list takes
  * the request, and an undecryptable allowed key still fails closed.
@@ -179,13 +159,15 @@ async function getGatewayRoutedByokCandidateProviders(
 export async function getAllowedGatewayRoutedByokProviders(
   requestedModel: string,
   options: {
-    includeGatewayKeys: boolean;
     getAllowedProviders: () => Promise<ReadonlySet<string> | undefined>;
     onExcludedByPolicy?: (providerIds: UserByokProviderId[]) => void;
   }
 ): Promise<UserByokProviderId[]> {
-  const allProviders = await getGatewayRoutedByokCandidateProviders(requestedModel, options);
-  if (allProviders.length === 0) return [];
+  if (isAutoSmallFreeModel(requestedModel)) return [];
+  const allProviders = [
+    ...(await getModelInferenceUserByokProviders(requestedModel)),
+    ...GatewayUserByokProviderIdSchema.options,
+  ];
   const allowedProviders = await options.getAllowedProviders();
   const allowed = allProviders.filter(providerId =>
     isVercelUserByokProviderAllowed(providerId, allowedProviders)
@@ -255,26 +237,16 @@ function createGatewayKeyDecider(
  * settings page can explain it.
  */
 async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
-  if (!inputs.loadKeys) return [];
+  if (!inputs.loadKeys || isAutoSmallFreeModel(inputs.requestedModel)) return [];
   const { requestedModel, apiKind } = inputs;
   const staticCatalogModels = await getAllowedDirectByokCatalogModels(
     inputs,
     await findDirectByokCatalogModels(requestedModel)
   );
   const gatewayRoutedProviders = await getAllowedGatewayRoutedByokProviders(requestedModel, {
-    includeGatewayKeys: true,
     getAllowedProviders: inputs.getAllowedProviders,
     onExcludedByPolicy: inputs.onExcludedByPolicy,
   });
-  // The owner's private providers are only known from its keys, which a servable catalog id may need.
-  if (
-    staticCatalogModels.length === 0 &&
-    gatewayRoutedProviders.length === 0 &&
-    !(await isByokServableCatalogModelId(requestedModel))
-  ) {
-    return [];
-  }
-
   const keys = await inputs.loadKeys();
   const rank = createByokRouteRank(keys);
   const privateProviders = getByokPrivateProviders(keys);

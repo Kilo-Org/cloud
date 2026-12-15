@@ -2553,15 +2553,20 @@ describe('BYOK Router', () => {
         expect(result.openai).not.toContain(transcriptionEntry);
       });
 
-      test('skips free models and aliases', async () => {
+      test('lists free models under the gateway that serves them and skips aliases', async () => {
         const caller = await createCallerForUser(ownerUser.id);
         const result = await caller.byok.listSupportedModels();
 
         const entries = Object.values(result).flat();
         expect(entries.filter(entry => entry.includes('System One Alias, System One'))).toEqual([]);
-        expect(entries.filter(entry => entry.includes('System One Free, System One'))).toEqual([]);
-        expect(entries.filter(entry => entry.includes('Embedding Free'))).toEqual([]);
-        expect(entries.filter(entry => entry.includes('Transcription Free'))).toEqual([]);
+        expect(result.openrouter).toEqual(
+          expect.arrayContaining([
+            'System One Free, System One (acme/system-one-free:free)',
+            'Embedding Free, embeddings (acme/embedding-free:free)',
+            'Transcription Free, transcription (acme/transcription-free:free)',
+          ])
+        );
+        expect(result['vercel-ai-gateway']).not.toContainEqual(expect.stringContaining(':free'));
       });
 
       test('lists the other models when the transcription models cannot be read', async () => {

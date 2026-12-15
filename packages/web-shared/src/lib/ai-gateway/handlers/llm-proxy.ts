@@ -749,8 +749,7 @@ export async function handleLlmProxyRequest(
     rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
   }
   usageContext.provider = providerContext.provider.type;
-  // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
-  // free class matches the BYOK route's, since catalog-mode keys never serve free models.
+  // A fallback can change the payer, but every route shares the served catalog model's free class.
   usageContext.user_byok = !!providerContext.userByok;
   // A partner route bills its own pricing; the gateway route it fails over to bills the model's.
   usageContext.custom_llm_pricing =

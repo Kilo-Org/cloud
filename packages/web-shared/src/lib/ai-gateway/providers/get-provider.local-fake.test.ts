@@ -22,7 +22,6 @@ import {
   getModelInferenceUserByokProviders,
   getStoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import type * as byokModule from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { ByokDecryption } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as directByokModule from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
@@ -60,6 +59,12 @@ import type { OpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gatewa
 import type { User } from '@kilocode/db/schema';
 import { createAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  getCustomPricingConfig: async () => ({
+    free_models: ['reflection/beam-contributor'],
+    expensive_models: [],
+  }),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => {
   const actual = jest.requireActual<typeof directByokModule>(
     '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
@@ -77,10 +82,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
     organizationId ? { type: 'organization', id: organizationId } : { type: 'user', id: userId },
   getModelInferenceUserByokProviders: jest.fn().mockResolvedValue([]),
   getModelGatewayUserByokProviders: jest.fn().mockResolvedValue([]),
-  isGatewayUserByokEligibleModel: (modelId: string) =>
-    jest
-      .requireActual<typeof byokModule>('@kilocode/web-shared/lib/ai-gateway/byok')
-      .isGatewayUserByokEligibleModel(modelId),
   getByokCredentials: jest.fn().mockResolvedValue({ kind: 'credentials', credentials: [] }),
   getStoredByokKeys: jest.fn(async () => ({
     keys: [],
@@ -463,6 +464,23 @@ describe('getProvider ChatGPT connection routing order', () => {
       kiloUserId: user.id,
       organizationId: null,
     });
+    env.restore();
+  });
+
+  test('Auto Free skips both connected accounts and stored keys', async () => {
+    const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+    storeKeys({ decryptedAPIKey: 'user-vercel-key', providerId: 'openai' });
+    const result = await getProvider(
+      getProviderInput({
+        ...responsesInput('openai/gpt-5-nano'),
+        autoModel: true,
+        autoFree: true,
+      })
+    );
+    expect(await firstRoute(result)).toMatchObject({ provider: OPENROUTER, userByok: null });
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    expect(getStoredByokKeys).not.toHaveBeenCalled();
     env.restore();
   });
 
@@ -903,13 +921,23 @@ describe('getProvider gateway BYOK routing', () => {
     expect(canRouteToVercel).not.toHaveBeenCalled();
   });
 
-  test('skips the key lookup for a free model without inference providers', async () => {
+  test('uses the personal Vercel key for a free Vercel-only model with a BYOK-only provider', async () => {
+    const modelId = 'reflection/beam-contributor';
+    storeKeys(vercelKey);
     jest.mocked(getModelInferenceUserByokProviders).mockResolvedValue([]);
+    jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['vercel-ai-gateway']);
 
-    await resolve(providerInput('minimax/minimax-m2.7:free'));
+    const result = await resolve({
+      ...providerInput(modelId),
+      kiloIgnoredProviders: ['reflection'],
+    });
 
-    expect(getStoredByokKeys).not.toHaveBeenCalled();
-    expect(getModelGatewayUserByokProviders).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      provider: { type: 'vercel', apiKey: vercelKey.decryptedAPIKey },
+      userByok: [vercelKey],
+      isFree: true,
+    });
+    expect(canRouteToVercel).toHaveBeenCalledWith(modelId, undefined);
   });
 });
 
@@ -1321,6 +1349,34 @@ describe('getProvider direct BYOK routing', () => {
     });
     expect(request.body.model).toBe('kimi-k2.6');
     expect(request.body).not.toHaveProperty('provider');
+  });
+
+  test('keeps a free catalog model free across direct BYOK and managed fallback', async () => {
+    jest.mocked(findDirectByokCatalogModels).mockResolvedValue([
+      {
+        provider: directByokProvider('synthetic'),
+        model: directByokModel('hf:vendor/free-model'),
+      },
+    ]);
+    storeKeys({
+      decryptedAPIKey: 'synthetic-key',
+      providerId: 'synthetic',
+      serveCatalogModels: true,
+    });
+    const result = await getProvider(
+      getProviderInput({
+        ...providerInput('vendor/model:free'),
+        byokKiloCreditsFallback: true,
+      })
+    );
+    expectProviderResult(result);
+    const [primary, fallback] = result.routes;
+    expect(await primary()).toMatchObject({ provider: { type: 'direct-byok' }, isFree: true });
+    expect(await fallback?.()).toMatchObject({
+      userByok: null,
+      isFree: true,
+      kiloCreditsFallback: true,
+    });
   });
 
   test('skips catalog-mode keys whose provider the organization policy does not admit before loading them', async () => {

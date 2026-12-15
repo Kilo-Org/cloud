@@ -8432,7 +8432,7 @@ describe('auto routing with organization gateway settings', () => {
       [`${inRegionModel}:free`]: true,
       [`${outOfRegionModel}:free`]: false,
     });
-    // Free models run on Kilo's own accounts, so BYOK keys are not considered.
+    // Auto Free never uses the caller's keys.
     expect(mockedGatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(
       expect.objectContaining({ region: 'eu', loadStoredByokKeys: null }),
       [`${outOfRegionModel}:free`]
@@ -8910,6 +8910,18 @@ describe('auto routing with organization gateway settings', () => {
       expect(keysSeenByRegionCheck).toHaveLength(0);
       expect(keysSeenByProviderSelection).toHaveLength(0);
       expect(mockedGetStoredByokKeys).toHaveBeenCalledTimes(1);
+    });
+
+    it('identifies Auto Free during provider selection even without a sticky session', async () => {
+      mockedApplyResolvedAutoModel.mockImplementation(async (_params, request) => {
+        const model = 'vendor/model:free';
+        request.body.model = model;
+        return { kind: 'ok', resolved: { model } };
+      });
+
+      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(mockedGetProvider).toHaveBeenCalledWith(expect.objectContaining({ autoFree: true }));
     });
 
     it('reads none when nothing consults them', async () => {

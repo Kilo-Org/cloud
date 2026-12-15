@@ -117,7 +117,8 @@ jobs:
       github.ref == 'refs/heads/main'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       artifact_name: ${{ steps.pack.outputs.artifact_name }}
       sha256: ${{ steps.pack.outputs.sha256 }}
@@ -233,6 +234,7 @@ jobs:
     timeout-minutes: 15
     environment:
       name: ${{ inputs.target_environment }}
+      deployment: false
     permissions:
       contents: read
       id-token: write

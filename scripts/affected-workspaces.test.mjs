@@ -1020,3 +1020,35 @@ test('a test runner config change never reaches deployment or readers', () => {
   assert.deepEqual(result.deploy_dirs, []);
   assert.deepEqual(result.own_test_only_dirs, ['services/cloud-agent-next']);
 });
+
+test('deleted files, manifests, and test-named closure files trigger scoped edges', () => {
+  const delResult = selectAffected({
+    items: graphItems,
+    changedFiles: ['services/cloud-agent-next/src/deleted-impl.ts'],
+    deletedFiles: ['services/cloud-agent-next/src/deleted-impl.ts'],
+    dependencyDirs: [],
+    references: graphReferences,
+    targetClosures: graphClosures,
+  });
+  assert.ok(delResult.dirs.includes('apps/web'));
+
+  const pkgResult = graphSelect(['services/cloud-agent-next/package.json']);
+  assert.ok(pkgResult.dirs.includes('apps/web'));
+
+  const testFixtureItems = [
+    workspace('provider', 'services/provider', {}, {}),
+    workspace('consumer', 'services/consumer'),
+  ];
+  const fixtureResult = selectAffected({
+    items: testFixtureItems,
+    changedFiles: ['services/provider/src/__tests__/fixture.ts'],
+    dependencyDirs: [],
+    references: [['services/consumer/src/a.test.ts', 'services/provider/src/__tests__/fixture', false]],
+    targetClosures: {
+      'services/provider/src/__tests__/fixture': closure([
+        'services/provider/src/__tests__/fixture.ts',
+      ]),
+    },
+  });
+  assert.deepEqual(fixtureResult.dirs, ['services/consumer', 'services/provider']);
+});

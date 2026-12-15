@@ -265,46 +265,98 @@ export function isModuleSpecifier(text, index) {
 
 // [file, repository path, read as a path] for every quoted relative path in
 // workspace sources. The last item is false for a module specifier.
+const IGNORE_CONFIG_KEYS = new Set(['testPathIgnorePatterns', 'modulePathIgnorePatterns']);
+
 function ignoredTestConfigRanges(text) {
   const ranges = [];
-  for (const match of text.matchAll(
-    /\b(?:testPathIgnorePatterns|modulePathIgnorePatterns)\s*:\s*\[/g
-  )) {
-    const start = match.index;
-    let i = start + match[0].length - 1;
-    let depth = 0;
-    let quote = null;
-    for (; i < text.length; i++) {
-      const c = text[i];
-      if (quote) {
-        if (c === '\\') i++;
-        else if (c === quote) quote = null;
-        continue;
-      }
-      if (c === "'" || c === '"' || c === '`') {
-        quote = c;
-        continue;
-      }
-      if (c === '/' && text[i + 1] === '/') {
+  const skipWsAndComments = idx => {
+    let i = idx;
+    while (i < text.length) {
+      if (/\s/.test(text[i])) i++;
+      else if (text[i] === '/' && text[i + 1] === '/') {
         i += 2;
         while (i < text.length && text[i] !== '\n') i++;
-        continue;
-      }
-      if (c === '/' && text[i + 1] === '*') {
+      } else if (text[i] === '/' && text[i + 1] === '*') {
         i += 2;
         while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
-        i++;
-        continue;
-      }
-      if (c === '[') depth++;
-      else if (c === ']') {
-        depth--;
-        if (depth === 0) {
-          ranges.push([start, i]);
+        i += 2;
+      } else break;
+    }
+    return i;
+  };
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "'" || c === '"' || c === '`') {
+      const q = c;
+      i++;
+      while (i < text.length) {
+        if (text[i] === '\\') i += 2;
+        else if (text[i] === q) {
+          i++;
           break;
+        } else i++;
+      }
+      continue;
+    }
+    if (c === '/' && text[i + 1] === '/') {
+      i += 2;
+      while (i < text.length && text[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      const start = i;
+      while (i < text.length && /[\w$]/.test(text[i])) i++;
+      const ident = text.slice(start, i);
+      if (!IGNORE_CONFIG_KEYS.has(ident)) continue;
+      let j = skipWsAndComments(i);
+      if (text[j] !== ':') continue;
+      j = skipWsAndComments(j + 1);
+      if (text[j] !== '[') continue;
+      const open = j;
+      let depth = 0;
+      let quote = null;
+      for (; j < text.length; j++) {
+        const ch = text[j];
+        if (quote) {
+          if (ch === '\\') j++;
+          else if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+          quote = ch;
+          continue;
+        }
+        if (ch === '/' && text[j + 1] === '/') {
+          j += 2;
+          while (j < text.length && text[j] !== '\n') j++;
+          continue;
+        }
+        if (ch === '/' && text[j + 1] === '*') {
+          j += 2;
+          while (j < text.length && !(text[j] === '*' && text[j + 1] === '/')) j++;
+          j++;
+          continue;
+        }
+        if (ch === '[') depth++;
+        else if (ch === ']') {
+          depth--;
+          if (depth === 0) {
+            ranges.push([open, j]);
+            i = j + 1;
+            break;
+          }
         }
       }
+      continue;
     }
+    i++;
   }
   return ranges;
 }
@@ -403,26 +455,96 @@ function resolveModuleFile(base) {
   return null;
 }
 
+function skipWsAndCommentsAt(text, idx) {
+  let i = idx;
+  while (i < text.length) {
+    if (/\s/.test(text[i])) i++;
+    else if (text[i] === '/' && text[i + 1] === '/') {
+      i += 2;
+      while (i < text.length && text[i] !== '\n') i++;
+    } else if (text[i] === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i += 2;
+    } else break;
+  }
+  return i;
+}
+
 function moduleSpecifiers(text) {
   const specifiers = [];
   for (const match of text.matchAll(STRING_LITERAL)) {
     if (isModuleSpecifier(text, match.index)) specifiers.push(match[0].slice(1, -1));
   }
   for (const match of text.matchAll(MODULE_CALL)) {
-    const i = match.index + match[0].length;
-    let j = i;
-    while (j < text.length && /\s/.test(text[j])) j++;
-    if (text[j] !== "'" && text[j] !== '"') return null;
+    const j = skipWsAndCommentsAt(text, match.index + match[0].length);
+    const q = text[j];
+    if (q !== "'" && q !== '"') return null;
+    // Scan to closing quote and verify the argument is a standalone literal
+    // (followed by `)` or `,`, not `+` or another computed expression).
+    let k = j + 1;
+    while (k < text.length && text[k] !== q) {
+      if (text[k] === '\\') k += 2;
+      else if (text[k] === '\n') return null;
+      else k++;
+    }
+    if (text[k] !== q) return null;
+    const after = skipWsAndCommentsAt(text, k + 1);
+    if (text[after] !== ')' && text[after] !== ',') return null;
   }
   return specifiers;
 }
 
+// Collect path-alias patterns from a workspace's tsconfig.json and any local
+// extended configs. Returns null (fail closed) if an `extends` target cannot
+// be read locally so inherited aliases are never silently treated as external.
 function workspaceAliasPatterns(dir) {
-  const file = posix.join(dir, 'tsconfig.json');
-  if (!existsSync(file)) return [];
-  const paths = /"paths"\s*:\s*\{([\s\S]*?)\}/.exec(readFileSync(file, 'utf8'))?.[1];
-  if (!paths) return [];
-  return [...paths.matchAll(/"([^"]+)"\s*:\s*\[/g)].map(entry => entry[1]);
+  const start = posix.join(dir, 'tsconfig.json');
+  if (!existsSync(start)) return [];
+  const patterns = new Set();
+  const visited = new Set();
+  const queue = [start];
+  while (queue.length) {
+    const file = queue.pop();
+    if (visited.has(file)) continue;
+    visited.add(file);
+    let text;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      return null;
+    }
+    const paths = /"paths"\s*:\s*\{([\s\S]*?)\}/.exec(text)?.[1];
+    if (paths) {
+      for (const entry of paths.matchAll(/"([^"]+)"\s*:\s*\[/g)) patterns.add(entry[1]);
+    }
+    const extBlock = /"extends"\s*:\s*(\[[\s\S]*?\]|"[^"]*")/.exec(text)?.[1];
+    if (extBlock) {
+      for (const m of extBlock.matchAll(/"([^"]+)"/g)) {
+        const ref = m[1];
+        if (!ref.startsWith('.')) {
+          // Package-based tsconfig extends (e.g. expo/tsconfig.base) may define aliases;
+          // only fail closed if we cannot inspect it under node_modules.
+          const pkgCandidate = posix.join('node_modules', ref.endsWith('.json') ? ref : `${ref}.json`);
+          if (isFile(pkgCandidate)) {
+            queue.push(pkgCandidate);
+            continue;
+          }
+          const pkgJson = posix.join('node_modules', ref, 'tsconfig.json');
+          if (isFile(pkgJson)) {
+            queue.push(pkgJson);
+            continue;
+          }
+          return null;
+        }
+        const raw = posix.normalize(posix.join(posix.dirname(file), ref));
+        const resolved = isFile(raw) ? raw : isFile(`${raw}.json`) ? `${raw}.json` : null;
+        if (!resolved) return null;
+        queue.push(resolved);
+      }
+    }
+  }
+  return [...patterns];
 }
 
 function matchesAlias(specifier, pattern) {
@@ -433,7 +555,7 @@ function matchesAlias(specifier, pattern) {
   );
 }
 
-function collectTargetClosures(items, dirs, references) {
+function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Set()) {
   const nameToDir = new Map(items.map(item => [item.name, item.dir]));
   const packageNames = [...nameToDir.keys()].sort((a, b) => b.length - a.length);
   const aliasCache = new Map();
@@ -463,7 +585,8 @@ function collectTargetClosures(items, dirs, references) {
       if (resolvedOwner && resolvedOwner !== to) return { kind: 'dep', dir: resolvedOwner };
       return { kind: 'file', file: resolved };
     }
-    if (aliasesFor(owner(dirs, file)).some(pattern => matchesAlias(clean, pattern))) return null;
+    const aliases = aliasesFor(owner(dirs, file));
+    if (aliases === null || aliases.some(pattern => matchesAlias(clean, pattern))) return null;
     if (
       clean.startsWith('/') ||
       clean.startsWith('#') ||
@@ -554,6 +677,7 @@ function collectTargetClosures(items, dirs, references) {
     const from = owner(dirs, file);
     const to = owner(dirs, target);
     if (!to || from === to || (asPath && TEST_FILE.test(file))) continue;
+    if (dirtyWorkspaces.has(to)) continue;
     if (seen.has(target)) continue;
     seen.add(target);
     const closure = computeClosure(target);
@@ -568,6 +692,7 @@ export function selectAffected({
   dependencyDirs,
   references,
   targetClosures,
+  deletedFiles = [],
 }) {
   const dirs = items.map(item => item.dir);
   const dirOf = new Map(items.map(item => [item.name, item.dir]));
@@ -663,9 +788,17 @@ export function selectAffected({
       }
       const files = new Set(closure.files ?? []);
       const deps = new Set(closure.workspaces ?? []);
+      const resolutionChanged =
+        deletedFiles.some(file => owner(dirs, file) === to) ||
+        changedFiles.some(
+          file =>
+            file === `${to}/package.json` ||
+            (file.startsWith(`${to}/tsconfig`) && file.endsWith('.json'))
+        );
       const direct =
         dependencyDirs.includes(to) ||
-        spreadFiles.some(changed => reaches(target, changed) || files.has(changed));
+        resolutionChanged ||
+        changedFiles.some(changed => reaches(target, changed) || files.has(changed));
       conditionalRefs.push({
         from,
         testOnly: testOnlyRef,
@@ -944,8 +1077,33 @@ function detect(base, worktree) {
         .filter(Boolean)
     : [];
   const dirs = items.map(item => item.dir);
+  const deletedFiles = valid
+    ? git(
+        'diff',
+        '-z',
+        '--no-renames',
+        '--diff-filter=D',
+        '--name-only',
+        ...(worktree ? [base] : [base, 'HEAD'])
+      )
+        .split('\0')
+        .filter(Boolean)
+    : [];
+  // In commit mode, closures are read from disk; fail closed for any target
+  // workspace with uncommitted working-tree edits so disk state cannot hide a
+  // HEAD dependency.
+  const dirtyWorkspaces = new Set();
+  if (valid && !worktree) {
+    const dirty = git('diff', '-z', '--name-only', 'HEAD').split('\0').filter(Boolean);
+    for (const file of dirty) {
+      const dir = owner(dirs, file);
+      if (dir) dirtyWorkspaces.add(dir);
+    }
+  }
   const references = valid ? relativeReferences(dirs) : [];
-  const targetClosures = valid ? collectTargetClosures(items, dirs, references) : {};
+  const targetClosures = valid
+    ? collectTargetClosures(items, dirs, references, dirtyWorkspaces)
+    : {};
   console.log(
     JSON.stringify({
       base,
@@ -953,7 +1111,14 @@ function detect(base, worktree) {
       // attributing the change, so a consumer that compares this document with
       // another workflow's selection must not read that widening as an answer.
       base_valid: valid,
-      ...selectAffected({ items, changedFiles, dependencyDirs, references, targetClosures }),
+      ...selectAffected({
+        items,
+        changedFiles,
+        dependencyDirs,
+        references,
+        targetClosures,
+        deletedFiles,
+      }),
     })
   );
 }

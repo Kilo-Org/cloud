@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 
 interface ModelSelectionStatusBarProps {
   isVisible: boolean;
+  isSaving?: boolean;
   selectedProvidersCount: number;
   selectedModelsCount: number;
   onSave: () => void;
@@ -14,6 +15,7 @@ interface ModelSelectionStatusBarProps {
 
 export function ModelSelectionStatusBar({
   isVisible,
+  isSaving = false,
   selectedProvidersCount,
   selectedModelsCount,
   onSave,
@@ -21,6 +23,8 @@ export function ModelSelectionStatusBar({
 }: ModelSelectionStatusBarProps) {
   return (
     <div
+      inert={!isVisible}
+      aria-hidden={!isVisible}
       className={cn(
         'bg-accent/95 fixed bottom-6 left-1/2 z-50 mx-6 w-full max-w-6xl -translate-x-1/2 rounded-lg border shadow-2xl backdrop-blur-sm transition-all duration-300 ease-in-out',
         isVisible ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0'
@@ -38,6 +42,7 @@ export function ModelSelectionStatusBar({
           <div className="flex items-center gap-2">
             <Button
               variant="default"
+              disabled={!isVisible || isSaving}
               onClick={onCancel}
               size="sm"
               className="flex items-center gap-2"
@@ -47,6 +52,7 @@ export function ModelSelectionStatusBar({
             </Button>
             <Button
               variant="primary"
+              disabled={!isVisible || isSaving}
               onClick={onSave}
               size="sm"
               className="flex items-center gap-2"

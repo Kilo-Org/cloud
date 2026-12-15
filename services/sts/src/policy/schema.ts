@@ -637,6 +637,30 @@ export const GITHUB_APP_INSTALLATION_NAMES = Object.keys(GITHUB_APP_INSTALLATION
 ];
 
 /**
+ * The one GCP workload that may hold a write `github-app-token` grant, and the only installation
+ * it may write through. The live `kilo-kwf-publisher` App holds no `workflows` permission; this
+ * cap mirrors its installed permissions, so a policy cannot widen the grant past the App (any
+ * other name, `checks`/`statuses` at write, or `workflows`/`administration` at any level, is
+ * refused). `metadata: read` is implicit on every GitHub installation token and never listed.
+ */
+export const KWF_PUBLISHER_WORKLOAD = 'kwf-publisher';
+/** The exact GCP identity the one write grant is pinned to: a workload merely named `kwf-publisher` never qualifies. */
+export const KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL = 'kwf-publisher@kilocode.iam.gserviceaccount.com';
+export const KWF_PUBLISHER_GCP_SUBJECT = '105242345012212103847';
+export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'write'>> = {
+  contents: 'write',
+  pull_requests: 'write',
+  issues: 'write',
+  checks: 'read',
+  statuses: 'read',
+};
+export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = [
+  'contents',
+  'pull_requests',
+  'issues',
+];
+
+/**
  * A permission whose `write` level lets its holder create a credential or grant that outlives the
  * one-hour token (API-token and secret stores, member and role administration, account keys), so
  * no grant may ask for it. Reads of these names are allowed.
@@ -1032,13 +1056,47 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
  * exactly (its workload, repository and ids, environment, ref, workflow file, events, secrets and
  * permissions) is the one way a policy off `main` holds it. A Vercel deployment or GCP workload
  * holds the grant read-only, in production alone (an installation token can write where the App is
- * installed, and a preview deployment runs any pull request's code), and names no run. No grant may
+ * installed, and a preview deployment runs any pull request's code), and names no run. The sole
+ * exception is the `kwf-publisher` GCP workload on the `kwf-publisher` installation, capped to
+ * `KWF_PUBLISHER_PERMISSION_CAPS`; `kwf-readonly` never holds a write on any identity. No grant may
  * hold a permission whose write level can mint or grant a credential that outlives the one-hour
  * token, and every list is explicit (the schema refuses a wildcard).
  */
 function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
+  const isKwfPublisherGrant =
+    entry.installation === 'kwf-publisher' &&
+    identity.kind === 'gcp-oidc' &&
+    policy.workload === KWF_PUBLISHER_WORKLOAD &&
+    identity.serviceAccountEmail === KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL &&
+    identity.subject === KWF_PUBLISHER_GCP_SUBJECT;
+  if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc workload`
+    );
+  }
+  if (entry.installation === 'kwf-publisher') {
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
+      if (cap === undefined || (level === 'write' && cap !== 'write')) {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds ${name} at ${cap ?? 'no access'} only`
+        );
+      }
+    }
+  }
+  if (
+    entry.installation === 'kwf-readonly' &&
+    identity.kind !== 'vercel-oidc' &&
+    identity.kind !== 'gcp-oidc'
+  ) {
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (level === 'write') {
+        problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-readonly holds ${name} at read only`);
+      }
+    }
+  }
   if (identity.kind === 'vercel-oidc' || identity.kind === 'gcp-oidc') {
     if (
       identity.kind === 'gcp-oidc' &&
@@ -1054,7 +1112,10 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       );
     }
     for (const [name, level] of Object.entries(entry.permissions)) {
-      if (level === 'write') {
+      if (
+        level === 'write' &&
+        !(isKwfPublisherGrant && KWF_PUBLISHER_WRITE_PERMISSIONS.includes(name))
+      ) {
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy holds ${name} at read only`
         );
@@ -1109,7 +1170,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
     );
   }
-  if (identity.kind !== 'vercel-oidc' && identity.kind !== 'gcp-oidc') {
+  if ((identity.kind !== 'vercel-oidc' && identity.kind !== 'gcp-oidc') || isKwfPublisherGrant) {
     const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
     for (const [name, level] of Object.entries(permissions)) {
       if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {
@@ -1144,6 +1205,17 @@ const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
 };
 const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+const KILO_STS_DEV_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
+
+function matchesCustomDomainZones(policy: Policy, zones: readonly string[]): boolean {
+  if (!matchesCustomDomainDeployIdentity(policy)) return false;
+  if (sameList(zones, [KILOAPPS_IO_ZONE_ID])) return true;
+  return (
+    policy.workload === 'ci-deploy-sts' &&
+    (sameList(zones, [KILOAPPS_IO_ZONE_ID, KILO_STS_DEV_ZONE_ID]) ||
+      sameList(zones, [KILO_STS_DEV_ZONE_ID]))
+  );
+}
 
 function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
   const { identity } = policy;
@@ -1426,7 +1498,7 @@ function cloudflareDeployProblems(
     if (
       group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
       entry.intendedRoutes.length === 0 &&
-      !(sameList(entry.zones, [KILOAPPS_IO_ZONE_ID]) && matchesCustomDomainDeployIdentity(policy))
+      !matchesCustomDomainZones(policy, entry.zones)
     ) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes or a pinned Custom Domain workload and zone`
@@ -1451,6 +1523,14 @@ function cloudflareDeployProblems(
     }
   }
   for (const zone of entry.zones) {
+    if (
+      zone === KILO_STS_DEV_ZONE_ID &&
+      !(policy.workload === 'ci-deploy-sts' && matchesCustomDomainDeployIdentity(policy))
+    ) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${KILO_STS_DEV_ZONE_ID} (kilo-sts.dev) is reserved for ci-deploy-sts`
+      );
+    }
     for (const environment of policy.environments) {
       if (!pins.allowedZones[environment].includes(zone)) {
         problems.push(

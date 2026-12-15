@@ -209,6 +209,8 @@ describe('AWS compute settings', () => {
     const markup = render();
 
     expect(markup).toContain('AWS compute');
+    expect(markup).toContain('>Beta</span>');
+    expect(markup.indexOf('>Beta</span>')).toBeLessThan(markup.indexOf('Not connected'));
     expect(markup).toContain('Not connected');
     expect(markup).toContain('One private EC2 VM per workspace in your AWS account.');
     expect(markup).toContain('How AWS compute works');

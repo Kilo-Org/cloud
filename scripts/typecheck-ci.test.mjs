@@ -1613,14 +1613,15 @@ test('the web-test shards install the closure their Jest suite reads', () => {
 // The four cloud-agent-next parts run one service suite, and the suite reaches
 // workspaces outside this service by relative path:
 // src/telemetry/report-consumer.glanceable.test.ts reads services/notifications
-// and apps/web, and test/integration/scm-broker-parity.test.ts reads
-// services/git-token-service. A project outside the install scope gets no
-// node_modules to resolve its own imports from, so the install names those
-// closures beside the service and wrapper closures the deploy job already
-// installs. The suites that read packages/cloud-agent-sdk resolve their own
-// imports without that package's node_modules, so it needs no filter. A part
-// that starts reading another workspace widens the filter; it does not restore
-// the recursive workspace install.
+// and apps/web, test/integration/scm-broker-parity.test.ts reads
+// services/git-token-service, and the UTS socket recheck suite binds
+// services/uts-feed's FeedReader entrypoint. A project outside the install
+// scope gets no node_modules to resolve its own imports from, so the install
+// names those closures beside the service and wrapper closures the deploy job
+// already installs. The suites that read packages/cloud-agent-sdk resolve their
+// own imports without that package's node_modules, so it needs no filter. A
+// part that starts reading another workspace widens the filter; it does not
+// restore the recursive workspace install.
 const cloudAgentNextInstall = [
   'pnpm install --frozen-lockfile',
   "--filter 'cloud-agent-next...'",
@@ -1629,6 +1630,7 @@ const cloudAgentNextInstall = [
   "--filter 'cloudflare-git-token-service...'",
   "--filter 'web...'",
   "--filter 'cloudflare-session-ingest...'",
+  "--filter 'cloudflare-uts-feed...'",
   '--filter kilocode-monorepo',
 ].join(' ');
 

@@ -106,7 +106,10 @@ import {
   workspaceMutable,
 } from './workspace-spec.js';
 import type { WorkspaceStopState } from './workspace-stop.js';
-import type { WorkspaceTeardownState } from './workspace-teardown.js';
+import {
+  cancelRetainedWorkspaceRelease,
+  type RetainedWorkspaceReleaseState,
+} from './workspace-teardown.js';
 import type { WrapperLink } from './wrapper-link.js';
 
 /**
@@ -164,6 +167,17 @@ export function createLaunchState() {
 
 type LaunchDatabase = ReturnType<typeof drizzle>;
 
+/**
+ * A started retained-disk release owns the disk, so the create cannot run yet.
+ * It is not a provider failure: the route reports the retryable pending state.
+ */
+class RetainedWorkspaceReleasePendingError extends Error {
+  constructor() {
+    super('The workspace disk is being released');
+    this.name = 'RetainedWorkspaceReleasePendingError';
+  }
+}
+
 /** The owners a create attempt and a launch reconciliation ask. Each answer is read when it is used. */
 export type LaunchOwners = SnapshotStartOwners & {
   launch: ReturnType<typeof createLaunchState>;
@@ -175,7 +189,7 @@ export type LaunchOwners = SnapshotStartOwners & {
   wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
   stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
   prepare: Pick<WorkspacePrepareState, 'authorizes' | 'authorizesClone'>;
-  teardown: Pick<WorkspaceTeardownState, 'retained'>;
+  teardown: RetainedWorkspaceReleaseState;
   routes: {
     /** Sends a preparing route its preparation, unless a launch or a snapshot restore holds it back. */
     sendPrepare(state: AllocationState, route: RouteRecord): void;
@@ -327,6 +341,11 @@ export async function runCreate(
       if (retainedWorkspace && owners.teardown.retained()) {
         throw new ProviderCreationError('stopping');
       }
+      // A release that started owns the disk. Refuse before the provider
+      // lookup, which would advance the teardown outside the alarm's backoff.
+      if (retainedWorkspace && owners.teardown.releaseStarted()) {
+        throw new RetainedWorkspaceReleasePendingError();
+      }
       const verifiedDisk =
         retainedWorkspace && requiresSandboxV1(db)
           ? (await owners.stop.read()).retainedDisk
@@ -401,6 +420,18 @@ export async function runCreate(
           ...owners.provider.setHarness(harness),
           ...owners.wrapper.expect(await hashSandboxCredential(credential)),
         });
+        // The workspace is in use again: cancel the grace timer and reuse the
+        // retained disk. A release that already started owns the disk, so this
+        // create must not reuse it.
+        if (retainedWorkspace) {
+          const cancelled = await cancelRetainedWorkspaceRelease(
+            platform,
+            owners,
+            'workspace_resumed'
+          );
+          if (!cancelled && owners.teardown.releaseStarted())
+            throw new RetainedWorkspaceReleasePendingError();
+        }
         if (providerSupports(pin.provider, 'meteredBilling')) {
           billingAdmissionDeadlineAt = await nativeBillingAdmissionDeadlineAt(
             storage,
@@ -652,6 +683,13 @@ export async function runCreate(
       }
       if (error instanceof WorkspaceStartRefusal && error.refusal.code === 'compute_not_entitled') {
         await owners.routes.failCreation(allocationId, false, 'billing_blocked');
+        return;
+      }
+      if (error instanceof RetainedWorkspaceReleasePendingError) {
+        // The disk is being released. Fail the route with the retryable
+        // pending-disk reason instead of spending the create-attempt budget
+        // on a create that cannot run until the teardown finishes.
+        await owners.routes.failCreation(allocationId, false, 'disk_recovery_pending');
         return;
       }
       if (error instanceof ProviderSnapshotCreationError) {

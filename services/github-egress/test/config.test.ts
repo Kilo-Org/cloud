@@ -23,6 +23,7 @@ describe('readConfig', () => {
       port: DEFAULT_PORT,
       publicUrl: 'https://egress.example.com',
       environments: ['production'],
+      stsAdditionalIssuers: [],
       limits: {
         orgPerMinute: DEFAULT_ORG_REQUESTS_PER_MINUTE,
         callerPerMinute: DEFAULT_CALLER_REQUESTS_PER_MINUTE,
@@ -34,6 +35,15 @@ describe('readConfig', () => {
     });
     expect(DEFAULT_ORG_REQUESTS_PER_MINUTE).toBe(600);
     expect(DEFAULT_CALLER_REQUESTS_PER_MINUTE).toBeGreaterThan(DEFAULT_ORG_REQUESTS_PER_MINUTE);
+  });
+
+  it('reads the secondary STS issuer and refuses one beside no primary', () => {
+    expect(
+      readConfig({ ...BASE, STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev' }).stsAdditionalIssuers
+    ).toEqual(['https://sts.kilo-sts.dev']);
+    expect(() => readConfig({ ...BASE, STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io' })).toThrow(
+      /STS_ISSUER_SECONDARY/
+    );
   });
 
   it('reads every override', () => {
@@ -51,6 +61,7 @@ describe('readConfig', () => {
 
     expect(config.port).toBe(9000);
     expect(config.environments).toEqual(['production']);
+    expect(config.stsAdditionalIssuers).toEqual([]);
     expect(config.limits).toEqual({
       orgPerMinute: 10,
       callerPerMinute: 20,

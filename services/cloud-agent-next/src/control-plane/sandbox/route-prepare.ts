@@ -18,10 +18,15 @@ import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts'
 import { withTimeout } from '@kilocode/worker-utils';
 import { clearNativeBillingAdmissionDeadline } from './native-billing-admission.js';
 import { CloudAgentRunContainerSchema } from '@kilocode/worker-utils/cloud-agent-queue-report';
-import { NATIVE_WAKEUP_DENIALS } from '../../shared/control-plane-permission.js';
+import {
+  NATIVE_WAKEUP_DENIALS,
+  isInteractiveSessionOrigin,
+} from '../../shared/control-plane-permission.js';
 import { ProviderCreationError } from '../../sandbox-control/provider.js';
+import { workspaceResetNotice } from './retained-workspace-release.js';
 import { STARTUP_FAILURES } from '../../sandbox-control/startup-failure.js';
 import type { GrantDiagnostic } from '../../sandbox-control/grant-diagnostic.js';
+import type { WorkspaceTeardownState } from './workspace-teardown.js';
 import { routeNetworkSecretSnapshot } from './network-secret-snapshot.js';
 import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
@@ -82,6 +87,7 @@ import {
   onRouteFailed,
   onWrapperConnected,
   readRoute,
+  rememberInteractiveOrigin,
   routeRetryAllowed,
   routeView,
   type RouteContext,
@@ -219,7 +225,14 @@ export type RouteOwners = Pick<LeaseOwners, 'lease'> &
     stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
     sessions: Pick<
       SessionPeers,
-      'bindLease' | 'bindLeases' | 'claimOwner' | 'notify' | 'owner' | 'peer' | 'retire'
+      | 'bindLease'
+      | 'bindLeases'
+      | 'claimOwner'
+      | 'notify'
+      | 'owner'
+      | 'peer'
+      | 'recordWorkspaceReset'
+      | 'retire'
     >;
     snapshots: Pick<ReturnType<typeof createWorkspaceSnapshotState>, 'fence'>;
     provider: Pick<
@@ -232,6 +245,11 @@ export type RouteOwners = Pick<LeaseOwners, 'lease'> &
     wakeup: Pick<FrameOwners['wakeup'], 'eligibility'>;
     credentials: RouteCredentials;
     attempts: Pick<AttemptAnnouncements, 'track'>;
+    /** The retained-disk release: an interactive origin marks the longer grace, and a started teardown blocks a prepare. */
+    teardown: Pick<
+      WorkspaceTeardownState,
+      'forgetResetMarker' | 'markInteractive' | 'releaseStarted' | 'resetMarker'
+    >;
   };
 
 /**
@@ -400,6 +418,7 @@ function routeContext(
       const socket = owners.wrapper.bound(state);
       if (socket !== null) owners.wrapper.send(socket, { type: 'session.release', sessionId });
     },
+    markInteractive: () => owners.teardown.markInteractive(),
     notify: async (sessionId, update) => {
       owners.sessions.notify(sessionId, {
         kind: 'route',
@@ -473,6 +492,23 @@ export async function runPrepare(
   // Sandbox owner admission: the first prepare names the owner;
   // a later prepare for a different owner is rejected, not silently accepted.
   await owners.sessions.claimOwner(source.userId);
+  // Remember an interactive origin for the release grace period. The stop path
+  // retires this route, so the workspace itself must keep the classification.
+  if (isInteractiveSessionOrigin(source.createdOnPlatform)) owners.teardown.markInteractive();
+  // A started release owns the retained disk. Fail before a route or a create
+  // attempt exists, so the caller gets the retryable pending-disk reason
+  // instead of a create failure that spends its attempt budget.
+  if (owners.teardown.releaseStarted()) {
+    // A fresh refusal id: recovery must not read a repeated refusal as the
+    // earlier attempt's failure and leave the new message queued.
+    const refusalAttemptId = crypto.randomUUID();
+    logControlDiagnostic('route_prepare_refused', {
+      sessionId: spec.sessionId,
+      attemptId: refusalAttemptId,
+      reason: 'disk_recovery_pending',
+    });
+    return { state: 'failed', attemptId: refusalAttemptId, reason: 'disk_recovery_pending' };
+  }
   let state = await owners.allocation.read();
   if (state.kind === 'connected' || state.kind === 'disconnected')
     owners.snapshots.fence('preparation', spec.sessionId);
@@ -673,6 +709,10 @@ export async function runPrepare(
   );
   if (route.state !== 'failed') {
     if (started) await platform.reschedule(state);
+    // A confirmed release leaves one notice for the first interactive resume on
+    // a cold start. Hand it to this attempt and drop the marker so a later
+    // retry or send cannot repeat it.
+    if (started && state.kind === 'stopped') await recordWorkspaceResetNotice(owners, route);
     if (state.kind === 'stopped') {
       await platform.dispatch({
         type: 'ensure',
@@ -730,6 +770,24 @@ export async function withContainer<T extends ControlPlaneRouteUpdate>(
       .warn('Sandbox runtime metadata could not be projected; the route is unaffected');
     return view;
   }
+}
+
+/**
+ * Offers the one-time reset notice to the Session DO for the current turn. The
+ * marker is dropped only when the Session DO confirms that it stored the step
+ * for an open turn. Both the first prepare of a stopped allocation and the
+ * first delivery to a branch-woken ready route call this.
+ */
+async function recordWorkspaceResetNotice(owners: RouteOwners, route: RouteRecord): Promise<void> {
+  if (!isInteractiveSessionOrigin(route.credentialSource?.createdOnPlatform)) return;
+  const reset = owners.teardown.resetMarker();
+  if (reset === undefined) return;
+  const recorded = await owners.sessions.recordWorkspaceReset(
+    route.sessionId,
+    route.attemptId,
+    workspaceResetNotice(reset.graceMs)
+  );
+  if (recorded) owners.teardown.forgetResetMarker();
 }
 
 export async function runDeliver(
@@ -809,6 +867,10 @@ export async function runDeliver(
   // the current canonical before the prompt so it never runs on a superseded
   // handle.
   if (adopted) await owners.credentials.ensureCurrent(payload.sessionId, state);
+
+  // A branch operation can wake the runtime before the first turn exists. The
+  // first send then arrives on a ready route, so the notice is offered here.
+  await recordWorkspaceResetNotice(owners, route);
 
   let pendingNote = await pendingCommandFailureNote(storage, payload.sessionId, route.attemptId);
   for (const message of payload.messages) {
@@ -1405,7 +1467,7 @@ export async function retireRoute(
   db: RouteDatabase,
   owners: RouteOwners,
   sessionId: string
-): Promise<void> {
+): Promise<boolean> {
   owners.sessions.retire(sessionId);
   await forgetCommandFailureNote(storage, sessionId);
   owners.snapshots.fence('release', sessionId);
@@ -1417,13 +1479,14 @@ export async function retireRoute(
     // sessions' routes share, and a transient provider failure there would
     // stop the sandbox over a release this session does not own.
     await platform.reschedule();
-    return;
+    return false;
   }
   // A shared canonical handle survives on the other members, so removing
   // this route's path rules is not worth a policy rebuild: a transient
   // provider failure there would stop the sandbox and kill the survivor. The
   // facade already denies the released root. Last-member release, a real
   // alias retirement and wrapper replacement still rebuild fail-closed.
+  rememberInteractiveOrigin([released], () => owners.teardown.markInteractive());
   const sharedHandleSurvives = sharedCanonicalHandleSurvivesRelease(released.grant, sessionId);
   await deleteRoute(db, storage.kv, sessionId);
   if (released.state === 'preparing') {
@@ -1442,4 +1505,5 @@ export async function retireRoute(
   if (socket !== null) {
     owners.wrapper.send(socket, { type: 'session.release', sessionId });
   }
+  return true;
 }

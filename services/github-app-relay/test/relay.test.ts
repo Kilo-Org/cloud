@@ -360,6 +360,106 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(stsAppAssertionInstallation(stsAppAssertion({ iss: 'other-client' }))).toBeNull();
   });
 
+  it('resolves kwf-publisher to its own client id, installation, owner and slug, and refuses cross-App assertions on its mint path', async () => {
+    const pub = STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher'];
+    expect(pub).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-publisher',
+      clientId: 'Iv23lijtA0k2aHGkvemj',
+      installationId: 193195957,
+    });
+    const pubPath = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${pub.installationId}/access_tokens`;
+    expect(matchStsGithubAppTarget(pubPath)).toEqual({
+      matched: true,
+      allowed: true,
+      route: {
+        name: 'sts-access-tokens',
+        method: 'POST',
+        upstreamPath: `/app/installations/${pub.installationId}/access_tokens`,
+        installationName: 'kwf-publisher',
+      },
+    });
+    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: pub.clientId }))).toBe(
+      'kwf-publisher'
+    );
+
+    const permissions = {
+      contents: 'write',
+      pull_requests: 'write',
+      issues: 'write',
+      checks: 'read',
+      statuses: 'read',
+    } as const;
+    const { relay, upstream } = setup(
+      async url => {
+        if (url.endsWith('/orgs/Kilo-Org/installation')) {
+          return Response.json({
+            id: pub.installationId,
+            app_slug: pub.appSlug,
+            account: { login: pub.owner },
+          });
+        }
+        return Response.json(
+          {
+            token: INSTALLATION_TOKEN,
+            expires_at: STS_EXPIRY,
+            permissions: { ...permissions, metadata: 'read' },
+            repositories: [{ full_name: 'Kilo-Org/cloud' }],
+            repository_selection: 'selected',
+          },
+          { status: 201 }
+        );
+      },
+      { now: () => STS_NOW }
+    );
+    const stsAuth = `Bearer ${await stsMintToken(production)}`;
+    const pubAssertion = stsAppAssertion({ iss: pub.clientId });
+
+    const lookup = await relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: stsAuth,
+        authorization: pubAssertion,
+      })
+    );
+    expect(lookup.status).toBe(200);
+    expect(await lookup.json()).toEqual({
+      id: pub.installationId,
+      app_slug: pub.appSlug,
+      account: { login: pub.owner },
+    });
+
+    const mint = await relay(
+      request(
+        pubPath,
+        { [RELAY_AUTHORIZATION_HEADER]: stsAuth, authorization: pubAssertion },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['cloud'], permissions }),
+        }
+      )
+    );
+    expect(mint.status).toBe(201);
+    expect(upstream.map(call => call.url)).toEqual([
+      'https://api.github.com/orgs/Kilo-Org/installation',
+      `https://api.github.com/app/installations/${pub.installationId}/access_tokens`,
+    ]);
+
+    // A maintainer assertion on the publisher mint path never reaches GitHub.
+    const refused = await relay(
+      request(
+        pubPath,
+        { [RELAY_AUTHORIZATION_HEADER]: stsAuth, authorization: stsAppAssertion() },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['cloud'], permissions }),
+        }
+      )
+    );
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('github_authorization_invalid');
+    expect(upstream).toHaveLength(2);
+  });
+
   it('relays kwf-readonly installation lookup and mint, and refuses cross-App assertions', async () => {
     const kwf = STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'];
     const kwfMintPath = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${kwf.installationId}/access_tokens`;

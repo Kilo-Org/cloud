@@ -1,10 +1,10 @@
 /* eslint-disable max-lines -- One suite drives the shared leave guard through every edit path of this form (an edit, Cancel, a settled save, a rebasing refetch); splitting it would duplicate the mocked data layer and fixture. */
 // The providers-and-models form keeps a draft that only saves on request, so
 // Back must not drop it silently. This suite drives the shared leave guard
-// through the form's own edit paths — a deny-list toggle, Cancel, a settled
+// through the form's own edit paths — a model toggle, Cancel, a settled
 // save, a refetch that rebases the form — against the real
 // `useMetadataLeaveGuard`, with the navigator's removal request mocked the way
-// `guardrails-screen.guard.mounted.test.tsx` drives it. The deny list is a
+// `guardrails-screen.guard.mounted.test.tsx` drives it. The model list is a
 // stub that forwards its `onChange`, so the suite exercises the form's dirty
 // accounting, not the list's own rows (they have their own suite).
 //
@@ -31,6 +31,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 type FormProps = Readonly<{
   canEdit: boolean;
   providerAllowList: readonly string[] | undefined;
+  modelAllowList?: readonly string[];
   modelDenyList: readonly string[];
 }>;
 
@@ -47,7 +48,7 @@ const h = vi.hoisted(() => ({
   mutateAsync: vi.fn(),
   /** Whether the screen still holds the focused route; a granted pop clears it. */
   routeFocused: true,
-  /** The edit callback the stubbed deny list forwards to the form. */
+  /** The edit callback the stubbed model list forwards to the form. */
   listOnChange: null as ((next: ModelAccessDraft) => void) | null,
   /** The stored draft's own clear, so a Discard can be asserted against it. */
   draftClear: vi.fn(),
@@ -100,12 +101,12 @@ vi.mock('@/lib/persist/drafts', () => ({
 vi.mock('@/components/organization/model-access-lists', async () => {
   const { createElement: render } = await import('react');
   return {
-    ModelDenyList: (props: {
+    ModelAllowList: (props: {
       draft: ModelAccessDraft;
       onChange: (next: ModelAccessDraft) => void;
     }) => {
       h.listOnChange = props.onChange;
-      return render('ModelDenyList', props);
+      return render('ModelAllowList', props);
     },
     ProviderAllowList: 'ProviderAllowList',
   };
@@ -231,10 +232,10 @@ async function pressSave(root: TestNode): Promise<void> {
 
 /** The one edit the suite makes: deny a model a remaining provider still serves. */
 function denyOneModel(root: TestNode): void {
-  const list = findAll(root, 'ModelDenyList')[0];
+  const list = findAll(root, 'ModelAllowList')[0];
   const onChange = h.listOnChange;
   if (!list || !onChange) {
-    throw new Error('the deny list did not render');
+    throw new Error('the model list did not render');
   }
   act(() => {
     onChange(toggleModel(list.props.draft as ModelAccessDraft, 'anthropic/claude', false));
@@ -296,7 +297,7 @@ beforeEach(() => {
   h.guard.enabled = false;
   h.guard.handler = undefined;
   h.mutateAsync.mockReset();
-  h.mutateAsync.mockResolvedValue(undefined);
+  h.mutateAsync.mockResolvedValue({ settings: { model_allow_list: ['openai/gpt'] } });
   h.listOnChange = null;
   h.moveProps = null;
 });
@@ -320,6 +321,15 @@ describe('ModelAccessForm leave guard', () => {
     denyOneModel(root);
 
     expect(h.guard.enabled).toBe(true);
+  });
+
+  it('guards an explicit disable even when the unseen model already looked off', async () => {
+    const root = await mountForm({ modelAllowList: ['openai/gpt'] });
+    expect(h.guard.enabled).toBe(false);
+    denyOneModel(root);
+    expect(h.guard.enabled).toBe(true);
+    pressLabelledButton(root, i18n.t('common.cancel'));
+    expect(h.guard.enabled).toBe(false);
   });
 
   it('asks Keep editing / Discard on Back from a dirty draft, and Keep editing keeps the edit', async () => {
@@ -455,7 +465,7 @@ describe('ModelAccessForm leave guard', () => {
 
     // The evidence the gate reads: the form disables the lists it would
     // otherwise let a manager edit, so the viewer cannot make a draft.
-    expect(findAll(root, 'ModelDenyList')[0]?.props.disabled).toBe(true);
+    expect(findAll(root, 'ModelAllowList')[0]?.props.disabled).toBe(true);
 
     // Drive the edit path anyway. A form that armed the guard regardless of the
     // viewer would prompt here, and this is the only state in which the route

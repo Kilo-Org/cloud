@@ -2,6 +2,7 @@ import { STS_GITHUB_APP_RELAY_INSTALLATIONS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   GITHUB_APP_INSTALLATIONS,
+  KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
   KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   MINTING_SECRET_NAMES,
 } from '../../src/constants';
@@ -582,6 +583,118 @@ secrets: []
     });
     expect(KWF_READONLY_APP_PRIVATE_KEY_SECRET).toBe('KWF_READONLY_APP_PRIVATE_KEY');
     expect(MINTING_SECRET_NAMES).toContain('KWF_READONLY_APP_PRIVATE_KEY');
+  });
+
+  it('pins kwf-publisher to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kwf-publisher']).toEqual({
+      clientId: 'Iv23lijtA0k2aHGkvemj',
+      owner: 'Kilo-Org',
+      slug: 'kilo-kwf-publisher',
+      privateKeySecret: 'KWF_PUBLISHER_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-publisher',
+      clientId: 'Iv23lijtA0k2aHGkvemj',
+      installationId: 193195957,
+    });
+    expect(KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET).toBe('KWF_PUBLISHER_APP_PRIVATE_KEY');
+    expect(MINTING_SECRET_NAMES).toContain('KWF_PUBLISHER_APP_PRIVATE_KEY');
+  });
+
+  it('admits kwf-publisher writes only for the kwf-publisher GCP workload and refuses forbidden permissions and the minting key', () => {
+    const publisherPolicy = (
+      workload: string,
+      installation: string,
+      permissions: string,
+      secrets: string,
+      serviceAccountEmail = `${workload}@kilocode.iam.gserviceaccount.com`,
+      subject = '105242345012212103847'
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: ${serviceAccountEmail}
+  subject: '${subject}'
+secrets: ${secrets}
+dynamic:
+  - grant: github-app-token
+    installation: ${installation}
+    repositories: [Kilo-Org/cloud]
+    permissions:
+${permissions}
+    maxPerHour: 30
+`;
+    const publisherPermissions = `      contents: write
+      pull_requests: write
+      issues: write
+      checks: read
+      statuses: read`;
+    expect(
+      problems(publisherPolicy('kwf-publisher', 'kwf-publisher', publisherPermissions, '[]'))
+    ).toEqual([]);
+    // The same write grant on kwf-readonly, or kwf-publisher for another workload, is refused.
+    expect(
+      problems(publisherPolicy('kwf-publisher', 'kwf-readonly', publisherPermissions, '[]'))
+    ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds contents at read only`);
+    expect(
+      problems(publisherPolicy('kwf-fixer', 'kwf-publisher', publisherPermissions, '[]'))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc workload`
+    );
+    // A workload merely named kwf-publisher under another GCP identity is refused too: the
+    // exact service account and subject are pinned.
+    for (const [serviceAccountEmail, subject] of [
+      ['other-publisher@kilocode.iam.gserviceaccount.com', '105242345012212103847'],
+      ['kwf-publisher@kilocode.iam.gserviceaccount.com', '102614159542622075779'],
+    ] as const) {
+      expect(
+        problems(
+          publisherPolicy(
+            'kwf-publisher',
+            'kwf-publisher',
+            publisherPermissions,
+            '[]',
+            serviceAccountEmail,
+            subject
+          )
+        ),
+        `${serviceAccountEmail}/${subject}`
+      ).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc workload`
+      );
+    }
+    for (const [name, cap] of [
+      ['workflows', 'no access'],
+      ['administration', 'no access'],
+      ['checks', 'read'],
+      ['statuses', 'read'],
+    ] as const) {
+      expect(
+        problems(publisherPolicy('kwf-publisher', 'kwf-publisher', `      ${name}: write`, '[]')),
+        name
+      ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher holds ${name} at ${cap} only`);
+    }
+    expect(
+      problems(
+        publisherPolicy('kwf-publisher', 'kwf-publisher', `      administration: write`, '[]')
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission administration at write can outlive the token`
+    );
+    expect(
+      problems(
+        publisherPolicy(
+          'kwf-publisher',
+          'kwf-publisher',
+          publisherPermissions,
+          '[KWF_PUBLISHER_APP_PRIVATE_KEY]'
+        )
+      )
+    ).toContain(
+      'secret KWF_PUBLISHER_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
+    );
   });
 
   it('admits checks and statuses read on kwf-readonly for a GCP workload and refuses writes and the minting key as a bundle secret', () => {

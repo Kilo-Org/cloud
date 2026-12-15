@@ -17,6 +17,7 @@ import {
   GITHUB_APP_PRIVATE_KEY_SECRET,
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+  KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
   KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   MINTING_FOLDER,
 } from '../../src/constants';
@@ -45,6 +46,9 @@ const INSTALLATION_ID = 77;
 const KWF_CLIENT_ID = 'Iv23liMlEYSrUC604QEa';
 const KWF_INSTALLATION_ID = 192631215;
 const KWF_SLUG = 'kilo-kwf-readonly';
+const PUB_CLIENT_ID = 'Iv23lijtA0k2aHGkvemj';
+const PUB_INSTALLATION_ID = 193195957;
+const PUB_SLUG = 'kilo-kwf-publisher';
 /** The installation's owner: every repository in the grant must belong to it. */
 const OWNER = 'Kilo-Org';
 const TOKEN_PATH = '/v1/ci/github-app-token';
@@ -252,6 +256,15 @@ function installFakes(
                   secretPath: MINTING_FOLDER,
                   secretValueHidden: false,
                 },
+                {
+                  id: 'kwf-publisher-key-id',
+                  secretKey: KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
+                  secretValue: pubKey.pem,
+                  version: 3,
+                  type: 'shared',
+                  secretPath: MINTING_FOLDER,
+                  secretValueHidden: false,
+                },
               ]
             : [];
         return Response.json({ secrets, imports: [] });
@@ -296,12 +309,19 @@ function installFakes(
             slug: KWF_SLUG,
             installationId: KWF_INSTALLATION_ID,
           }
-        : {
-            publicKey,
-            clientId: CLIENT_ID,
-            slug: 'kilo-maintainer',
-            installationId: INSTALLATION_ID,
-          };
+        : iss === PUB_CLIENT_ID
+          ? {
+              publicKey: pubKey.publicKey,
+              clientId: PUB_CLIENT_ID,
+              slug: PUB_SLUG,
+              installationId: PUB_INSTALLATION_ID,
+            }
+          : {
+              publicKey,
+              clientId: CLIENT_ID,
+              slug: 'kilo-maintainer',
+              installationId: INSTALLATION_ID,
+            };
     const jwtIss = (value: string | null): unknown => {
       if (value === null) return null;
       try {
@@ -364,7 +384,8 @@ function installFakes(
     }
     if (
       (path === `/app/installations/${INSTALLATION_ID}/access_tokens` ||
-        path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens`) &&
+        path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens` ||
+        path === `/app/installations/${PUB_INSTALLATION_ID}/access_tokens`) &&
       method === 'POST'
     ) {
       if (faults.createStatus !== 200) {
@@ -390,7 +411,9 @@ function installFakes(
       const pathApp = appFor(
         path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens`
           ? KWF_CLIENT_ID
-          : CLIENT_ID
+          : path === `/app/installations/${PUB_INSTALLATION_ID}/access_tokens`
+            ? PUB_CLIENT_ID
+            : CLIENT_ID
       );
       if (app.clientId !== pathApp.clientId) {
         return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
@@ -447,6 +470,7 @@ let github: TestProvider;
 let vercel: TestProvider;
 let key: { publicKey: CryptoKey; pem: string };
 let kwfKey: { publicKey: CryptoKey; pem: string };
+let pubKey: { publicKey: CryptoKey; pem: string };
 
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, config.issuer);
@@ -455,6 +479,8 @@ beforeAll(async () => {
   key = { publicKey: pair.publicKey, pem: await exportPKCS8(pair.privateKey) };
   const kwfPair = await generateKeyPair('RS256', { extractable: true });
   kwfKey = { publicKey: kwfPair.publicKey, pem: await exportPKCS8(kwfPair.privateKey) };
+  const pubPair = await generateKeyPair('RS256', { extractable: true });
+  pubKey = { publicKey: pubPair.publicKey, pem: await exportPKCS8(pubPair.privateKey) };
   GithubAppTokenDO.policyIndexOverride = authority.policies;
 });
 
@@ -1925,6 +1951,168 @@ dynamic:
         requestedAt: Date.now(),
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('mints for kwf-publisher with its own key, client id and installation, and refuses workflows write', async () => {
+    const pubIndex = loadPolicies({
+      'kwf-publisher.yaml': `
+workload: kwf-publisher
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
+  subject: '105242345012212103847'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      checks: read
+      statuses: read
+    maxPerHour: 30
+`,
+    });
+    const policy = pubIndex.get('production', 'kwf-publisher');
+    const pubGrant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (pubGrant === undefined) throw new Error('no kwf-publisher grant');
+    expect(pubGrant.installation).toBe('kwf-publisher');
+    GithubAppTokenDO.policyIndexOverride = {
+      ...pubIndex,
+      get: (_environment, workload) => pubIndex.get('production', workload),
+    };
+    const installed = fake();
+    const caller = {
+      workload: 'kwf-publisher',
+      identity: 'gcp',
+      channel: 'http',
+      run: null,
+    } as const;
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(pubIndex, 'production', 'kwf-publisher'),
+      caller,
+      grant: pubGrant,
+      repositories: ['Kilo-Org/bouncer'],
+      permissions: { contents: 'write', pull_requests: 'write', checks: 'read' },
+      requestedAt: Date.now(),
+    });
+    expect(result.status).toBe('minted');
+    const lookup = installed.calls.find(call => call.method === 'GET');
+    expect(decodeJwt(lookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: PUB_CLIENT_ID,
+    });
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.path).toBe(`/app/installations/${PUB_INSTALLATION_ID}/access_tokens`);
+    expect(create?.body).toEqual({
+      repositories: ['bouncer'],
+      permissions: { contents: 'write', pull_requests: 'write', checks: 'read' },
+    });
+    expect(
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(pubIndex, 'production', 'kwf-publisher'),
+        caller,
+        grant: pubGrant,
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { workflows: 'write' },
+        requestedAt: Date.now(),
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('refuses a synthetic kwf-publisher grant over the runtime cap and a non-publisher GCP caller, even if the loader were bypassed', async () => {
+    const pubIndex = loadPolicies({
+      'kwf-publisher.yaml': `
+workload: kwf-publisher
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
+  subject: '105242345012212103847'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      checks: read
+      statuses: read
+    maxPerHour: 30
+`,
+      'kwf-fixer.yaml': `
+workload: kwf-fixer
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-fixer@kilocode.iam.gserviceaccount.com
+  subject: '102614159542622075779'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-readonly
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: read
+    maxPerHour: 30
+`,
+    });
+    const pubPolicy = pubIndex.get('production', 'kwf-publisher');
+    const pubGrant = pubPolicy === null ? undefined : githubAppTokenGrant(pubPolicy);
+    if (pubGrant === undefined) throw new Error('no kwf-publisher grant');
+    // Compiled grants come from policyIndexOverride, not the loader: swapping the grant a
+    // workload's compiled policy carries is exactly a loader bypass, and the DO cap must hold.
+    const syntheticOverride = (workload: string, grant: GithubAppTokenGrant): PolicyIndex => ({
+      ...pubIndex,
+      get: (_environment, name) => {
+        const policy = pubIndex.get('production', name);
+        return policy !== null && name === workload ? { ...policy, dynamic: [grant] } : policy;
+      },
+    });
+    fake();
+    const mintAs = async (
+      workload: string,
+      grant: GithubAppTokenGrant,
+      permissions: Record<string, 'read' | 'write'>
+    ) =>
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(pubIndex, 'production', workload),
+        caller: { workload, identity: 'gcp', channel: 'http', run: null },
+        grant,
+        repositories: ['Kilo-Org/bouncer'],
+        permissions,
+        requestedAt: Date.now(),
+      });
+
+    // A bypassed grant carrying workflows: write is denied at the runtime cap, both when the
+    // request asks for it and when a narrower request would hide it in the grant alone.
+    const overCapGrant: GithubAppTokenGrant = {
+      ...pubGrant,
+      permissions: { ...pubGrant.permissions, workflows: 'write' },
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('kwf-publisher', overCapGrant);
+    expect(await mintAs('kwf-publisher', overCapGrant, { workflows: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+    expect(await mintAs('kwf-publisher', overCapGrant, { contents: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+
+    // A non-kwf-publisher GCP caller holding a bypassed kwf-publisher grant is denied too.
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('kwf-fixer', pubGrant);
+    expect(await mintAs('kwf-fixer', pubGrant, { contents: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
   });
 
   it('counts a runless caller against maxPerHour alone', async () => {

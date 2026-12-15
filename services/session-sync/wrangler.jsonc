@@ -37,6 +37,7 @@
   "vars": {
     "ENVIRONMENT": "production",
     "STS_ENVIRONMENT": "production",
+    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
     "STS_RESOURCE_ORIGIN": "https://session-sync.kiloapps.io",
     "USER_TENANT_SESSIONS": "10000",
     "USER_TENANT_BYTES": "107374182400",

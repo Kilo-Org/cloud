@@ -6,6 +6,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Table,
@@ -42,6 +43,7 @@ export function ProviderDetailsDialog({
   enabledProviderSlugs,
   infoProviderModels,
   allowedModelIds,
+  pendingAutoEnable,
   isKiloByokOnlyOffering,
   formatPriceCompact,
   onToggleProviderEnabled,
@@ -56,6 +58,7 @@ export function ProviderDetailsDialog({
   enabledProviderSlugs: ReadonlySet<string>;
   infoProviderModels: ReadonlyArray<ProviderModelRow>;
   allowedModelIds: ReadonlySet<string>;
+  pendingAutoEnable?: ReadonlySet<string>;
   isKiloByokOnlyOffering: IsKiloByokOnlyOffering;
   formatPriceCompact: (raw: string) => string;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
@@ -69,7 +72,9 @@ export function ProviderDetailsDialog({
   const providerModelIds = infoProviderModels.map(model => model.modelId);
   const hasModels = providerModelIds.length > 0;
   const allModelsAllowed = providerModelIds.every(modelId => allowedModelIds.has(modelId));
-  const noModelsAllowed = providerModelIds.every(modelId => !allowedModelIds.has(modelId));
+  const noModelsAllowed = providerModelIds.every(
+    modelId => !allowedModelIds.has(modelId) && !pendingAutoEnable?.has(modelId)
+  );
 
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
@@ -212,6 +217,13 @@ export function ProviderDetailsDialog({
                           />
                         </div>
                         <div className="text-muted-foreground mt-0.5 text-xs">{model.modelId}</div>
+                        {pendingAutoEnable?.has(model.modelId) && (
+                          <PendingModelNotice
+                            onKeepDisabled={
+                              canEdit ? () => onToggleModelAllowed(model.modelId, false) : undefined
+                            }
+                          />
+                        )}
                       </TableCell>
                       {infoProvider?.byokOnly || kiloByokOnly ? (
                         <TableCell colSpan={2}>

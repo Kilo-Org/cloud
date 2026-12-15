@@ -25,6 +25,12 @@ describe('immediateFailureText', () => {
     );
   });
 
+  it('shows the disk release retry copy before a message settles', () => {
+    expect(immediateFailureText('disk_recovery_pending')).toBe(
+      'The workspace disk is being released. Send a new message in a few minutes.'
+    );
+  });
+
   it('keeps other reasons and free text unchanged until settlement', () => {
     expect(immediateFailureText('sandbox_create_failed')).toBe('sandbox_create_failed');
     expect(immediateFailureText('A specific failure')).toBe('A specific failure');

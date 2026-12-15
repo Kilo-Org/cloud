@@ -237,7 +237,14 @@ export function instrumentCloudAgentDurableObject<
         }),
         target
       );
-      const instance = Reflect.construct(instrumented, args, newTarget) as T;
+      // `instrumentPrototypeMethods` also makes the SDK append a trailing trace-metadata
+      // argument to every RPC the instrumented `env` makes. A callee that reads a trailing
+      // parameter reads that object as its value; the UTS feed reads it as an STS `auth` token
+      // and refuses the read as malformed auth, which closes every open chat stream it rechecks.
+      // The feed binding therefore reaches the Durable Object as the deployment bound it.
+      const platformEnv: Env =
+        env.UTS_FEED === undefined ? env : envWithPlainFeed(env, env.UTS_FEED);
+      const instance = Reflect.construct(instrumented, [ctx, platformEnv], newTarget) as T;
       const propagated = new WeakSet<object>();
       return new Proxy(instance, {
         get(targetInstance, property, receiver) {
@@ -253,6 +260,64 @@ export function instrumentCloudAgentDurableObject<
           return value;
         },
       });
+    },
+  });
+}
+
+/**
+ * One plain forwarder per bound feed binding: `feedReaderSources` and every other
+ * binding-keyed cache assume a Worker's service binding is stable for the isolate's lifetime,
+ * so one binding keeps one forwarder identity here too.
+ */
+const plainFeeds = new WeakMap<object, NonNullable<Env['UTS_FEED']>>();
+
+type WidgetRevocations = NonNullable<NonNullable<Env['UTS_FEED']>['widgetRevocations']>;
+
+/**
+ * Whether the binding exposes its widget-grant read. An RPC binding answers every property access
+ * with a stub method, so the contract's optional method reads as present on one and absent on a
+ * plain test binding.
+ */
+function hasWidgetRevocations(feed: NonNullable<Env['UTS_FEED']>): boolean {
+  const method: unknown = Reflect.get(feed, 'widgetRevocations');
+  return typeof method === 'function';
+}
+
+/** The feed binding's forwarder, created once per binding object. */
+function plainFeedFor(feed: NonNullable<Env['UTS_FEED']>): NonNullable<Env['UTS_FEED']> {
+  const held = plainFeeds.get(feed);
+  if (held !== undefined) return held;
+  const plain: NonNullable<Env['UTS_FEED']> = {
+    head: (...args) => feed.head(...args),
+    list: (...args) => feed.list(...args),
+    bootstrap: (...args) => feed.bootstrap(...args),
+    jwks: (...args) => feed.jwks(...args),
+    // An RPC method runs only when it is called on its stub, so this keeps the call on `feed`
+    // rather than invoking a function extracted from it.
+    ...(hasWidgetRevocations(feed)
+      ? {
+          widgetRevocations: (...args: Parameters<WidgetRevocations>) =>
+            (feed.widgetRevocations as WidgetRevocations)(...args),
+        }
+      : {}),
+  };
+  plainFeeds.set(feed, plain);
+  return plain;
+}
+
+/**
+ * The Durable Object's `env` with its UTS feed binding behind a plain forwarder, which the SDK
+ * does not recognize as an RPC binding and so does not wrap. Every feed read, including the
+ * widget-grant read, reaches the real binding with exactly the arguments the caller supplied,
+ * and every other binding keeps its instrumentation.
+ */
+function envWithPlainFeed(env: Env, feed: NonNullable<Env['UTS_FEED']>): Env {
+  const plain = plainFeedFor(feed);
+  return new Proxy(env, {
+    get(target, property, receiver) {
+      if (property === 'UTS_FEED') return plain;
+      const value: unknown = Reflect.get(target, property, receiver);
+      return value;
     },
   });
 }

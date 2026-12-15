@@ -1,7 +1,7 @@
 import 'server-only';
 
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, stsAdditionalIssuers } from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource, type Verifier, type VerifyResult } from '@kilocode/verify';
 import {
   internalCredentialAcceptance,
@@ -83,12 +83,26 @@ export function productionStsRoute(config: {
     },
     async verify(authorization) {
       if (!isProduction()) return null;
-      verifier ??= createVerifier({
-        audience,
-        environment: 'production',
-        sts: { issuer, jwks: httpJwksSource(issuer) },
-        resourceMetadataUrl: metadataUrl,
-      });
+      if (verifier === undefined) {
+        const additionalIssuers = stsAdditionalIssuers(
+          'production',
+          issuer,
+          process.env.STS_ISSUER_SECONDARY
+        );
+        // A misconfigured secondary fails closed: production is pinned to `sts-only`, so no
+        // verifier here means the caller refuses the request instead of using a shared secret.
+        if (additionalIssuers === null) return null;
+        verifier = createVerifier({
+          audience,
+          environment: 'production',
+          sts: {
+            issuer,
+            ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
+            jwks: httpJwksSource(issuer),
+          },
+          resourceMetadataUrl: metadataUrl,
+        });
+      }
       return await verifier.verify(authorization, { issuer: 'sts', scope }, { waitUntil });
     },
   };

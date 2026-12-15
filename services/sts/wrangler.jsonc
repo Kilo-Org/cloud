@@ -43,6 +43,11 @@
       "zone_name": "kiloapps.io",
       "custom_domain": true,
     },
+    {
+      "pattern": "sts.kilo-sts.dev",
+      "zone_name": "kilo-sts.dev",
+      "custom_domain": true,
+    },
   ],
   // The UTS verifier sources (staff tokens): the key set and the signed revocation feed. STS
   // reads the verifier methods only; the feed admits this deployed name in production
@@ -58,8 +63,9 @@
   "vars": {
     "STS_ENVIRONMENT": "production",
     "STS_ISSUER": "https://sts.kiloapps.io",
-    // Dedicated-zone cutover prep (README "Dedicated STS zone cutover"): empty stays dormant.
-    "STS_ISSUER_SECONDARY": "",
+    // Dedicated-zone cutover step 2 (README "Dedicated STS zone cutover"): dual-accept the new
+    // issuer beside the primary; nothing mints under it yet.
+    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
     // Per-workload broker caller-proof soak (src/broker-auth.ts): named workloads must present
     // a verified caller HMAC; unlisted workloads keep the dual-accept legacy path.
     "STS_BROKER_CALLER_ENFORCE_WORKLOADS": "o11y,uts",

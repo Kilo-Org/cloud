@@ -77,7 +77,7 @@ const cachedVerifiers = new WeakMap<object, Map<string, Verifier<false>>>();
 export function createProxyVerifier(env: Env, config: ProxyConfig): Verifier<false> | null {
   if (env.UTS_FEED === undefined) return null;
   const utsIssuer = UTS_ENDPOINTS[config.environment].issuer;
-  const key = `${config.environment}:${config.stsIssuer}:${utsIssuer}`;
+  const key = `${config.environment}:${config.stsIssuer}:${config.stsAdditionalIssuers.join(',')}:${utsIssuer}`;
   let byKey = cachedVerifiers.get(env.UTS_FEED);
   if (byKey === undefined) {
     byKey = new Map();
@@ -91,6 +91,9 @@ export function createProxyVerifier(env: Env, config: ProxyConfig): Verifier<fal
       environment: config.environment,
       sts: {
         issuer: config.stsIssuer,
+        ...(config.stsAdditionalIssuers.length === 0
+          ? {}
+          : { additionalIssuers: config.stsAdditionalIssuers }),
         jwks: httpJwksSource(config.stsIssuer),
       },
       uts: {

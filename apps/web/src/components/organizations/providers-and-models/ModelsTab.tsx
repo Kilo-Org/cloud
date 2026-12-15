@@ -5,6 +5,7 @@ import { LockableContainer } from '@/components/organizations/LockableContainer'
 import { Info } from 'lucide-react';
 import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { ByokOnlyTag } from '@/components/organizations/providers-and-models/PolicyPills';
+import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
   NO_KILO_BYOK_ONLY_OFFERINGS,
@@ -16,11 +17,13 @@ const NO_PROVIDERS: ReadonlySet<string> = new Set();
 export function ModelsTab({
   isLoading,
   canEdit,
+  isSaving = false,
   search,
   enabledOnly,
   onSearchChange,
   onEnabledOnlyChange,
   allowedModelIds,
+  pendingAutoEnable,
   enabledProviderSlugs,
   byokOnlyProviderSlugs = NO_PROVIDERS,
   isKiloByokOnlyOffering = NO_KILO_BYOK_ONLY_OFFERINGS,
@@ -34,11 +37,13 @@ export function ModelsTab({
 }: {
   isLoading: boolean;
   canEdit: boolean;
+  isSaving?: boolean;
   search: string;
   enabledOnly: boolean;
   onSearchChange: (value: string) => void;
   onEnabledOnlyChange: (value: boolean) => void;
   allowedModelIds: ReadonlySet<string>;
+  pendingAutoEnable?: ReadonlySet<string>;
   enabledProviderSlugs: ReadonlySet<string>;
   /** Enabled providers among these only serve the organization's own keys. */
   byokOnlyProviderSlugs?: ReadonlySet<string>;
@@ -55,7 +60,7 @@ export function ModelsTab({
     .filter(row => !row.unavailableReason && !allowedModelIds.has(row.modelId))
     .map(row => row.modelId);
   const modelsToDisable = filteredModelRows
-    .filter(row => allowedModelIds.has(row.modelId))
+    .filter(row => allowedModelIds.has(row.modelId) || pendingAutoEnable?.has(row.modelId))
     .map(row => row.modelId);
 
   return (
@@ -97,7 +102,7 @@ export function ModelsTab({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={!canEdit || modelsToEnable.length === 0}
+                  disabled={!canEdit || isSaving || modelsToEnable.length === 0}
                   onClick={() => onSetModelsAllowed(modelsToEnable, true)}
                 >
                   Enable all shown ({modelsToEnable.length})
@@ -106,7 +111,7 @@ export function ModelsTab({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={!canEdit || modelsToDisable.length === 0}
+                  disabled={!canEdit || isSaving || modelsToDisable.length === 0}
                   onClick={() => onSetModelsAllowed(modelsToDisable, false)}
                 >
                   Disable all shown ({modelsToDisable.length})
@@ -137,7 +142,7 @@ export function ModelsTab({
                   >
                     <Checkbox
                       checked={checked}
-                      disabled={!canEdit || (unavailable && !checked)}
+                      disabled={!canEdit || isSaving || (unavailable && !checked)}
                       onCheckedChange={nextChecked => {
                         onToggleModelAllowed(row.modelId, Boolean(nextChecked));
                       }}
@@ -146,6 +151,14 @@ export function ModelsTab({
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium">{row.modelName}</div>
                       <div className="text-muted-foreground mt-0.5 text-xs">{row.modelId}</div>
+                      {pendingAutoEnable?.has(row.modelId) && (
+                        <PendingModelNotice
+                          isSaving={isSaving}
+                          onKeepDisabled={
+                            canEdit ? () => onToggleModelAllowed(row.modelId, false) : undefined
+                          }
+                        />
+                      )}
                       {row.unavailableReason && (
                         <div className="type-label text-status-warning mt-1">
                           {row.unavailableReason}

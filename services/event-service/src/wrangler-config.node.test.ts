@@ -16,6 +16,7 @@ describe('event-service wrangler.jsonc', () => {
     expect(production.vars).toEqual({
       WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
+      STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev',
       STS_RESOURCE_ORIGIN: EVENT_SERVICE_PRODUCTION_ORIGIN,
     });
     expect(production.services).toEqual([

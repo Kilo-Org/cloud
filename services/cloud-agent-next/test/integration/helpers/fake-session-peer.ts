@@ -107,6 +107,7 @@ export function createRuntimeProxyMintingPeer(
 ): (sessionId: string) => ControlPlaneSessionPeer {
   return sessionId => ({
     onRoute: async () => undefined,
+    recordWorkspaceReset: async () => false,
     onWorkspaceStopped: async () => undefined,
     onEvents: async () => undefined,
     onOutcome: async () => undefined,
@@ -159,6 +160,7 @@ export function installFakeRuntimeProxyPeer(
         peer.changeWakeup?.(command, scope) ??
         Promise.resolve({ ok: false, error: 'No wakeup peer' }),
       onRoute: update => peer.onRoute(update),
+      recordWorkspaceReset: input => peer.recordWorkspaceReset(input),
       onWorkspaceStopped: payload => peer.onWorkspaceStopped(payload),
       onEvents: notification => peer.onEvents(notification),
       onOutcome: outcome => peer.onOutcome(outcome),

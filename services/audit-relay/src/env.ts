@@ -23,6 +23,8 @@ export type Env = SecretsEnv & {
   AXIOM_DATASET: string;
   AXIOM_URL: string;
   AUDIT_ENVIRONMENT: AuditEnvironment;
+  /** A second STS issuer origin accepted beside the primary during the dedicated-zone cutover. */
+  STS_ISSUER_SECONDARY?: string;
   /** Base URL of the Infisical deployment whose organization audit log is exported. */
   INFISICAL_AUDIT_URL?: string;
   /** `false` pauses the scheduled Infisical audit export without removing its cron. */

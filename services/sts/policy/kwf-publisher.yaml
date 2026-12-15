@@ -7,6 +7,42 @@ identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
   subject: '105242345012212103847'
-secrets: [KWF_GITHUB_PAT, KWF_GPG_SIGNING_KEY, KWF_SLACK_ALERT_WEBHOOK_URL]
+secrets: [KWF_GPG_SIGNING_KEY, KWF_SLACK_ALERT_WEBHOOK_URL]
 scopes:
   - uts:bot-token.mint
+# Disjoint grants require an explicit repository and cannot be combined into a multi-repo token.
+# GitHub access uses per-repo github-app-token mints (kilo-kwf-publisher); KWF_GITHUB_PAT is removed.
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories:
+      - Kilo-Org/cloud
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      checks: read
+      statuses: read
+    maxPerHour: 30
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories:
+      - Kilo-Org/bouncer
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      checks: read
+      statuses: read
+    maxPerHour: 30
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories:
+      - Kilo-Org/kilocode
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      checks: read
+      statuses: read
+    maxPerHour: 30

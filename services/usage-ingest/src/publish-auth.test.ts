@@ -131,8 +131,30 @@ describe('stsVerifyConfig', () => {
     expect(stsVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'development' })).toEqual({
       stsUrl: loopback,
       environment: 'development',
+      stsAdditionalIssuers: [],
     });
     expect(stsVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'production' })).toBeNull();
+  });
+
+  it('names a clean secondary beside the primary and refuses a dirty one', () => {
+    expect(
+      stsVerifyConfig({
+        STS_URL: 'https://sts.kiloapps.io',
+        STS_ENVIRONMENT: 'production',
+        STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev',
+      })
+    ).toEqual({
+      stsUrl: 'https://sts.kiloapps.io',
+      environment: 'production',
+      stsAdditionalIssuers: ['https://sts.kilo-sts.dev'],
+    });
+    expect(
+      stsVerifyConfig({
+        STS_URL: 'https://sts.kiloapps.io',
+        STS_ENVIRONMENT: 'production',
+        STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
+      })
+    ).toBeNull();
   });
 });
 

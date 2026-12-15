@@ -216,6 +216,29 @@ describe('the caller check', () => {
     expect(reads.calls).toEqual([]);
   });
 
+  it('admits a token naming the secondary issuer when STS_ISSUER_SECONDARY is set', async () => {
+    await serveStsKeySet();
+    const reads = feedReads();
+    const secondary = 'http://127.0.0.1:9410';
+    const env = envOf({ STS_ISSUER_SECONDARY: secondary }, reads.binding);
+    const response = await get('/revocation/head', env, await bearer({ issuer: secondary }));
+    expect(response.status).toBe(200);
+    expect(reads.calls).toEqual(['head 0']);
+  });
+
+  it('refuses a token naming the secondary issuer when STS_ISSUER_SECONDARY is unset', async () => {
+    await serveStsKeySet();
+    const reads = feedReads();
+    const env = envOf({}, reads.binding);
+    const response = await get(
+      '/revocation/head',
+      env,
+      await bearer({ issuer: 'http://127.0.0.1:9410' })
+    );
+    expect(response.status).toBe(401);
+    expect(reads.calls).toEqual([]);
+  });
+
   it('refuses a valid token of a workload this environment does not admit with 403', async () => {
     await serveStsKeySet();
     const reads = feedReads();
@@ -237,6 +260,7 @@ describe('the caller check', () => {
     expect(readConfig(envOf({}, feedReads().binding)).https).toEqual({
       status: 'on',
       stsIssuer: TEST_STS_ISSUER,
+      stsAdditionalIssuers: [],
       workloads: ['web', 'ai-gateway'],
     });
     expect(
@@ -249,6 +273,7 @@ describe('the caller check', () => {
     ).toEqual({
       status: 'on',
       stsIssuer: STS_ISSUERS.production,
+      stsAdditionalIssuers: [],
       workloads: ['web', 'ai-gateway'],
     });
   });
@@ -261,6 +286,7 @@ describe('the caller check', () => {
     ).toEqual({
       status: 'on',
       stsIssuer: STS_ISSUERS.development,
+      stsAdditionalIssuers: [],
       workloads: ['web', 'ai-gateway'],
     });
     expect(
@@ -268,6 +294,7 @@ describe('the caller check', () => {
     ).toEqual({
       status: 'on',
       stsIssuer: TEST_STS_ISSUER,
+      stsAdditionalIssuers: [],
       workloads: ['web', 'ai-gateway'],
     });
     expect(

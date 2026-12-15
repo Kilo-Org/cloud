@@ -1109,7 +1109,8 @@
           }
         ],
         "zones": [
-          "9f7103cbcadbe93a052c120f231e8507"
+          "9f7103cbcadbe93a052c120f231e8507",
+          "9015982a6cbafaed20fc9ed84b5fdaca"
         ],
         "intendedScripts": [
           "sts"
@@ -2969,12 +2970,58 @@
       "subject": "105242345012212103847"
     },
     "secrets": [
-      "KWF_GITHUB_PAT",
       "KWF_GPG_SIGNING_KEY",
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],
     "scopes": [
       "uts:bot-token.mint"
+    ],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write",
+          "issues": "write",
+          "checks": "read",
+          "statuses": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/bouncer"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write",
+          "issues": "write",
+          "checks": "read",
+          "statuses": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/kilocode"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write",
+          "issues": "write",
+          "checks": "read",
+          "statuses": "read"
+        },
+        "maxPerHour": 30
+      }
     ]
   },
   "kwf-scanner.yaml": {

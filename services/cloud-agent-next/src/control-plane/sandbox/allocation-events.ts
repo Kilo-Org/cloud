@@ -42,6 +42,7 @@ import {
   workspaceMutable,
 } from './workspace-spec.js';
 import { startWorkspaceStop, workspaceIdleDue, workspaceReconnectAt } from './workspace-stop.js';
+import { scheduleRetainedWorkspaceRelease } from './workspace-teardown.js';
 import { closeWrapperConnection, type WrapperLink } from './wrapper-link.js';
 
 type AllocationDatabase = ReturnType<typeof drizzle>;
@@ -234,6 +235,21 @@ export async function applyAllocationEvent(
     });
   }
   await owners.allocation.commit(state, previous);
+  // A confirmed stop leaves the provider's disk retained. Schedule its release
+  // now: every stop path ends here, so this is the one place that observes it.
+  // The release is cleanup, so a failure here must not fail the transition.
+  if (state.kind === 'stopped') {
+    await scheduleRetainedWorkspaceRelease(platform, db, owners, state).catch(error => {
+      logControlDiagnostic(
+        'retained_workspace_release_schedule_failed',
+        {
+          sandboxId: platform.sandboxId,
+          errorName: error instanceof Error ? error.name : 'unknown',
+        },
+        'warn'
+      );
+    });
+  }
   if (
     previous.kind !== state.kind ||
     previous.stopAttempt !== state.stopAttempt ||

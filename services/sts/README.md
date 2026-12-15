@@ -593,7 +593,8 @@ registry says: no policy may grant them (see [Alerts on token denials](#alerts-o
 ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)) and its GitHub App installation-token
 grant ([GitHub App installation tokens](#github-app-installation-tokens)); it defaults to empty,
 so a policy without it requests nothing. No policy may name a minting credential
-(`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`) in `secrets`, whatever its
+(`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`,
+`KWF_READONLY_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`) in `secrets`, whatever its
 identity.
 
 ```yaml
@@ -1242,7 +1243,9 @@ minutes, or 2,880 a day in production.
 STS) and gets a GitHub App installation token for the repositories and permissions its policy
 grants. A Vercel production deployment presents its exchanged Vercel identity instead and receives
 the same kind of token under a read-only grant. STS reads the App private key from
-`/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` as the `minting` identity, signs the RS256 App
+`/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` as the `minting` identity (the read-only KWF
+App's from `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY` and the KWF publisher App's from
+`/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, each key signing only its own App's JWT), signs the RS256 App
 JWT itself (GitHub allows at most 10 minutes), resolves the App's installation id from a cache in
 the object's DO KV storage (kept up to 24h under `(owner, slug, clientId, keyThumbprint)`), and
 calls `POST /app/installations/<id>/access_tokens` with the grant's exact
@@ -1327,7 +1330,11 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
 
 1. Store the Kilo Maintainer App's PEM private key at
    `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, readable by the `minting` identity. It is
-   the same value as `/shared/KILOCODE_MAINTAINER_APP_KEY`, which stays until step 6.
+   the same value as `/shared/KILOCODE_MAINTAINER_APP_KEY`, which stays until step 6. Likewise
+   store the read-only KWF App's PEM key at `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY` and the
+   KWF publisher App's PEM key at `/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, readable by the
+   `minting` identity alone; rotating any App key is replacing its `/ci/minting` value, and no
+   policy may name any of them as a bundle secret.
 2. On merge to `main`, `deploy-production.yml` runs `deploy-github-app-relay` strictly before
    `deploy-workers` (which deploys `services/sts`), verifying `/healthz` and an unlisted `403`
    refusal over HTTPS (`https://github-app-relay.kiloapps.io`) before STS rolls out. During any
@@ -2202,8 +2209,7 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
 
 The minting token's `Workers Scripts Write` covers the script list. Its `Workers Routes Write`
 must be on **every** zone `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists for the environment, so a
-route list of any zone a grant may name can be read: the five
-production zones for production.
+route list of any zone a grant may name can be read: the six production zones for production.
 
 **Minting credential.** Only `DeployTokenDO` reads `/ci/minting`, and that read logs in as its own
 `minting` identity (`MINTING_MANAGER_IDENTITY_ID`; subject `sts:<environment>:minting`, audience
@@ -2259,9 +2265,9 @@ production deploy policy (step 5) follows the proof.
    `sts-minting-<env>` (`sts-minting-production`) with exactly these
    permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
    Tokens` Edit, `Workers Scripts` Edit and `Containers` Edit; on every zone the environment's
-   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Workers Routes` Edit:
-   `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai` and `kilousercontent.com` for
-   production. No other permission, zone or account; no IP filter (Workers have no fixed egress
+   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Workers Routes` Edit (and `Zone` Read):
+   `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai`, `kilousercontent.com` and
+   `kilo-sts.dev` (reserved for `ci-deploy-sts`) for production. No other permission, zone or account; no IP filter (Workers have no fixed egress
    address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
    policy replaces the member role: it is what the deploy rights of every minted token are
    expected to stay within, and setup check 6 confirms Cloudflare enforces it.
@@ -2272,8 +2278,9 @@ production deploy policy (step 5) follows the proof.
    Write`, `Workers Containers Write` (the dashboard's "Containers"), `Workers Routes Write`) into
    the policy. Fill `CLOUDFLARE_DEPLOY_PINS` (`src/constants.ts`): `allowedGroups` with those three
    ids and their scopes (account, account, zone); `allowedZones` with
-   the five production zone ids (`kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`,
-   `kilosessions.ai`, `kilousercontent.com`); and `forbiddenGroupIds` with the ids of every group
+   the six production zone ids (`kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`,
+   `kilosessions.ai`, `kilousercontent.com`, `kilo-sts.dev` — `kilo-sts.dev` reserved for
+   `ci-deploy-sts`); and `forbiddenGroupIds` with the ids of every group
    that reads or writes API tokens, members, roles or account settings (`Account API Tokens Read`
    and `Write`, `Account Settings Read` and `Write`, and from `GET /user/tokens/permission_groups`
    the user-level `API Tokens Read` and `Write` and `Memberships Read` and `Write`). Then deploy.
@@ -2531,11 +2538,13 @@ unchecked.
 
 STS moves from `sts.kiloapps.io` on the shared `kiloapps.io` zone to a hostname on a
 single-purpose Cloudflare zone, so no other tenant of the shared zone can route, resolve or
-firewall-exempt traffic for the STS hostname. The code prep is dormant at merge:
-`STS_ISSUER_SECONDARY` is empty in every `wrangler.jsonc` block (`test/repo/issuer-defaults.test.ts`
-pins it), receivers accept only the primary issuer, and the deployment watch checks only the
-primary target. Each step keeps both issuers working while five-minute service tokens drain, so
-no step needs a maintenance window; rolling a step back is restoring its previous var values.
+firewall-exempt traffic for the STS hostname. Step 1 (the dedicated zone) and step 2
+(dual-accept) are in place: production `STS_ISSUER_SECONDARY` names the new origin on STS and
+every Worker receiver (`test/repo/issuer-defaults.test.ts` pins those manifests, and Vercel apps
+read the same var from Vercel production env), while `STS_ISSUER` still names the old origin and
+nothing mints under the new one yet. Each step keeps both issuers working while
+five-minute service tokens drain, so no step needs a maintenance window; rolling a step back is
+restoring its previous var values.
 
 1. **Provision the dedicated zone (no traffic moves).** Create the zone and its one hostname as a
    Worker Custom Domain to the same `sts` Worker, with the hostname's DNS record proxied and no

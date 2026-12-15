@@ -20,6 +20,8 @@ import type {
   SendCloudAgentSessionNotificationResult,
 } from '../src/notifications-binding.js';
 import { createTestSessionIngestDouble } from './integration/helpers/session-ingest-double.js';
+import { SENTRY_PROBE_CREDENTIALS } from './integration/helpers/sentry-durable-object.js';
+import { instrumentCloudAgentDurableObject } from '../src/sentry.js';
 import {
   createTestSessionSyncDouble,
   createTestStsDouble,
@@ -112,10 +114,56 @@ export {
   SentrySandboxControlProbe,
   SentrySandboxContainerProbe,
   SentryDisabledProbe,
+  SentryDownFeedProbe,
 } from './integration/helpers/sentry-durable-object.js';
 export { PreviewTunnel } from '../src/preview-tunnel/preview-tunnel-do.js';
 export { AwsStackProxy } from '../src/aws-stack-proxy/aws-stack-proxy-do.js';
 export { VercelSnapshotBuild } from '../src/persistence/VercelSnapshotBuild.js';
+
+const STREAM_PROBE_TELEMETRY = {
+  ...SENTRY_PROBE_CREDENTIALS,
+  // The UTS socket recheck reads its environment from `ENVIRONMENT`, and only the two UTS
+  // environments resolve a feed gate. A dev deployment is what these probes model.
+  ENVIRONMENT: 'development',
+};
+
+class SessionStreamProbeBase extends SandboxSessionV2 {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, { ...env, SESSION_INGEST: createTestSessionIngestDouble(ctx.storage) });
+  }
+}
+
+const InstrumentedSessionStreamProbe = instrumentCloudAgentDurableObject(
+  SessionStreamProbeBase,
+  'session'
+);
+
+/**
+ * The Session Durable Object with production Sentry instrumentation, so the stream tests exercise
+ * the instrumented `env` a deployed session reads its feed binding from.
+ */
+export class SentrySessionStreamProbe extends InstrumentedSessionStreamProbe {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, { ...env, ...STREAM_PROBE_TELEMETRY });
+  }
+}
+
+/** The same Durable Object over the outage probe feed, for the unavailable recheck. */
+export class SentrySessionStreamDownProbe extends InstrumentedSessionStreamProbe {
+  constructor(ctx: DurableObjectState, env: Env) {
+    const feed = (env as Env & { UTS_FEED_DOWN?: Env['UTS_FEED'] }).UTS_FEED_DOWN;
+    if (feed === undefined) throw new Error('the UTS feed down probe binding is missing');
+    super(ctx, { ...env, ...STREAM_PROBE_TELEMETRY, UTS_FEED: feed });
+  }
+}
+
+export {
+  FeedReadsDownProbe,
+  FeedReadsProbe,
+  ProductionFeedReader,
+  ProductionFeedReaderDown,
+  SignerKeysProbe,
+} from './integration/helpers/uts-feed-reader-probes.js';
 
 type TestEnv = {
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;

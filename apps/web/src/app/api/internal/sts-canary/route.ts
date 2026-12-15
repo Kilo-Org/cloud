@@ -4,6 +4,7 @@ import { getCache } from '@vercel/functions';
 import { createHttpServiceTokens } from '@kilocode/service-token-client';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import { STS_URL, USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
+import { stsAdditionalIssuersOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import { createStsCanaryHandler, stsCanaryConfiguration } from '@/lib/sts-canary';
@@ -50,6 +51,8 @@ function canaryHandler(): ((request: Request) => Promise<Response>) | null {
   const config = stsCanaryConfiguration(process.env, APP_URL, STS_URL, USAGE_INGEST_URL);
   if (config === null) return null;
   const { environment, metadataUrl, verifyUrl } = config;
+  const additionalIssuers = stsAdditionalIssuersOfDeployment(process.env, environment, STS_URL);
+  if (additionalIssuers === null) return null;
   const waitUntil = (promise: Promise<unknown>) => after(promise);
   try {
     const getIdentityToken = deploymentStsIdentity(STS_URL);
@@ -58,7 +61,11 @@ function canaryHandler(): ((request: Request) => Promise<Response>) | null {
         audience: 'web',
         environment,
         resourceMetadataUrl: metadataUrl,
-        sts: { issuer: STS_URL, jwks: httpJwksSource(STS_URL) },
+        sts: {
+          issuer: STS_URL,
+          ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
+          jwks: httpJwksSource(STS_URL),
+        },
       }),
       tokens: createHttpServiceTokens({ stsUrl: STS_URL, getIdentityToken }),
       newTokens: () => createHttpServiceTokens({ stsUrl: STS_URL, getIdentityToken }),

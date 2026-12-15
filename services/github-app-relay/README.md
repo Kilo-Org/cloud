@@ -63,6 +63,7 @@ Non-secret environment variables (`deploy/github-app-relay.service`):
 | Variable | Default | Meaning |
 |---|---|---|
 | `RELAY_STS_ENVIRONMENTS` | `production` | STS environments configured (only `production` authorizes `/sts-github-app/*`) |
+| `STS_ISSUER_SECONDARY` | unset | A second STS issuer origin accepted beside the primary during the dedicated STS zone cutover; production sets `https://sts.kilo-sts.dev` |
 | `RELAY_PUBLIC_URL` | `https://github-app-relay.kiloapps.io` | Public origin for RFC 9728 challenges |
 | `RELAY_PORT` | `8080` | Loopback port Caddy proxies to |
 

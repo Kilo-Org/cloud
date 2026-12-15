@@ -303,6 +303,37 @@ it('enqueues only authenticated local Web receipts and reconciles the outbox, ho
   expect(await listObjectKeys('dead-letter/')).toEqual([]);
 });
 
+it('admits a token naming the secondary issuer when STS_ISSUER_SECONDARY is set', async () => {
+  const auth = await signingFixture();
+  const posted = recordingFetch(request => {
+    if (request.url === `${LOCAL_STS_ISSUER}/.well-known/jwks.json`) return auth.reply();
+    throw new Error('Unexpected fixture egress');
+  });
+  vi.stubGlobal('fetch', posted.impl);
+  const queued: Uint8Array[] = [];
+  const secondary = 'http://127.0.0.1:8826';
+  const target: Env = {
+    ...env,
+    CREDENTIAL_ISSUANCE_RECEIPTS: 'true',
+    STS_ISSUER_SECONDARY: secondary,
+    CREDENTIAL_ISSUANCE_WEB_QUEUE: {
+      send: async bytes => {
+        queued.push(bytes);
+        return {
+          metadata: { metrics: { backlogCount: queued.length, backlogBytes: bytes.length } },
+        };
+      },
+    },
+  };
+  const bytes = await encodeAuditBatch(batch(webEvent(1)));
+  const token = await auth.signedToken({ iss: secondary });
+  expect((await ingress(target, bytes, token)).status).toBe(202);
+  expect(queued).toHaveLength(1);
+  expect((await ingress({ ...target, STS_ISSUER_SECONDARY: undefined }, bytes, token)).status).toBe(
+    401
+  );
+});
+
 it('allows only UTS completions on its exact environment queue and refuses relabelled C4 without retaining input', async () => {
   const sink = recordingFetch(request => {
     if (request.url.startsWith('https://axiom.test/')) return axiomOk(request);

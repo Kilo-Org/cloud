@@ -236,6 +236,7 @@ export function useOpenRouterModelsAndProviders() {
     models,
     providers,
     isLoading: query.isLoading,
+    refetch: query.refetch,
     error: query.error,
   };
 }

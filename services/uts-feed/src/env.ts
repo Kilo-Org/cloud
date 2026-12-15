@@ -1,4 +1,4 @@
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, stsAdditionalIssuers } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_HTTPS_WORKLOADS,
@@ -35,6 +35,8 @@ export type Env = {
    * Absent or another value: 503.
    */
   STS_URL?: string;
+  /** A second STS issuer origin accepted beside `STS_URL` during the dedicated-zone cutover. */
+  STS_ISSUER_SECONDARY?: string;
   HTTPS_FEED_LIMITER?: RateLimit;
   HTTPS_FEED_UPSTREAM_LIMITER?: RateLimit;
 };
@@ -45,7 +47,12 @@ export type Env = {
  */
 export type FeedHttps =
   | { status: 'unconfigured' }
-  | { status: 'on'; stsIssuer: string; workloads: readonly string[] };
+  | {
+      status: 'on';
+      stsIssuer: string;
+      stsAdditionalIssuers: readonly string[];
+      workloads: readonly string[];
+    };
 
 export type FeedConfig = {
   environment: UtsEnvironment;
@@ -59,6 +66,7 @@ const EnvVarsSchema = z.object({
   UTS_ENVIRONMENT: UtsEnvironmentSchema,
   CF_VERSION_METADATA: z.object({ id: z.string().regex(/^[A-Za-z0-9-]{8,64}$/) }),
   STS_URL: z.string().optional(),
+  STS_ISSUER_SECONDARY: z.string().optional(),
 });
 
 const LoopbackUrlSchema = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
@@ -79,7 +87,14 @@ function stsIssuerOf(environment: UtsEnvironment, stsUrl: string | undefined): s
 function httpsOf(environment: UtsEnvironment, vars: z.infer<typeof EnvVarsSchema>): FeedHttps {
   const stsIssuer = stsIssuerOf(environment, vars.STS_URL);
   if (stsIssuer === null) return { status: 'unconfigured' };
-  return { status: 'on', stsIssuer, workloads: UTS_FEED_HTTPS_WORKLOADS[environment] };
+  const additional = stsAdditionalIssuers(environment, stsIssuer, vars.STS_ISSUER_SECONDARY);
+  if (additional === null) return { status: 'unconfigured' };
+  return {
+    status: 'on',
+    stsIssuer,
+    stsAdditionalIssuers: additional,
+    workloads: UTS_FEED_HTTPS_WORKLOADS[environment],
+  };
 }
 
 /** One parsed config per env object; a Worker deployment's env is fixed for the isolate. */

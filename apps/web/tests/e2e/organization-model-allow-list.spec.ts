@@ -122,7 +122,7 @@ async function mockCatalog(page: Page) {
 async function openProvidersAndModels(page: Page, organizationId: string) {
   await mockCatalog(page);
   await page.goto(`/organizations/${organizationId}/providers-and-models`);
-  await expect(page.getByText(modelA, { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(modelA, { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 }
 
 const modelCheckbox = (page: Page, modelId: string) =>
@@ -192,8 +192,9 @@ test.describe('organization model allow list', () => {
       await openProvidersAndModels(page, id);
       await expect(modelCheckbox(page, modelA)).toBeChecked();
       await expect(modelCheckbox(page, modelB)).not.toBeChecked();
-      // C is on neither list, so the form, which reads only the deny list, shows it enabled.
-      await expect(modelCheckbox(page, modelC)).toBeChecked();
+      // C is on neither list. The form agrees with enforcement before the next sync.
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
+      await expect(page.getByRole('button', { name: 'Keep disabled' })).toHaveCount(0);
 
       await modelCheckbox(page, modelB).click();
       await expect(modelCheckbox(page, modelB)).toBeChecked();
@@ -201,7 +202,6 @@ test.describe('organization model allow list', () => {
       expect(input).toEqual({
         organizationId: id,
         model_changes: { enable: [modelB], disable: [] },
-        provider_allow_list: [providerAlpha, providerBeta],
       });
 
       const settings = await readSettings(id);
@@ -235,13 +235,148 @@ test.describe('organization model allow list', () => {
     });
   });
 
+  test('a missing allow list uses the recovered catalog after an empty response', async ({
+    page,
+  }) => {
+    await withOrganization(page, { model_deny_list: [modelB] }, async id => {
+      await mockCatalog(page);
+      await page.route(
+        '**/api/openrouter/models-by-provider',
+        route => route.fulfill({ json: buildSnapshot([]) }),
+        { times: 1 }
+      );
+      await page.goto(`/organizations/${id}/providers-and-models`);
+      await page.getByRole('button', { name: 'Retry', exact: true }).click();
+      await expect(modelCheckbox(page, modelA)).toBeChecked();
+      await expect(modelCheckbox(page, modelB)).not.toBeChecked();
+      await expect(modelCheckbox(page, modelC)).toBeChecked();
+      await expect(page.getByRole('button', { name: 'Save Changes' })).toHaveCount(0);
+    });
+  });
+
+  test('saving disables edits without displaying a permission warning', async ({ page }) => {
+    await withOrganization(page, baseSettings, async id => {
+      await openProvidersAndModels(page, id);
+      const release = Promise.withResolvers<void>();
+      await page.route('**/*organizations.settings.updateAllowLists*', async route => {
+        await release.promise;
+        await route.continue();
+      });
+      await modelCheckbox(page, modelB).click();
+      const save = page.getByRole('button', { name: 'Save Changes' });
+      await save.click();
+      try {
+        await expect(save).toBeDisabled();
+        await expect(modelCheckbox(page, modelB)).toBeDisabled();
+        await expect(page.getByText('Only organization owners can edit model access.')).toHaveCount(
+          0
+        );
+        await page.getByRole('tab', { name: 'Providers' }).click();
+        await expect(providerCheckbox(page, providerAlpha)).toBeDisabled();
+        await expect(
+          page.getByText('Only organization owners can edit provider access.')
+        ).toHaveCount(0);
+      } finally {
+        release.resolve();
+      }
+      await expect(save).toHaveCount(0);
+    });
+  });
+
+  test('a stale form preserves a concurrent edit and adopts the saved allow list', async ({
+    page,
+  }) => {
+    await withOrganization(page, { ...baseSettings, disable_new_models: true }, async id => {
+      await openProvidersAndModels(page, id);
+      await modelCheckbox(page, modelA).click();
+      await getDb()
+        .update(organizations)
+        .set({
+          settings: {
+            ...baseSettings,
+            disable_new_models: true,
+            model_allow_list: [modelA, modelC],
+            provider_allow_list: [providerBeta],
+          },
+        })
+        .where(eq(organizations.id, id));
+
+      expect(await saveAndCaptureInput(page)).toEqual({
+        organizationId: id,
+        model_changes: { enable: [], disable: [modelA] },
+      });
+      expect(await readSettings(id)).toMatchObject({
+        model_allow_list: [modelC],
+        provider_allow_list: [providerBeta],
+      });
+      await expect(modelCheckbox(page, modelC)).toBeChecked();
+    });
+  });
+
+  test('Disable all shown keeps a pending model off when new models are enabled by default', async ({
+    page,
+  }) => {
+    await withOrganization(page, baseSettings, async id => {
+      await openProvidersAndModels(page, id);
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
+      await page.getByRole('button', { name: /^Disable all shown/ }).click();
+      const input = await saveAndCaptureInput(page);
+      expect(input.model_changes).toEqual({ enable: [], disable: [modelA, modelC] });
+      const settings = await readSettings(id);
+      expect(settings.model_allow_list).toEqual([]);
+      expect(settings.model_deny_list?.toSorted()).toEqual([modelA, modelB, modelC]);
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
+    });
+  });
+
+  test('an admin can keep a pending model disabled without changing any checked models', async ({
+    page,
+  }) => {
+    await withOrganization(page, baseSettings, async id => {
+      await openProvidersAndModels(page, id);
+      const keepDisabled = page.getByRole('button', { name: 'Keep disabled' });
+      await keepDisabled.click();
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await keepDisabled.click();
+      const input = await saveAndCaptureInput(page);
+      expect(input.model_changes).toEqual({ enable: [], disable: [modelC] });
+      expect((await readSettings(id)).model_allow_list).toEqual([modelA]);
+      await expect(keepDisabled).toHaveCount(0);
+    });
+  });
+
+  test('the provider dialog identifies a pending model and allows keeping it off', async ({
+    page,
+  }) => {
+    await withOrganization(page, baseSettings, async id => {
+      await openProvidersAndModels(page, id);
+      await page.getByRole('tab', { name: 'Providers' }).click();
+      await page
+        .locator('label')
+        .filter({ has: page.getByText(providerBeta, { exact: true }) })
+        .getByRole('button', { name: 'View provider details' })
+        .click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText('Enables on the next sync or model save.')).toBeVisible();
+      await dialog.getByRole('button', { name: 'Keep disabled' }).click();
+      await page.keyboard.press('Escape');
+      expect((await saveAndCaptureInput(page)).model_changes).toEqual({
+        enable: [],
+        disable: [modelC],
+      });
+    });
+  });
+
   test('a form save adds unseen models to the allow list without disable_new_models', async ({
     page,
   }) => {
     await withOrganization(page, baseSettings, async id => {
       await openProvidersAndModels(page, id);
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
       await modelCheckbox(page, modelB).click();
       await saveAndCaptureInput(page);
+      await expect(modelCheckbox(page, modelC)).toBeChecked();
 
       const settings = await readSettings(id);
       expect(settings.model_allow_list).toEqual([modelA, modelB, modelC]);

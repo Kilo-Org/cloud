@@ -46,6 +46,8 @@ import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
+  KWF_PUBLISHER_PERMISSION_CAPS,
+  KWF_PUBLISHER_WORKLOAD,
   githubAppTokenGrants,
   type GithubAppInstallationName,
   type GithubAppTokenGrant,
@@ -197,7 +199,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   /**
    * The imported App key and its public thumbprint per installation, read through the manager at
    * most once per cache period each. The thumbprint names the key for cache validation; it holds
-   * no key material. One cache per installation keeps `kilo-maintainer` and `kwf-readonly` from
+   * no key material. One cache per installation keeps `kilo-maintainer`, `kwf-readonly` and `kwf-publisher` from
    * ever cross-signing: each mint reads only its own installation's `privateKeySecret`.
    */
   readonly #privateKeys = new Map<
@@ -362,8 +364,28 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (caller.run === null && grant.maxPerRun !== undefined) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
+    const isKwfPublisherGrant =
+      caller.identity === 'gcp' &&
+      caller.workload === KWF_PUBLISHER_WORKLOAD &&
+      grant.installation === 'kwf-publisher';
+    if (grant.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
+      return { status: 'denied', reason: 'request_exceeds_grant' };
+    }
     if (caller.identity === 'github') {
       if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+    } else if (isKwfPublisherGrant) {
+      const exceedsPublisherCap = [grant.permissions, input.permissions].some(permissions =>
+        Object.entries(permissions).some(([name, level]) => {
+          const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
+          return cap === undefined || (level === 'write' && cap !== 'write');
+        })
+      );
+      if (
+        grant.maxPerHour > GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING ||
+        exceedsPublisherCap
+      ) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     } else {

@@ -773,7 +773,9 @@ the old table, by a scheduled job, not a migration or a manual script.
      the progress row, in the transaction that starts the month, compares them
      again before it attaches, and stops if they changed.
 3. **Freeze and statistics.** Every few batches, and once after the last one,
-   the job runs `VACUUM (FREEZE)` on the standalone table. Each run visits only
+   the job runs `VACUUM (FREEZE)` on the standalone table. `VACUUM` cannot
+   run in a transaction, so it runs on its own and its progress is recorded
+   afterwards; repeating it after an interrupted run only repeats work. Each run visits only
    the pages loaded since the previous one, because the visibility map lets it
    skip all-frozen pages, so it stays bounded and the month is fully frozen
    before it is attached. Insert-triggered autovacuum alone would leave a month

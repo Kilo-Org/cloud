@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import type { Harness } from './harness.js';
 import {
@@ -18,7 +18,7 @@ const observation = (status: 'busy' | 'idle' = 'busy'): SessionObservation => ({
   interactions: [],
 });
 
-function harness(nativeDrain = false) {
+function harness(nativeDrain = false, controlRequestTimeoutMs?: number) {
   let now = 0;
   const snapshots: Array<Parameters<NonNullable<RuntimeActivityOptions['readSnapshot']>>[0]> = [];
   const aborts: Array<Parameters<Harness['interrupt']>[0]> = [];
@@ -48,6 +48,7 @@ function harness(nativeDrain = false) {
       return true;
     },
     onChange: () => undefined,
+    ...(controlRequestTimeoutMs === undefined ? {} : { controlRequestTimeoutMs }),
   });
   return {
     activity,
@@ -83,7 +84,7 @@ describe('runtime activity observation', () => {
   it.each(['snapshot', 'abort'] as const)(
     'bounds a hung %s request and aborts its transport',
     async kind => {
-      const h = harness();
+      const h = harness(false, 50);
       try {
         h.read(async () => [observation()]);
         if (kind === 'snapshot') h.read(() => new Promise(() => undefined));
@@ -94,22 +95,35 @@ describe('runtime activity observation', () => {
           h.abort(() => new Promise(() => undefined));
           h.advance(CONTROL_PLANE_TIMERS.wrapper.noProgressMs);
           h.activity.tick();
-          while (h.faults.length === 0 && Date.now() - before < SESSION_CONTROL_REQUEST_MS + 1_000)
-            await Bun.sleep(20);
+          while (h.faults.length === 0 && Date.now() - before < 2_000) await Bun.sleep(20);
           expect(h.faults).toEqual(['abort_unconfirmed']);
           expect(h.aborts[0].signal?.aborted).toBe(true);
         } else {
           expect(h.activity.isReady()).toBe(false);
           expect(h.snapshots[0].signal.aborted).toBe(true);
         }
-        expect(Date.now() - before).toBeLessThan(SESSION_CONTROL_REQUEST_MS + 1_000);
+        expect(Date.now() - before).toBeLessThan(2_000);
         expect(h.activity.needsCompute()).toBe(true);
       } finally {
         h.activity.dispose();
       }
     },
-    SESSION_CONTROL_REQUEST_MS + 2_000
+    5_000
   );
+
+  it('defaults control requests to the ten-second bound', async () => {
+    const timeout = spyOn(globalThis, 'setTimeout');
+    const h = harness();
+    try {
+      h.activity.connected();
+      await h.activity.refresh();
+      expect(SESSION_CONTROL_REQUEST_MS).toBe(10_000);
+      expect(timeout.mock.calls.some(([, ms]) => ms === SESSION_CONTROL_REQUEST_MS)).toBe(true);
+    } finally {
+      timeout.mockRestore();
+      h.activity.dispose();
+    }
+  });
 
   it('lets a blocked native session sleep without considering it idle for credential replacement', async () => {
     const h = harness();

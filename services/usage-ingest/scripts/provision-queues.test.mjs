@@ -271,31 +271,52 @@ async function createFixture(
     join(directory, 'fetch.mjs'),
     `const fetch=globalThis.fetch; globalThis.fetch=(url,options)=>{if(!String(url).startsWith('https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/')) throw new Error('Unexpected hosted request');return fetch(${JSON.stringify(endpoint)}+new URL(url).pathname+new URL(url).search,options);};`
   );
-  f.cli = () =>
-    execute(
+  f.run = () =>
+    prepareQueues(environment, {
+      token: 'synthetic-token',
+      configPath: configFile,
+      request: async (url, options) => {
+        if (
+          !String(url).startsWith(
+            'https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/'
+          )
+        )
+          throw new Error('Unexpected hosted request');
+        const target = new URL(url);
+        return fetch(`${endpoint}${target.pathname}${target.search}`, options);
+      },
+    });
+  f.cli = ({ args = [environment], env = {} } = {}) => {
+    const childEnv = {
+      ...process.env,
+      CLOUDFLARE_API_TOKEN: 'synthetic-token',
+      WRANGLER_SEND_METRICS: 'false',
+      WRANGLER_LOG_PATH: join(directory, 'wrangler.log'),
+      XDG_CONFIG_HOME: directory,
+    };
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete childEnv[key];
+      else childEnv[key] = value;
+    }
+    return execute(
       process.execPath,
       [
         '--import',
         join(directory, 'fetch.mjs'),
         join(directory, 'scripts/provision-queues.mjs'),
-        environment,
+        ...args,
       ],
       {
         timeout: 15000,
-        env: {
-          ...process.env,
-          CLOUDFLARE_API_TOKEN: 'synthetic-token',
-          WRANGLER_SEND_METRICS: 'false',
-          WRANGLER_LOG_PATH: join(directory, 'wrangler.log'),
-          XDG_CONFIG_HOME: directory,
-        },
+        env: childEnv,
       }
     );
+  };
   return f;
 }
 
 for (const environment of ['production'])
-  describe(environment, { concurrency: 2 }, () => {
+  describe(environment, { concurrency: true }, () => {
     const suffix = '';
     const globalSource = `usage-ingest-processing${suffix}`;
     const globalDlq = `usage-ingest-processing-dlq${suffix}`;
@@ -324,10 +345,44 @@ for (const environment of ['production'])
       for (const jurisdiction of ['us', undefined]) {
         const f = await fixture(t, [source]);
         f.queues.get(source).jurisdiction = jurisdiction;
-        await assert.rejects(f.cli(), error => /not verified EU/.test(error.stderr));
+        await assert.rejects(f.run(), error => /not verified EU/.test(error.message));
         assert.ok(f.calls.every(c => c.method === 'GET'));
         assert.equal(sharedNames(f).length, 1);
       }
+    });
+
+    test('CLI formats API failures without leaking response bodies or tokens', async t => {
+      const f = await fixture(t, [dlq, source]);
+      f.fault = 'HTTP';
+      await assert.rejects(
+        f.cli(),
+        error =>
+          !error.stderr.includes('private response') &&
+          !error.stderr.includes('synthetic-token') &&
+          /HTTP 503/.test(error.stderr)
+      );
+      assert.ok(f.calls.every(c => c.method === 'GET'));
+    });
+
+    test('CLI validates arguments and requires a token before API access', async t => {
+      const f = await fixture(t);
+      for (const args of [['preview'], []]) {
+        await assert.rejects(f.cli({ args }), error => {
+          assert.equal(error.code, 1);
+          assert.match(error.stderr, /Queue preparation requires production/);
+          return true;
+        });
+      }
+      await assert.rejects(
+        f.cli({ env: { CLOUDFLARE_API_TOKEN: undefined } }),
+        error => {
+          assert.equal(error.code, 1);
+          assert.match(error.stderr, /CLOUDFLARE_API_TOKEN is required/);
+          assert.ok(!error.stderr.includes('synthetic-token'));
+          return true;
+        }
+      );
+      assert.deepEqual(f.calls, []);
     });
 
     test('ambiguous/incomplete lookup and API/network failure stop without writes', async t => {
@@ -335,15 +390,15 @@ for (const environment of ['production'])
         const f = await fixture(t, [dlq, source]);
         f.fault = fault;
         await assert.rejects(
-          f.cli(),
+          f.run(),
           error =>
-            !error.stderr.includes('private response') &&
-            !error.stderr.includes('synthetic-token') &&
-            (fault !== 'HTTP' || /HTTP 503/.test(error.stderr)) &&
-            (fault !== 'auth' || /HTTP 401/.test(error.stderr)) &&
+            !error.message.includes('private response') &&
+            !error.message.includes('synthetic-token') &&
+            (fault !== 'HTTP' || /HTTP 503/.test(error.message)) &&
+            (fault !== 'auth' || /HTTP 401/.test(error.message)) &&
             (fault !== 'invalid JSON' ||
-              /invalid JSON \(HTTP 200, SyntaxError\)/.test(error.stderr)) &&
-            (fault !== 'network' || /request failed \(TypeError\)/.test(error.stderr))
+              /invalid JSON \(HTTP 200, SyntaxError\)/.test(error.message)) &&
+            (fault !== 'network' || /request failed \(TypeError\)/.test(error.message))
         );
         assert.ok(f.calls.every(c => c.method === 'GET'));
       }
@@ -352,7 +407,7 @@ for (const environment of ['production'])
     test('DLQ creation must verify jurisdiction before creating the source', async t => {
       const f = await fixture(t);
       f.fault = 'ignored jurisdiction';
-      await assert.rejects(f.cli(), error => /not verified EU/.test(error.stderr));
+      await assert.rejects(f.run(), error => /not verified EU/.test(error.message));
       assert.deepEqual(sharedNames(f), [dlq]);
     });
 
@@ -360,7 +415,7 @@ for (const environment of ['production'])
 
     test('missing DLQ is created with maximum retention; the source keeps its default', async t => {
       const f = await fixture(t);
-      await f.cli();
+      await f.run();
       assert.deepEqual(f.queues.get(dlq).settings, {
         ...defaultSettings,
         message_retention_period: maxRetention,
@@ -372,7 +427,7 @@ for (const environment of ['production'])
     test('created DLQ that ignored the requested retention is raised before the source is created', async t => {
       const f = await fixture(t);
       f.fault = 'create ignores retention';
-      await f.cli();
+      await f.run();
       assert.deepEqual(
         f.calls.filter(c => c.method !== 'GET').map(c => c.method),
         ['POST', 'PATCH', 'POST']
@@ -391,7 +446,7 @@ for (const environment of ['production'])
       f.queues.get(source).settings.message_retention_period = 3_600;
       const sourceBefore = structuredClone(f.queues.get(source));
       const consumersBefore = structuredClone(queue.consumers);
-      await f.cli();
+      await f.run();
       assert.deepEqual(
         patches(f).map(c => [c.path.split('/').at(-1), c.body]),
         [
@@ -415,7 +470,7 @@ for (const environment of ['production'])
       assert.equal(queue.jurisdiction, 'eu');
       assert.deepEqual(queue.consumers, consumersBefore);
       assert.deepEqual(f.queues.get(source), sourceBefore);
-      await f.cli();
+      await f.run();
       assert.equal(patches(f).length, 1);
     });
 
@@ -423,7 +478,7 @@ for (const environment of ['production'])
       const f = await fixture(t, [dlq, source]);
       const queue = f.queues.get(dlq);
       queue.settings.future_setting = { mode: 'kept', tags: ['a'] };
-      await f.cli();
+      await f.run();
       assert.deepEqual(queue.settings, {
         ...defaultSettings,
         future_setting: { mode: 'kept', tags: ['a'] },
@@ -436,7 +491,7 @@ for (const environment of ['production'])
       for (const retention of [maxRetention, maxRetention + 1]) {
         const f = await fixture(t, [dlq, source]);
         f.queues.get(dlq).settings.message_retention_period = retention;
-        await f.cli();
+        await f.run();
         assert.deepEqual(patches(f), []);
         assert.equal(f.queues.get(dlq).settings.message_retention_period, retention);
       }
@@ -446,7 +501,7 @@ for (const environment of ['production'])
       for (const settings of [undefined, null, {}, { message_retention_period: '345600' }]) {
         const f = await fixture(t, [dlq]);
         f.queues.get(dlq).settings = settings;
-        await assert.rejects(f.cli(), error => /Cannot read .* retention/.test(error.stderr));
+        await assert.rejects(f.run(), error => /Cannot read .* retention/.test(error.message));
         assert.ok(f.calls.every(c => c.method === 'GET'));
         assert.ok(!f.queues.has(source));
       }
@@ -456,8 +511,8 @@ for (const environment of ['production'])
       for (const fault of ['patch ignored', 'patch clobbers settings']) {
         const f = await fixture(t, [dlq]);
         f.fault = fault;
-        await assert.rejects(f.cli(), error =>
-          /retention update was not confirmed/.test(error.stderr)
+        await assert.rejects(f.run(), error =>
+          /retention update was not confirmed/.test(error.message)
         );
         assert.equal(patches(f).length, 1);
         assert.ok(!f.queues.has(source));
@@ -470,19 +525,19 @@ for (const environment of ['production'])
       f.queues.get(globalSource).consumers = [{ ...owned }];
       f.fault = 'patch rejected';
       await assert.rejects(
-        f.cli(),
+        f.run(),
         error =>
-          /HTTP 403/.test(error.stderr) &&
-          !error.stderr.includes('synthetic-token') &&
-          !error.stderr.includes('Bearer')
+          /HTTP 403/.test(error.message) &&
+          !error.message.includes('synthetic-token') &&
+          !error.message.includes('Bearer')
       );
       assert.equal(f.queues.get(dlq).settings.message_retention_period, 345_600);
       assert.ok(!f.queues.has(source));
       assert.deepEqual(f.queues.get(globalSource).consumers, [owned]);
       f.fault = 'lost patch';
-      await assert.rejects(f.cli());
+      await assert.rejects(f.run());
       f.fault = undefined;
-      await f.cli();
+      await f.run();
       assert.equal(f.queues.get(dlq).settings.message_retention_period, maxRetention);
       assert.equal(patches(f).length, 2);
       assert.deepEqual(f.queues.get(globalSource).consumers, []);
@@ -491,10 +546,10 @@ for (const environment of ['production'])
     test('lost accepted creation preserves resources and a later run reuses both', async t => {
       const f = await fixture(t);
       f.fault = 'lost acceptance';
-      await assert.rejects(f.cli());
+      await assert.rejects(f.run());
       assert.equal(sharedNames(f).length, 2);
       f.fault = undefined;
-      await f.cli();
+      await f.run();
       assert.equal(f.calls.filter(c => c.method === 'POST').length, 2);
     });
 
@@ -560,7 +615,7 @@ for (const environment of ['production'])
         const selected = f.queues.get(global ? globalSource : source);
         obsolete.consumers = [{ ...owned }];
         selected.consumers = [{ ...owned }];
-        await f.cli();
+        await f.run();
         assert.deepEqual(obsolete.consumers, []);
         assert.deepEqual(selected.consumers, [owned]);
         assert.equal(sharedNames(f).length, 4);
@@ -577,7 +632,7 @@ for (const environment of ['production'])
             `/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/queues/${obsolete.queue_id}/consumers/${owned.consumer_id}`,
           ]
         );
-        await f.cli();
+        await f.run();
         assert.equal(f.calls.filter(c => c.method === 'DELETE').length, 1);
         assert.equal(f.calls.filter(c => c.method === 'POST').length, 0);
       });
@@ -592,7 +647,7 @@ for (const environment of ['production'])
           consumer_id: owned.consumer_id,
         },
       ];
-      await f.cli();
+      await f.run();
       assert.deepEqual(f.queues.get(globalSource).consumers, []);
     });
 
@@ -602,7 +657,7 @@ for (const environment of ['production'])
       original.consumers = [
         { type: 'worker', script_name: worker, consumer_id: owned.consumer_id },
       ];
-      await f.cli();
+      await f.run();
       assert.deepEqual(
         f.calls.filter(c => c.method !== 'GET').map(c => (c.method === 'POST' ? c.name : c.method)),
         [dlq, source, 'DELETE']
@@ -633,7 +688,7 @@ for (const environment of ['production'])
       ]) {
         const f = await fixture(t, [globalSource]);
         f.queues.get(globalSource).consumers = consumers;
-        await assert.rejects(f.cli(), error => /ownership|environment/.test(error.stderr));
+        await assert.rejects(f.run(), error => /ownership|environment/.test(error.message));
         assert.ok(f.calls.every(c => c.method === 'GET'));
       }
     });
@@ -644,11 +699,11 @@ for (const environment of ['production'])
         f.queues.get(globalSource).consumers = [{ ...owned }];
         f.fault = fault;
         await assert.rejects(
-          f.cli(),
-          error => fault !== 'permission' || /HTTP 403.*permissions/.test(error.stderr)
+          f.run(),
+          error => fault !== 'permission' || /HTTP 403.*permissions/.test(error.message)
         );
         f.fault = undefined;
-        await f.cli();
+        await f.run();
         assert.deepEqual(f.queues.get(globalSource).consumers, []);
         assert.equal(
           f.calls.filter(c => c.method === 'DELETE').length,
@@ -661,14 +716,14 @@ for (const environment of ['production'])
       const f = await fixture(t, [source, dlq]);
       f.global();
       f.queues.get(source).consumers = [{ ...owned }];
-      await assert.rejects(f.cli(), error => /Rollback queue.*missing/.test(error.stderr));
+      await assert.rejects(f.run(), error => /Rollback queue.*missing/.test(error.message));
       assert.ok(f.calls.every(c => c.method === 'GET'));
     });
 
     test('renaming EU source without the suffix fails before any API access', async t => {
       const f = await fixture(t);
       f.rename();
-      await assert.rejects(f.cli(), error => /Expected matching/.test(error.stderr));
+      await assert.rejects(f.run(), error => /Expected matching/.test(error.message));
       assert.deepEqual(f.calls, []);
     });
 
@@ -677,7 +732,7 @@ for (const environment of ['production'])
         const f = await fixture(t, [source, dlq, globalSource]);
         f.queues.get(source).consumers = consumers;
         f.queues.get(globalSource).consumers = [{ ...owned }];
-        await assert.rejects(f.cli(), error => /ownership/.test(error.stderr));
+        await assert.rejects(f.run(), error => /ownership/.test(error.message));
         assert.ok(f.calls.every(c => c.method === 'GET'));
         assert.deepEqual(f.queues.get(globalSource).consumers, [owned]);
       }
@@ -689,7 +744,7 @@ for (const environment of ['production'])
         { type: 'worker', service: worker, environment: 'preview', consumer_id: owned.consumer_id },
       ];
       f.queues.get(globalSource).consumers = [{ ...owned }];
-      await assert.rejects(f.cli(), error => /environment mismatch/.test(error.stderr));
+      await assert.rejects(f.run(), error => /environment mismatch/.test(error.message));
       assert.ok(f.calls.every(c => c.method === 'GET'));
       assert.deepEqual(f.queues.get(globalSource).consumers, [owned]);
     });
@@ -698,7 +753,7 @@ for (const environment of ['production'])
       const f = await fixture(t, [globalSource]);
       f.queues.get(globalSource).consumers = [{ ...owned }];
       f.fault = 'created foreign consumer';
-      await assert.rejects(f.cli(), error => /ownership mismatch/.test(error.stderr));
+      await assert.rejects(f.run(), error => /ownership mismatch/.test(error.message));
       assert.ok(f.calls.every(c => c.method !== 'DELETE'));
       assert.deepEqual(f.queues.get(globalSource).consumers, [owned]);
     });
@@ -709,13 +764,13 @@ for (const environment of ['production'])
       f.queues.get(globalSource).consumers = [{ ...owned }];
       f.queues.get(otherSource).consumers = [{ ...owned, script: 'other-environment-worker' }];
       const untouched = structuredClone(f.queues.get(otherSource));
-      await f.cli();
+      await f.run();
       assert.deepEqual(f.queues.get(otherSource), untouched);
       assert.deepEqual(f.queues.get(globalSource).consumers, []);
       assert.ok(f.queues.has(source) && f.queues.has(dlq));
     });
 
-    describe('stall hedge configuration', { concurrency: 1 }, () => {
+    describe('stall hedge configuration', { concurrency: true }, () => {
       const hedged = (t, existing) => createFixture(t, existing, environment, { hedged: true });
       const writes = f => f.calls.filter(c => c.method !== 'GET');
 
@@ -725,8 +780,8 @@ for (const environment of ['production'])
             const f = await hedged(t, existing);
             f.queues.get(name).jurisdiction = 'eu';
             const before = structuredClone([...f.queues.values()]);
-            await assert.rejects(f.cli(), error =>
-              error.stderr.includes(`Global hedge queue ${name} is EU-bound`)
+            await assert.rejects(f.run(), error =>
+              error.message.includes(`Global hedge queue ${name} is EU-bound`)
             );
             assert.deepEqual(writes(f), []);
             assert.deepEqual([...f.queues.values()], before);
@@ -743,8 +798,8 @@ for (const environment of ['production'])
             queue.settings.message_retention_period = maxRetention;
           }
           f.fault = `EU hedge readback ${name}`;
-          await assert.rejects(f.cli(), error =>
-            error.stderr.includes(`Global hedge queue ${name} is EU-bound`)
+          await assert.rejects(f.run(), error =>
+            error.message.includes(`Global hedge queue ${name} is EU-bound`)
           );
           assert.deepEqual(
             writes(f).map(c => [c.method, c.name]),
@@ -763,7 +818,7 @@ for (const environment of ['production'])
           f.queues.get(dlq).settings.message_retention_period = maxRetention;
           f.queues.get(globalDlq).settings.message_retention_period = maxRetention;
           const before = structuredClone([...f.queues.values()]);
-          await f.cli();
+          await f.run();
           assert.deepEqual(writes(f), []);
           assert.deepEqual([...f.queues.values()], before);
         }
@@ -774,8 +829,8 @@ for (const environment of ['production'])
         const legacy = await fixture(t, []);
         assert.equal(current.hedged, true);
         assert.equal(legacy.hedged, false);
-        await current.cli();
-        await legacy.cli();
+        await current.run();
+        await legacy.run();
         assert.ok(current.queues.has(globalSource) && current.queues.has(globalDlq));
         assert.ok(!legacy.queues.has(globalSource) && !legacy.queues.has(globalDlq));
       });
@@ -788,7 +843,7 @@ for (const environment of ['production'])
       ])
         test(`creates only missing queues, global ones without EU jurisdiction (${existing.join(', ') || 'none'} existing)`, async t => {
           const f = await hedged(t, existing);
-          await f.cli();
+          await f.run();
           const created = f.calls.filter(c => c.method === 'POST').map(c => c.name);
           assert.deepEqual(
             created,
@@ -803,7 +858,7 @@ for (const environment of ['production'])
           assert.deepEqual(f.queues.get(globalSource).settings, defaultSettings);
           assert.ok(f.calls.every(c => c.method !== 'DELETE'));
           const before = f.calls.length;
-          await f.cli();
+          await f.run();
           assert.ok(f.calls.slice(before).every(c => c.method === 'GET'));
         });
 
@@ -814,8 +869,8 @@ for (const environment of ['production'])
         f.queues.get(globalDlq).settings.message_retention_period = maxRetention;
         f.queues.get(dlq).settings.message_retention_period = maxRetention;
         const before = structuredClone([...f.queues.values()]);
-        await f.cli();
-        await f.cli();
+        await f.run();
+        await f.run();
         assert.deepEqual(writes(f), []);
         assert.deepEqual([...f.queues.values()], before);
       });
@@ -825,7 +880,7 @@ for (const environment of ['production'])
         const hedgeQueue = f.queues.get(globalSource);
         hedgeQueue.consumers = [{ ...owned }];
         hedgeQueue.backlog = 3;
-        await f.cli();
+        await f.run();
         assert.deepEqual(hedgeQueue.consumers, []);
         assert.equal(hedgeQueue.backlog, 3);
         assert.equal(sharedNames(f).length, 4);
@@ -846,7 +901,7 @@ for (const environment of ['production'])
           consumer_id: owned.consumer_id,
         };
         f.queues.get(globalSource).consumers = [consumer];
-        await f.cli();
+        await f.run();
         assert.deepEqual(f.queues.get(globalSource).consumers, [consumer]);
         assert.ok(f.calls.every(c => c.method !== 'DELETE'));
       });
@@ -855,7 +910,7 @@ for (const environment of ['production'])
         const f = await hedged(t, [source, dlq, globalSource, globalDlq]);
         f.queues.get(dlq).settings.message_retention_period = maxRetention;
         f.queues.get(globalDlq).settings = { ...defaultSettings, delivery_delay: 5 };
-        await f.cli();
+        await f.run();
         assert.deepEqual(
           patches(f).map(c => [c.path.split('/').at(-1), c.body]),
           [
@@ -879,14 +934,14 @@ for (const environment of ['production'])
           const f = await hedged(t, [source, dlq, globalSource, globalDlq]);
           f.queues.get(dlq).settings.message_retention_period = maxRetention;
           f.fault = fault;
-          await assert.rejects(f.cli(), error =>
-            new RegExp(`${globalDlq} retention update was not confirmed`).test(error.stderr)
+          await assert.rejects(f.run(), error =>
+            new RegExp(`${globalDlq} retention update was not confirmed`).test(error.message)
           );
         }
         const f = await hedged(t, [source, dlq, globalSource, globalDlq]);
         f.queues.get(globalDlq).settings = {};
-        await assert.rejects(f.cli(), error =>
-          new RegExp(`Cannot read ${globalDlq} message retention`).test(error.stderr)
+        await assert.rejects(f.run(), error =>
+          new RegExp(`Cannot read ${globalDlq} message retention`).test(error.message)
         );
       });
 
@@ -909,7 +964,7 @@ for (const environment of ['production'])
         ]) {
           const f = await hedged(t, [globalSource]);
           f.queues.get(globalSource).consumers = consumers;
-          await assert.rejects(f.cli(), error => /ownership|environment/.test(error.stderr));
+          await assert.rejects(f.run(), error => /ownership|environment/.test(error.message));
           assert.ok(f.calls.every(c => c.method === 'GET'));
           assert.deepEqual(f.queues.get(globalSource).consumers, consumers);
           assert.equal(sharedNames(f).length, 1);
@@ -919,22 +974,22 @@ for (const environment of ['production'])
       test('a created hedge queue with a foreign consumer stops deployment', async t => {
         const f = await hedged(t, [source, dlq, globalDlq]);
         f.fault = 'created foreign consumer';
-        await assert.rejects(f.cli(), error => /ownership mismatch/.test(error.stderr));
+        await assert.rejects(f.run(), error => /ownership mismatch/.test(error.message));
         assert.ok(f.calls.every(c => c.method !== 'DELETE'));
       });
 
       test('a created hedge queue that cannot be read back stops deployment', async t => {
         const f = await hedged(t, [source, dlq, globalDlq]);
         f.fault = 'unreadable creation';
-        await assert.rejects(f.cli(), error =>
-          new RegExp(`Created queue ${globalSource} was not read back`).test(error.stderr)
+        await assert.rejects(f.run(), error =>
+          new RegExp(`Created queue ${globalSource} was not read back`).test(error.message)
         );
       });
 
       test('a foreign main consumer still stops before any hedge write', async t => {
         const f = await hedged(t, [source]);
         f.queues.get(source).consumers = [{ ...owned, script: 'foreign-worker' }];
-        await assert.rejects(f.cli(), error => /ownership/.test(error.stderr));
+        await assert.rejects(f.run(), error => /ownership/.test(error.message));
         assert.ok(f.calls.every(c => c.method === 'GET'));
       });
 
@@ -993,12 +1048,12 @@ for (const environment of ['production'])
         test(`malformed hedge config is rejected before API access: ${name}`, async t => {
           const f = await hedged(t, [source, dlq, globalSource, globalDlq]);
           f.mutate(mutate);
-          await assert.rejects(f.cli(), error => /Expected matching/.test(error.stderr));
+          await assert.rejects(f.run(), error => /Expected matching/.test(error.message));
           assert.deepEqual(f.calls, []);
         });
     });
 
-    describe('dedicated tagged queue (Enkrypt and Exa fallback)', { concurrency: 1 }, () => {
+    describe('dedicated tagged queue (Enkrypt and Exa fallback)', { concurrency: true }, () => {
       const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
       const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
       const committed = (t, existing) =>
@@ -1029,7 +1084,7 @@ for (const environment of ['production'])
       for (const existing of [[], shared, [...shared, enkryptDlq], [...shared, enkryptSource]])
         test(`creates only missing queues, the Enkrypt pair in EU after the others (${existing.length} existing)`, async t => {
           const f = await committed(t, existing);
-          await f.cli();
+          await f.run();
           assert.deepEqual(
             f.calls.filter(c => c.method === 'POST').map(c => c.name),
             [...shared, enkryptDlq, enkryptSource].filter(name => !existing.includes(name))
@@ -1040,7 +1095,7 @@ for (const environment of ['production'])
           assert.deepEqual(f.queues.get(enkryptSource).settings, defaultSettings);
           assert.ok(f.calls.every(c => c.method !== 'DELETE'));
           const before = f.calls.length;
-          await f.cli();
+          await f.run();
           assert.ok(f.calls.slice(before).every(c => c.method === 'GET'));
         });
 
@@ -1053,8 +1108,8 @@ for (const environment of ['production'])
         f.queues.get(enkryptSource).backlog = 7;
         f.queues.get(enkryptSource).settings.delivery_delay = 5;
         const before = structuredClone([...f.queues.values()]);
-        await f.cli();
-        await f.cli();
+        await f.run();
+        await f.run();
         assert.deepEqual(writes(f), []);
         assert.deepEqual([...f.queues.values()], before);
       });
@@ -1064,7 +1119,7 @@ for (const environment of ['production'])
         f.queues.get(dlq).settings.message_retention_period = maxRetention;
         f.queues.get(globalDlq).settings.message_retention_period = maxRetention;
         f.queues.get(enkryptDlq).settings = { ...defaultSettings, delivery_delay: 9 };
-        await f.cli();
+        await f.run();
         assert.deepEqual(
           f.calls.filter(c => c.method === 'PATCH').map(c => [c.path.split('/').at(-1), c.body]),
           [
@@ -1085,8 +1140,8 @@ for (const environment of ['production'])
           g.queues.get(dlq).settings.message_retention_period = maxRetention;
           g.queues.get(globalDlq).settings.message_retention_period = maxRetention;
           g.fault = fault;
-          await assert.rejects(g.cli(), error =>
-            new RegExp(`${enkryptDlq} retention update was not confirmed`).test(error.stderr)
+          await assert.rejects(g.run(), error =>
+            new RegExp(`${enkryptDlq} retention update was not confirmed`).test(error.message)
           );
         }
       });
@@ -1096,7 +1151,7 @@ for (const environment of ['production'])
           for (const jurisdiction of ['us', undefined]) {
             const f = await committed(t, [name]);
             f.queues.get(name).jurisdiction = jurisdiction;
-            await assert.rejects(f.cli(), error => /not verified EU/.test(error.stderr));
+            await assert.rejects(f.run(), error => /not verified EU/.test(error.message));
             assert.ok(f.calls.every(c => c.method === 'GET'));
             assert.equal(f.queues.size, 1);
           }
@@ -1119,7 +1174,7 @@ for (const environment of ['production'])
         ]) {
           const f = await committed(t, [enkryptSource]);
           f.queues.get(enkryptSource).consumers = consumers;
-          await assert.rejects(f.cli(), error => /ownership|environment/.test(error.stderr));
+          await assert.rejects(f.run(), error => /ownership|environment/.test(error.message));
           assert.ok(f.calls.every(c => c.method === 'GET'));
           assert.deepEqual(f.queues.get(enkryptSource).consumers, consumers);
         }
@@ -1134,7 +1189,7 @@ for (const environment of ['production'])
         ]) {
           const f = await committed(t, [...shared, enkryptDlq]);
           f.queues.get(enkryptDlq).consumers = consumers;
-          await assert.rejects(f.cli(), error => /has or may have a consumer/.test(error.stderr));
+          await assert.rejects(f.run(), error => /has or may have a consumer/.test(error.message));
           assert.ok(f.calls.every(c => c.method === 'GET'));
           assert.deepEqual(f.queues.get(enkryptDlq).consumers, consumers);
           assert.ok(!f.queues.has(enkryptSource));
@@ -1150,15 +1205,15 @@ for (const environment of ['production'])
         ]) {
           const f = await committed(t, [...shared, enkryptSource]);
           f.queues.get(enkryptSource).settings = settings;
-          await assert.rejects(f.cli(), error =>
-            /Cannot confirm .* four-day retention/.test(error.stderr)
+          await assert.rejects(f.run(), error =>
+            /Cannot confirm .* four-day retention/.test(error.message)
           );
           assert.ok(f.calls.every(c => c.method === 'GET'));
           assert.deepEqual(f.queues.get(enkryptSource).settings, settings);
         }
         const longer = await committed(t, [...shared, enkryptSource]);
         longer.queues.get(enkryptSource).settings.message_retention_period = 1_209_600;
-        await longer.cli();
+        await longer.run();
         assert.equal(longer.queues.get(enkryptSource).settings.message_retention_period, 1_209_600);
       });
 
@@ -1166,7 +1221,7 @@ for (const environment of ['production'])
         for (const settings of [undefined, {}, { message_retention_period: '345600' }]) {
           const f = await committed(t, [enkryptDlq]);
           f.queues.get(enkryptDlq).settings = settings;
-          await assert.rejects(f.cli(), error => /Cannot read .* retention/.test(error.stderr));
+          await assert.rejects(f.run(), error => /Cannot read .* retention/.test(error.message));
           assert.ok(f.calls.every(c => c.method === 'GET'));
           assert.deepEqual([...f.queues.keys()], [enkryptDlq]);
         }
@@ -1180,7 +1235,7 @@ for (const environment of ['production'])
             f.queues.get(name).settings.message_retention_period = maxRetention;
           f.fault = 'omitted enkrypt delivery pause';
           const before = structuredClone([...f.queues.values()]);
-          await f.cli();
+          await f.run();
           const tagged = f.queues.get(enkryptSource);
           assert.equal(tagged.jurisdiction, 'eu');
           assert.equal(tagged.settings.message_retention_period, 345_600);
@@ -1191,7 +1246,7 @@ for (const environment of ['production'])
           );
           assert.deepEqual([...f.queues.values()].slice(0, before.length), before);
           const callsBeforeRerun = f.calls.length;
-          await f.cli();
+          await f.run();
           assert.ok(f.calls.slice(callsBeforeRerun).every(c => c.method === 'GET'));
         });
 
@@ -1200,8 +1255,8 @@ for (const environment of ['production'])
           const f = await committed(t, [...shared, enkryptSource]);
           f.queues.get(enkryptSource).settings.delivery_paused = paused;
           const before = structuredClone(f.queues.get(enkryptSource));
-          await assert.rejects(f.cli(), error =>
-            /Cannot confirm .* delivery is unpaused/.test(error.stderr)
+          await assert.rejects(f.run(), error =>
+            /Cannot confirm .* delivery is unpaused/.test(error.message)
           );
           assert.ok(f.calls.every(c => c.method === 'GET'));
           assert.deepEqual(f.queues.get(enkryptSource), before);
@@ -1217,7 +1272,7 @@ for (const environment of ['production'])
         ]) {
           const f = await committed(t, shared);
           f.fault = fault;
-          await assert.rejects(f.cli(), error => pattern.test(error.stderr));
+          await assert.rejects(f.run(), error => pattern.test(error.message));
           assert.ok(f.calls.every(c => c.method !== 'DELETE'));
         }
       });
@@ -1230,7 +1285,7 @@ for (const environment of ['production'])
         ]) {
           const f = await committed(t, shared);
           f.fault = fault;
-          await assert.rejects(f.cli(), error => pattern.test(error.stderr));
+          await assert.rejects(f.run(), error => pattern.test(error.message));
           assert.ok(f.calls.every(c => c.method !== 'DELETE'));
           if (fault === 'ignored jurisdiction') assert.ok(!f.queues.has(enkryptSource));
         }
@@ -1247,7 +1302,7 @@ for (const environment of ['production'])
           });
           f.queues.get(enkryptSource).consumers = [{ ...owned }];
           f.queues.get(enkryptSource).backlog = 3;
-          await assert.rejects(f.cli(), error => /Expected matching/.test(error.stderr));
+          await assert.rejects(f.run(), error => /Expected matching/.test(error.message));
           assert.deepEqual(f.calls, []);
           assert.deepEqual(f.queues.get(enkryptSource).consumers, [owned]);
         });
@@ -1260,7 +1315,7 @@ for (const environment of ['production'])
         });
         for (const name of [dlq, globalDlq, enkryptDlq])
           f.queues.get(name).settings.message_retention_period = maxRetention;
-        await f.cli();
+        await f.run();
         assert.deepEqual(writes(f), []);
       });
 
@@ -1296,7 +1351,7 @@ for (const environment of ['production'])
         test(`malformed queue lists are rejected before API access: ${name}`, async t => {
           const f = await committed(t, [...shared, enkryptDlq, enkryptSource]);
           f.mutate(mutate);
-          await assert.rejects(f.cli(), error => /Expected matching/.test(error.stderr));
+          await assert.rejects(f.run(), error => /Expected matching/.test(error.message));
           assert.deepEqual(f.calls, []);
         });
 
@@ -1314,7 +1369,7 @@ for (const environment of ['production'])
           consumer.dead_letter_queue = [consumer.dead_letter_queue];
         });
         f.queues.get(source).consumers = [{ ...owned }];
-        await assert.rejects(f.cli(), error => /Expected matching/.test(error.stderr));
+        await assert.rejects(f.run(), error => /Expected matching/.test(error.message));
         assert.deepEqual(f.calls, []);
         assert.deepEqual(f.queues.get(source).consumers, [owned]);
       });
@@ -1329,7 +1384,7 @@ for (const environment of ['production'])
         f.queues.get(enkryptSource).backlog = 4;
         f.queues.get(enkryptDlq).settings.message_retention_period = maxRetention;
         const untouched = structuredClone([f.queues.get(enkryptDlq), f.queues.get(enkryptSource)]);
-        await f.cli();
+        await f.run();
         assert.deepEqual(f.queues.get(source).consumers, []);
         assert.deepEqual(
           f.calls.filter(c => c.method === 'DELETE').map(c => c.path.split('/').at(-3)),
@@ -1409,7 +1464,7 @@ for (const environment of ['production'])
         test(`malformed Enkrypt config is rejected before API access: ${name}`, async t => {
           const f = await committed(t, [...shared, enkryptDlq, enkryptSource]);
           f.mutate(mutate);
-          await assert.rejects(f.cli(), error => /Expected matching/.test(error.stderr));
+          await assert.rejects(f.run(), error => /Expected matching/.test(error.message));
           assert.deepEqual(f.calls, []);
         });
     });

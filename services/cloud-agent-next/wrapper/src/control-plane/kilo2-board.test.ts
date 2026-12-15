@@ -1,6 +1,6 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
-import { readKilo2AgentBoard } from './kilo2-board.js';
+import { BOARD_STARTUP_TIMEOUT_MS, readKilo2AgentBoard } from './kilo2-board.js';
 import { createKilo2Api, type Kilo2Api } from './kilo2-api.js';
 import { createControlPlaneKiloRequests } from './kilo-requests.js';
 import { createKilo2Harness } from './kilo2-harness.js';
@@ -116,13 +116,17 @@ function native(...responses: Array<(signal: AbortSignal) => Response | Promise<
     { preconnect: fetch.preconnect }
   );
   spyOn(globalThis, 'fetch').mockImplementation(fetchNative);
-  const read = (signal = new AbortController().signal) =>
+  const read = (
+    signal = new AbortController().signal,
+    timeoutMs = BOARD_STARTUP_TIMEOUT_MS
+  ) =>
     readKilo2AgentBoard(
       createKilo2Api(server),
       board.ownerSessionID,
       directory,
       signal,
-      onDiagnostic
+      onDiagnostic,
+      timeoutMs
     );
   return { read, requests, diagnostics, onDiagnostic };
 }
@@ -357,17 +361,27 @@ test('caller cancellation aborts readiness without starting a retry', async () =
   ]);
 });
 
+test('defaults the board startup cap to ten seconds', async () => {
+  const timeout = spyOn(AbortSignal, 'timeout').mockImplementation(
+    () => new AbortController().signal
+  );
+  const { read } = native(unavailable, ready, () => Response.json({ output: emptyBoard }));
+  expect(await read()).toEqual(emptyBoard);
+  expect(BOARD_STARTUP_TIMEOUT_MS).toBe(10_000);
+  expect(timeout).toHaveBeenCalledWith(BOARD_STARTUP_TIMEOUT_MS);
+});
+
 test('the startup cap aborts a hung readiness request without starting a retry', async () => {
   const { read, requests, diagnostics } = native(unavailable, pendingResponse);
   const started = performance.now();
-  expect(await rejected(read())).toHaveProperty('name', 'TimeoutError');
-  expect(performance.now() - started).toBeWithin(9_500, 12_000);
+  expect(await rejected(read(undefined, 50))).toHaveProperty('name', 'TimeoutError');
+  expect(performance.now() - started).toBeWithin(20, 2_000);
   expect(requests.map(request => request.path)).toEqual([boardPath, pluginPath]);
   expect(diagnostics).toEqual([
     startupRetry,
     diagnostic({ phase: 'failed', boardRead: 'readiness_failed', aborted: true }),
   ]);
-}, 13_000);
+}, 5_000);
 
 test('caller cancellation during the retry is a retry failure, not unsupported', async () => {
   const controller = new AbortController();

@@ -1025,7 +1025,8 @@ describe('Kilo v2 full-tree drain', () => {
       import { createKilo2Harness } from ${JSON.stringify(new URL('./kilo2-harness.ts', import.meta.url).href)};
       import { createKilo2Lifecycle } from ${JSON.stringify(new URL('./kilo2-lifecycle.ts', import.meta.url).href)};
       const server = Bun.serve({ port: 0, idleTimeout: 0, async fetch() {
-        await Bun.sleep(12000);
+        // Longer than BUN_CONFIG_HTTP_IDLE_TIMEOUT=1s so a plain fetch times out while drain waits.
+        await Bun.sleep(2500);
         return Response.json({ output: true });
       }});
       const harness = createKilo2Harness({
@@ -1040,7 +1041,7 @@ describe('Kilo v2 full-tree drain', () => {
     `;
     const child = Bun.spawn([process.execPath, '--eval', script], {
       env: { ...process.env, BUN_CONFIG_HTTP_IDLE_TIMEOUT: '1' },
-      timeout: 20_000,
+      timeout: 10_000,
       stdout: 'pipe',
       stderr: 'pipe',
     });
@@ -1051,7 +1052,7 @@ describe('Kilo v2 full-tree drain', () => {
     ]);
     expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' });
     expect(JSON.parse(stdout)).toEqual({ control: 'TimeoutError', drained: true });
-  }, 25_000);
+  }, 15_000);
 
   it('calls the native plugin RPC with location, token, and server authorization', async () => {
     const stub = startStub(() => Response.json({ output: true }));

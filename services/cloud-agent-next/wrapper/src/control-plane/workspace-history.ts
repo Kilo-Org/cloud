@@ -6,7 +6,7 @@ import type { Harness } from './harness.js';
 import type { HistoryPageRequest } from './history-requests.js';
 import { withTimeoutAndAbort } from '../utils.js';
 
-const PRELOAD_TIMEOUT_MS = 10_000;
+export const WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS = 10_000;
 
 /** History-only warmup, shared by sibling attachments to the same live runtime. */
 export function createWorkspaceHistoryPreloader(deps: {
@@ -16,6 +16,7 @@ export function createWorkspaceHistoryPreloader(deps: {
   }) => Promise<WorkspaceHistorySession[]>;
   readPage?: (request: HistoryPageRequest) => Promise<unknown>;
   log(message: string): void;
+  timeoutMs?: number;
 }) {
   const preloads = new WeakMap<Harness, Promise<void>>();
   const opening = new WeakMap<Harness, Map<string, Promise<boolean>>>();
@@ -108,7 +109,7 @@ export function createWorkspaceHistoryPreloader(deps: {
       );
     };
     const promise = withTimeoutAndAbort(run(), {
-      timeoutMs: PRELOAD_TIMEOUT_MS,
+      timeoutMs: deps.timeoutMs ?? WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS,
       signal: budget,
       timeoutMessage: 'Workspace history preload timed out',
       abortMessage: 'Workspace history preload aborted',

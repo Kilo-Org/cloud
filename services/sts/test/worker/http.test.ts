@@ -519,10 +519,12 @@ describe('secondary issuer configuration', () => {
     ['the primary issuer itself', 'https://sts.sts-test.invalid'],
     ['an origin with a path', 'https://sts-secondary.sts-test.invalid/token'],
   ])('refuses %s as STS_ISSUER_SECONDARY', (_name, secondary) => {
+    const held = readConfig(env);
     expect(() => readConfig({ ...env, STS_ISSUER_SECONDARY: secondary })).toThrow(
       /STS_ISSUER_SECONDARY/
     );
     // A refused read leaves the held config in place for the next entry.
+    expect(readConfig(env)).toBe(held);
     expect(readConfig(env).secondaryIssuer).toBeNull();
   });
 });

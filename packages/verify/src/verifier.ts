@@ -360,6 +360,21 @@ const ConfigSchema = z
   })
   .superRefine((config, ctx) => {
     const additional = config.sts?.additionalIssuers ?? [];
+    for (const issuer of additional) {
+      let url: URL | null = null;
+      try {
+        url = new URL(issuer);
+      } catch {
+        url = null;
+      }
+      if (url === null || url.origin !== issuer || url.hostname.endsWith('.')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['sts', 'additionalIssuers'],
+          message: 'an additional STS issuer must be a clean bare origin',
+        });
+      }
+    }
     const seen = new Set<string>();
     for (const issuer of additional) {
       if (issuer === config.sts?.issuer || issuer === config.uts?.issuer || seen.has(issuer)) {

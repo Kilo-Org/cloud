@@ -429,11 +429,17 @@ export function integrityFindings({
     }
   }
   if (dedicated !== null) {
+    let hasDedicatedRecord = false;
     for (const record of dedicated.dnsRecords ?? []) {
       // Cloudflare always lists the apex NS and SOA records; they can never be proxied and
       // name the zone, not a stray hostname, so they are not findings.
       if (record.type === 'NS' || record.type === 'SOA') continue;
-      if (record.name !== dedicated.hostname)
+      if (
+        record.name.toLowerCase() === dedicated.hostname &&
+        (record.type === 'A' || record.type === 'AAAA' || record.type === 'CNAME')
+      )
+        hasDedicatedRecord = true;
+      if (record.name.toLowerCase() !== dedicated.hostname)
         add(
           'dns-record',
           `${dedicated.hostname}-${record.id ?? record.name}`,
@@ -452,7 +458,14 @@ export function integrityFindings({
           `DNS record ${dedicated.hostname} (id ${record.id ?? 'unknown'}) in the dedicated STS zone is not proxied; traffic can bypass Cloudflare`
         );
     }
+    if (!hasDedicatedRecord)
+      add(
+        'dns-missing',
+        dedicated.hostname,
+        `No A, AAAA or CNAME DNS record for ${dedicated.hostname} exists in the dedicated STS zone; ${dedicated.hostname} does not resolve in that zone`
+      );
     for (const rule of dedicated.wafRules ?? []) {
+      if (rule.enabled === false || rule.disabled === true) continue;
       if (rule.action !== 'skip' && rule.action !== 'allow') continue;
       add(
         'waf-rule',
@@ -461,27 +474,31 @@ export function integrityFindings({
       );
     }
   }
-  const stsDomains = domains ? domains.filter(domain => domain.hostname === STS_HOSTNAME) : null;
-  if (stsDomains !== null && stsDomains.length === 0) {
-    add(
-      'custom-domain-missing',
-      STS_HOSTNAME,
-      `Worker Custom Domain ${STS_HOSTNAME} is missing; ${STS_HOSTNAME} does not resolve to the sts Worker`
-    );
-  } else if (stsDomains !== null) {
-    if (stsDomains.length > 1)
+  for (const target of targets) {
+    const targetDomains = domains
+      ? domains.filter(domain => domain.hostname === target.hostname)
+      : null;
+    if (targetDomains !== null && targetDomains.length === 0) {
       add(
-        'custom-domain-duplicate',
-        stsDomains.map(domain => domain.id).join('-'),
-        `${stsDomains.length} Worker Custom Domains claim ${STS_HOSTNAME} (${stsDomains.map(domain => domain.service).join(', ')}); exactly one, to sts, may`
+        'custom-domain-missing',
+        target.hostname,
+        `Worker Custom Domain ${target.hostname} is missing; ${target.hostname} does not resolve to the sts Worker`
       );
-    for (const domain of stsDomains)
-      if (domain.service !== STS_SCRIPTS.production)
+    } else if (targetDomains !== null) {
+      if (targetDomains.length > 1)
         add(
-          'custom-domain',
-          domain.id ?? domain.service,
-          `Worker Custom Domain ${STS_HOSTNAME} points to ${domain.service} (id ${domain.id ?? 'unknown'}), not sts`
+          'custom-domain-duplicate',
+          targetDomains.map(domain => domain.id).join('-'),
+          `${targetDomains.length} Worker Custom Domains claim ${target.hostname} (${targetDomains.map(domain => domain.service).join(', ')}); exactly one, to sts, may`
         );
+      for (const domain of targetDomains)
+        if (domain.service !== STS_SCRIPTS.production)
+          add(
+            'custom-domain',
+            domain.id ?? domain.service,
+            `Worker Custom Domain ${target.hostname} points to ${domain.service} (id ${domain.id ?? 'unknown'}), not sts`
+          );
+    }
   }
   if (scriptTag !== expectedTag)
     add(
@@ -1028,7 +1045,10 @@ async function readIntegrityFindings(env, fetchImpl, now) {
   const headers = { authorization: `Bearer ${env.CLOUDFLARE_TOKEN}` };
   const account = `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}`;
   const zoneId = env.STS_WATCH_ZONE_ID || KILOAPPS_ZONE_ID;
-  const dedicatedHostname = env.STS_WATCH_DEDICATED_HOSTNAME || '';
+  const dedicatedHostname = (env.STS_WATCH_DEDICATED_HOSTNAME || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/, '');
   const dedicatedZoneId = env.STS_WATCH_DEDICATED_ZONE_ID || '';
   if ((dedicatedHostname === '') !== (dedicatedZoneId === ''))
     throw new Error(

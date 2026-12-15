@@ -306,6 +306,13 @@ describe('row 3 with a secondary STS issuer', () => {
     ['a repeated entry', [STS_SECONDARY_ISSUER, STS_SECONDARY_ISSUER]],
     ['three entries', [STS_SECONDARY_ISSUER, 'https://sts-third.test', 'https://sts-fourth.test']],
     ['an http entry on a public host', ['http://sts-secondary.test']],
+    ['an entry with a trailing slash', [`${STS_SECONDARY_ISSUER}/`]],
+    ['an entry with a path', [`${STS_SECONDARY_ISSUER}/token`]],
+    ['an entry with a query', [`${STS_SECONDARY_ISSUER}?x=1`]],
+    ['an entry with a fragment', [`${STS_SECONDARY_ISSUER}#x`]],
+    ['an entry with userinfo', ['https://user@sts-secondary.test']],
+    ['an entry with the explicit default port', ['https://sts-secondary.test:443']],
+    ['an entry with a trailing-dot host', ['https://sts-secondary.test.']],
   ])('throws at createVerifier for %s', (_name, additionalIssuers) => {
     expect(() =>
       createVerifier({

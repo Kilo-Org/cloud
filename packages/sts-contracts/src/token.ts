@@ -91,7 +91,7 @@ function cleanIssuerOrigin(environment: StsEnvironment, value: string): string |
     (url.protocol === 'http:' &&
       environment === 'development' &&
       Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
-  if (!allowed || url.origin !== candidate) return null;
+  if (!allowed || url.origin !== candidate || url.hostname.endsWith('.')) return null;
   return candidate;
 }
 

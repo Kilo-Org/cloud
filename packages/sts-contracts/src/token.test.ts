@@ -921,6 +921,13 @@ describe('issuers', () => {
     ['a secondary with a query', 'production', undefined, 'https://sts.kilo.example?x=1'],
     ['a secondary with a fragment', 'production', undefined, 'https://sts.kilo.example#x'],
     ['a secondary with userinfo', 'production', undefined, 'https://user@sts.kilo.example'],
+    ['a secondary with a trailing-dot host', 'production', undefined, 'https://sts.kilo.example.'],
+    [
+      'the primary with a trailing-dot host as secondary',
+      'production',
+      undefined,
+      'https://sts.kiloapps.io.',
+    ],
     ['an http secondary on a public host', 'development', undefined, 'http://sts.example.test'],
     [
       'a loopback http secondary outside development',

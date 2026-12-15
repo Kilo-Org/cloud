@@ -619,7 +619,10 @@ function stubFetch({
   dnsPages = null,
   dnsResultInfo = null,
   wafRules = [],
-  domains = [{ id: 'dom-sts', hostname: 'sts.kiloapps.io', service: 'sts' }],
+  domains = [
+    { id: 'dom-sts', hostname: 'sts.kiloapps.io', service: 'sts' },
+    { id: 'dom-dedicated', hostname: DEDICATED_HOSTNAME, service: 'sts' },
+  ],
   domainPages = null,
   domainResultInfo = null,
   tokenResultInfo = null,
@@ -2082,6 +2085,80 @@ test('a WAF skip or allow rule in the dedicated zone pages through watch', async
     assert.equal(outputs.integrity, '1', action);
     assert.match(outputs.payload, new RegExp(`action ${action}`));
   }
+});
+
+test('the dedicated Custom Domain is checked like the primary one', async () => {
+  const primary = { id: 'dom-sts', hostname: 'sts.kiloapps.io', service: 'sts' };
+  const present = stubFetch({
+    domains: [primary, { id: 'dom-dedicated', hostname: DEDICATED_HOSTNAME, service: 'sts' }],
+  });
+  const presentOut = await watch({ env: DEDICATED_ENV, fetch: present.fetchImpl, now: NOW });
+  assert.equal(presentOut.integrity, '0');
+  assert.equal(presentOut.payload, undefined);
+
+  const missing = stubFetch({ domains: [primary] });
+  const missingOut = await watch({ env: DEDICATED_ENV, fetch: missing.fetchImpl, now: NOW });
+  assert.equal(missingOut.integrity, '1');
+  assert.match(missingOut.payload, /Worker Custom Domain sts\.dedicated\.test is missing/);
+
+  const duplicate = stubFetch({
+    domains: [
+      primary,
+      { id: 'dom-dedicated', hostname: DEDICATED_HOSTNAME, service: 'sts' },
+      { id: 'dom-dedicated-2', hostname: DEDICATED_HOSTNAME, service: 'sts' },
+    ],
+  });
+  const duplicateOut = await watch({ env: DEDICATED_ENV, fetch: duplicate.fetchImpl, now: NOW });
+  assert.equal(duplicateOut.integrity, '1');
+  assert.match(duplicateOut.payload, /2 Worker Custom Domains claim sts\.dedicated\.test/);
+
+  const wrongService = stubFetch({
+    domains: [primary, { id: 'dom-evil', hostname: DEDICATED_HOSTNAME, service: 'evil-worker' }],
+  });
+  const wrongOut = await watch({ env: DEDICATED_ENV, fetch: wrongService.fetchImpl, now: NOW });
+  assert.equal(wrongOut.integrity, '1');
+  assert.match(wrongOut.payload, /Worker Custom Domain sts\.dedicated\.test points to evil-worker/);
+});
+
+test('a mixed-case dedicated hostname with a trailing dot is normalized once', async () => {
+  const stub = stubFetch({
+    dnsRecords: [{ id: 'dns-sts', name: 'STS.DEDICATED.TEST', type: 'A', proxied: true }],
+  });
+  const outputs = await watch({
+    env: { ...DEDICATED_ENV, STS_WATCH_DEDICATED_HOSTNAME: '  STS.Dedicated.Test.  ' },
+    fetch: stub.fetchImpl,
+    now: NOW,
+  });
+  assert.equal(outputs.integrity, '0');
+  assert.equal(outputs.payload, undefined);
+});
+
+test('a disabled WAF skip or allow rule stays quiet while an active one pages', async () => {
+  for (const wafRules of [
+    [{ id: 'waf-off', action: 'skip', enabled: false }],
+    [{ id: 'waf-off', action: 'allow', disabled: true }],
+  ]) {
+    const stub = stubFetch({ wafRules });
+    const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '0');
+    assert.equal(outputs.payload, undefined);
+  }
+  for (const wafRules of [
+    [{ id: 'waf-on', action: 'skip', enabled: true }],
+    [{ id: 'waf-on', action: 'allow', disabled: false }],
+  ]) {
+    const stub = stubFetch({ wafRules });
+    const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '1');
+    assert.match(outputs.payload, /WAF custom rule/);
+  }
+});
+
+test('zero DNS records for the dedicated hostname pages through watch', async () => {
+  const stub = stubFetch({ dnsRecords: [] });
+  const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /No A, AAAA or CNAME DNS record for sts\.dedicated\.test exists/);
 });
 
 test('exactly one dedicated watch var set fails the run closed', async () => {

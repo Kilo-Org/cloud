@@ -8,6 +8,7 @@
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { PiiGroup } from '@/lib/organization/guardrails-draft';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { DetectorCard, PiiGroupsField } from './guardrails-detector-editor';
@@ -95,7 +96,7 @@ describe('DetectorCard options body', () => {
 
 describe('PiiGroupsField', () => {
   it('renders translated chip labels and toggles the native group IDs', () => {
-    const onToggle = vi.fn();
+    const onToggle = vi.fn<(group: PiiGroup) => void>();
     act(() => {
       renderer = TestRenderer.create(
         createElement(PiiGroupsField, {

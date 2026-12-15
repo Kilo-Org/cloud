@@ -332,9 +332,9 @@ it('migration 0370 keeps one busy-table lock per transaction', () => {
   expect(createTables).not.toContain('ALTER TABLE');
 });
 
-describe('migration 0479 stages owner foreign keys after the new-table transaction', () => {
+describe('migration 0480 stages owner foreign keys after the new-table transaction', () => {
   const migration = fs.readFileSync(
-    path.join(__dirname, 'migrations/0479_custom_github_apps_schema.sql'),
+    path.join(__dirname, 'migrations/0480_custom_github_apps_schema.sql'),
     'utf8'
   );
   const chunks = migration

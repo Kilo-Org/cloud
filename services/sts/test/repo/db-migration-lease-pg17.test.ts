@@ -1225,6 +1225,18 @@ describe.skipIf(!PG17_SUPER_URL)(
           expect(cutover).toThrow(/sts_fixture_worker still holds 1 role membership/);
           await admin.query('REVOKE sts_fixture_extra FROM sts_fixture_worker');
           await admin.query('DROP ROLE sts_fixture_extra');
+          // Only the three read-only pgsodium metadata readers are pinned: a PUBLIC-callable
+          // write-capable pgsodium SECURITY DEFINER helper must fail the hardening closed
+          // (read-only roles can override USERSET `default_transaction_read_only` on the
+          // primary database), until the platform owner revokes PUBLIC EXECUTE on it.
+          await admin.query('CREATE SCHEMA pgsodium');
+          await admin.query('GRANT USAGE ON SCHEMA pgsodium TO PUBLIC');
+          await admin.query(
+            'CREATE FUNCTION pgsodium.update_mask(oid, boolean) RETURNS boolean LANGUAGE sql SECURITY DEFINER AS $$ SELECT true $$'
+          );
+          expect(cutover).toThrow(/pgsodium\.update_mask\(oid,\s*boolean\)/);
+          await admin.query('DROP FUNCTION pgsodium.update_mask(oid, boolean)');
+          await admin.query('DROP SCHEMA pgsodium');
           cutover();
 
           const { rows } = await admin.query(`

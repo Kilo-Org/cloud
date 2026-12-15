@@ -7,7 +7,7 @@ import type { SignInAccess, SignInStore } from '../../src/signin/store';
 import type { TicketDeps } from '../../src/tickets/routes';
 import type { TicketAccess, TicketStore } from '../../src/tickets/store';
 import { signInInput } from '../secrets-support';
-import { testScopes } from './oauth-support';
+import { testScopes, unexpectedStore } from './oauth-support';
 import { config, noSignInMethods } from './test-env';
 
 /** Helpers for the sign-in runtime tests: recording sign-in and ticket stores, requests. */
@@ -148,8 +148,17 @@ export function ssoStartMethods(
 /** A synthetic user-code secret: 32 bytes of zeros in base64url. */
 export const USER_CODE_SECRET = 'A'.repeat(43);
 
+export const unexpectedDeviceClient = async (): Promise<never> => {
+  throw new Error('unexpected device client lookup');
+};
+
 export function deviceDeps(signIn: SignInDeps): DeviceDeps {
-  return { ...signIn, userCodeSecret: USER_CODE_SECRET, scopes: testScopes };
+  return {
+    ...signIn,
+    userCodeSecret: USER_CODE_SECRET,
+    scopes: testScopes,
+    thirdParty: { clients: unexpectedDeviceClient, store: unexpectedStore },
+  };
 }
 
 export function fakeTickets(implementation: Partial<TicketStore> = {}) {

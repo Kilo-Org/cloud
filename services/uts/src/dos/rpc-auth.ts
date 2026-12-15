@@ -18,20 +18,12 @@ import { readUtsSecrets, type SecretsEnv } from '../secrets';
  * token minted in development (or for another jurisdiction) can never verify against a
  * production object even if a key were reused across environments.
  *
- * Rollout mode (`UTS_DO_RPC_AUTH_MODE`, default `dual-accept`):
- * - `dual-accept`: an absent token (`auth === undefined`, an un-updated caller or a rollback
- *   build) proceeds as `legacy`. A presented token with a key in the bundle and no matching HMAC
- *   is always `refused` (fail closed, before any state mutation). A presented token while this
- *   isolate's cached bundle still holds no key (first provisioning: caller and DO isolates
- *   refresh their STS bundles independently, up to ~5 minutes apart) also proceeds as `legacy`
- *   with reason `do_bundle_pending`, after one fresh bundle re-read, so first provisioning has
- *   no outage window; the `uts.do_rpc.auth_legacy` line keeps that window visible in Axiom.
- * - `enforce`: an absent token is `refused`, and a presented token while the bundle holds no
- *   key answers the retryable `unavailable`.
+ * Missing or invalid tokens are refused. If the key cannot be read, authenticated calls
+ * are unavailable until the key is usable.
  *
  * A present-but-malformed key (under 32 or over 512 characters) is a hard misconfiguration,
  * never "absent": it logs `uts.do_rpc.misconfigured_key` at error level and fails closed
- * (`unavailable` to the caller, never a legacy pass) until the provisioned value is fixed.
+ * (`unavailable` to the caller) until the provisioned value is fixed.
  *
  * Key source: the plain Worker secrets `UTS_DO_RPC_HMAC_KEY` / `_PREVIOUS` win over the STS
  * bundle values of the same names and answer synchronously with no bundle read, so a cold
@@ -41,22 +33,17 @@ import { readUtsSecrets, type SecretsEnv } from '../secrets';
  * provisioning working until `wrangler secret put UTS_DO_RPC_HMAC_KEY --name uts` lands.
  */
 
-export type DoRpcAuthResult =
-  | { mode: 'verified' }
-  | { mode: 'legacy'; reason: 'absent' | 'secret_missing' | 'do_bundle_pending' }
-  | { mode: 'refused' }
-  | { mode: 'unavailable' };
+export type DoRpcAuthResult = { mode: 'verified' } | { mode: 'refused' } | { mode: 'unavailable' };
 
 export type DoRpcTarget = { class: string; method: string; object: string };
 
 export type DoRpcMintResult =
   | { status: 'token'; token: string }
-  | { status: 'absent' }
   | { status: 'unavailable' }
   | { status: 'misconfigured' };
 
 /** The config slice every identity, mint and verify call needs. */
-export type DoRpcAuthConfig = Pick<UtsConfig, 'environment' | 'jurisdiction' | 'doRpcAuthMode'>;
+export type DoRpcAuthConfig = Pick<UtsConfig, 'environment' | 'jurisdiction'>;
 
 export const UTS_SIGNER_DO_CLASS = 'UtsSignerDO';
 export const UTS_FEED_DO_CLASS = 'UtsFeedDO';
@@ -75,16 +62,10 @@ export const managerAuthRpcIdentity = (
 ): string => `${config.environment}:${config.jurisdiction}:manager-auth`;
 
 /**
- * The `auth` argument a caller sends for one mint outcome, or `'unavailable'` when the caller
- * must answer its own retryable outcome instead of calling the object: a token when minted, no
- * token while no key is provisioned (the call rides the dual-accept legacy path, or is refused
- * by an enforcing callee), and fail-closed when STS was unavailable in `enforce` mode or the
- * provisioned key is malformed.
+ * The token to send, or 'unavailable' when the caller must retry without calling the object.
  */
-export function doRpcAuthParam(mint: DoRpcMintResult): string | undefined {
-  if (mint.status === 'token') return mint.token;
-  if (mint.status === 'absent') return undefined;
-  return 'unavailable';
+export function doRpcAuthParam(mint: DoRpcMintResult): string {
+  return mint.status === 'token' ? mint.token : 'unavailable';
 }
 
 const BUCKET_MS = 30_000;
@@ -246,36 +227,22 @@ function base64UrlDecode(token: string): Uint8Array | null {
 }
 
 /**
- * The counter line for every non-verified outcome, so Axiom can confirm `legacy = 0` before the
- * enforce phase drops dual-accept. Verified calls stay silent: signing is the hot path. The
- * `do_bundle_pending` pass (a presented token before this isolate's bundle held the key) logs
- * under its own `uts.do_rpc.auth_legacy` event, so the provisioning window is countable apart
- * from un-updated legacy callers.
+ * Log non-verified outcomes; verified calls stay silent on the signing hot path.
  */
 function logAuth(
   target: DoRpcTarget,
   result: Exclude<DoRpcAuthResult, { mode: 'verified' }>
 ): void {
-  const pending = result.mode === 'legacy' && result.reason === 'do_bundle_pending';
-  const line = JSON.stringify({
-    event: pending ? 'uts.do_rpc.auth_legacy' : 'uts.do_rpc.auth',
-    class: target.class,
-    method: target.method,
-    mode: result.mode,
-    ...(result.mode === 'legacy' ? { reason: result.reason } : {}),
-  });
-  if (result.mode === 'legacy') console.log(line);
-  else console.error(line);
+  console.error(
+    JSON.stringify({
+      event: 'uts.do_rpc.auth',
+      class: target.class,
+      method: target.method,
+      mode: result.mode,
+    })
+  );
 }
 
-/**
- * The token a caller sends for one DO method. `absent` while the bundle genuinely holds no key:
- * the call then rides the legacy dual-accept path, exactly as an un-updated caller's does. STS
- * unavailability is never silently `absent`: it logs `uts.do_rpc.mint_unavailable`, degrades to
- * `absent` (tokenless) only in `dual-accept` mode, and answers `unavailable` in `enforce` mode
- * so the caller surfaces its retryable outcome instead of sending a tokenless call an enforcing
- * callee would refuse. A malformed provisioned key answers `misconfigured` in every mode.
- */
 export async function mintDoRpcAuth(
   env: SecretsEnv,
   config: DoRpcAuthConfig,
@@ -291,12 +258,11 @@ export async function mintDoRpcAuth(
         event: 'uts.do_rpc.mint_unavailable',
         class: target.class,
         method: target.method,
-        mode: config.doRpcAuthMode,
       })
     );
-    return config.doRpcAuthMode === 'enforce' ? { status: 'unavailable' } : { status: 'absent' };
+    return { status: 'unavailable' };
   }
-  if (keys.primary === undefined) return { status: 'absent' };
+  if (keys.primary === undefined) return { status: 'unavailable' };
   const token = base64UrlEncode(await sign(keys.primary, target, Math.floor(nowMs / BUCKET_MS)));
   return { status: 'token', token };
 }
@@ -316,10 +282,6 @@ async function matchesAny(
   return false;
 }
 
-/**
- * Verifies one presented (or absent) DO RPC token. See the module doc for the rollout rules;
- * a presented token with a key in the bundle and no matching HMAC is always `refused`.
- */
 export async function verifyDoRpcAuth(
   env: SecretsEnv,
   config: DoRpcAuthConfig,
@@ -329,21 +291,7 @@ export async function verifyDoRpcAuth(
   nowMs: number = Date.now()
 ): Promise<DoRpcAuthResult> {
   if (auth === undefined) {
-    if (config.doRpcAuthMode === 'enforce') {
-      const result: DoRpcAuthResult = { mode: 'refused' };
-      logAuth(target, result);
-      return result;
-    }
-    const keys = await readRpcKeysSafe(env, config, ctx);
-    if (keys.status === 'misconfigured') {
-      const result: DoRpcAuthResult = { mode: 'unavailable' };
-      logAuth(target, result);
-      return result;
-    }
-    const result: DoRpcAuthResult = {
-      mode: 'legacy',
-      reason: keys.status === 'read' && keys.primary !== undefined ? 'absent' : 'secret_missing',
-    };
+    const result: DoRpcAuthResult = { mode: 'refused' };
     logAuth(target, result);
     return result;
   }
@@ -370,12 +318,7 @@ export async function verifyDoRpcAuth(
       (value): value is string => value !== undefined
     );
     if (candidates.length === 0) {
-      // Still keyless after the re-read: this isolate simply has not seen first provisioning
-      // yet. Dual-accept proceeds (counted as `do_bundle_pending`); enforce stays fail-closed.
-      const result: DoRpcAuthResult =
-        config.doRpcAuthMode === 'enforce'
-          ? { mode: 'unavailable' }
-          : { mode: 'legacy', reason: 'do_bundle_pending' };
+      const result: DoRpcAuthResult = { mode: 'unavailable' };
       logAuth(target, result);
       return result;
     }

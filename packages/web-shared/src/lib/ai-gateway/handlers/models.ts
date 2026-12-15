@@ -5,18 +5,9 @@ import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway
 import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
 import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { authorizeBotCatalog } from './bot-catalog-auth';
-import {
-  getDirectByokCatalogServing,
-  getDirectByokModelsForUser,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import { getDirectByokModelsForUser } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { organizationMemberCatalog, usableCustomRouters } from './organization-catalog';
-import {
-  addDirectByokCatalogAvailability,
-  addUserByokAvailability,
-  getUserByokProviderIds,
-} from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { tagOpenAiChatGptByokModels } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
-import { tagClaudeBillingByokModels } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
+import { tagPersonalByokAvailability } from './personal-catalog';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import {
@@ -68,23 +59,11 @@ export async function getPersonalModelList(params: {
   if (!Array.isArray(data.data)) {
     return data;
   }
-  const [byokModels, enabledByokProviderIds, directByokCatalogServing, customRouters] =
-    await Promise.all([
-      getDirectByokModelsForUser(user.id),
-      getUserByokProviderIds(readDb, user.id),
-      getDirectByokCatalogServing({ type: 'user', id: user.id }),
-      usableCustomRouters({ userId: user.id, organizationId: null, endpoint }),
-    ]);
-  const modelsWithByokAvailability = await tagClaudeBillingByokModels(
-    { kind: 'personal', kiloUserId: user.id },
-    await tagOpenAiChatGptByokModels(
-      { kiloUserId: user.id, organizationId: null },
-      addDirectByokCatalogAvailability(
-        await addUserByokAvailability(data.data, enabledByokProviderIds),
-        directByokCatalogServing
-      )
-    )
-  );
+  const [byokModels, modelsWithByokAvailability, customRouters] = await Promise.all([
+    getDirectByokModelsForUser(user.id),
+    tagPersonalByokAvailability(user.id, data.data),
+    usableCustomRouters({ userId: user.id, organizationId: null, endpoint }),
+  ]);
   const models = await addAutoRoutingModels(
     await withoutUnservableByokOnlyModels(modelsWithByokAvailability)
   );

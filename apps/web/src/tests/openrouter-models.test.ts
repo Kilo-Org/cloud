@@ -7,6 +7,7 @@ import {
   createMockResponse,
 } from '@kilocode/web-shared/tests/helpers/openrouter-models.helper';
 import { GET } from '../../../ai-gateway/src/app/api/v1/models/route';
+import { POST as validateModel } from '../../../ai-gateway/src/app/api/v1/models/validate/route';
 import { GET as transcriptionModelsGET } from '../../../ai-gateway/src/app/api/v1/transcription-models/route';
 import {
   getEnhancedOpenRouterModels,
@@ -351,22 +352,42 @@ describe('GET /api/v1/models', () => {
     const alternative = 'openai/gpt-4.1';
     const unknown = 'anthropic/claude-3.7-sonnet';
 
-    beforeEach(() => {
-      global.fetch = jest
-        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-        .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+    function mockProviders() {
       jest.mocked(getProviderSlugsForModels).mockResolvedValueOnce(
         new Map([
           [restricted, new Set(['anthropic'])],
           [alternative, new Set(['amazon-bedrock', 'openai'])],
         ])
       );
+    }
+
+    beforeEach(() => {
+      global.fetch = jest
+        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+        .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+    });
+
+    afterEach(() => {
+      jest.mocked(tagClaudeBillingByokModels).mockImplementation(async (_owner, models) => models);
     });
 
     async function listModels() {
+      mockProviders();
       const response = await GET(createTestRequest('/api/v1/models'));
       expect(response.status).toBe(200);
       return OpenRouterModelsResponseSchema.parse(await response.json()).data;
+    }
+
+    async function validate(modelId: string) {
+      mockProviders();
+      const response = await validateModel(
+        new NextRequest('http://localhost:3000/api/v1/models/validate', {
+          method: 'POST',
+          body: JSON.stringify({ modelId }),
+        })
+      );
+      expect(response.status).toBe(200);
+      return response.json();
     }
 
     test.each(['anonymous', 'personal'])(
@@ -381,6 +402,12 @@ describe('GET /api/v1/models', () => {
         expect(
           models.find(model => model.id === 'kilo-auto/efficient')?.autoRouting?.models
         ).toEqual([alternative]);
+        await expect(validate(restricted)).resolves.toEqual({
+          valid: false,
+          reason: 'unavailable',
+        });
+        await expect(validate(alternative)).resolves.toEqual({ valid: true });
+        await expect(validate(unknown)).resolves.toEqual({ valid: true });
       }
     );
 
@@ -392,7 +419,7 @@ describe('GET /api/v1/models', () => {
         } else {
           jest
             .mocked(tagClaudeBillingByokModels)
-            .mockImplementationOnce(async (_owner, models) =>
+            .mockImplementation(async (_owner, models) =>
               models.map(model => (model.id === restricted ? markByokAvailable(model) : model))
             );
         }
@@ -401,6 +428,7 @@ describe('GET /api/v1/models', () => {
           hasUserByokAvailable: true,
           inference_provider_ids: ['anthropic'],
         });
+        await expect(validate(restricted)).resolves.toEqual({ valid: true });
       }
     );
   });

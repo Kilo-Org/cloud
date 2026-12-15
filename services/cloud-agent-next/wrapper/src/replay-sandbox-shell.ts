@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 import { dlopen, FFIType, ptr, read } from 'bun:ffi';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { REPLAY_SANDBOX_WORKSPACE_ENV } from '../../src/shared/replay-sandbox.js';
+import { CONTROL_WRAPPER_LOG_PATH } from '../../src/shared/runtime-distribution.js';
 
 /**
  * Replay-only shell launcher.
@@ -16,6 +17,34 @@ import { REPLAY_SANDBOX_WORKSPACE_ENV } from '../../src/shared/replay-sandbox.js
  */
 
 export const REPLAY_SHELL_FAILURE_EXIT_CODE = 126;
+export const REPLAY_SANDBOX_REFUSAL_EVENT = 'replay_sandbox_refusal';
+export const MINIMUM_LANDLOCK_ABI = 4;
+
+export type ReplayRefusalCode =
+  | 'launcher_invalid'
+  | 'landlock_unsupported'
+  | 'landlock_abi_too_old'
+  | 'ruleset_failed'
+  | 'privilege_drop_failed'
+  | 'environ_probe_failed';
+
+export class ReplayShellRefusalError extends Error {
+  readonly code: ReplayRefusalCode;
+
+  constructor(code: ReplayRefusalCode, message: string) {
+    super(message);
+    this.name = 'ReplayShellRefusalError';
+    this.code = code;
+  }
+}
+
+function refuse(code: ReplayRefusalCode, message: string): never {
+  throw new ReplayShellRefusalError(code, message);
+}
+
+export function replayRefusalEvent(code: ReplayRefusalCode): string {
+  return JSON.stringify({ event: REPLAY_SANDBOX_REFUSAL_EVENT, code });
+}
 
 const LANDLOCK_CREATE_RULESET = 444;
 const LANDLOCK_ADD_RULE = 445;
@@ -61,6 +90,9 @@ const FS_V1 =
 const FS_FILE_ONLY = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV;
 const NET_BIND_TCP = 1 << 0;
 const NET_CONNECT_TCP = 1 << 1;
+const REQUIRED_FS_RIGHTS =
+  FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_READ_DIR | FS_REFER | FS_TRUNCATE;
+const REQUIRED_NET_RIGHTS = NET_BIND_TCP | NET_CONNECT_TCP;
 
 const DEFAULT_WORKLOAD_UID = 10001;
 const DEFAULT_WORKLOAD_GID = 10001;
@@ -100,18 +132,36 @@ export function isPathInsideWorkspace(workspaceReal: string, candidateReal: stri
 export function resolveReplayWorkspace(env: Record<string, string | undefined>): string {
   const workspace = env[REPLAY_SANDBOX_WORKSPACE_ENV];
   if (workspace === undefined || workspace.length === 0 || !path.isAbsolute(workspace)) {
-    throw new Error('Replay workspace is unavailable');
+    refuse('launcher_invalid', 'Replay workspace is unavailable');
   }
-  const resolved = realpathSync(workspace);
-  if (resolved === path.parse(resolved).root) throw new Error('Replay workspace is too broad');
-  if (!statSync(resolved).isDirectory()) throw new Error('Replay workspace is not a directory');
+  let resolved: string;
+  try {
+    resolved = realpathSync(workspace);
+  } catch {
+    refuse('launcher_invalid', 'Replay workspace is unavailable');
+  }
+  if (resolved === path.parse(resolved).root) {
+    refuse('launcher_invalid', 'Replay workspace is too broad');
+  }
+  let isDirectory: boolean;
+  try {
+    isDirectory = statSync(resolved).isDirectory();
+  } catch {
+    refuse('launcher_invalid', 'Replay workspace is unavailable');
+  }
+  if (!isDirectory) refuse('launcher_invalid', 'Replay workspace is not a directory');
   return resolved;
 }
 
 export function resolveReplayCwd(workspaceReal: string, cwd: string): string {
-  const resolved = realpathSync(cwd);
+  let resolved: string;
+  try {
+    resolved = realpathSync(cwd);
+  } catch {
+    refuse('launcher_invalid', 'Replay working directory is unavailable');
+  }
   if (!isPathInsideWorkspace(workspaceReal, resolved)) {
-    throw new Error('Replay working directory is outside the workspace');
+    refuse('launcher_invalid', 'Replay working directory is outside the workspace');
   }
   return resolved;
 }
@@ -196,13 +246,22 @@ export type ReplayBoundarySyscalls = {
 export function applyReplayLandlock(syscalls: ReplayBoundarySyscalls, workspaceReal: string): void {
   const abiVersion = syscalls.landlockAbiVersion();
   if (!Number.isInteger(abiVersion) || abiVersion < 1) {
-    throw new Error('Linux Landlock is unavailable');
+    refuse('landlock_unsupported', 'Linux Landlock is unavailable');
+  }
+  if (abiVersion < MINIMUM_LANDLOCK_ABI) {
+    refuse('landlock_abi_too_old', `Linux Landlock ABI ${abiVersion} is too old`);
   }
   const handledFs = landlockHandledFs(abiVersion);
-  const handledNet = abiVersion >= 4 ? NET_BIND_TCP | NET_CONNECT_TCP : 0;
+  const handledNet = NET_BIND_TCP | NET_CONNECT_TCP;
+  if (
+    (handledFs & REQUIRED_FS_RIGHTS) !== REQUIRED_FS_RIGHTS ||
+    (handledNet & REQUIRED_NET_RIGHTS) !== REQUIRED_NET_RIGHTS
+  ) {
+    refuse('ruleset_failed', 'Landlock cannot handle the required filesystem and network rights');
+  }
   const rulesetFd = syscalls.createRuleset(handledFs, handledNet, abiVersion);
   if (rulesetFd < 0) {
-    throw new Error(`Landlock ruleset creation failed (errno ${syscalls.errno()})`);
+    refuse('ruleset_failed', 'Landlock ruleset creation failed');
   }
   try {
     for (const rule of replayPathRules(workspaceReal)) {
@@ -210,23 +269,23 @@ export function applyReplayLandlock(syscalls: ReplayBoundarySyscalls, workspaceR
       if (parentFd < 0) {
         const failure = syscalls.errno();
         if (!rule.required && failure === ENOENT) continue;
-        throw new Error(`Landlock path is unavailable (errno ${failure})`);
+        refuse('ruleset_failed', 'Landlock path is unavailable');
       }
       try {
         const allowed = rule.access & handledFs & (rule.kind === 'dir' ? handledFs : FS_FILE_ONLY);
         if (allowed === 0) continue;
         if (syscalls.addPathRule(rulesetFd, allowed, parentFd) !== 0) {
-          throw new Error(`Landlock rule failed (errno ${syscalls.errno()})`);
+          refuse('ruleset_failed', 'Landlock rule failed');
         }
       } finally {
         syscalls.closeFd(parentFd);
       }
     }
     if (syscalls.setNoNewPrivs() !== 0) {
-      throw new Error(`Landlock no_new_privs failed (errno ${syscalls.errno()})`);
+      refuse('ruleset_failed', 'Landlock no_new_privs failed');
     }
     if (syscalls.restrictSelf(rulesetFd) !== 0) {
-      throw new Error(`Landlock enforcement failed (errno ${syscalls.errno()})`);
+      refuse('ruleset_failed', 'Landlock enforcement failed');
     }
   } finally {
     syscalls.closeFd(rulesetFd);
@@ -234,7 +293,7 @@ export function applyReplayLandlock(syscalls: ReplayBoundarySyscalls, workspaceR
   const probe = syscalls.openPath('/proc/self/environ', O_RDONLY | O_CLOEXEC);
   if (probe >= 0) {
     syscalls.closeFd(probe);
-    throw new Error('Landlock did not deny the out-of-workspace probe');
+    refuse('environ_probe_failed', 'Landlock did not deny the out-of-workspace probe');
   }
 }
 
@@ -348,17 +407,41 @@ function dropPrivileges(
   initialUid: number
 ): void {
   if (initialUid !== 0) return;
-  if (libc.setgroups(0, 0) !== 0) throw new Error('Could not drop supplementary groups');
-  if (libc.setgid(identity.gid) !== 0) throw new Error('Could not drop group identity');
-  if (libc.setuid(identity.uid) !== 0) throw new Error('Could not drop user identity');
+  if (libc.setgroups(0, 0) !== 0) {
+    refuse('privilege_drop_failed', 'Could not drop supplementary groups');
+  }
+  if (libc.setgid(identity.gid) !== 0) {
+    refuse('privilege_drop_failed', 'Could not drop group identity');
+  }
+  if (libc.setuid(identity.uid) !== 0) {
+    refuse('privilege_drop_failed', 'Could not drop user identity');
+  }
   if (libc.getuid() !== identity.uid || libc.geteuid() !== identity.uid) {
-    throw new Error('Workload identity was not applied');
+    refuse('privilege_drop_failed', 'Workload identity was not applied');
   }
 }
 
-function writeFailure(message: string): void {
-  const text = Buffer.from(`kilo-replay-shell: ${message}\n`, 'utf8');
-  process.stderr.write(text);
+function openWrapperLog(env: Record<string, string | undefined>): number | undefined {
+  const logPath = env.WRAPPER_LOG_PATH || CONTROL_WRAPPER_LOG_PATH;
+  if (!path.isAbsolute(logPath)) return undefined;
+  try {
+    // Node opens descriptors with O_CLOEXEC, so the descriptor closes on exec.
+    return openSync(logPath, 'a', 0o600);
+  } catch {
+    return undefined;
+  }
+}
+
+function emitRefusal(code: ReplayRefusalCode, logFd: number | undefined): void {
+  const line = `${replayRefusalEvent(code)}\n`;
+  process.stderr.write(line);
+  if (logFd === undefined) return;
+  try {
+    writeSync(logFd, line);
+    closeSync(logFd);
+  } catch {
+    // The structured refusal is still on stderr.
+  }
 }
 
 export function runReplayShell(
@@ -366,24 +449,37 @@ export function runReplayShell(
   env: Record<string, string | undefined>,
   cwd: string
 ): void {
-  if (process.platform !== 'linux') throw new Error('replay confinement requires Linux');
+  if (process.platform !== 'linux') {
+    refuse('launcher_invalid', 'Replay confinement requires Linux');
+  }
   const invocation = parseReplayShellArgs(argv);
-  if (invocation === null) throw new Error('unsupported shell invocation');
+  if (invocation === null) refuse('launcher_invalid', 'Unsupported shell invocation');
   const workspaceReal = resolveReplayWorkspace(env);
   const cwdReal = resolveReplayCwd(workspaceReal, cwd);
-  const libc = loadLibc();
+  let libc: LibcSymbols;
+  try {
+    libc = loadLibc();
+  } catch {
+    refuse('landlock_unsupported', 'Linux Landlock is unavailable');
+  }
   const initialUid = libc.getuid();
-  const identity =
-    initialUid === 0
-      ? workloadIdentityFromPasswd(readFileSync('/etc/passwd', 'utf8'))
-      : { uid: initialUid, gid: 0 };
+  let identity: { uid: number; gid: number };
+  if (initialUid === 0) {
+    let passwd: string;
+    try {
+      passwd = readFileSync('/etc/passwd', 'utf8');
+    } catch {
+      refuse('privilege_drop_failed', 'Could not resolve the workload identity');
+    }
+    identity = workloadIdentityFromPasswd(passwd);
+  } else {
+    identity = { uid: initialUid, gid: 0 };
+  }
   applyReplayLandlock(createBoundarySyscalls(libc), workspaceReal);
   dropPrivileges(libc, identity, initialUid);
   const cwdBuffer = cstring(cwdReal);
   if (libc.chdir(ptr(cwdBuffer)) !== 0) {
-    throw new Error(
-      `Could not enter the workspace (errno ${read.i32(libc.__errno_location(), 0)})`
-    );
+    refuse('launcher_invalid', 'Could not enter the workspace');
   }
   const childEnv = sanitizeReplayEnvironment(env, { workspaceReal, cwdReal });
   const envTable = pointerTable(
@@ -392,7 +488,7 @@ export function runReplayShell(
   const argvTable = pointerTable(['bash', '-c', invocation.command]);
   const bashPath = cstring('/bin/bash');
   libc.execve(ptr(bashPath), ptr(argvTable.pointers), ptr(envTable.pointers));
-  throw new Error(`Could not start the shell (errno ${read.i32(libc.__errno_location(), 0)})`);
+  refuse('launcher_invalid', 'Could not start the shell');
 }
 
 export function replayShellMain(
@@ -400,10 +496,12 @@ export function replayShellMain(
   env: Record<string, string | undefined> = process.env,
   cwd: string = process.cwd()
 ): void {
+  const logFd = openWrapperLog(env);
   try {
     runReplayShell(argv, env, cwd);
   } catch (error) {
-    writeFailure(error instanceof Error ? error.message : 'replay confinement unavailable');
+    const code = error instanceof ReplayShellRefusalError ? error.code : 'launcher_invalid';
+    emitRefusal(code, logFd);
     process.exit(REPLAY_SHELL_FAILURE_EXIT_CODE);
   }
 }

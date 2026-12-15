@@ -21,6 +21,8 @@ import {
  */
 export const controlPlaneSandboxSelectionSchema = egressPolicySchema
   .safeExtend({
+    // The replay flag is the server-side marker that standard forge hosts are
+    // omitted; it is valid only with audited allowlist mode and no caller hosts.
     provider: agentSandboxProviderSchema,
     allocationName: z.string().min(1).max(256).optional(),
     configuration: sandboxProviderConfigurationSchema.optional(),
@@ -37,6 +39,15 @@ export const controlPlaneSandboxSelectionSchema = egressPolicySchema
     byoc: withAwsSetupOwner({ credentialId: z.uuid() }).optional(),
   })
   .strict()
+  .refine(
+    selection =>
+      selection.includeStandardGitDomains !== false ||
+      (selection.sandboxKind === 'code-review' &&
+        selection.egressMode === 'allowlist' &&
+        selection.egressAudit === true &&
+        (selection.egressAllowlist ?? []).length === 0),
+    'Code-review replay requires audited allowlist mode with a server-derived host set'
+  )
   .refine(
     selection =>
       isEgressEligibleSandbox({

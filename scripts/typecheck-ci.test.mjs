@@ -2248,7 +2248,10 @@ test('the local checks restore and save a content-addressed check cache', () => 
     assert.match(key.run, /scripts\/ci\/check-cache-key\.mjs/);
     if (name === 'workspace-tests') {
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.workspace.name }}');
-      assert.equal(key.env.CHECK_SHARD, "${{ matrix.workspace.suite || '' }}");
+      assert.equal(
+        key.env.CHECK_SHARD,
+        "${{ matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && 'with-heartbeat' || matrix.workspace.suite || '' }}"
+      );
       assert.match(key.run, /--shard "\$CHECK_SHARD"/);
     } else if (name === 'typecheck-groups' || name === 'lint-groups') {
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.group }}');

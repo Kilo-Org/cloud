@@ -200,7 +200,10 @@ test('any UTS migration or launcher input change runs migrations', () => {
     });
     assert.equal(outcome.runMigrate, true, path);
     assert.match(outcome.reason, /UTS migration input changed/, path);
-    assert.ok(gitCalls.some(args => args[0] === 'diff'), path);
+    assert.ok(
+      gitCalls.some(args => args[0] === 'diff'),
+      path
+    );
     assert.equal(ghCalls.length, 0, path);
   }
 });
@@ -232,7 +235,9 @@ test('unrelated edit with verified completed successful prior main migrate job s
   }
   const jobsCall = ghCalls.find(args => args.some(arg => arg.includes('/jobs')));
   assert.ok(
-    jobsCall.includes(`repos/Kilo-Org/cloud/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs?per_page=100`)
+    jobsCall.includes(
+      `repos/Kilo-Org/cloud/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs?per_page=100`
+    )
   );
   assert.ok(jobsCall.includes('--paginate'));
 });
@@ -294,7 +299,11 @@ test('missing, failed, or non-main-push prior CI run fails closed', () => {
       },
     });
     assert.equal(outcome.runMigrate, true, testCase.label);
-    assert.match(outcome.reason, /No successful main-push CI run|No successful UTS migrate job/, testCase.label);
+    assert.match(
+      outcome.reason,
+      /No successful main-push CI run|No successful UTS migrate job/,
+      testCase.label
+    );
     assert.ok(!ghCalls.some(args => args.some(arg => arg.includes('/jobs'))), testCase.label);
   }
 });
@@ -372,8 +381,7 @@ test('paginated candidate runs: a later matching run with a successful job skips
   const { outcome, ghCalls } = evaluate({
     ghOptions: {
       runsOutput:
-        successRunsRow() +
-        successRunsRow({ id: secondRunId, attempt: secondAttempt, sha: BEFORE }),
+        successRunsRow() + successRunsRow({ id: secondRunId, attempt: secondAttempt, sha: BEFORE }),
       jobsOutputs: {
         [`${RUN_ID}:${ATTEMPT}`]: successJobRow({ conclusion: 'failure' }),
         [`${secondRunId}:${secondAttempt}`]: successJobRow(),

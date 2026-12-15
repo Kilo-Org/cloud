@@ -120,6 +120,8 @@ export type CloudAgentPrepareSessionInput = {
   bitbucketPullRequestId?: number;
   bitbucketExpectedHeadSha?: string;
   githubPullRequestNumber?: number;
+  githubIntegrationId?: string;
+  githubAccessPurpose?: 'workflow' | 'agent';
   gitlabMergeRequestIid?: number;
   kilocodeOrganizationId?: string;
   envVars?: Record<string, string>;

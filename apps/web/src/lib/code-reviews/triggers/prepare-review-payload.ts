@@ -148,6 +148,9 @@ export type SessionInput = {
   githubToken?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** GitHub integration the session must authorize through (delegated reviews). */
+  githubIntegrationId?: string;
+  githubAccessPurpose?: 'workflow' | 'agent';
   /** GitLab merge request IID the review must publish its summary to. */
   gitlabMergeRequestIid?: number;
   /** Generic git token for authentication (for GitLab and other platforms) */
@@ -998,6 +1001,12 @@ export async function prepareReviewPayload(
               githubRepo: review.repo_full_name,
               githubToken,
               githubPullRequestNumber: review.pr_number,
+              ...(providerIntegration?.github_connection_role === 'agent_only'
+                ? {
+                    githubIntegrationId: providerIntegration.id,
+                    githubAccessPurpose: 'agent' as const,
+                  }
+                : {}),
               platform: 'github',
               kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
               prompt,

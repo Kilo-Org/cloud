@@ -1,5 +1,9 @@
 import 'server-only';
-import { agent_configs, platform_integrations } from '@kilocode/db/schema';
+import {
+  agent_configs,
+  platform_integrations,
+  type PlatformIntegration,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { and, eq, sql } from 'drizzle-orm';
@@ -300,7 +304,20 @@ export async function cleanupManagedGitLabWebhooksForOwner(input: {
   if (uniqueProjectIds.length === 0) {
     return { deletedProjectIds: [], failedProjectIds: [] };
   }
-  const integration = await getIntegrationForOwner(input.owner, 'gitlab', 'active');
+  let integration: PlatformIntegration | undefined;
+  try {
+    integration = await getIntegrationForOwner(input.owner, 'gitlab', 'active');
+  } catch (error) {
+    logExceptInTest(
+      '[cleanupManagedGitLabWebhooksForOwner] Failed to load active GitLab integration',
+      {
+        agentConfigId: input.agentConfigId,
+        projectIds: uniqueProjectIds,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    );
+    return { deletedProjectIds: [], failedProjectIds: uniqueProjectIds };
+  }
   if (!integration) {
     return { deletedProjectIds: [], failedProjectIds: [] };
   }

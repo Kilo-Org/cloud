@@ -1471,6 +1471,54 @@ describe('partial GitLab forge-grant enrollment', () => {
     expect(onSkipped).not.toHaveBeenCalled();
   });
 
+  it('surfaces classified PRECONDITION_FAILED guidance when a single selected project fails with a raw GitLab error', async () => {
+    const { owner, integrationId, configId } = await selectedProject();
+    await db
+      .update(platform_integrations)
+      .set({
+        repositories: [
+          { id: 42, name: 'locked-repo', full_name: 'group/locked-repo', private: true },
+        ],
+      })
+      .where(eq(platform_integrations.id, integrationId));
+    await db
+      .update(agent_configs)
+      .set({
+        config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+      })
+      .where(eq(agent_configs.id, configId));
+    mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+    const abandoned: string[] = [];
+
+    await expect(
+      enrollGitLabForgeGrant(
+        owner,
+        owner.id,
+        async () => {
+          throw new GitLabProjectAccessTokenRequestError(
+            42,
+            404,
+            'GitLab create Project Access Token failed: 404'
+          );
+        },
+        undefined,
+        undefined,
+        undefined,
+        {
+          onAbandonedGrant: async id => {
+            abandoned.push(id);
+          },
+          partialEnrollment: {},
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('group/locked-repo'),
+    });
+
+    expect(abandoned).toEqual([grantId]);
+  });
+
   it('aborts when every selected project fails permanently instead of binding an empty grant', async () => {
     const { owner, configId } = await selectedProject();
     await db

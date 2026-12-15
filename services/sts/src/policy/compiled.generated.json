@@ -2140,6 +2140,41 @@
       "OSX_P12_PASSWORD"
     ]
   },
+  "ci-kilocode-release-push.yaml": {
+    "workload": "ci-kilocode-release-push",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/kilocode",
+      "repositoryId": "946087422",
+      "repositoryOwnerId": "201822503",
+      "legacySubject": true,
+      "environment": "release-commit-push",
+      "jobWorkflowRefs": [
+        "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main"
+      ],
+      "events": [
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-release-committer",
+        "repositories": [
+          "Kilo-Org/kilocode"
+        ],
+        "permissions": {
+          "contents": "write"
+        },
+        "maxPerHour": 6,
+        "maxPerRun": 2
+      }
+    ]
+  },
   "ci-kilocode-release.yaml": {
     "workload": "ci-kilocode-release",
     "environments": [

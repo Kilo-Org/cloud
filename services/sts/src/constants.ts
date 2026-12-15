@@ -268,6 +268,13 @@ export const KWF_READONLY_APP_PRIVATE_KEY_SECRET = 'KWF_READONLY_APP_PRIVATE_KEY
 export const KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET = 'KWF_PUBLISHER_APP_PRIVATE_KEY';
 
 /**
+ * The dedicated kilocode release-committer App's private key, PEM-encoded, in `MINTING_FOLDER`.
+ * Never grantable in any bundle; STS signs the release-committer App JWT for `publish.yml` alone.
+ */
+export const KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY_SECRET =
+  'KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY';
+
+/**
  * Passwords of the dedicated `kilo_lease_issuer` database logins for direct-mode targets, stored
  * in `MINTING_FOLDER` and never grantable in any bundle policy.
  */
@@ -279,6 +286,7 @@ export const MINTING_SECRET_NAMES: readonly string[] = [
   GITHUB_APP_PRIVATE_KEY_SECRET,
   KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
+  KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY_SECRET,
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
   DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
 ];
@@ -306,6 +314,12 @@ export const GITHUB_APP_INSTALLATIONS = {
     owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher'].owner,
     slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher'].appSlug,
     privateKeySecret: KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
+  },
+  'kilo-release-committer': {
+    clientId: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer'].clientId,
+    owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer'].owner,
+    slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer'].appSlug,
+    privateKeySecret: KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY_SECRET,
   },
 } as const;
 

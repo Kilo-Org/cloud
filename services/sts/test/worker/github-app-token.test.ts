@@ -2115,6 +2115,131 @@ dynamic:
     });
   });
 
+  it('denies kilo-release-committer at the DO boundary for other workloads, repos, or non-contents permissions', async () => {
+    const relIndex = loadPolicies({
+      'ci-kilocode-release-push.yaml': `
+workload: ci-kilocode-release-push
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: release-commit-push
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-release-committer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+    maxPerHour: 6
+    maxPerRun: 2
+`,
+      'ci-kilocode-release.yaml': `
+workload: ci-kilocode-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: release-keys
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+    maxPerHour: 6
+    maxPerRun: 2
+`,
+    });
+    const relPolicy = relIndex.get('production', 'ci-kilocode-release-push');
+    const relGrant = relPolicy === null ? undefined : githubAppTokenGrant(relPolicy);
+    if (relGrant === undefined) throw new Error('no ci-kilocode-release-push grant');
+
+    const syntheticOverride = (workload: string, grant: GithubAppTokenGrant): PolicyIndex => ({
+      ...relIndex,
+      get: (_environment, name) => {
+        const policy = relIndex.get('production', name);
+        return policy !== null && name === workload ? { ...policy, dynamic: [grant] } : policy;
+      },
+    });
+    fake();
+    const mintAs = async (
+      workload: string,
+      grant: GithubAppTokenGrant,
+      repositories: string[],
+      permissions: Record<string, 'read' | 'write'>
+    ) =>
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(relIndex, 'production', workload),
+        caller: {
+          workload,
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+            runId: '1001',
+            runAttempt: '1',
+          },
+        },
+        grant,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+
+    // Wrong workload holding a bypassed kilo-release-committer grant is refused.
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kilocode-release', relGrant);
+    expect(
+      await mintAs('ci-kilocode-release', relGrant, ['Kilo-Org/kilocode'], { contents: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Non-kilocode repo in grant or request is refused.
+    const extraRepoGrant: GithubAppTokenGrant = {
+      ...relGrant,
+      repositories: ['Kilo-Org/kilocode', 'Kilo-Org/homebrew-tap'],
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride(
+      'ci-kilocode-release-push',
+      extraRepoGrant
+    );
+    expect(
+      await mintAs('ci-kilocode-release-push', extraRepoGrant, ['Kilo-Org/kilocode'], {
+        contents: 'write',
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Non-contents permission in grant is refused even when request narrows to contents.
+    const extraPermGrant: GithubAppTokenGrant = {
+      ...relGrant,
+      permissions: { contents: 'write', pull_requests: 'write' },
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride(
+      'ci-kilocode-release-push',
+      extraPermGrant
+    );
+    expect(
+      await mintAs('ci-kilocode-release-push', extraPermGrant, ['Kilo-Org/kilocode'], {
+        contents: 'write',
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
   it('counts a runless caller against maxPerHour alone', async () => {
     fake();
     const limited = { ...grant(), maxPerHour: 1 };

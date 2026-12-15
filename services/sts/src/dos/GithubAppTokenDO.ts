@@ -46,6 +46,8 @@ import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
+  KILOCODE_RELEASE_COMMITTER_REPOSITORY,
+  KILOCODE_RELEASE_COMMITTER_WORKLOAD,
   KWF_PUBLISHER_PERMISSION_CAPS,
   KWF_PUBLISHER_WORKLOAD,
   githubAppTokenGrants,
@@ -370,6 +372,21 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       grant.installation === 'kwf-publisher';
     if (grant.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
+    }
+    const isKilocodeReleaseCommitterGrant =
+      caller.identity === 'github' &&
+      caller.workload === KILOCODE_RELEASE_COMMITTER_WORKLOAD &&
+      grant.installation === 'kilo-release-committer';
+    if (grant.installation === 'kilo-release-committer') {
+      const invalidRepo = [grant.repositories, input.repositories].some(repos =>
+        repos.some(repo => repo !== KILOCODE_RELEASE_COMMITTER_REPOSITORY)
+      );
+      const invalidPerm = [grant.permissions, input.permissions].some(permissions =>
+        Object.keys(permissions).some(name => name !== 'contents')
+      );
+      if (!isKilocodeReleaseCommitterGrant || invalidRepo || invalidPerm) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
     }
     if (caller.identity === 'github') {
       if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {

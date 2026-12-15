@@ -661,6 +661,19 @@ export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = [
 ];
 
 /**
+ * The sole GitHub Actions workload that may mint tokens for `kilo-release-committer`: the
+ * hardened `release-push` job of `Kilo-Org/kilocode/.github/workflows/publish.yml` in the
+ * protected `release-commit-push` environment. Capped to `contents: write` on `Kilo-Org/kilocode`.
+ */
+export const KILOCODE_RELEASE_COMMITTER_WORKLOAD = 'ci-kilocode-release-push';
+export const KILOCODE_RELEASE_COMMITTER_REPOSITORY = 'Kilo-Org/kilocode';
+export const KILOCODE_RELEASE_COMMITTER_REPOSITORY_ID = '946087422';
+export const KILOCODE_RELEASE_COMMITTER_OWNER_ID = '201822503';
+export const KILOCODE_RELEASE_COMMITTER_ENVIRONMENT = 'release-commit-push';
+export const KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF =
+  'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main';
+
+/**
  * A permission whose `write` level lets its holder create a credential or grant that outlives the
  * one-hour token (API-token and secret stores, member and role administration, account keys), so
  * no grant may ask for it. Reads of these names are allowed.
@@ -1075,6 +1088,49 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     problems.push(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc workload`
     );
+  }
+  const isKilocodeReleaseCommitterGrant =
+    entry.installation === 'kilo-release-committer' &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    identity.kind === 'github-oidc' &&
+    policy.workload === KILOCODE_RELEASE_COMMITTER_WORKLOAD &&
+    identity.repository === KILOCODE_RELEASE_COMMITTER_REPOSITORY &&
+    identity.repositoryId === KILOCODE_RELEASE_COMMITTER_REPOSITORY_ID &&
+    identity.repositoryOwnerId === KILOCODE_RELEASE_COMMITTER_OWNER_ID &&
+    identity.environment === KILOCODE_RELEASE_COMMITTER_ENVIRONMENT &&
+    identity.jobWorkflowRefs?.length === 1 &&
+    identity.jobWorkflowRefs[0] === KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF &&
+    identity.events?.length === 1 &&
+    identity.events[0] === 'workflow_dispatch' &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.callerWorkflowRefs === undefined &&
+    identity.directWorkflow !== true;
+  if (entry.installation === 'kilo-release-committer' && !isKilocodeReleaseCommitterGrant) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is only for the ${KILOCODE_RELEASE_COMMITTER_WORKLOAD} github-oidc workload`
+    );
+  }
+  if (entry.installation === 'kilo-release-committer') {
+    if (
+      entry.repositories.length !== 1 ||
+      entry.repositories[0] !== KILOCODE_RELEASE_COMMITTER_REPOSITORY
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is limited to ${KILOCODE_RELEASE_COMMITTER_REPOSITORY}`
+      );
+    }
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (name !== 'contents') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer holds ${name} at no access only`
+        );
+      } else if (level !== 'write' && level !== 'read') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer holds contents at write only`
+        );
+      }
+    }
   }
   if (entry.installation === 'kwf-publisher') {
     for (const [name, level] of Object.entries(entry.permissions)) {

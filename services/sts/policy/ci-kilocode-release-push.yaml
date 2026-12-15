@@ -1,0 +1,30 @@
+# kilocode release-push: the `release-push` job of publish.yml in the protected
+# `release-commit-push` environment. Mints a short-lived `kilo-release-committer` installation
+# token (`contents: write` on Kilo-Org/kilocode only) so main/tag ruleset bypass stays isolated
+# from the shared Kilo Maintainer App.
+# legacySubject: Kilo-Org/kilocode still issues the default subject (npm/cli#9969); see
+# GITHUB_LEGACY_SUBJECT_REPOSITORY in src/policy/schema.ts for why and how to upgrade.
+workload: ci-kilocode-release-push
+environments:
+  - production
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: release-commit-push
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-release-committer
+    repositories:
+      - Kilo-Org/kilocode
+    permissions:
+      contents: write
+    maxPerHour: 6
+    maxPerRun: 2

@@ -602,6 +602,116 @@ secrets: []
     expect(MINTING_SECRET_NAMES).toContain('KWF_PUBLISHER_APP_PRIVATE_KEY');
   });
 
+  it('pins kilo-release-committer to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kilo-release-committer']).toEqual({
+      clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
+      owner: 'Kilo-Org',
+      slug: 'kilo-release-committer',
+      privateKeySecret: 'KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-release-committer',
+      clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
+      installationId: 193273155,
+    });
+    expect(MINTING_SECRET_NAMES).toContain('KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY');
+  });
+
+  it('admits kilo-release-committer only for ci-kilocode-release-push on Kilo-Org/kilocode with contents only', () => {
+    const releasePushPolicy = (
+      workload: string,
+      environment: string,
+      repositories: string,
+      permissions: string
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: ${environment}
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-release-committer
+    repositories: ${repositories}
+    permissions:
+${permissions}
+    maxPerHour: 6
+    maxPerRun: 2
+`;
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode]',
+          '      contents: write'
+        )
+      )
+    ).toEqual([]);
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release',
+          'release-keys',
+          '[Kilo-Org/kilocode]',
+          '      contents: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is only for the ci-kilocode-release-push github-oidc workload`
+    );
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode, Kilo-Org/homebrew-tap]',
+          '      contents: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is limited to Kilo-Org/kilocode`
+    );
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode]',
+          '      contents: write\n      pull_requests: write'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer holds pull_requests at no access only`
+    );
+    // jobWorkflowEvents overrides events at verification time, so the pin must refuse it too.
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode]',
+          '      contents: write'
+        ).replace(
+          '  events:\n    - workflow_dispatch',
+          '  events:\n    - workflow_dispatch\n  jobWorkflowEvents:\n    Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main: [push]'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is only for the ci-kilocode-release-push github-oidc workload`
+    );
+  });
+
   it('admits kwf-publisher writes only for the kwf-publisher GCP workload and refuses forbidden permissions and the minting key', () => {
     const publisherPolicy = (
       workload: string,

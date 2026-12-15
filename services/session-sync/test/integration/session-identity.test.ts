@@ -258,7 +258,7 @@ describe('organization and descendant resolution', () => {
     await expect(response.json()).resolves.toEqual({ outcome: 'revoked' });
   });
 
-  it('resolves a descendant subagent session through its native parent lineage and root scope', async () => {
+  it('does not treat a client-written parentID claim as hosted descendant lineage', async () => {
     const principal = personal(`identity-child-${crypto.randomUUID()}`);
     const rootCloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
     const rootSessionID = await hosted(principal, {
@@ -275,36 +275,7 @@ describe('organization and descendant resolution', () => {
     await expect(response.json()).resolves.toMatchObject({
       outcome: 'live',
       summary: { sessionID, cloudAgentSessionId: null },
-      lineage: {
-        kind: 'descendant',
-        parentSessionId: rootSessionID,
-        rootCloudAgentSessionId,
-      },
-    });
-  });
-
-  it('resolves the root scope of a descendant from a different root correctly', async () => {
-    const principal = personal(`identity-child-other-${crypto.randomUUID()}`);
-    const rootCloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
-    const otherRootCloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
-    const rootSessionID = await hosted(principal, {
-      cloudAgentSessionId: rootCloudAgentSessionId,
-    });
-    await hosted(principal, { cloudAgentSessionId: otherRootCloudAgentSessionId });
-    const { sessionID } = await descendant(principal, rootSessionID);
-    const response = await call(
-      appFor(async () => true),
-      `/internal/users/${encodeURIComponent(principal.userID)}/sessions/identity`,
-      { version: 1, sessionID },
-      await summariesHeaders()
-    );
-    await expect(response.json()).resolves.toMatchObject({
-      outcome: 'live',
-      lineage: {
-        kind: 'descendant',
-        parentSessionId: rootSessionID,
-        rootCloudAgentSessionId,
-      },
+      lineage: { kind: 'unknown' },
     });
   });
 

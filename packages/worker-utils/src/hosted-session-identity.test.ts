@@ -251,17 +251,13 @@ describe('classifySessionSyncIdentityResponse', () => {
     expect(org).toMatchObject({ kind: 'resolved', identity: { tenant: orgTenant } });
   });
 
-  it('maps descendant lineage and tenant, conflict, deleted and missing outcomes', () => {
+  it('maps a cloud-less summary as local CLI and does not infer descendant scope', () => {
     expect(
       classifySessionSyncIdentityResponse({
         response: {
           outcome: 'live',
           summary: { ...summary, sessionID: 'ses_child', cloudAgentSessionId: null },
-          lineage: {
-            kind: 'descendant',
-            parentSessionId: 'ses_parent',
-            rootCloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
-          },
+          lineage: { kind: 'unknown' },
         },
         expected: { creatorUserId: 'user-1', sessionId: 'ses_child' },
       })
@@ -270,12 +266,8 @@ describe('classifySessionSyncIdentityResponse', () => {
       identity: {
         kiloSessionId: 'ses_child',
         cloudAgentSessionId: null,
-        cloudAgentSessionScopeId: 'workspace_11111111-1111-4111-8111-111111111111',
-        lineage: {
-          kind: 'descendant',
-          parentSessionId: 'ses_parent',
-          rootCloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
-        },
+        cloudAgentSessionScopeId: null,
+        lineage: { kind: 'local_cli' },
       },
     });
     expect(

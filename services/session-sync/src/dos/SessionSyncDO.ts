@@ -13,7 +13,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { sha256Hex } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
-import { and, eq, getTableName, sql } from 'drizzle-orm';
+import { getTableName, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -21,7 +21,7 @@ import { z } from 'zod';
 import migrations from '../../drizzle/migrations';
 import type { Env } from '../env';
 import { DataRateLimit } from '../data-rate-limit';
-import { entities, session as sessionTable } from '../db/sqlite-schema';
+import { session as sessionTable } from '../db/sqlite-schema';
 import { toHex } from '../hex';
 import { isOverloaded, overloaded } from '../overload';
 import {
@@ -579,41 +579,6 @@ export class SessionSyncDO extends DurableObject<Env> {
         await this.scheduleSweep();
       }
       return registered;
-    });
-  }
-
-  /**
-   * The native parent id a session entity declares, for descendant/subagent identity resolution.
-   * The stored session entity is opaque JSON; a missing, unparsable or parentless entity answers
-   * `null` rather than failing. Only the live creator can read it.
-   */
-  async sessionParent(input: unknown): Promise<Result<{ parentSessionId: string | null }>> {
-    const parsed = parse(stateInput, input);
-    if (!parsed.ok) return parsed;
-    const { principal, sessionID } = parsed.value;
-    const missing = this.missingSession();
-    if (missing) return missing;
-    return this.tx(() => {
-      session.live(this.db, principal, sessionID);
-      const row = this.db
-        .select({ value: entities.value })
-        .from(entities)
-        .where(and(eq(entities.kind, 'session'), eq(entities.id, sessionID)))
-        .get();
-      if (row === undefined || row.value === null) return { parentSessionId: null };
-      let value: unknown;
-      try {
-        value = JSON.parse(row.value);
-      } catch {
-        return { parentSessionId: null };
-      }
-      const parentID =
-        value !== null && typeof value === 'object'
-          ? (value as { parentID?: unknown }).parentID
-          : undefined;
-      return {
-        parentSessionId: typeof parentID === 'string' && parentID.length > 0 ? parentID : null,
-      };
     });
   }
 

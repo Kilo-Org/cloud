@@ -262,16 +262,21 @@ describe('resolveHostedSessionRow', () => {
     });
   });
 
-  it('resolves a descendant session as a descendant without a hosted row', async () => {
+  it('resolves a verified descendant session as a descendant without a hosted row', async () => {
     const fake = fakeDb(new Map());
     const resolution = await resolveHostedSessionRow(
       fake.db as never,
-      { userId: USER, identity: { sessionId: CHILD } },
+      {
+        userId: USER,
+        identity: { sessionId: CHILD },
+        verifyHostedDescendantLineage: async () => ({
+          ok: true,
+          lineage: { rootKiloSessionId: KILO, rootCloudAgentSessionId: CLOUD },
+        }),
+      },
       readerReturning(
-        live(
-          { sessionID: CHILD, cloudAgentSessionId: null },
-          { kind: 'descendant', parentSessionId: KILO, rootCloudAgentSessionId: CLOUD }
-        )
+        live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' }),
+        live()
       )
     );
 
@@ -280,7 +285,7 @@ describe('resolveHostedSessionRow', () => {
       organizationId: null,
       lineage: {
         kind: 'descendant',
-        parentSessionId: KILO,
+        rootKiloSessionId: KILO,
         rootCloudAgentSessionId: CLOUD,
       },
       summary: { sessionID: CHILD, cloudAgentSessionId: null },
@@ -292,9 +297,7 @@ describe('resolveHostedSessionRow', () => {
     const resolution = await resolveHostedSessionRow(
       fake.db as never,
       { userId: USER, identity: { sessionId: KILO } },
-      readerReturning(
-        live({ cloudAgentSessionId: null }, { kind: 'local_cli', parentSessionId: null })
-      )
+      readerReturning(live({ cloudAgentSessionId: null }, { kind: 'unknown' }))
     );
     expect(resolution).toEqual({ status: 'local_cli', sessionID: KILO });
   });

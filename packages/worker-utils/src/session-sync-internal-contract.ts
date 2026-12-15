@@ -239,19 +239,12 @@ export type SessionLookupResponse = z.infer<typeof sessionLookupResponseSchema>;
  * unknown-session legacy fallback (and only with independent evidence); `deleted`, a tenant
  * mismatch, `revoked`, `conflict` and any service error fail closed and never fall back.
  *
- * The lineage a Session Sync identity lookup can prove without another authority: a hosted chat,
- * a native child session whose session entity names its parent, or a local CLI session. `unknown`
- * means the summary exists but the lineage is not yet derivable (used by batch scope reads).
+ * Session Sync can prove a hosted root from its own lease and Cloud Agent binding. It cannot
+ * prove hosted descendant ancestry from client-written session entities; `unknown` means the
+ * summary has no Cloud Agent binding and the caller must supply server-verified lineage.
  */
 export const sessionIdentityLineageSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('hosted') }),
-  z.strictObject({
-    kind: z.literal('descendant'),
-    parentSessionId: sessionIdSchema,
-    /** The root chat's Cloud Agent id, which is the descendant's upload scope. */
-    rootCloudAgentSessionId: z.string().min(1).max(256).nullable(),
-  }),
-  z.strictObject({ kind: z.literal('local_cli'), parentSessionId: sessionIdSchema.nullable() }),
   z.strictObject({ kind: z.literal('unknown') }),
 ]);
 export type SessionIdentityLineage = z.infer<typeof sessionIdentityLineageSchema>;

@@ -1,4 +1,4 @@
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   cloud_agent_code_review_attempts,
   cloud_agent_code_reviews,
@@ -23,7 +23,6 @@ import {
   sessionSummariesRequestSchema,
   SESSION_SYNC_INTERNAL_BODY_BYTES,
   type ResolvedSessionScope,
-  type SessionIdentityLookupResponse,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { and, eq } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
@@ -131,8 +130,8 @@ export type BotReviewBindingCheck = (
   }
 ) => Promise<BotReviewBindingResult>;
 
-export async function liveBotReviewBindingCheck(
-  env: Pick<Env, 'HYPERDRIVE'>,
+export async function checkBotReviewBinding(
+  db: Pick<WorkerDb, 'select'>,
   input: {
     organizationID: string;
     reviewID?: string;
@@ -141,8 +140,6 @@ export async function liveBotReviewBindingCheck(
     cloudAgentSessionId?: string;
   }
 ): Promise<BotReviewBindingResult> {
-  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-  let record: { cloudAgentSessionId: string | null; cliSessionId: string | null } | undefined;
   if (input.reviewID !== undefined) {
     const [row] = await db
       .select({
@@ -157,14 +154,24 @@ export async function liveBotReviewBindingCheck(
         )
       )
       .limit(1);
-    record = row;
-  } else if (input.attemptID !== undefined) {
+    if (row === undefined) return 'not_found';
+    if (
+      input.cloudAgentSessionId !== undefined &&
+      row.cloudAgentSessionId !== input.cloudAgentSessionId
+    ) {
+      return 'conflict';
+    }
+    if (input.sessionID !== undefined && row.cliSessionId !== input.sessionID) {
+      return 'conflict';
+    }
+    return 'ok';
+  }
+  if (input.attemptID !== undefined) {
     const [row] = await db
       .select({
-        attemptSessionId: cloud_agent_code_review_attempts.session_id,
-        attemptCliSessionId: cloud_agent_code_review_attempts.cli_session_id,
-        reviewSessionId: cloud_agent_code_reviews.session_id,
-        reviewCliSessionId: cloud_agent_code_reviews.cli_session_id,
+        id: cloud_agent_code_review_attempts.id,
+        cloudAgentSessionId: cloud_agent_code_review_attempts.session_id,
+        cliSessionId: cloud_agent_code_review_attempts.cli_session_id,
       })
       .from(cloud_agent_code_review_attempts)
       .innerJoin(
@@ -178,24 +185,34 @@ export async function liveBotReviewBindingCheck(
         )
       )
       .limit(1);
-    if (row !== undefined) {
-      record = {
-        cloudAgentSessionId: row.attemptSessionId ?? row.reviewSessionId,
-        cliSessionId: row.attemptCliSessionId ?? row.reviewCliSessionId,
-      };
+    if (row === undefined) return 'not_found';
+    // A pending retry has no session binding yet. Never inherit the review's identifiers: they
+    // can belong to another attempt, which would expose that attempt's transcript.
+    if (
+      input.cloudAgentSessionId !== undefined &&
+      row.cloudAgentSessionId !== input.cloudAgentSessionId
+    ) {
+      return 'conflict';
     }
+    if (input.sessionID !== undefined && row.cliSessionId !== input.sessionID) {
+      return 'conflict';
+    }
+    return 'ok';
   }
-  if (record === undefined) return 'not_found';
-  if (
-    input.cloudAgentSessionId !== undefined &&
-    record.cloudAgentSessionId !== input.cloudAgentSessionId
-  ) {
-    return 'conflict';
+  return 'not_found';
+}
+
+export async function liveBotReviewBindingCheck(
+  env: Pick<Env, 'HYPERDRIVE'>,
+  input: {
+    organizationID: string;
+    reviewID?: string;
+    attemptID?: string;
+    sessionID?: string;
+    cloudAgentSessionId?: string;
   }
-  if (input.sessionID !== undefined && record.cliSessionId !== input.sessionID) {
-    return 'conflict';
-  }
-  return 'ok';
+): Promise<BotReviewBindingResult> {
+  return checkBotReviewBinding(getWorkerDb(env.HYPERDRIVE.connectionString), input);
 }
 
 function failure(error: SyncError): Response {
@@ -273,79 +290,6 @@ export function createInternalRoutes(
     } catch {
       return null;
     }
-  };
-
-  /**
-   * Resolves the native lineage of a summary whose row carries no Cloud Agent binding. Hosted
-   * root rows answer `hosted` directly; local or descendant rows read their native session entity
-   * through the session object. For a descendant, the ancestor chain is followed through the
-   * creator index to the hosted root, so `rootCloudAgentSessionId` is the authoritative upload
-   * scope the caller's assertion must match. A failure stays retryable instead of guessing.
-   */
-  const enrichIdentityLineage = async (
-    c: C,
-    userID: string,
-    response: SessionIdentityLookupResponse
-  ): Promise<Result<SessionIdentityLookupResponse>> => {
-    if (response.outcome !== 'live' || response.lineage.kind !== 'unknown') return ok(response);
-    const sessionID = response.summary.sessionID;
-    const tenant = response.summary.tenant;
-    const readParent = async (targetSessionID: string, targetTenant: Tenant) => {
-      try {
-        return await getSessionSyncDOStub(c.env, {
-          tenant: targetTenant,
-          sessionID: targetSessionID,
-        }).sessionParent({
-          principal: { userID, tenant: targetTenant },
-          sessionID: targetSessionID,
-        });
-      } catch {
-        return fail('tenant_unavailable', 'Session lineage is temporarily unavailable');
-      }
-    };
-    const parent = await readParent(sessionID, tenant);
-    if (!parent.ok) return parent;
-    if (parent.value.parentSessionId === null) {
-      return ok({ ...response, lineage: { kind: 'local_cli', parentSessionId: null } });
-    }
-    const immediateParentSessionId = parent.value.parentSessionId;
-    const visited = new Set<string>([sessionID]);
-    let current = immediateParentSessionId;
-    let rootCloudAgentSessionId: string | null = null;
-    for (let depth = 0; depth < 64; depth += 1) {
-      if (visited.has(current)) break;
-      visited.add(current);
-      let lookup: Result<SessionIdentityLookupResponse>;
-      try {
-        lookup = await getTenantStub(c.env, { type: 'user', id: userID }).lookupSessionIdentity({
-          sessionID: current,
-        });
-      } catch {
-        return fail('tenant_unavailable', 'Session lineage is temporarily unavailable');
-      }
-      if (!lookup.ok) return lookup;
-      if (lookup.value.outcome !== 'live') break;
-      const ancestor = lookup.value.summary;
-      if (ancestor.tenant.type !== tenant.type || ancestor.tenant.id !== tenant.id) {
-        break;
-      }
-      if (ancestor.cloudAgentSessionId !== null) {
-        rootCloudAgentSessionId = ancestor.cloudAgentSessionId;
-        break;
-      }
-      const next = await readParent(ancestor.sessionID, ancestor.tenant);
-      if (!next.ok) return next;
-      if (next.value.parentSessionId === null) break;
-      current = next.value.parentSessionId;
-    }
-    return ok({
-      ...response,
-      lineage: {
-        kind: 'descendant',
-        parentSessionId: immediateParentSessionId,
-        rootCloudAgentSessionId,
-      },
-    });
   };
 
   /**
@@ -671,14 +615,6 @@ export function createInternalRoutes(
           { status: 200, headers: { 'cache-control': 'no-store' } }
         );
       }
-      if (response.outcome === 'live') {
-        const enriched = await enrichIdentityLineage(c, userID.value, response);
-        if (!enriched.ok) return refuse('identity', enriched.error);
-        return jsonResponse(enriched.value, {
-          status: 200,
-          headers: { 'cache-control': 'no-store' },
-        });
-      }
     }
     return jsonResponse(response, { status: 200, headers: { 'cache-control': 'no-store' } });
   });
@@ -764,14 +700,6 @@ export function createInternalRoutes(
       tenant,
     });
     if (!result.ok) return refuse('bot_review', result.error);
-    if (result.value.outcome === 'live') {
-      const enriched = await enrichIdentityLineage(c, request.data.creatorUserID, result.value);
-      if (!enriched.ok) return refuse('bot_review', enriched.error);
-      return jsonResponse(enriched.value, {
-        status: 200,
-        headers: { 'cache-control': 'no-store' },
-      });
-    }
     return jsonResponse(result.value, { status: 200, headers: { 'cache-control': 'no-store' } });
   });
 

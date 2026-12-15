@@ -16,6 +16,7 @@ import {
 import { decodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import {
   resolveHostedSessionAccess,
+  type HostedDescendantLineageVerifier,
   type SessionSyncIdentityReader,
 } from '@kilocode/worker-utils/cloud-agent-session-access';
 import type {
@@ -279,6 +280,8 @@ export type HostedSessionRowQuery = {
    * not its own evidence while dual-writes are active.
    */
   legacyHistoricalEvidence?: boolean;
+  /** Server-verified hosted descendant ancestry; client-written session entities are never proof. */
+  verifyHostedDescendantLineage?: HostedDescendantLineageVerifier;
 };
 
 /**
@@ -577,6 +580,7 @@ export async function resolveHostedSessionRow(
   };
   const resolution = await resolveHostedSessionAccess(database, accessQuery, readSessionSync, {
     legacyHistoricalEvidence: query.legacyHistoricalEvidence,
+    verifyHostedDescendantLineage: query.verifyHostedDescendantLineage,
   });
   if (resolution.status === 'denied') return resolution;
   if (resolution.status === 'fallback') {

@@ -232,23 +232,24 @@ describe('resolveHostedSessionAccess', () => {
     });
   });
 
-  it('resolves a descendant session from Session Sync native lineage', async () => {
-    const plan = new Map<unknown, unknown[][]>();
-    const { db, selected } = fakeDb(plan);
-    const { readSessionSync } = readerReturning(
-      live(
-        { sessionID: CHILD, cloudAgentSessionId: null },
-        { kind: 'descendant', parentSessionId: KILO, rootCloudAgentSessionId: CLOUD }
+  it('resolves a verified descendant and rejects an unverified CLI parent claim or another root', async () => {
+    const proofVerifier = async () => ({
+      ok: true as const,
+      lineage: { rootKiloSessionId: KILO, rootCloudAgentSessionId: CLOUD },
+    });
+    const valid = fakeDb(new Map<unknown, unknown[][]>());
+    const validReader = readerReturning(
+      live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' }),
+      live()
+    );
+    await expect(
+      resolveHostedSessionAccess(
+        valid.db as never,
+        { kiloUserId: USER, kiloSessionId: CHILD },
+        validReader.readSessionSync,
+        { verifyHostedDescendantLineage: proofVerifier }
       )
-    );
-
-    const result = await resolveHostedSessionAccess(
-      db as never,
-      { kiloUserId: USER, kiloSessionId: CHILD },
-      readSessionSync
-    );
-
-    expect(result).toMatchObject({
+    ).resolves.toMatchObject({
       status: 'resolved',
       source: 'session_sync',
       identity: {
@@ -257,31 +258,28 @@ describe('resolveHostedSessionAccess', () => {
         cloudAgentSessionScopeId: CLOUD,
         lineage: {
           kind: 'descendant',
-          parentSessionId: KILO,
+          rootKiloSessionId: KILO,
           rootCloudAgentSessionId: CLOUD,
         },
       },
     });
-    expect(selected).not.toContain('cli_sessions_v2');
-  });
+    expect(valid.selected).not.toContain('cli_sessions_v2');
 
-  it('proves the root scope of a scoped descendant and rejects a different root', async () => {
-    const valid = fakeDb(new Map<unknown, unknown[][]>());
-    const validReader = readerReturning(
-      live(
-        { sessionID: CHILD, cloudAgentSessionId: null },
-        { kind: 'descendant', parentSessionId: KILO, rootCloudAgentSessionId: CLOUD }
-      )
+    const scoped = fakeDb(new Map<unknown, unknown[][]>());
+    const scopedReader = readerReturning(
+      live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' }),
+      live()
     );
     await expect(
       resolveHostedSessionAccess(
-        valid.db as never,
+        scoped.db as never,
         {
           kiloUserId: USER,
           kiloSessionId: CHILD,
           expectedCloudAgentSessionScopeId: CLOUD,
         },
-        validReader.readSessionSync
+        scopedReader.readSessionSync,
+        { verifyHostedDescendantLineage: proofVerifier }
       )
     ).resolves.toMatchObject({
       status: 'resolved',
@@ -290,53 +288,131 @@ describe('resolveHostedSessionAccess', () => {
         cloudAgentSessionScopeId: CLOUD,
         lineage: {
           kind: 'descendant',
-          parentSessionId: KILO,
+          rootKiloSessionId: KILO,
           rootCloudAgentSessionId: CLOUD,
         },
       },
     });
 
-    const wrongRoot = fakeDb(new Map<unknown, unknown[][]>());
-    const wrongRootReader = readerReturning(
-      live(
-        { sessionID: CHILD, cloudAgentSessionId: null },
-        {
-          kind: 'descendant',
-          parentSessionId: KILO,
-          rootCloudAgentSessionId: OTHER_CLOUD,
-        }
-      )
+    const otherRoot = fakeDb(new Map<unknown, unknown[][]>());
+    const otherRootReader = readerReturning(
+      live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' })
     );
     await expect(
       resolveHostedSessionAccess(
-        wrongRoot.db as never,
+        otherRoot.db as never,
         {
           kiloUserId: USER,
           kiloSessionId: CHILD,
           expectedCloudAgentSessionScopeId: CLOUD,
         },
-        wrongRootReader.readSessionSync
+        otherRootReader.readSessionSync,
+        {
+          verifyHostedDescendantLineage: async () => ({
+            ok: true as const,
+            lineage: {
+              rootKiloSessionId: KILO,
+              rootCloudAgentSessionId: OTHER_CLOUD,
+            },
+          }),
+        }
       )
     ).resolves.toEqual({ status: 'denied', reason: 'conflict' });
 
-    const unproven = fakeDb(new Map<unknown, unknown[][]>());
-    const unprovenReader = readerReturning(
-      live(
-        { sessionID: CHILD, cloudAgentSessionId: null },
-        { kind: 'descendant', parentSessionId: KILO, rootCloudAgentSessionId: null }
-      )
+    const cliClaim = fakeDb(new Map<unknown, unknown[][]>());
+    const cliClaimReader = readerReturning(
+      live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' })
     );
     await expect(
       resolveHostedSessionAccess(
-        unproven.db as never,
+        cliClaim.db as never,
         {
           kiloUserId: USER,
           kiloSessionId: CHILD,
           expectedCloudAgentSessionScopeId: CLOUD,
         },
-        unprovenReader.readSessionSync
+        cliClaimReader.readSessionSync,
+        {
+          verifyHostedDescendantLineage: async () => ({ ok: true as const, lineage: null }),
+        }
       )
     ).resolves.toEqual({ status: 'denied', reason: 'conflict' });
+
+    const noVerifier = fakeDb(new Map<unknown, unknown[][]>());
+    const noVerifierReader = readerReturning(
+      live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' })
+    );
+    await expect(
+      resolveHostedSessionAccess(
+        noVerifier.db as never,
+        {
+          kiloUserId: USER,
+          kiloSessionId: CHILD,
+          expectedCloudAgentSessionScopeId: CLOUD,
+        },
+        noVerifierReader.readSessionSync
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'conflict' });
+  });
+
+  it('denies a verified descendant when its root is deleted or retiring on scoped and unscoped reads', async () => {
+    const proofVerifier = async () => ({
+      ok: true as const,
+      lineage: { rootKiloSessionId: KILO, rootCloudAgentSessionId: CLOUD },
+    });
+    for (const query of [
+      { kiloUserId: USER, kiloSessionId: CHILD },
+      {
+        kiloUserId: USER,
+        kiloSessionId: CHILD,
+        expectedCloudAgentSessionScopeId: CLOUD,
+      },
+    ]) {
+      const deleted = fakeDb(
+        new Map<unknown, unknown[][]>([[operation_ledgers, [[], [{ id: 'root-delete' }]]]])
+      );
+      const deletedReader = readerReturning(
+        live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' }),
+        live()
+      );
+      await expect(
+        resolveHostedSessionAccess(deleted.db as never, query, deletedReader.readSessionSync, {
+          verifyHostedDescendantLineage: proofVerifier,
+        })
+      ).resolves.toEqual({ status: 'denied', reason: 'deleted' });
+
+      const retiring = fakeDb(
+        new Map<unknown, unknown[][]>([[cli_session_retirements, [[], [{ sessionId: KILO }]]]])
+      );
+      const retiringReader = readerReturning(
+        live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' }),
+        live()
+      );
+      await expect(
+        resolveHostedSessionAccess(retiring.db as never, query, retiringReader.readSessionSync, {
+          verifyHostedDescendantLineage: proofVerifier,
+        })
+      ).resolves.toEqual({ status: 'denied', reason: 'retiring' });
+
+      const deletedRoot = fakeDb(new Map<unknown, unknown[][]>());
+      const deletedRootReader = readerReturning(
+        live({ sessionID: CHILD, cloudAgentSessionId: null }, { kind: 'unknown' }),
+        {
+          outcome: 'deleted',
+          sessionID: KILO,
+          tenant: { type: 'user', id: USER },
+          deletedAt: 6,
+        }
+      );
+      await expect(
+        resolveHostedSessionAccess(
+          deletedRoot.db as never,
+          query,
+          deletedRootReader.readSessionSync,
+          { verifyHostedDescendantLineage: proofVerifier }
+        )
+      ).resolves.toEqual({ status: 'denied', reason: 'deleted' });
+    }
   });
 
   it('fails closed when both identifiers contradict the manifest, Session Sync or legacy row', async () => {
@@ -622,6 +698,15 @@ describe('resolveHostedSessionAccess', () => {
       ).resolves.toEqual({ status: 'denied', reason: 'deleted' });
       expect(requests).toEqual([]);
       expect(fake.selected).not.toContain('cli_sessions_v2');
+      const dialect = new PgDialect();
+      const ledgerSql = fake.whereConditions
+        .filter(entry => entry.table === 'operation_ledgers')
+        .map(entry => dialect.sqlToQuery(entry.condition as never));
+      expect(ledgerSql.length).toBeGreaterThan(0);
+      expect(ledgerSql.map(entry => entry.sql).join(' ')).toContain(
+        '"operation_ledgers"."kilo_user_id" ='
+      );
+      expect(ledgerSql.flatMap(entry => entry.params)).toContain(USER);
     }
   });
 

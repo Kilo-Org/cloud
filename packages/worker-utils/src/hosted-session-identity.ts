@@ -33,10 +33,16 @@ export type HostedSessionLineage =
   | { kind: 'standalone' }
   | {
       kind: 'descendant';
-      parentSessionId: string | null;
-      rootCloudAgentSessionId: string | null;
+      rootKiloSessionId: string;
+      rootCloudAgentSessionId: string;
     }
   | { kind: 'local_cli' };
+
+/** Server-verified hosted root ancestry for a descendant/subagent session. */
+export type HostedDescendantLineageProof = {
+  rootKiloSessionId: string;
+  rootCloudAgentSessionId: string;
+};
 
 export type HostedSessionIdentity = {
   kiloSessionId: string;
@@ -252,29 +258,9 @@ export function classifySessionSyncIdentityResponse(input: {
       ) {
         return { kind: 'conflict', reason: 'identifier_pair_mismatch' };
       }
-      const lineage = response.lineage;
-      let resolvedLineage: HostedSessionLineage;
-      let cloudAgentSessionScopeId: string | null;
-      if (lineage.kind === 'descendant') {
-        resolvedLineage = {
-          kind: 'descendant',
-          parentSessionId: lineage.parentSessionId,
-          rootCloudAgentSessionId: lineage.rootCloudAgentSessionId,
-        };
-        cloudAgentSessionScopeId = lineage.rootCloudAgentSessionId;
-      } else if (lineage.kind === 'local_cli') {
-        resolvedLineage = { kind: 'local_cli' };
-        cloudAgentSessionScopeId = null;
-      } else if (summary.cloudAgentSessionId !== null) {
-        resolvedLineage = { kind: 'standalone' };
-        cloudAgentSessionScopeId = summary.cloudAgentSessionId;
-      } else {
-        resolvedLineage =
-          lineage.kind === 'hosted'
-            ? { kind: 'standalone' }
-            : { kind: 'descendant', parentSessionId: null, rootCloudAgentSessionId: null };
-        cloudAgentSessionScopeId = null;
-      }
+      const resolvedLineage: HostedSessionLineage =
+        summary.cloudAgentSessionId !== null ? { kind: 'standalone' } : { kind: 'local_cli' };
+      const cloudAgentSessionScopeId = summary.cloudAgentSessionId;
       return {
         kind: 'resolved',
         identity: {

@@ -269,14 +269,21 @@ jobs:
       - name: Enforce manifest freshness for automatic push apply
         if: inputs.mode == 'apply' && github.event_name == 'push'
         env:
+          GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ inputs.source_sha || github.sha }}
           MANIFEST_PATH: ${{ inputs.manifest_path }}
         run: |
           set -euo pipefail
           # Full tree-only local diff against live origin/main with rename detection disabled:
           # immune to GitHub Compare's 300-file cap and catches manifest shards moved out of
-          # MANIFEST_PATH. Runs BEFORE minting any OIDC token.
-          git -C target-repo fetch --no-tags --filter=blob:none origin refs/heads/main:refs/remotes/origin/main
+          # MANIFEST_PATH. Uses transient GIT_CONFIG_* env auth (never persisted to .git/config,
+          # never passed to CLI) so private sibling repos also work. Runs BEFORE minting any OIDC token.
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          GIT_TERMINAL_PROMPT=0 \
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+          GIT_CONFIG_VALUE_0="$auth_header" \
+            git -C target-repo fetch --no-tags --filter=blob:none origin refs/heads/main:refs/remotes/origin/main
           live_main=$(git -C target-repo rev-parse refs/remotes/origin/main)
           if [[ "$TARGET_SHA" == "$live_main" ]]; then
             exit 0

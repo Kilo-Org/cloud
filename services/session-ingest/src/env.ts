@@ -33,9 +33,6 @@ export type Env = ProductionBindings &
     | 'UTS_FEED'
     | 'WORKER_ENV'
     | 'STS_ENVIRONMENT'
-    | 'SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT'
-    | 'SESSION_INGEST_CALLER_ACCEPT'
-    | 'SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT'
     | 'SESSION_INGEST_LIVE_ROSTER'
   > & {
     TENANT_CONNECTION_DO: DurableObjectNamespace<TenantConnectionDO>;
@@ -51,7 +48,6 @@ export type Env = ProductionBindings &
     DIRECT_INGEST_PERCENT: string;
     DIRECT_INGEST_MAX_BYTES: string;
     SESSION_SHARE_TOKEN_MIN_IAT: string;
-    SESSION_INGEST_CALLER_ACCEPT?: string;
     SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
     /**
      * Dormant writer-owned live-roster registration. Unset, `off` or any unknown
@@ -67,16 +63,8 @@ export type Env = ProductionBindings &
 
     WORKER_ENV?: string;
     UTS_FEED?: UtsFeedBinding;
-    /**
-     * The web routes' service credential (`web-route-auth.ts`): unset or `legacy-only`,
-     * `legacy-and-sts`, `sts-only` or `disabled`. The invalidation route has its own guard.
-     */
-    SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
     /** The STS environment for the service credential. */
     STS_ENVIRONMENT?: string;
-    SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT?: string;
     /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
     STS_ISSUER?: string;
-    /** The hosted-share transcript credential switch (`hosted-share.ts`); default `legacy`. */
-    TRANSCRIPT_AUTH?: string;
   };

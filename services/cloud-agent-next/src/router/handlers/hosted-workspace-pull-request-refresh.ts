@@ -112,7 +112,7 @@ async function requestWorkspacePullRequestRefresh(
     .replace(/\/+$/, '');
   const url = `${backendUrl}${REFRESH_PATH}`;
   const credential = await webInternalCredential({
-    auth: webSenderAuth(env, 'PR_REFRESH_SENDER_AUTH'),
+    auth: webSenderAuth(env),
     sts: env.STS,
     stsIssuer: env.STS_ISSUER,
     production: env.ENVIRONMENT === 'production',

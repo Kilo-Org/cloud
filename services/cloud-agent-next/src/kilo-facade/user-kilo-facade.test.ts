@@ -206,7 +206,7 @@ async function verifierAdmittedBypassHeaders(
 }
 
 function stsEnv(): Env {
-  return { ...envStub(), INTERNAL_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
+  return { ...envStub(), ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
 }
 
 function sdkSessionInfo(id: string, directory = '/workspace/root') {

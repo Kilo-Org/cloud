@@ -31,32 +31,6 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     url: `https://security-auto-analysis.kilosessions.ai/internal/security-${kind}-callback/${ID}?attempt=old-fixture`,
     headers: { 'X-Callback-Token': 'legacy-fixture' },
   };
-
-  it.each([undefined, '', 'legacy', 'binding'])(
-    'drains legacy targets via the original HTTP request under %j',
-    async mode => {
-      const bindingFetch = vi.fn();
-      const fetch = vi.fn(async () => new Response(null, { status: 202 }));
-      vi.stubGlobal('fetch', fetch);
-      await expect(
-        deliverCallbackJob(legacy, payload, 1, {
-          env: {
-            CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: mode,
-            SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
-          },
-        })
-      ).resolves.toEqual({ type: 'success' });
-      expect(bindingFetch).not.toHaveBeenCalled();
-      expect(fetch).toHaveBeenCalledWith(
-        legacy.url,
-        expect.objectContaining({
-          headers: { 'Content-Type': 'application/json', ...legacy.headers },
-          redirect: 'manual',
-        })
-      );
-    }
-  );
-
   it.each([202, 302, 401, 409, 503, 'exception'] as const)(
     'handles binding outcome %s without leaking the proof or falling back',
     async outcome => {
@@ -72,7 +46,6 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
       expect(prepared.headers).toBeUndefined();
       const result = await deliverCallbackJob(prepared, payload, 1, {
         env: {
-          CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'binding',
           SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
         },
       });
@@ -103,7 +76,6 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     const deliver = async (status: number) =>
       deliverCallbackJob(prepared, payload, 1, {
         env: {
-          CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'binding',
           SECURITY_AUTO_ANALYSIS: {
             fetch: vi.fn(async (_request: Request) => new Response(null, { status })),
           },
@@ -128,7 +100,6 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     await expect(
       deliverCallbackJob(legacy, payload, 1, {
         env: {
-          CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'sts',
           STS: { mintTokens },
         },
       })
@@ -137,39 +108,15 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it('does not send a typed target while the sender is dormant', async () => {
+  it('does not send a typed target when the service binding is missing', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    const bindingFetch = vi.fn();
-    await expect(
-      deliverCallbackJob(target, payload, 1, {
-        env: { SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch } },
-      })
-    ).resolves.toEqual({ type: 'retry', delaySeconds: 60 });
-    expect(bindingFetch).not.toHaveBeenCalled();
+    await expect(deliverCallbackJob(target, payload, 1, { env: {} })).resolves.toEqual({
+      type: 'retry',
+      delaySeconds: 60,
+    });
     expect(fetch).not.toHaveBeenCalled();
   });
-
-  it.each([undefined, 'legacy'])(
-    'uses the binding in production under receiver switch %j',
-    async CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS => {
-      const bindingFetch = vi.fn(async (_request: Request) => new Response(null, { status: 202 }));
-      const fetch = vi.fn();
-      vi.stubGlobal('fetch', fetch);
-      await expect(
-        deliverCallbackJob(target, payload, 1, {
-          env: {
-            ENVIRONMENT: 'production',
-            CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS,
-            SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
-          },
-        })
-      ).resolves.toEqual({ type: 'success' });
-      expect(bindingFetch).toHaveBeenCalledOnce();
-      expect(fetch).not.toHaveBeenCalled();
-    }
-  );
-
   it('rejects a binding proof on an HTTP target', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
@@ -193,7 +140,6 @@ it.each([
   await expect(
     deliverCallbackJob({ url, headers }, payload, 1, {
       env: {
-        CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'binding',
         SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
       },
     })

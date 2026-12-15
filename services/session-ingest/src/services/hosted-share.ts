@@ -12,7 +12,7 @@ import {
   SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { createSessionSyncInternalClient } from '@kilocode/worker-utils/session-sync-internal-client';
-import { readStsToken, senderAuth, type StsBinding } from '@kilocode/worker-utils/sts-sender';
+import { readStsToken, type StsBinding } from '@kilocode/worker-utils/sts-sender';
 import {
   fetchNativeSnapshot,
   nativeSnapshotSessionSchema,
@@ -47,13 +47,6 @@ const TRANSCRIPT_SNAPSHOT_DEADLINE_MS = 45_000;
 export type HostedShareEnv = SessionIngestSecretsEnv & {
   SESSION_SYNC?: Fetcher;
   WORKER_ENV?: string;
-  /**
-   * The transcript credential switch (`SenderAuthSchema`, default `legacy`): `legacy` signs the
-   * HS256 `SessionTranscript` token with `NEXTAUTH_SECRET`; `sts` mints a
-   * `session-sync:transcript.read` service token and carries the same claims in the claims
-   * header. An unknown value sends neither credential.
-   */
-  TRANSCRIPT_AUTH?: string;
 };
 
 export type HostedShareIdentity = {
@@ -85,9 +78,7 @@ async function transcriptToken(
   identity: HostedShareIdentity,
   ctx?: SecretsExecutionContext
 ): Promise<TranscriptCredential | null> {
-  const mode = senderAuth(env.TRANSCRIPT_AUTH);
-  if (mode === null) return null;
-  if (mode === 'sts') {
+  if (env.WORKER_ENV === 'production') {
     if (!mintsTokens(env.STS)) return null;
     const read = await readStsToken(
       env.STS,

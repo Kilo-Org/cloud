@@ -350,8 +350,6 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
     // production manifest has no selector and always reads STS.
     ENVIRONMENT: 'e2e',
     SECRETS_SOURCE: 'secrets-store',
-    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
   };
   // Without its hostname the Worker has no address, so it must not inherit
   // production's, and the e2e entry refuses every request. With it, callbacks
@@ -362,15 +360,9 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
     vars.E2E_ACCESS_AUD = verifiedAccess.aud;
     vars.E2E_ACCESS_TEAM_DOMAIN = verifiedAccess.teamDomain;
   }
-  // Q9 admission observation is production-only; the e2e Worker never inherits it.
-  delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
   // Production service bindings are not copied, so the E2E Worker has no UTS feed to authorize a
   // UTS bearer against.
   delete vars.USER_BEARER_ACCEPT;
-  delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
-  delete vars.CALLBACK_SENDER_AUTH_WEB;
-  delete vars.CALLBACK_SENDER_AUTH_CODE_REVIEW;
-  delete vars.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];
@@ -449,8 +441,6 @@ export function buildLocalE2eWorkerConfig(sourceConfig) {
       SECRETS_SOURCE: 'sts',
       STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
     };
     dev.services = [
       ...(dev.services ?? []).filter(binding => binding.binding !== 'STS'),

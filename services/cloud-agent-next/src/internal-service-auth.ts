@@ -13,7 +13,6 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
-  internalCredentialAcceptance,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { readCloudAgentNextSecret } from './secrets.js';
@@ -282,26 +281,14 @@ export async function decideBalanceBypass(input: {
     );
     return { kind: 'refused', reason };
   };
-  const acceptance = internalCredentialAcceptance(input.env.INTERNAL_CREDENTIAL_ACCEPT, {
-    production: input.env.ENVIRONMENT === 'production',
-  });
-  if (acceptance === null) {
-    logMisconfigured('accept_mode');
-    return refuse('accept_mode');
-  }
   const headers = input.request.headers;
-  if (
-    acceptance.sts &&
-    input.actionWorkload === undefined &&
-    headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)
-  ) {
+  if (input.actionWorkload === undefined && headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)) {
     return refuse('unverified_action_credential');
   }
-  const credential = acceptance.sts ? headers.get(BALANCE_BYPASS_AUTHORIZATION_HEADER) : null;
+  const credential = headers.get(BALANCE_BYPASS_AUTHORIZATION_HEADER);
   if (credential === null) {
-    if (input.actionWorkload !== undefined) return refuse('missing_bypass_credential');
-    if (!acceptance.legacy) {
-      return refuse(acceptance.sts ? 'missing_bypass_credential' : 'accept_disabled');
+    if (input.actionWorkload !== undefined || input.env.ENVIRONMENT === 'production') {
+      return refuse('missing_bypass_credential');
     }
     const key = await checkInternalApiKey(
       headers.get(INTERNAL_API_KEY_HEADER),

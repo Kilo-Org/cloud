@@ -27,24 +27,9 @@ export type WebInternalCredential =
   | { kind: 'headers'; headers: Record<string, string> }
   | { kind: 'unavailable'; reason: WebInternalUnavailableReason };
 
-/** The two senders whose switch production fixes; each is a Worker var in `Env`. */
-type WebSenderSwitch = 'BYOC_LOOKUP_SENDER_AUTH' | 'PR_REFRESH_SENDER_AUTH';
-
-/**
- * The switch `webInternalCredential` takes for `name`. `ENVIRONMENT=production` always selects
- * `sts`, the `secretsSource` rule with `STS_ENVIRONMENT=production` set beside it in the
- * deployment, so no dashboard value can move a production BYOC lookup or pull request refresh
- * back to the shared secret. Everywhere else the deployment's value decides, which keeps the
- * local development and e2e legacy arms.
- */
-export function webSenderAuth(
-  env: Pick<Env, 'ENVIRONMENT'> & Partial<Record<WebSenderSwitch, string>>,
-  name: WebSenderSwitch
-): string | undefined {
-  return productionWebInternalAuth(
-    { WEB_INTERNAL_AUTH: env[name] },
-    env.ENVIRONMENT === 'production'
-  ).WEB_INTERNAL_AUTH;
+/** Local Web requests keep their shared key. */
+export function webSenderAuth(env: Pick<Env, 'ENVIRONMENT'>) {
+  return env.ENVIRONMENT === 'production' ? 'sts' : 'legacy';
 }
 
 /** This module's reasons, from the shared helper's closed set. */

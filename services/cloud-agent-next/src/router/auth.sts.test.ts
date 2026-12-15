@@ -68,7 +68,7 @@ function context(
   return {
     env: {
       INTERNAL_API_SECRET: SECRET,
-      INTERNAL_CREDENTIAL_ACCEPT: mode,
+      ENVIRONMENT: mode,
       STS_ENVIRONMENT: 'production',
     } as TRPCContext['env'],
     request: new Request('https://cloud-agent-next.test/trpc/prepareSession', { headers }),
@@ -85,21 +85,10 @@ const caller = (
 ) => router.createCaller(context(headers, mode, overrides));
 
 describe('internalApiProtectedProcedure with STS', () => {
-  it('reads no service header when unset', async () => {
-    const service = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
-    await expect(caller(service, undefined).prepareSession({})).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-      message: 'Invalid or missing internal API key',
-    });
-    await expect(
-      caller({ 'x-internal-api-key': SECRET }, undefined).prepareSession({})
-    ).resolves.toEqual({ userId: 'usr_1', workload: null });
-  });
-
   it('admits each procedure with its own scope and keeps the user from the user token', async () => {
     vi.spyOn(console, 'log');
     const web = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
-    await expect(caller(web, 'legacy-and-sts').prepareSession({})).resolves.toEqual({
+    await expect(caller(web, 'development').prepareSession({})).resolves.toEqual({
       userId: 'usr_1',
       workload: 'web',
     });
@@ -109,7 +98,7 @@ describe('internalApiProtectedProcedure with STS', () => {
         workload: 'kilo-code-review-worker',
       }),
     };
-    await expect(caller(codeReview, 'sts-only').updateSession({})).resolves.toEqual({
+    await expect(caller(codeReview, 'production').updateSession({})).resolves.toEqual({
       userId: 'usr_1',
       workload: 'kilo-code-review-worker',
     });
@@ -129,11 +118,11 @@ describe('internalApiProtectedProcedure with STS', () => {
     const headers = {
       [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }),
     };
-    await expect(caller(headers, 'legacy-and-sts').prepareSession({})).resolves.toEqual({
+    await expect(caller(headers, 'development').prepareSession({})).resolves.toEqual({
       userId: 'usr_1',
       workload,
     });
-    await expect(caller(headers, 'legacy-and-sts').updateSession({})).rejects.toMatchObject({
+    await expect(caller(headers, 'development').updateSession({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     const bypass = {
@@ -142,7 +131,7 @@ describe('internalApiProtectedProcedure with STS', () => {
         workload,
       }),
     };
-    await expect(caller(bypass, 'legacy-and-sts').prepareSession({})).rejects.toMatchObject({
+    await expect(caller(bypass, 'development').prepareSession({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
   });
@@ -150,7 +139,7 @@ describe('internalApiProtectedProcedure with STS', () => {
   it('still requires the user token', async () => {
     const web = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
     await expect(
-      caller(web, 'sts-only', { userId: '', authToken: '' }).prepareSession({})
+      caller(web, 'production', { userId: '', authToken: '' }).prepareSession({})
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
   });
 
@@ -161,12 +150,12 @@ describe('internalApiProtectedProcedure with STS', () => {
         workload: 'security-auto-analysis',
       }),
     };
-    await expect(caller(service, 'legacy-and-sts').prepareSession({})).resolves.toEqual({
+    await expect(caller(service, 'development').prepareSession({})).resolves.toEqual({
       userId: 'usr_1',
       workload: 'security-auto-analysis',
     });
     await expect(
-      caller({ ...service, 'x-internal-api-key': SECRET }, 'legacy-and-sts').prepareSession({})
+      caller({ ...service, 'x-internal-api-key': SECRET }, 'development').prepareSession({})
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
@@ -175,7 +164,7 @@ describe('internalApiProtectedProcedure with STS', () => {
     async workload => {
       const ctx = context(
         { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }) },
-        'legacy-and-sts'
+        'development'
       );
       await expect(router.createCaller(ctx).prepareSession({})).resolves.toEqual({
         userId: 'usr_1',
@@ -194,7 +183,7 @@ describe('internalApiProtectedProcedure with STS', () => {
         workload: 'security-auto-analysis',
       }),
     };
-    await expect(caller(service, 'legacy-and-sts')[path]({})).rejects.toMatchObject({
+    await expect(caller(service, 'development')[path]({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
   });
@@ -207,7 +196,7 @@ describe('internalApiProtectedProcedure with STS', () => {
           workload: 'security-auto-analysis',
         }),
       },
-      'legacy-and-sts'
+      'development'
     );
     await expect(
       decideBalanceBypass({
@@ -227,11 +216,11 @@ describe('internalApiProtectedProcedure with STS', () => {
     const cleanupToken = {
       [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: cleanup }),
     };
-    await expect(caller(cleanupToken, 'sts-only').prepareSession({})).rejects.toMatchObject({
+    await expect(caller(cleanupToken, 'production').prepareSession({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     const webUpdate = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: update }) };
-    await expect(caller(webUpdate, 'sts-only').updateSession({})).rejects.toMatchObject({
+    await expect(caller(webUpdate, 'production').updateSession({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     const codeReviewCleanup = {
@@ -240,7 +229,7 @@ describe('internalApiProtectedProcedure with STS', () => {
         workload: 'kilo-code-review-worker',
       }),
     };
-    await expect(caller(codeReviewCleanup, 'sts-only').cleanupSession({})).rejects.toMatchObject({
+    await expect(caller(codeReviewCleanup, 'production').cleanupSession({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
   });
@@ -249,20 +238,20 @@ describe('internalApiProtectedProcedure with STS', () => {
     const forged = {
       [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }, otherSigner),
     };
-    await expect(caller(forged, 'legacy-and-sts').prepareSession({})).rejects.toMatchObject({
+    await expect(caller(forged, 'development').prepareSession({})).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
       message: 'Service token refused',
     });
     await expect(
-      caller({ ...forged, 'x-internal-api-key': SECRET }, 'legacy-and-sts').prepareSession({})
+      caller({ ...forged, 'x-internal-api-key': SECRET }, 'development').prepareSession({})
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('never reads the secret in sts-only', async () => {
     await expect(
-      caller({ 'x-internal-api-key': SECRET }, 'sts-only', {
+      caller({ 'x-internal-api-key': SECRET }, 'production', {
         env: {
-          INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+          ENVIRONMENT: 'production',
           STS_ENVIRONMENT: 'production',
         } as TRPCContext['env'],
       }).prepareSession({})
@@ -280,7 +269,7 @@ describe('internalApiProtectedProcedure with STS', () => {
     };
     const web = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
     await expect(
-      caller(web, 'sts-only', { cloudAgentAuthority: authority }).prepareSession({})
+      caller(web, 'production', { cloudAgentAuthority: authority }).prepareSession({})
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
@@ -297,7 +286,7 @@ describe('internalApiProtectedProcedure with STS', () => {
       }),
       router,
       createContext: ({ req }) => ({
-        ...context({}, 'sts-only'),
+        ...context({}, 'production'),
         request: req,
       }),
     });

@@ -141,11 +141,7 @@ async function deliverSecurityCallback(
   if (!attempt.success) {
     return { ok: false, status: 400, error: 'Invalid security callback binding target' };
   }
-  // Production pins the binding, like every other receiver switch, so a missing or stale var can
-  // never refuse the typed target at delivery.
-  const configured =
-    env.ENVIRONMENT === 'production' ? 'binding' : env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
-  if (configured !== 'binding' || !env.SECURITY_AUTO_ANALYSIS) {
+  if (!env.SECURITY_AUTO_ANALYSIS) {
     return { ok: false, error: 'Security callback binding unavailable' };
   }
   try {
@@ -181,7 +177,7 @@ async function deliverSecurityCallback(
 /**
  * Delivers one execution callback with the headers `callbackAuth` resolves for its target. With no
  * credential under `sts` nothing is sent and the delivery retries like an unanswered request, so
- * a token outage or a switch fix within the retry window still delivers.
+ * a transient token outage within the retry window can recover.
  */
 export async function deliverCallbackJob(
   target: CallbackTarget,

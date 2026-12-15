@@ -334,7 +334,7 @@ The preparation endpoints enable pre-creating sessions before execution starts. 
 
 **Authentication:** These endpoints require dual authentication:
 
-- An STS service token in `x-kilo-service-authorization` carrying this procedure's scope. Production admits only STS (`INTERNAL_CREDENTIAL_ACCEPT=sts-only`); non-production still accepts `x-internal-api-key` matching `INTERNAL_API_SECRET`.
+- An STS service token in `x-kilo-service-authorization` carrying this procedure's scope. Production admits only STS; non-production still accepts `x-internal-api-key` matching `INTERNAL_API_SECRET`.
 - Standard customer token via `Authorization: Bearer <token>` (user identity)
 
 #### `prepareSession`
@@ -727,24 +727,7 @@ Copy and configure `.dev.vars`:
 cp .dev.vars.example .dev.vars
 ```
 
-The Hono `/internal/*` routes (billing, BYOC including AWS setup, `streams/close`,
-`widgets/approval-key`) take only STS where `ENVIRONMENT=production`, whatever
-`INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; other environments read that selector. The Web sender's
-own credential is not part of that selector: confirmed Vercel production is pinned to STS and
-every other deployment keeps the shared key.
-`prepareSession`, `updateSession`, `cleanupSession` and both
-`x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`; production sets it to
-`sts-only`. Unset or `legacy-only` keeps
-`x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
-service token of audience `cloud-agent-next` with the action's one scope in
-`x-kilo-service-authorization: Bearer <jwt>` (`src/internal-service-auth.ts`); the user stays in
-`Authorization`. A balance bypass then needs a separate `cloud-agent-next:balance.bypass` token in
-`x-kilo-balance-bypass-authorization`: with an admitted action it must name the same workload;
-without one, the request must carry an authenticated user that is not a delegated Cloud Agent
-authority. Both credentials together are refused, an STS refusal never falls back to the shared
-secret, and a refused bypass runs the normal balance check. STS challenges name
-`/.well-known/oauth-protected-resource/internal` (resource `<origin>/internal`), which answers
-only while a guard admits STS and lists exactly those guards' scopes; otherwise it is a 404.
+Production internal HTTP and tRPC routes require route-scoped STS tokens in `x-kilo-service-authorization`. Local requests can still use `x-internal-api-key`. The user token stays in `Authorization`. Balance bypass requires a separate scoped service token in `x-kilo-balance-bypass-authorization`; when paired with an action token, both must name the same workload. Mixed credentials are refused. The resource metadata lives at `/.well-known/oauth-protected-resource/internal`.
 
 #### Web sender credential switches
 
@@ -757,7 +740,7 @@ local development read them.
 
 - `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
   balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
-  only after the receiver admits STS (`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` or `sts-only`).
+  only against a receiver configured to verify STS.
 - `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
   BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
   the production Web sender must stay on `sts`. The AWS setup route is pinned to its

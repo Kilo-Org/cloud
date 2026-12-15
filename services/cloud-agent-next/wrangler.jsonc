@@ -91,32 +91,16 @@
     "VERCEL_SANDBOX_RUNTIME": "node24",
     "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
     // Stay on Worker-signed handles until STS grants the sandbox scopes and UTS serves the grant
     // routes; flipping either here without those deployed breaks every user runtime prepare.
     "RUNTIME_HANDLE_ISSUER": "legacy",
     "SANDBOX_GRANT_ISSUER": "legacy",
-    // Inbound service credential (decision D59) of the tRPC internal guard and both balance
-    // bypasses: production takes only a scoped STS token. The development profile below keeps the
-    // shared secret, and the Hono `/internal/*` routes take only STS in production and have no
-    // selector here. src/internal-route-auth.ts and src/internal-service-auth.ts.
-    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
     "GITHUB_EGRESS_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",
-    "CALLBACK_SENDER_AUTH_WEB": "sts",
-    "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
-    // Code Review independently of the web switch: its receiver admits a dual credential and the
-    // code review orchestrator stamps every target it registers with the private attempt proof
-    // and `?attemptId=` that an STS callback must carry. Targets registered before that proof
-    // rolled out must have drained first. src/callbacks/callback-auth.ts.
-    "CALLBACK_SENDER_AUTH_CODE_REVIEW": "sts",
-    // The two web senders (BYOC lookup, hosted-workspace pull request refresh) are fixed to STS in
-    // production by `webSenderAuth` (src/web-internal-auth.ts), so they have no var here.
-    "CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS": "binding",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },
@@ -464,7 +448,6 @@
       ],
       "vars": {
         "ENVIRONMENT": "development",
-        "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
         "STS_ENVIRONMENT": "development",
         "STS_ISSUER": "http://localhost:8825",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",

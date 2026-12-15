@@ -18,6 +18,7 @@ import * as utsLocalCredentials from '../uts-local-credentials.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './container-port-fetch.js';
 import * as utsSession from './uts-session.js';
 import * as sandboxAuth from '../v1/auth.js';
+import { V1Failure } from '../v1/errors.js';
 import {
   PREVIEW_ENTER_PATH,
   PREVIEW_TICKET_USED_TEXT,

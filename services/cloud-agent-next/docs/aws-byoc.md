@@ -16,7 +16,8 @@ fails at once with `byoc_aws_quota_exceeded` instead of spending its create retr
 frees resources or raises the quota in their AWS account. A capacity error such as
 `InsufficientInstanceCapacity` keeps the retry.
 
-The image has cloud-init off. At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
+The image has cloud-init off, no SSH server, and no SSH host keys; the stack exposes no SSH port.
+At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
 off, so the token request fails with 403 at once. The proxy reads its settings from its user data,
 a `#kilo-proxy-env v1` or `#kilo-proxy-env v2` file. Any other answer fails the boot, so a proxy
 never starts as a sandbox.
@@ -167,10 +168,12 @@ for 60 seconds.
    The images must be unencrypted: AWS cannot make an AMI with encrypted snapshots public, and
    `CopyImage` cannot decrypt an encrypted AMI. The customer disks stay encrypted because the
    template sets `Encrypted: true` on both root volumes, so EC2 encrypts each new volume with the
-   customer's EBS key. `bake.sh` fails when EBS encryption by default is on in the bake account and
-   Region, when the new image has an encrypted EBS mapping, or when signed-URL data remains in
-   cloud-init metadata or logs on the image volume. Confirm with the output of each bake that the
-   image passed those checks before you share it. Image block public access blocks public AMIs by
+   customer's EBS key. `bake.sh` prevents cloud-init from generating SSH host keys on the builder
+   and removes the SSH server in the base layer; it fails when EBS encryption by default is on in
+   the bake account and Region, when the new image has an encrypted EBS mapping, when signed-URL
+   data remains in cloud-init metadata or logs, or when SSH host keys, the SSH server, or private
+   key material remains on the image volume. Confirm with the output of each bake that the image
+   passed those checks before you share it. Image block public access blocks public AMIs by
    default for each Region. Check it and disable it for `us-east-1`, then add the public launch
    permission to each AMI:
 
@@ -193,6 +196,10 @@ for 60 seconds.
    The proxy artifact objects that the manifest URL points to are the exception: the updater
    downloads them without AWS credentials, so they must also be publicly readable.
    Setup reads the template without credentials and checks its SHA-256 before it offers the link.
+   Keep the existing `customerAccounts` list in `AWS_EC2_BYOC_RELEASE` through the Worker rollout.
+   The previous Worker rejects a manifest without it, so removing the field before the new Worker
+   is live and rollback to the previous Worker is no longer possible disables setup for existing
+   organizations.
 6. Deploy the Worker and Web build that parse setup intents with `customerAccounts` optional and
    ignored. Before the Worker with `BYOC_AWS_IDS=org:*` deploys, the public images and release
    manifest from steps 4-5 must be published and the Kilo role must be able to assume new customer
@@ -206,9 +213,11 @@ for 60 seconds.
 Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`, and
 `proxyImageId`. The `template` field contains `bucket`, `key`, and `sha256`. `proxyImageId` is
 required when `templateVersion` is 2; the legacy Template v1 manifest has no proxy fields.
-`customerAccounts` is optional and ignored, and is kept only so old manifests parse. Populate
-`Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the published `HostAmiId` and
-`ProxyAmiId` before uploading the template, and add the `HostAmiId` to
+`customerAccounts` is optional and ignored by this Worker, and existing manifests that include it
+still parse. Keep the existing list in the manifest until the new Worker is live and rollback to a
+Worker that requires it is no longer possible; the previous Worker rejects a manifest without it.
+Populate `Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the published
+`HostAmiId` and `ProxyAmiId` before uploading the template, and add the `HostAmiId` to
 `AWS_EC2_HOST_AMI_IDS`. The controller resolves live `HostAmiId` and numbered
 `LaunchTemplateVersion` from settled `DescribeStacks` outputs on every launch.
 

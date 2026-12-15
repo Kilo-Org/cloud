@@ -74,6 +74,13 @@ npm install -g "pnpm@${PNPM_VERSION}"
 # The image is immutable: updates arrive with a new image, not on running sandboxes.
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 apt-get purge -y unattended-upgrades 2>/dev/null || true
+
+# The stack exposes no SSH port. Remove the cloud image's SSH server and its host keys so a
+# public image shares no host identity.
+systemctl disable --now ssh.service ssh.socket 2>/dev/null || true
+apt-get purge -y openssh-server 2>/dev/null || true
+rm -f /etc/ssh/ssh_host_*
+
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 

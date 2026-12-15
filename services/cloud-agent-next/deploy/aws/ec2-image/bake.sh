@@ -74,13 +74,45 @@ esac
 		exit 2
 		;;
 	esac
-	printf 'amz='\''X-Amz-'\''\n'
-	printf 'if grep -R -I -F -q -e "${amz}Signature=" -e "${amz}Credential=" /var/lib/cloud /var/log /root /home 2>/dev/null; then\n'
-	printf '\techo '\''Credential-bearing data remains on the image volume'\'' >&2\n'
-	printf '\texit 1\n'
-	printf 'fi\n'
-	printf 'cloud-init clean --logs --machine-id\n'
-	printf 'trap - EXIT\necho KILO-BAKE-OK\nsystemctl poweroff\n'
+} >"$work/script"
+cat <<'EOF' >>"$work/script"
+amz='X-Amz-'
+if grep -R -I -F -q -e "${amz}Signature=" -e "${amz}Credential=" /var/lib/cloud /var/log /root /home 2>/dev/null; then
+	echo 'Credential-bearing data remains on the image volume' >&2
+	exit 1
+fi
+if ls /etc/ssh/ssh_host_* >/dev/null 2>&1; then
+	echo 'SSH host keys remain on the image volume' >&2
+	exit 1
+fi
+if [ -x /usr/sbin/sshd ]; then
+	echo 'SSH server remains installed on the image volume' >&2
+	exit 1
+fi
+sshkey='BEGIN OPENSSH'' PRIVATE KEY'
+rsakey='BEGIN RSA'' PRIVATE KEY'
+eckey='BEGIN EC'' PRIVATE KEY'
+if grep -R -I -q -e "$sshkey" -e "$rsakey" -e "$eckey" /etc/ssh /root /home /var/lib/cloud 2>/dev/null; then
+	echo 'SSH private key material remains on the image volume' >&2
+	exit 1
+fi
+cloud-init clean --logs --machine-id
+trap - EXIT
+echo KILO-BAKE-OK
+systemctl poweroff
+EOF
+{
+	printf '#cloud-config\n'
+	printf 'ssh_deletekeys: true\n'
+	printf 'ssh_genkeytypes: []\n'
+	printf 'write_files:\n'
+	printf '  - path: /run/kilo-bake.sh\n'
+	printf '    owner: root:root\n'
+	printf "    permissions: '0755'\n"
+	printf '    content: |\n'
+	expand -t 4 "$work/script" | sed 's/^/      /'
+	printf 'runcmd:\n'
+	printf '  - /run/kilo-bake.sh\n'
 } >"$work/user-data"
 test "$(wc -c <"$work/user-data")" -lt 16000
 if grep -Eq 'X-Amz-(Signature|Credential)=|AWSAccessKeyId=' "$work/user-data"; then

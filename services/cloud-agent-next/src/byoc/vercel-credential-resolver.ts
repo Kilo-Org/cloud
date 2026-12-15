@@ -195,7 +195,7 @@ function ownerMatches(left: ByocVercelOwner, right: ByocVercelOwner): boolean {
 }
 
 /**
- * The credential of one request to a BYOC route under `BYOC_LOOKUP_SENDER_AUTH`. Every failure is
+ * The credential of one request to a BYOC route. Every failure is
  * the same safe resolver error; the log names only the closed reason.
  */
 async function byocRouteHeaders(
@@ -205,7 +205,7 @@ async function byocRouteHeaders(
   ctx: SecretsExecutionContext | undefined
 ): Promise<Record<string, string>> {
   const credential = await webInternalCredential({
-    auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
+    auth: webSenderAuth(env),
     sts: env.STS,
     stsIssuer: env.STS_ISSUER,
     production: env.ENVIRONMENT === 'production',
@@ -347,7 +347,7 @@ export async function projectByocVercelSnapshotMissing(
   // This sequence reads, then writes: both tokens come from one batched mint up front, so the
   // write never waits for a second STS round trip.
   await prefetchWebInternalTokens({
-    auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
+    auth: webSenderAuth(env),
     sts: env.STS,
     url: backendUrl(env),
     tokens: [STS_WEB_BYOC_CREDENTIALS_READ, STS_WEB_BYOC_CREDENTIALS_WRITE],

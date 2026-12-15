@@ -110,7 +110,6 @@ const otherSessionId = 'workspace_5c8759cc-97cb-41a4-a899-c7afe30b169b';
 const fixture = await createUtsFixture();
 const env = {
   ENVIRONMENT: 'development',
-  INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
   USER_BEARER_ACCEPT: 'legacy-and-uts',
   NEXTAUTH_SECRET: 'synthetic-intent-key',
   UTS_FEED: fixture.feed,

@@ -446,6 +446,7 @@ describe('invalidation credentials', () => {
         'session-ingest:sessions.delete-personal',
         'session-ingest:live.connect',
         'session-ingest:instances.read',
+        'session-ingest:sessions.rename-notify',
         'session-ingest:dev-connections.manage',
       ].sort()
     );

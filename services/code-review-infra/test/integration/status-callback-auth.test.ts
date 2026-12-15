@@ -71,27 +71,24 @@ const proof = () =>
     resourceParts: [REVIEW_ID, ATTEMPT_ID],
   });
 
-describe('CODE_REVIEW_STATUS_CALLBACK_AUTH', () => {
-  it.each([undefined, '', 'legacy'])(
-    '%j sends the derived callback token, as before, and mints nothing',
-    async mode => {
-      const sts = binding(issued);
-      const credential = await statusCallbackCredential(
-        { CALLBACK_TOKEN_SECRET: SECRET, CODE_REVIEW_STATUS_CALLBACK_AUTH: mode, STS: sts },
-        ctx,
-        REVIEW_ID,
-        ATTEMPT_ID,
-        API_URL
-      );
-      expect(credential).toEqual({ headers: { 'X-Callback-Token': await derived() } });
-      expect(sts.mintTokens).not.toHaveBeenCalled();
-    }
-  );
+describe('status callback credentials', () => {
+  it('uses the derived callback token in local development and mints nothing', async () => {
+    const sts = binding(issued);
+    const credential = await statusCallbackCredential(
+      { CALLBACK_TOKEN_SECRET: SECRET, STS: sts },
+      ctx,
+      REVIEW_ID,
+      ATTEMPT_ID,
+      API_URL
+    );
+    expect(credential).toEqual({ headers: { 'X-Callback-Token': await derived() } });
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+  });
 
   it('sends the scoped bearer and a distinct proof for the review attempt', async () => {
     const sts = binding(issued);
     const credential = await statusCallbackCredential(
-      { CALLBACK_TOKEN_SECRET: SECRET, CODE_REVIEW_STATUS_CALLBACK_AUTH: 'sts', STS: sts },
+      { CALLBACK_TOKEN_SECRET: SECRET, ENVIRONMENT: 'production', STS: sts },
       ctx,
       REVIEW_ID,
       ATTEMPT_ID,
@@ -109,28 +106,6 @@ describe('CODE_REVIEW_STATUS_CALLBACK_AUTH', () => {
       scope: 'web:code-review.status-callback',
     });
   });
-
-  it.each([undefined, '', 'legacy'])(
-    'pins production to STS under selector %j',
-    async CODE_REVIEW_STATUS_CALLBACK_AUTH => {
-      const sts = binding(issued);
-      const credential = await statusCallbackCredential(
-        {
-          ENVIRONMENT: 'production',
-          CALLBACK_TOKEN_SECRET: SECRET,
-          CODE_REVIEW_STATUS_CALLBACK_AUTH,
-          STS: sts,
-        },
-        ctx,
-        REVIEW_ID,
-        ATTEMPT_ID,
-        API_URL
-      );
-      expect(credential.headers.Authorization).toBe(`Bearer ${TOKEN}`);
-      expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [STATUS_CALLBACK_SCOPE] });
-    }
-  );
-
   it.each([
     'https://cloud-agent.example.test',
     'https://user:pass@app.kilo.ai',
@@ -140,7 +115,7 @@ describe('CODE_REVIEW_STATUS_CALLBACK_AUTH', () => {
     const sts = binding(issued);
     await expect(
       statusCallbackCredential(
-        { CALLBACK_TOKEN_SECRET: SECRET, CODE_REVIEW_STATUS_CALLBACK_AUTH: 'sts', STS: sts },
+        { CALLBACK_TOKEN_SECRET: SECRET, ENVIRONMENT: 'production', STS: sts },
         ctx,
         REVIEW_ID,
         ATTEMPT_ID,
@@ -154,7 +129,7 @@ describe('CODE_REVIEW_STATUS_CALLBACK_AUTH', () => {
     const write = statusCallbackCredential(
       {
         CALLBACK_TOKEN_SECRET: SECRET,
-        CODE_REVIEW_STATUS_CALLBACK_AUTH: 'sts',
+        ENVIRONMENT: 'production',
         STS: binding(denied),
       },
       ctx,
@@ -172,26 +147,12 @@ describe('CODE_REVIEW_STATUS_CALLBACK_AUTH', () => {
   it('sts without the STS binding refuses the write', async () => {
     await expect(
       statusCallbackCredential(
-        { CALLBACK_TOKEN_SECRET: SECRET, CODE_REVIEW_STATUS_CALLBACK_AUTH: 'sts' },
+        { CALLBACK_TOKEN_SECRET: SECRET, ENVIRONMENT: 'production' },
         ctx,
         REVIEW_ID,
         ATTEMPT_ID,
         API_URL
       )
     ).rejects.toMatchObject({ reason: 'sts_binding_missing' });
-  });
-
-  it.each(['STS', 'dual', 'secrets-store', ' '])('refuses %j', async mode => {
-    const sts = binding(issued);
-    await expect(
-      statusCallbackCredential(
-        { CALLBACK_TOKEN_SECRET: SECRET, CODE_REVIEW_STATUS_CALLBACK_AUTH: mode, STS: sts },
-        ctx,
-        REVIEW_ID,
-        ATTEMPT_ID,
-        API_URL
-      )
-    ).rejects.toMatchObject({ reason: 'invalid_auth' });
-    expect(sts.mintTokens).not.toHaveBeenCalled();
   });
 });

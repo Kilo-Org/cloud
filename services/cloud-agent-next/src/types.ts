@@ -611,20 +611,6 @@ export type Env = {
   WORKSPACE_ARTIFACTS_BUCKET: R2Bucket;
   /** Bucket name used as the S3 bucket in presigned artifact download URLs. */
   WORKSPACE_ARTIFACTS_BUCKET_NAME?: string;
-  /**
-   * Outbound credential switches (`@kilocode/worker-utils/sts-sender`, ENVIRONMENT.md): unset,
-   * empty or `legacy` sends the shared credential, `sts` only an STS token for the receiver.
-   * `BYOC_LOOKUP_SENDER_AUTH` covers the web BYOC routes and `PR_REFRESH_SENDER_AUTH` the
-   * hosted-workspace pull request refresh; production always sends STS for both
-   * (web-internal-auth.ts), so their values apply only outside production. Each
-   * `CALLBACK_SENDER_AUTH_*` switches one callback receiver (callbacks/callback-auth.ts).
-   */
-  BYOC_LOOKUP_SENDER_AUTH?: string;
-  PR_REFRESH_SENDER_AUTH?: string;
-  CALLBACK_SENDER_AUTH_WEB?: string;
-  CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
-  CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
-  CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   /** Runtime startup requires this private artifact bucket; missing configuration fails preflight. */
   RUNTIME_RELEASE_BUCKET?: R2Bucket;
   RUNTIME_STARTUP_MODE?: string;
@@ -681,13 +667,6 @@ export type Env = {
    * readCloudAgentNextSecret (secrets.ts). Distinct from the outbound store copy above.
    */
   INTERNAL_API_SECRET?: string;
-  /**
-   * Credentials the tRPC internal guard and both balance bypasses accept (internal-service-auth.ts):
-   * `disabled`, `legacy-only` (unset), `legacy-and-sts` or `sts-only`.
-   */
-  INTERNAL_CREDENTIAL_ACCEPT?: string;
-  /** Credential mode for the Hono `/internal/*` routes outside production. */
-  INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   /** The one STS environment (`env` claim and issuer) service tokens must carry. */
   STS_ENVIRONMENT?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */

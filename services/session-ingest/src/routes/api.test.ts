@@ -115,7 +115,6 @@ type TestBindings = {
   DIRECT_INGEST_MAX_BYTES: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
-  SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   SESSION_SYNC?: Fetcher;
 };
@@ -6696,7 +6695,6 @@ describe('api routes', () => {
     const sessionId = 'ses_12345678901234567890123456';
     const cutoverEnv = () =>
       makeTestEnv({
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
       });
 

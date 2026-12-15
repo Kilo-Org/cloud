@@ -7,11 +7,7 @@ import type {
 import { STS_WEB_CODE_REVIEW_STATUS_CALLBACK } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { isWebProductionOrigin } from '@kilocode/worker-utils/web-internal-credential';
-import {
-  SenderAuthSchema,
-  readStsToken,
-  type StsTokenUnavailableReason,
-} from '@kilocode/worker-utils/sts-sender';
+import { readStsToken, type StsTokenUnavailableReason } from '@kilocode/worker-utils/sts-sender';
 import { readCodeReviewInfraSecret, type CodeReviewInfraSecretsEnv } from './secrets';
 
 /**
@@ -21,20 +17,9 @@ import { readCodeReviewInfraSecret, type CodeReviewInfraSecretsEnv } from './sec
  */
 export const STATUS_CALLBACK_SCOPE = STS_WEB_CODE_REVIEW_STATUS_CALLBACK;
 
-/**
- * `CODE_REVIEW_STATUS_CALLBACK_AUTH`, the switch of this Worker's own status writes and their
- * rollback (D59). Production (`ENVIRONMENT=production`) always selects `sts`, whatever the switch
- * says. Every other environment reads it:
- * - absent, empty or `legacy`: the derived `X-Callback-Token`, exactly as before;
- * - `sts`: a scoped service bearer plus the private review-attempt proof.
- * Without a token the write is not sent and fails.
- * Any other value sends nothing. Cloud Agent Next delivers its callback independently.
- */
-
 export type StatusCallbackEnv = CodeReviewInfraSecretsEnv & {
   /** One binding serves both entry points: the bundle RPC and the token mint. */
   STS?: MintBinding & BundleBinding;
-  CODE_REVIEW_STATUS_CALLBACK_AUTH?: string;
 };
 
 /** The derived callback token's scope; the web route checks it per review and attempt. */
@@ -69,11 +54,7 @@ export async function deriveReviewAttemptProof(
 /** Why a status write had no credential; logged and thrown, never a token or a secret. */
 export class StatusCallbackCredentialError extends Error {
   constructor(
-    readonly reason:
-      | 'invalid_auth'
-      | 'origin_mismatch'
-      | 'attempt_missing'
-      | StsTokenUnavailableReason,
+    readonly reason: 'origin_mismatch' | 'attempt_missing' | StsTokenUnavailableReason,
     readonly deniedReason?: ServiceTokenError['deniedReason']
   ) {
     super(`No credential for the code review status write: ${reason}`);
@@ -94,11 +75,7 @@ export async function statusCallbackCredential(
   attemptId: string | undefined,
   apiUrl: string
 ): Promise<{ headers: Record<string, string> }> {
-  const mode = SenderAuthSchema.safeParse(
-    env.ENVIRONMENT === 'production' ? 'sts' : env.CODE_REVIEW_STATUS_CALLBACK_AUTH
-  );
-  if (!mode.success) throw new StatusCallbackCredentialError('invalid_auth');
-  if (mode.data === 'legacy') {
+  if (env.ENVIRONMENT !== 'production') {
     return {
       headers: await derivedCallbackHeaders(
         await readCodeReviewInfraSecret(env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', ctx),

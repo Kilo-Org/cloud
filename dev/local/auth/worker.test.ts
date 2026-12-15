@@ -16,11 +16,6 @@ void test('local Code Review keeps the legacy Cloud Agent Next sender', () => {
     'development',
     'the local profile must not inherit production and pin the caller to STS'
   );
-  assert.equal(
-    config.vars?.CLOUD_AGENT_NEXT_CALLER_AUTH,
-    undefined,
-    'the dropped legacy switch leaves the caller on the shared key'
-  );
 });
 
 void test('local Code Review receives the shared secrets its verifiers read', () => {
@@ -66,11 +61,6 @@ void test('local Session Ingest accepts both bearer families without a selector'
     undefined,
     'the removed selector must not come back: every receiver accepts both families'
   );
-});
-
-void test('local Session Ingest accepts the Cloud Agent Next binding beside the legacy arm', () => {
-  const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
-  assert.equal(config.vars?.SESSION_INGEST_CALLER_ACCEPT, 'legacy-and-binding');
 });
 
 void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', () => {

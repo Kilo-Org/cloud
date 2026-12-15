@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadManifest } from './load';
-import { loadStsSecretNames, runSecretGuard } from './secret-guard';
+import { loadStsSecretNames, runSecretGuard } from './guard';
 
 const tempDirs: string[] = [];
 

@@ -852,11 +852,11 @@ These kilocode-side rules hold these policies to what they name:
   `automation` read back on 2026-11-27). STS trusts the `environment` claim; the branch rule is
   what makes it mean those branches, and the policy's ref and workflow pins hold each policy to its
   own branch.
-- `publish.yml`'s `release-push`, `package-managers` and `jetbrains-pin` jobs are the only jobs
-  that may declare `environment: release-keys`, and they may run only SHA-pinned GitHub-org actions,
-  repository code and runtimes pinned by version and digest: STS cannot tell the jobs of one
-  workflow file apart, so another job of `publish.yml` declaring the environment receives the
-  bundle too.
+- `publish.yml`'s `release-push` job is the only job that may declare `environment: release-commit-push`,
+  and `package-managers` and `jetbrains-pin` are the only jobs that may declare `environment: release-keys`.
+  Each may run only SHA-pinned GitHub-org actions, repository code and runtimes pinned by version and
+  digest: STS cannot tell the jobs of one workflow file apart, so another job of `publish.yml`
+  declaring either environment receives its grant too.
 - `publish.yml`'s `sign-cli-macos` job is the only job that may declare `environment: release-macos`,
   and it reads `OSX_BUILD_CERTIFICATE_BASE64` and `OSX_P12_PASSWORD` from `/shared` in file-only
   mode without installing dependencies or executing the CLI.

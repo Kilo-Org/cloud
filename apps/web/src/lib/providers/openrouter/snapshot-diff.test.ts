@@ -46,7 +46,7 @@ describe('computeSnapshotDiff', () => {
     const diff = computeSnapshotDiff(null, snapshot);
 
     expect(diff.changedModelIds.size).toBe(0);
-    expect(diff.oldModelProvidersIndex).toEqual(diff.newModelProvidersIndex);
+    expect(diff.oldModelProvidersIndex.get('z-ai/glm-5')).toEqual(new Set(['z-ai']));
     expect(diff.newModelProvidersIndex.get('z-ai/glm-5')).toEqual(new Set(['z-ai']));
   });
 

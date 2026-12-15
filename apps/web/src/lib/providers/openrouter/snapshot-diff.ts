@@ -4,11 +4,10 @@ import { getKiloRouteProviders } from '@kilocode/web-shared/lib/ai-gateway/provi
 
 export type SnapshotDiff = {
   /** Models added, removed, or offered by a different set of providers. */
-  changedModelIds: Set<string>;
-  /** modelId -> set of providerSlugs that offered it in the OLD snapshot */
-  oldModelProvidersIndex: Map<string, Set<string>>;
-  /** modelId -> set of providerSlugs that offer it in the NEW snapshot */
-  newModelProvidersIndex: Map<string, Set<string>>;
+  readonly changedModelIds: ReadonlySet<string>;
+  /** The first snapshot serves as its own baseline, so both indexes are shared then. */
+  readonly oldModelProvidersIndex: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly newModelProvidersIndex: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 /**

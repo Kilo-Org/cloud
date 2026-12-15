@@ -67,7 +67,7 @@ function precompute(restrictions: ModelRestrictions): PrecomputedRestrictions {
  * through the `virtual` provider is labelled by the provider the snapshot lists it under.
  */
 function checkAvailability(
-  providerSlugsForModel: Set<string> | undefined,
+  providerSlugsForModel: ReadonlySet<string> | undefined,
   modelId: string,
   precomputed: PrecomputedRestrictions
 ): Availability {
@@ -252,7 +252,7 @@ type SyncContext = {
   previousCatalog: ReadonlySet<string>;
   currentCatalog: ReadonlySet<string>;
   /** Providers serving each model of `currentCatalog`. */
-  currentModelProvidersIndex: ReadonlyMap<string, Set<string>>;
+  currentModelProvidersIndex: SnapshotDiff['newModelProvidersIndex'];
   /** The `models_by_provider` row this sync published, when known. */
   snapshotId: number | undefined;
 };

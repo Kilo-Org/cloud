@@ -13,20 +13,24 @@ import { z } from 'zod';
  * the object's own name, so a token minted for one object or method never verifies for
  * another, and it lives at most three 30-second buckets.
  *
- * Rollout stays zero-downtime in every mixed state:
+ * A secret write ships a new Worker version, but callers and object instances can run
+ * different versions for minutes, so a key change is zero-downtime only through the staged
+ * steps in the STS README ("Internal Durable Objects"). Each verdict below is chosen so
+ * that every adjacent pair of those steps stays compatible:
  * - No key configured (pre-provisioning): every call answers `legacy/unconfigured`, with or
  *   without a token, so deploying this code before the secret exists changes nothing.
  * - A key (current or previous) or mode that is present but malformed fails closed: every
  *   call answers `refused` and minting throws, so a mistyped secret can never silently
  *   disable the check the operator meant to turn on.
- * - Key configured, token absent: `refused` by default (`enforce`). `wrangler secret put`
- *   ships a new atomic Worker version in which caller and object isolates share the key, so
- *   enforcement is safe as soon as the secret exists. An operator who wants a soak window
- *   first sets `STS_DO_CAPABILITY_MODE=dual-accept`, which answers `legacy/absent` (plus the
- *   `sts.do_rpc.capability_legacy` warning) for an absent token only, then removes it.
+ * - Key configured, token absent: `refused` by default (`enforce`). A caller still on the
+ *   pre-key version sends no token, so first provisioning sets
+ *   `STS_DO_CAPABILITY_MODE=dual-accept`, which answers `legacy/absent` (plus the
+ *   `sts.do_rpc.capability_legacy` warning) for an absent token only, until every isolate
+ *   runs a keyed version.
  * - Key configured, token present but invalid: always `refused`, even during dual-accept.
- * - `STS_DO_CAPABILITY_KEY_PREVIOUS` verifies tokens minted under the last key during a
- *   rotation, while new tokens are only ever minted under the current key.
+ * - `STS_DO_CAPABILITY_KEY_PREVIOUS` is verify-only: new tokens are only ever minted under
+ *   the current key. A rotation first stages the new key as the previous key, so every
+ *   object accepts it before any caller mints under it.
  */
 
 export type DoCapabilityEnv = {

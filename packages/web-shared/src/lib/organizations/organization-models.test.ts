@@ -132,6 +132,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
     if (modelId === 'openai/gpt-ignored-partner') {
       return { definition: { partner: { inference_provider: 'amazon-bedrock' } } };
     }
+    if (modelId === 'openai/gpt-non-training-partner') {
+      return {
+        definition: { partner: { inference_provider: 'partner' }, may_train_on_prompts: false },
+      };
+    }
     return null;
   },
 }));
@@ -1010,20 +1015,27 @@ describe('organization model producer publication', () => {
       expect(ids).not.toContain('openai/gpt-ignored-partner');
     });
 
-    it.each(['provider restriction', 'data collection policy'])(
-      'does not count a partner blocked by a %s',
-      async restriction => {
-        mockCatalog.data = [
-          catalogModel('openai/gpt-partner', { inference_provider_ids: ['amazon-bedrock'] }),
-        ];
-        if (restriction === 'provider restriction') {
-          mockProviderRoutes = { 'openai/gpt-partner': new Set(['amazon-bedrock']) };
-        } else {
-          mockEvaluatePolicy.mockReturnValueOnce({ ...mockPolicy, dataCollection: 'deny' });
-        }
-        expect((await resultFor()).data.map(model => model.id)).not.toContain('openai/gpt-partner');
-      }
-    );
+    it('does not count a partner outside the allowed providers', async () => {
+      mockCatalog.data = [
+        catalogModel('openai/gpt-partner', { inference_provider_ids: ['amazon-bedrock'] }),
+      ];
+      mockProviderRoutes = { 'openai/gpt-partner': new Set(['amazon-bedrock']) };
+
+      expect((await resultFor()).data.map(model => model.id)).not.toContain('openai/gpt-partner');
+    });
+
+    it('keeps only the non-training partner when data collection is denied', async () => {
+      const providers = { inference_provider_ids: ['amazon-bedrock'] };
+      mockCatalog.data = [
+        catalogModel('openai/gpt-partner', providers),
+        catalogModel('openai/gpt-non-training-partner', providers),
+      ];
+      mockEvaluatePolicy.mockReturnValueOnce({ ...mockPolicy, dataCollection: 'deny' });
+
+      const ids = (await resultFor()).data.map(model => model.id);
+      expect(ids).not.toContain('openai/gpt-partner');
+      expect(ids).toContain('openai/gpt-non-training-partner');
+    });
   });
 
   it('lists the whole catalog without per-model access lookups for an unrestricted grant', async () => {

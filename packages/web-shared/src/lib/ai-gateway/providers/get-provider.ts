@@ -94,6 +94,7 @@ import {
   type CustomLlm,
   type PartnerCustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { providerSettingsAllowPartner } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/partner-provider-settings';
 import { getCustomLlmApiKinds } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/api-kinds';
 import { withReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
 import {
@@ -507,33 +508,6 @@ function withoutPaidServerFeatures(provider: Provider): Provider {
   };
 }
 
-/** Whether the provider settings let the partner's provider serve the request. */
-function providerSettingsAllowPartner(
-  partner: PartnerCustomLlm,
-  provider: OpenRouterProviderConfig | undefined,
-  allowedProviders: ReadonlySet<string> | undefined
-): boolean {
-  // The slug schema keeps partner slugs lowercase; callers may send provider ids in any case.
-  const slug = partner.definition.partner.inference_provider;
-  const names = (providerIds: Iterable<string>) =>
-    [...providerIds].some(providerId => providerId.toLowerCase() === slug);
-  if (allowedProviders && !names(allowedProviders)) return false;
-  if (!provider) return true;
-  if (provider.only && !names(provider.only)) return false;
-  if (provider.ignore && names(provider.ignore)) return false;
-  if (provider.allow_fallbacks === false && provider.order && !names(provider.order)) {
-    return false;
-  }
-  // The partner bills its own pricing, which a price ceiling does not cover.
-  if (provider.max_price) return false;
-  // Kilo does not vouch for zero data retention on any custom LLM, partners included.
-  if (provider.zdr === true) return false;
-  if (provider.data_collection === 'deny' && partner.definition.may_train_on_prompts !== false) {
-    return false;
-  }
-  return true;
-}
-
 /**
  * The reasoning effort the upstream receives, following the partner's reasoning transform: an
  * explicit disable is `none`, otherwise the effort the request carries for its API kind. The
@@ -677,8 +651,8 @@ export type GetProviderInput = {
    */
   managedRoutesOnly?: boolean;
   /** The provider routing settings, from the organization or group policy and otherwise the
-   * request's own `provider`. Decides whether the Vercel AI Gateway key serves and which gateway
-   * Kilo's route uses. Direct BYOK and custom LLM routes do not use it. */
+   * request's own `provider`. Governs the Vercel AI Gateway key, the partner route, and Kilo's
+   * gateway choice. Direct BYOK and custom LLMs that own their ids do not use it. */
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>;
   /** Kilo's own provider exclusions for the model (see `getByokOnlyProviders`).
    * They apply to routes Kilo pays for, never to a user's own gateway key. */
@@ -689,8 +663,8 @@ export type GetProviderInput = {
    * price of the route it serves may take it. */
   boundedSpending?: boolean;
   /** The OpenRouter provider slugs the organization policy allows for the model, or undefined
-   * when it does not restrict providers. Provider keys sent through Vercel must honor it (see
-   * `isVercelUserByokProviderAllowed`). */
+   * when it does not restrict providers. Partner routes and provider keys sent through Vercel
+   * must honor it (see `isVercelUserByokProviderAllowed`). */
   getAllowedProviders: () => Promise<ReadonlySet<string> | undefined>;
   /** Whether the organization policy admits the model served by a catalog-mode direct BYOK key
    * with this policy target (see `getDirectByokPolicyTarget` and `isModelAllowedForProviderKey`).

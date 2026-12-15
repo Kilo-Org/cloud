@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
+import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
 import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { authorizeBotCatalog } from './bot-catalog-auth';
 import { getDirectByokModelsForUser } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';

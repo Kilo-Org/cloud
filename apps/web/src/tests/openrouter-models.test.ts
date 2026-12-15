@@ -24,6 +24,7 @@ import type * as FreeModel from '@kilocode/web-shared/lib/ai-gateway/is-free-mod
 import { getGatewayOpenCodeSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
 import type * as ModelSettings from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
 import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
+import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import type * as AutoRouting from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
 import {
   addUserByokAvailability,
@@ -32,7 +33,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getDirectByokModelsForUser } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import {
+  getDirectByokCatalogServing,
+  getDirectByokModelsForUser,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type * as DirectByok from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getEnkryptBenchmarks } from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
@@ -45,9 +49,11 @@ import { ai_gateway_metadata_cache, modelStats } from '@kilocode/db/schema';
 import { GET as statsGET } from '@/app/api/models/stats/route';
 import { GET as statGET } from '@/app/api/models/stats/[slug]/route';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as Byok from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as CustomLlmCatalog from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
+  findPartnerCustomLlm,
   getCustomLlmsById,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
@@ -183,7 +189,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => {
   const actual = jest.requireActual<typeof DirectByok>(
     '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
   );
-  return { ...actual, getDirectByokModelsForUser: jest.fn(actual.getDirectByokModelsForUser) };
+  return {
+    ...actual,
+    getDirectByokCatalogServing: jest.fn(actual.getDirectByokCatalogServing),
+    getDirectByokModelsForUser: jest.fn(actual.getDirectByokModelsForUser),
+  };
 });
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => {
@@ -255,15 +265,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () =
   tagClaudeBillingByokModels: jest.fn(async (_owner: unknown, models: unknown[]) => models),
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
-  getBenchmarkRoutingTable: jest.fn(async () => ({
-    status: 200,
-    body: {
-      table: {
-        routes: { coding: [{ model: 'anthropic/claude-sonnet-4' }, { model: 'openai/gpt-4.1' }] },
-      },
-    },
-  })),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
+  getCachedRoutingTable: jest.fn(async () => null),
 }));
 
 jest.mock('@kilocode/web-shared/lib/model-stats/terminal-bench', () => ({
@@ -369,6 +372,13 @@ describe('GET /api/v1/models', () => {
 
     afterEach(() => {
       jest.mocked(tagClaudeBillingByokModels).mockImplementation(async (_owner, models) => models);
+      jest.mocked(getCachedRoutingTable).mockReset().mockResolvedValue(null);
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+      jest.mocked(findPartnerCustomLlm).mockReset().mockResolvedValue(null);
+      jest
+        .mocked(getDirectByokCatalogServing)
+        .mockReset()
+        .mockImplementation(realDirectByok.getDirectByokCatalogServing);
     });
 
     async function listModels() {
@@ -394,6 +404,22 @@ describe('GET /api/v1/models', () => {
       '%s catalog hides only exhausted models and omits them from auto routing',
       async caller => {
         if (caller === 'anonymous') mockAuth = { user: null, organizationId: null };
+        jest.mocked(getCachedRoutingTable).mockResolvedValueOnce({
+          version: 'fixture',
+          generatedAt: enkryptBenchmark.ingestedAt,
+          minAccuracy: 0.8,
+          switchCostFactor: 1,
+          bestAccuracySwitchThreshold: 0.05,
+          source: 'benchmark',
+          routes: {
+            coding: [restricted, alternative].map(model => ({
+              model,
+              accuracy: 1,
+              avgCostUsd: 0.01,
+              meetsThreshold: true,
+            })),
+          },
+        });
         const models = await listModels();
         const ids = models.map(model => model.id);
         expect(ids).not.toContain(restricted);
@@ -408,6 +434,42 @@ describe('GET /api/v1/models', () => {
         });
         await expect(validate(alternative)).resolves.toEqual({ valid: true });
         await expect(validate(unknown)).resolves.toEqual({ valid: true });
+      }
+    );
+
+    test.each(['anonymous', 'personal'])(
+      '%s catalog keeps an alias when a partner serves its target',
+      async caller => {
+        if (caller === 'anonymous') mockAuth = { user: null, organizationId: null };
+        const alias = '~anthropic/claude-sonnet-latest';
+        const target = mockOpenRouterModels.data.find(model => model.id === restricted);
+        if (!target) throw new Error('Expected catalog fixture');
+        global.fetch = jest
+          .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+          .mockResolvedValue(
+            createMockResponse({ jsonData: cataloguePayload([target, { ...target, id: alias }]) })
+          );
+        jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
+          [alias]: {
+            id: alias,
+            name: target.name,
+            endpoints: [],
+            alias_target: { slug: restricted },
+          },
+          [restricted]: { id: restricted, name: target.name, endpoints: [] },
+        });
+        const partner = {
+          definition: { partner: { inference_provider: 'partner' } },
+        } as CustomLlmCatalog.PartnerCustomLlm;
+        jest
+          .mocked(findPartnerCustomLlm)
+          .mockImplementation(async id => (id === restricted ? partner : null));
+
+        expect((await listModels()).find(model => model.id === alias)).toMatchObject({
+          alias_target: restricted,
+          inference_provider_ids: ['anthropic'],
+        });
+        await expect(validate(alias)).resolves.toEqual({ valid: true });
       }
     );
 
@@ -431,6 +493,20 @@ describe('GET /api/v1/models', () => {
         await expect(validate(restricted)).resolves.toEqual({ valid: true });
       }
     );
+
+    test('personal catalog keeps a restricted model served by a direct catalog key', async () => {
+      jest
+        .mocked(getDirectByokCatalogServing)
+        .mockResolvedValue(
+          new Map([[restricted, [{ chatApis: ['messages'], clientApi: 'messages' }]]])
+        );
+
+      expect((await listModels()).find(model => model.id === restricted)).toMatchObject({
+        hasUserByokAvailable: true,
+        inference_provider_ids: ['anthropic'],
+      });
+      await expect(validate(restricted)).resolves.toEqual({ valid: true });
+    });
   });
 
   test('should handle OpenRouter API errors', async () => {

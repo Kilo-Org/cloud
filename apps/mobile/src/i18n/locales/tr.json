@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Gizli bilgiler",
-        "description": "API anahtarları, belirteçler, parolalar."
+        "description": "API anahtarları, belirteçler."
       }
     }
   },

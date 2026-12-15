@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Leyndarmál",
-        "description": "API-lyklar, auðkennistákn og lykilorð."
+        "description": "API-lyklar, auðkennistákn."
       }
     }
   },

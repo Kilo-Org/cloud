@@ -5470,7 +5470,7 @@
       },
       "secrets": {
         "label": "Sigrieti",
-        "description": "Ċwievet API, markaturi, u kliem sigrieti."
+        "description": "Ċwievet API, markaturi."
       }
     }
   },

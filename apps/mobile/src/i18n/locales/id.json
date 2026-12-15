@@ -5104,7 +5104,7 @@
       },
       "secrets": {
         "label": "Rahasia",
-        "description": "Kunci API, token, kata sandi."
+        "description": "Kunci API, token."
       }
     }
   },

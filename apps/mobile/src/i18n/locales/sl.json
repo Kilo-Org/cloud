@@ -5376,7 +5376,7 @@
       },
       "secrets": {
         "label": "Skrivnosti",
-        "description": "Ključi API, žetoni, gesla."
+        "description": "Ključi API, žetoni."
       }
     }
   },

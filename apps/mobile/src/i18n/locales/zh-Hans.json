@@ -5100,7 +5100,7 @@
       },
       "secrets": {
         "label": "机密信息",
-        "description": "API 密钥、令牌、密码。"
+        "description": "API 密钥、令牌。"
       }
     }
   },

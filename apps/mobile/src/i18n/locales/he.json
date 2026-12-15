@@ -5282,7 +5282,7 @@
       },
       "secrets": {
         "label": "סודות",
-        "description": "מפתחות API, אסימונים וסיסמאות."
+        "description": "מפתחות API, אסימונים."
       }
     }
   },

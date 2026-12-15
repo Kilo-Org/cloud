@@ -5376,7 +5376,7 @@
       },
       "secrets": {
         "label": "Секрети",
-        "description": "Ключі API, токени, паролі."
+        "description": "Ключі API, токени."
       }
     }
   },

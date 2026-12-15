@@ -5376,7 +5376,7 @@
       },
       "secrets": {
         "label": "Slaptieji duomenys",
-        "description": "API raktai, žetonai, slaptažodžiai."
+        "description": "API raktai, žetonai."
       }
     }
   },

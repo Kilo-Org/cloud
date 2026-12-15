@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Sekrete",
-        "description": "Çelësa API, tokena, fjalëkalime."
+        "description": "Çelësa API, tokena."
       }
     }
   },

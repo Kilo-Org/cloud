@@ -5376,7 +5376,7 @@
       },
       "secrets": {
         "label": "Segredos",
-        "description": "Chaves de API, tokens e palavras-passe."
+        "description": "Chaves de API, tokens."
       }
     }
   },

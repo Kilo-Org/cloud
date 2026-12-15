@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Segredos",
-        "description": "Chaves de API, testemuños de acceso, contrasinais."
+        "description": "Chaves de API, testemuños de acceso."
       }
     }
   },

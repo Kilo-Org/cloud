@@ -5282,7 +5282,7 @@
       },
       "secrets": {
         "label": "Noslēpumi",
-        "description": "API atslēgas, marķieri, paroles."
+        "description": "API atslēgas, marķieri."
       }
     }
   },

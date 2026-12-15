@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Sekrè",
-        "description": "Kle API, jeton, modpas."
+        "description": "Kle API, jeton."
       }
     }
   },

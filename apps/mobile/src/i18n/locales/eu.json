@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Sekretuak",
-        "description": "API gakoak, tokenak, pasahitzak."
+        "description": "API gakoak, tokenak."
       }
     }
   },

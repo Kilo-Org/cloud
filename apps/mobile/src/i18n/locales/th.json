@@ -5102,7 +5102,7 @@
       },
       "secrets": {
         "label": "ข้อมูลลับ",
-        "description": "คีย์ API โทเค็น รหัสผ่าน"
+        "description": "คีย์ API โทเค็น"
       }
     }
   },

@@ -5105,7 +5105,7 @@
       },
       "secrets": {
         "label": "ຄວາມລັບ",
-        "description": "ກະແຈ API, ໂທເຄັນ, ລະຫັດຜ່ານ."
+        "description": "ກະແຈ API, ໂທເຄັນ."
       }
     }
   },

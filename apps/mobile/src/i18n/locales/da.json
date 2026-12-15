@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Hemmeligheder",
-        "description": "API-nøgler, tokens, adgangskoder."
+        "description": "API-nøgler, tokens."
       }
     }
   },

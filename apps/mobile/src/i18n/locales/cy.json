@@ -5564,7 +5564,7 @@
       },
       "secrets": {
         "label": "Cyfrinachau",
-        "description": "Allweddi API, tocynnau, cyfrineiriau."
+        "description": "Allweddi API, tocynnau."
       }
     }
   },

@@ -5101,7 +5101,7 @@
       },
       "secrets": {
         "label": "ព័ត៌មានសម្ងាត់",
-        "description": "សោ API តូកិន និងពាក្យសម្ងាត់។"
+        "description": "សោ API តូកិន។"
       }
     }
   },

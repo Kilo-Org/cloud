@@ -5101,7 +5101,7 @@
       },
       "secrets": {
         "label": "機密",
-        "description": "API 金鑰、權杖、密碼。"
+        "description": "API 金鑰、權杖。"
       }
     }
   },

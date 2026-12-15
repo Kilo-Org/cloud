@@ -5376,7 +5376,7 @@
       },
       "secrets": {
         "label": "Tajné údaje",
-        "description": "Klíče API, tokeny, hesla."
+        "description": "Klíče API, tokeny."
       }
     }
   },

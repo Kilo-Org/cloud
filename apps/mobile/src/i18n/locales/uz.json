@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Maxfiy ma'lumotlar",
-        "description": "API kalitlari, tokenlar, parollar."
+        "description": "API kalitlari, tokenlar."
       }
     }
   },

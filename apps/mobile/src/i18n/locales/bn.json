@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "গোপন তথ্য",
-        "description": "API কী, টোকেন, পাসওয়ার্ড।"
+        "description": "API কী, টোকেন।"
       }
     }
   },

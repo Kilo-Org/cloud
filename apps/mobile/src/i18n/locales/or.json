@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "ରହସ୍ୟ",
-        "description": "API କୀ, ଟୋକନ, ପାସୱାର୍ଡ।"
+        "description": "API କୀ, ଟୋକନ।"
       }
     }
   },

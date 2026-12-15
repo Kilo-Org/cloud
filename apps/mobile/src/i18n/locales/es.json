@@ -5282,7 +5282,7 @@
       },
       "secrets": {
         "label": "Secretos",
-        "description": "Claves de API, tokens, contraseñas."
+        "description": "Claves de API, tokens."
       }
     }
   },

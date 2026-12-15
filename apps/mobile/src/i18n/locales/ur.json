@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "خفیہ معلومات",
-        "description": "API کیز، ٹوکنز، پاس ورڈز۔"
+        "description": "API کیز، ٹوکنز۔"
       }
     }
   },

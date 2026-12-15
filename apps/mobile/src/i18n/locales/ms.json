@@ -5102,7 +5102,7 @@
       },
       "secrets": {
         "label": "Rahsia",
-        "description": "Kunci API, token, kata laluan."
+        "description": "Kunci API, token."
       }
     }
   },

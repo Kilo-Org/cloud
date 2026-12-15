@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Bí mật",
-        "description": "Khóa API, mã thông báo, mật khẩu."
+        "description": "Khóa API, mã thông báo."
       }
     }
   },

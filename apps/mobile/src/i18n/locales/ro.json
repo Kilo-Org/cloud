@@ -5282,7 +5282,7 @@
       },
       "secrets": {
         "label": "Secrete",
-        "description": "Chei API, tokenuri, parole."
+        "description": "Chei API, tokenuri."
       }
     }
   },

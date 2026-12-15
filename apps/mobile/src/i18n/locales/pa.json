@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "ਗੁਪਤ ਜਾਣਕਾਰੀਆਂ",
-        "description": "API ਕੁੰਜੀਆਂ, ਟੋਕਨ, ਪਾਸਵਰਡ।"
+        "description": "API ਕੁੰਜੀਆਂ, ਟੋਕਨ।"
       }
     }
   },

@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Titkok",
-        "description": "API-kulcsok, tokenek, jelszavak."
+        "description": "API-kulcsok, tokenek."
       }
     }
   },

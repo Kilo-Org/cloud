@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Secrets",
-        "description": "API-Schlüssel, Tokens, Passwörter."
+        "description": "API-Schlüssel, Tokens."
       }
     }
   },

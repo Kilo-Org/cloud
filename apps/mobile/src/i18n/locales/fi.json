@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Salaisuudet",
-        "description": "API-avaimet, tokenit, salasanat."
+        "description": "API-avaimet, tokenit."
       }
     }
   },

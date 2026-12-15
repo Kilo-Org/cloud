@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "ሚስጥሮች",
-        "description": "የAPI ቁልፎች፣ ቶከኖች፣ የይለፍ ቃላት።"
+        "description": "የAPI ቁልፎች፣ ቶከኖች።"
       }
     }
   },

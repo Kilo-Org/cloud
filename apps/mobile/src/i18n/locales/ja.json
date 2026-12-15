@@ -5101,7 +5101,7 @@
       },
       "secrets": {
         "label": "シークレット",
-        "description": "APIキー、トークン、パスワード。"
+        "description": "APIキー、トークン。"
       }
     }
   },

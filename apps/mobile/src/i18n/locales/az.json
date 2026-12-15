@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Məxfi məlumatlar",
-        "description": "API açarları, tokenlər, parollar."
+        "description": "API açarları, tokenlər."
       }
     }
   },

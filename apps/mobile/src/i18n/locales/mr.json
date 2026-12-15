@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "गुप्त माहिती",
-        "description": "API की, टोकन, पासवर्ड."
+        "description": "API की, टोकन."
       }
     }
   },

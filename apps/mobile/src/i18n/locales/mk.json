@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Тајни",
-        "description": "API клучеви, токени, лозинки."
+        "description": "API клучеви, токени."
       }
     }
   },

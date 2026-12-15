@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "ગુપ્ત માહિતી",
-        "description": "API કી, ટોકન, પાસવર્ડ."
+        "description": "API કી, ટોકન."
       }
     }
   },

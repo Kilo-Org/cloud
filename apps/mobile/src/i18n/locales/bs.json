@@ -5282,7 +5282,7 @@
       },
       "secrets": {
         "label": "Povjerljivi podaci",
-        "description": "API ključevi, tokeni, lozinke."
+        "description": "API ključevi, tokeni."
       }
     }
   },

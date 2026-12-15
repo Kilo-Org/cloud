@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Ngā mea huna",
-        "description": "Ngā kī API, ngā tohu, ngā kupuhipa."
+        "description": "Ngā kī API, ngā tohu."
       }
     }
   },

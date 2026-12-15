@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Siri",
-        "description": "Funguo za API, tokeni, nenosiri."
+        "description": "Funguo za API, tokeni."
       }
     }
   },

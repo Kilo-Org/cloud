@@ -5188,7 +5188,7 @@
       },
       "secrets": {
         "label": "Mga secret",
-        "description": "Mga API key, token, password."
+        "description": "Mga API key, token."
       }
     }
   },

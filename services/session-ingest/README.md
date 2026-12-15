@@ -66,8 +66,8 @@ Every mode checks workspace ownership and tenant access for the entire batch bef
 There is no single-workspace notification route.
 
 Scoped rename needs no auth-family switch: the receiver admits it with UTS user admission and a
-valid STS web-route configuration, and Web requires both `SESSION_INGEST_RENAME_SENDER_AUTH=sts`
-and `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER=uts`.
+valid STS web-route configuration. Web sends both proofs in confirmed production and when local
+development uses the registered STS issuer and loopback Worker.
 The scoped rename user bearer must authorize the target session; the service token cannot substitute
 for it. Both STS-capable receivers (`legacy-and-sts` and `sts-only`) admit and advertise the scoped
 arm; `legacy-only`, unset, `disabled` or an invalid mode refuse it.

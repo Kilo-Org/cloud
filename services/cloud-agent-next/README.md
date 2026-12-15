@@ -748,24 +748,14 @@ only while a guard admits STS and lists exactly those guards' scopes; otherwise 
 
 #### Web sender credential switches
 
-The `kilocode-app` switches below are independent. Unset, empty or `legacy` keeps the shared
-key. `sts` requires the production Web workload and `CLOUD_AGENT_NEXT_API_URL` set to exactly
-`https://cloud-agent-next.kilosessions.ai`. The sender does not follow redirects or fall back to
-the shared key on STS failure. The confirmed Vercel production deployment (`VERCEL_ENV` and
-`VERCEL_TARGET_ENV` both `production`) is pinned to `sts` whatever a switch says; previews and
-local development read them.
+Confirmed Vercel production Web sends only scoped STS to
+`https://cloud-agent-next.kilosessions.ai`. It does not follow redirects or fall back to the shared key.
+The tRPC sender covers session preparation, cleanup, and eligible balance bypasses. The user or
+delegated bearer stays in `Authorization`. Internal HTTP uses route-scoped tokens for billing,
+BYOC, stream close, widget approval keys, and AWS setup.
 
-- `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
-  balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
-  only after the receiver admits STS (`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` or `sts-only`).
-- `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
-  BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
-  the production Web sender must stay on `sts`. The AWS setup route is pinned to its
-  `cloud-agent-next:byoc.aws-setup` scope on confirmed production instead of reading either
-  switch, and keeps the shared secret elsewhere.
-
-A non-production deployment can roll the tRPC sender back to `legacy` (or unset) while its
-receiver still accepts legacy; confirmed production has no such arm.
+The local tRPC and internal HTTP clients use development STS only with the registered local issuer
+and canonical loopback Worker. Other non-production requests keep the legacy credential.
 
 #### Running
 

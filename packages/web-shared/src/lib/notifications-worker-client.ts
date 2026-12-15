@@ -19,8 +19,6 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   isConfirmedProductionRuntime,
-  NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
-  NOTIFICATIONS_SENDER_AUTH,
   NOTIFICATIONS_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
@@ -87,18 +85,8 @@ type InternalWorkerEndpoint = {
 // Production custom domain and STS resource origin in services/notifications/wrangler.jsonc.
 const NOTIFICATIONS_PRODUCTION_ORIGIN = 'https://notifications.kiloapps.io';
 
-/**
- * `NOTIFICATIONS_SENDER_AUTH` (`service-sender-auth.ts`), the credential of both internal routes:
- * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
- * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
- * Confirmed Vercel production always resolves `sts` and mints only for the Worker's production
- * origin. The Worker admits only the `web` workload, so `webOnly` refuses `sts` in an ai-gateway
- * build (`next.config.mjs` inlines `KILO_STS_WORKLOAD`). Only an explicitly configured gateway
- * low-balance switch, or the confirmed production ai-gateway build, selects the separate edge
- * below.
- */
 const notificationsSender: ServiceSenderAuth = resolveServiceSenderAuth({
-  auth: NOTIFICATIONS_SENDER_AUTH,
+  localSts: process.env.KILO_STS_WORKLOAD !== 'ai-gateway',
   url: NOTIFICATIONS_WORKER_URL,
   // Under production STS the token reaches the Worker's production origin only.
   productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
@@ -106,7 +94,7 @@ const notificationsSender: ServiceSenderAuth = resolveServiceSenderAuth({
   webOnly: true,
 });
 
-/** One dispatch edge: its switch, the variable that names it in logs, and its scope. */
+/** One dispatch edge: its credential policy and route scope. */
 type DispatchEdge = {
   sender: ServiceSenderAuth;
   variable: string;
@@ -115,32 +103,23 @@ type DispatchEdge = {
 
 const WEB_DISPATCH_EDGE: DispatchEdge = {
   sender: notificationsSender,
-  variable: 'NOTIFICATIONS_SENDER_AUTH',
+  variable: 'NOTIFICATIONS_WORKER_URL',
   request: STS_NOTIFICATIONS_INTERNAL_CALL,
 };
 
-function resolveLowBalanceSender(): ServiceSenderAuth {
-  // Confirmed production resolves `sts` itself, so the gateway's low-balance push cannot fall back
-  // to the shared secret there, whatever the switch says.
-  return resolveServiceSenderAuth({
-    auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
-    url: NOTIFICATIONS_WORKER_URL,
-    productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
-    runtime: process.env,
-  });
-}
-
 const LOW_BALANCE_DISPATCH_EDGE: DispatchEdge | undefined =
-  process.env.KILO_STS_WORKLOAD === 'ai-gateway' &&
-  (Boolean(NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH) || isConfirmedProductionRuntime())
+  process.env.KILO_STS_WORKLOAD === 'ai-gateway' && isConfirmedProductionRuntime()
     ? {
-        sender: resolveLowBalanceSender(),
-        variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+        sender: resolveServiceSenderAuth({
+          url: NOTIFICATIONS_WORKER_URL,
+          productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
+          runtime: process.env,
+        }),
+        variable: 'NOTIFICATIONS_WORKER_URL',
         request: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
       }
     : undefined;
 
-// With no gateway override, preserve NOTIFICATIONS_SENDER_AUTH for every kind, including low_balance.
 function dispatchEdgeFor(body: InternalDispatchRequest): DispatchEdge {
   return body.kind === 'low_balance' && LOW_BALANCE_DISPATCH_EDGE
     ? LOW_BALANCE_DISPATCH_EDGE
@@ -158,7 +137,7 @@ type InternalPostResult =
  * after logging which gate skipped the call, or after a credential read that
  * failed: on the dispatch, a mint the token client classifies `unavailable` is
  * logged and counted as this client's own event; every other failure (a
- * rejected secret read, a refused switch, an unexpected mint failure, and any
+ * rejected secret read, a refused sender configuration, an unexpected mint failure, and any
  * credential failure on the one-shot refresh) is captured. The caller then only
  * has to return its never-rejects value.
  */

@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { isConfirmedVercelProductionSts } from '../sts-deployment';
+
 import { captureException } from '@sentry/nextjs';
 import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
@@ -13,7 +15,6 @@ import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-servi
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import {
   stsPublishTarget,
-  usagePublisherAuth,
   type PublishEnvironment,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publish-credential';
 import type {
@@ -53,7 +54,7 @@ export type UsagePublisherTimings = {
   stsFirstSendReserveMs: number;
 };
 /**
- * Under `USAGE_PUBLISHER_AUTH=sts`, how long after the publication starts the first token may
+ * For production STS, how long after the publication starts the first token may
  * take: `USAGE_ENQUEUE_STS_FIRST_TOKEN_MS` with transient retries,
  * `USAGE_ENQUEUE_STS_SINGLE_FIRST_TOKEN_MS` for a single attempt, and never so long that less than
  * `USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS` of the publication's budget is left for the first
@@ -70,10 +71,10 @@ export const USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS = 1_000;
 
 /**
  * `publisher_not_configured` means nothing was attempted: no publisher URL or secret is set, or
- * `USAGE_PUBLISHER_AUTH` or its STS destination is invalid. It is an operator error rather than a
+ * its STS destination is invalid. It is an operator error rather than a
  * transport failure.
  *
- * `not_sent` (only under `USAGE_PUBLISHER_AUTH=sts`) means STS denied the token or gave none within
+ * `not_sent` (production STS only) means STS denied the token or gave none within
  * the first-token window (see `USAGE_ENQUEUE_STS_FIRST_TOKEN_MS`), and no request was launched: the
  * event cannot be queued, so a direct write cannot duplicate it. Once any request was launched, a
  * later token failure ends `unavailable` with `sts_token_denied` or `sts_token_unavailable`, like
@@ -319,9 +320,7 @@ type PublisherTarget =
 
 /** Resolves the destination without reading any credentials or minting a token. */
 function publisherTarget(path: IngestPath): PublisherTarget | null {
-  const auth = usagePublisherAuth(process.env.USAGE_PUBLISHER_AUTH);
-  if (auth === null) return null;
-  if (auth === 'sts') {
+  if (isConfirmedVercelProductionSts(process.env)) {
     const target = stsPublishTarget(
       { VERCEL_ENV: process.env.VERCEL_ENV, VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV },
       USAGE_INGEST_URL

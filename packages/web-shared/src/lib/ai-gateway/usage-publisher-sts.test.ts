@@ -66,7 +66,6 @@ const TOKEN_1 = 'synthetic-sts-token-1';
 const TOKEN_2 = 'synthetic-sts-token-2';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
-const PREVIEW = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 const LOCAL = { VERCEL_ENV: undefined, VERCEL_TARGET_ENV: undefined };
 const PRODUCTION_URL = `${PRODUCTION_ORIGIN}/usage`;
 const STAGING_URL = `${STAGING_ORIGIN}/usage`;
@@ -84,7 +83,6 @@ const enkrypt = { id: 'synthetic-enkrypt-usage' } as unknown as EnkryptUsageWrit
 const exa = { id: 'synthetic-exa-usage' } as unknown as ExaUsageRecord;
 
 const ENV_KEYS = [
-  'USAGE_PUBLISHER_AUTH',
   'USAGE_INGEST_PUBLISH_SECRET',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
@@ -193,7 +191,7 @@ beforeEach(() => {
   // fresh registry gives every test its own token client.
   jest.resetModules();
   mockModuleLoads.length = 0;
-  setEnv({ USAGE_PUBLISHER_AUTH: undefined, VERCEL_REGION: undefined, ...PRODUCTION });
+  setEnv({ VERCEL_REGION: undefined, ...PRODUCTION });
   mockConfig.USAGE_INGEST_URL = `${PRODUCTION_ORIGIN}/usage`;
   process.env.USAGE_INGEST_PUBLISH_SECRET = SECRET;
   mockMint.mockReset();
@@ -215,37 +213,6 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-describe('usagePublisherAuth', () => {
-  test.each([
-    [undefined, 'legacy'],
-    ['legacy', 'legacy'],
-    ['sts', 'sts'],
-    ['', null],
-    ['dual', null],
-    ['STS', null],
-    [' sts', null],
-    ['legacy,sts', null],
-  ])('reads %j as %j outside production', (value, expected) => {
-    expect(load().credential.usagePublisherAuth(value, LOCAL)).toBe(expected);
-  });
-
-  test.each([undefined, '', 'legacy', 'sts', 'dual', 'STS'])(
-    'pins %j to sts in Vercel production',
-    value => {
-      expect(load().credential.usagePublisherAuth(value, PRODUCTION)).toBe('sts');
-    }
-  );
-
-  test.each([
-    ['a preview', PREVIEW],
-    ['a staging deployment', STAGING],
-    ['production targeting staging', { ...PRODUCTION, VERCEL_TARGET_ENV: 'staging' }],
-  ])('does not pin %s', (_label, runtime) => {
-    expect(load().credential.usagePublisherAuth('legacy', runtime)).toBe('legacy');
-    expect(load().credential.usagePublisherAuth('dual', runtime)).toBeNull();
-  });
-});
-
 describe('stsPublishTarget', () => {
   test('binds production to its own origin and refuses retired staging', () => {
     const { stsPublishTarget } = load().credential;
@@ -259,7 +226,6 @@ describe('stsPublishTarget', () => {
   test.each([
     ['production with the staging URL', PRODUCTION, STAGING_URL],
     ['staging with the production URL', STAGING, PRODUCTION_URL],
-    ['a preview', PREVIEW, PRODUCTION_URL],
     ['no Vercel environment', LOCAL, PRODUCTION_URL],
     ['production targeting staging', { ...PRODUCTION, VERCEL_TARGET_ENV: 'staging' }, STAGING_URL],
     ['a missing URL', PRODUCTION, undefined],
@@ -277,51 +243,50 @@ describe('stsPublishTarget', () => {
   });
 });
 
-describe('USAGE_PUBLISHER_AUTH legacy', () => {
+describe('non-production usage publishing', () => {
   beforeEach(() => {
-    // Production is pinned to `sts`, so the legacy switch governs local/other deployments.
     setEnv(LOCAL);
   });
 
-  test.each([undefined, 'legacy'])(
-    'with %j sends the secret to the configured URL and does no STS work',
-    async mode => {
-      setEnv({ USAGE_PUBLISHER_AUTH: mode });
-      mockConfig.USAGE_INGEST_URL = 'https://usage.example.test/usage';
+  it('sends the secret to the configured URL without STS work', async () => {
+    mockConfig.USAGE_INGEST_URL = 'https://usage.example.test/usage';
+    mockFetch.mockImplementation(accepted);
+    const { publisher } = load();
+    const lateEnvValue = '  synthetic+publisher%:/=  ';
+    process.env.USAGE_INGEST_PUBLISH_SECRET = lateEnvValue;
+
+    expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
+    expect(await publisher.enqueueEnkryptUsage(enkrypt)).toEqual({ kind: 'accepted' });
+    await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
+    expect(mockFetch.mock.calls[0]).toEqual([
+      'https://usage.example.test/usage',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${lateEnvValue}` },
+        body: JSON.stringify(toUsageRecordWireBody(payload)),
+        signal: expect.any(AbortSignal),
+        cache: 'no-store',
+        redirect: 'manual',
+      },
+    ]);
+    expect(sentUrls()).toEqual([
+      'https://usage.example.test/usage',
+      'https://usage.example.test/enkrypt-usage',
+    ]);
+    expectNoStsWork();
+  });
+
+  test.each([LOCAL, STAGING, { ...PRODUCTION, VERCEL_TARGET_ENV: 'preview' }])(
+    'uses the legacy credential on non-production deployment %j',
+    async runtime => {
+      setEnv(runtime);
       mockFetch.mockImplementation(accepted);
       const { publisher } = load();
-      const lateEnvValue = '  synthetic+publisher%:/=  ';
-      process.env.USAGE_INGEST_PUBLISH_SECRET = lateEnvValue;
-
       expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
-      expect(await publisher.enqueueEnkryptUsage(enkrypt)).toEqual({ kind: 'accepted' });
-      await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
-      expect(mockFetch.mock.calls[0]).toEqual([
-        'https://usage.example.test/usage',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', Authorization: `Bearer ${lateEnvValue}` },
-          body: JSON.stringify(toUsageRecordWireBody(payload)),
-          signal: expect.any(AbortSignal),
-          cache: 'no-store',
-          redirect: 'manual',
-        },
-      ]);
-      expect(sentUrls()).toEqual([
-        'https://usage.example.test/usage',
-        'https://usage.example.test/enkrypt-usage',
-      ]);
+      expect(sentAuthorizations()).toEqual([`Bearer ${SECRET}`]);
       expectNoStsWork();
     }
   );
-
-  test('keeps the secret on the exact STS origin too: only the switch selects STS', async () => {
-    mockFetch.mockImplementation(accepted);
-    const { publisher } = load();
-    expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
-    expect(sentAuthorizations()).toEqual([`Bearer ${SECRET}`]);
-    expectNoStsWork();
-  });
 
   test('preflight declines a missing legacy secret with no enrolled replacement', async () => {
     delete process.env.USAGE_INGEST_PUBLISH_SECRET;
@@ -380,11 +345,7 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
   );
 });
 
-describe('USAGE_PUBLISHER_AUTH sts', () => {
-  beforeEach(() => {
-    setEnv({ USAGE_PUBLISHER_AUTH: 'sts' });
-  });
-
+describe('production usage publishing', () => {
   test('loads the identity and mint modules only for an STS token read', async () => {
     mockMint.mockImplementation(async () => issued(TOKEN_1));
     mockFetch.mockImplementation(accepted);
@@ -450,12 +411,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   });
 
   test.each([
-    ['an unknown switch value', { ...LOCAL, USAGE_PUBLISHER_AUTH: 'dual' }, PRODUCTION_URL],
-    ['an empty switch value', { ...LOCAL, USAGE_PUBLISHER_AUTH: '' }, PRODUCTION_URL],
     ['production configured with the staging URL', {}, STAGING_URL],
-    ['staging configured with the production URL', STAGING, PRODUCTION_URL],
-    ['a preview', PREVIEW, PRODUCTION_URL],
-    ['a local process', LOCAL, PRODUCTION_URL],
     ['an arbitrary configured URL', {}, 'https://usage.example.test/usage'],
     ['a loopback URL', {}, 'http://127.0.0.1:8787/usage'],
     ['a missing URL', {}, undefined],

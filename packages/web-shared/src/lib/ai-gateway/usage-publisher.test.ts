@@ -96,7 +96,6 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     VERCEL_REGION: undefined,
-    USAGE_PUBLISHER_AUTH: 'legacy',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
   });
   mockFetch.mockReset();

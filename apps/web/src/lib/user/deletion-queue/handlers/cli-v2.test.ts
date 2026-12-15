@@ -105,7 +105,6 @@ describe('handleCliV2Sessions', () => {
     async scenario => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
         SESSION_INGEST_WORKER_URL_FOR_TEST: SESSION_INGEST_PRODUCTION_ORIGIN,
@@ -195,51 +194,9 @@ describe('handleCliV2Sessions', () => {
     }
   );
 
-  it.each([undefined, 'legacy'] as const)(
-    'pins leaf erasure to STS in confirmed production when the switch is %s',
-    async mode => {
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
-      };
-      delete env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH;
-      if (mode !== undefined) env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH = mode;
-      env.SESSION_INGEST_WORKER_URL_FOR_TEST = SESSION_INGEST_PRODUCTION_ORIGIN;
-      jest.replaceProperty(process, 'env', env);
-      const user = await insertTestUser();
-      const sessionId = newSessionId(`pinned-${mode ?? 'unset'}`);
-      await insertSession(user.id, sessionId);
-      const fixtureBearer = `synthetic-workload-assertion-${mode ?? 'unset'}`;
-      const mint = jest.mocked(stsCallerToken).mockReset();
-      mint.mockResolvedValue(fixtureBearer);
-      mockDeletionFetch(async () => {
-        await deleteSessionRow(user.id, sessionId);
-        return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
-      });
-
-      await expect(
-        handleCliV2Sessions({
-          request: { user_id: user.id } as UserDeletionRequest,
-          step: runningStep(),
-          context: handlerContext(),
-        })
-      ).resolves.toEqual({
-        kind: 'succeeded',
-        progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
-      });
-      expect(mint).toHaveBeenCalledWith('production', {
-        audience: 'session-ingest',
-        scope: 'session-ingest:account-erasure.delete-leaf',
-      });
-    }
-  );
-
   it('normalizes a trailing slash on the production ingest origin', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
       // The sender accepts the origin with a trailing slash; the request must not become `//`.
@@ -275,7 +232,6 @@ describe('handleCliV2Sessions', () => {
   it('refuses a non-canonical ingest origin in confirmed production', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
       SESSION_INGEST_WORKER_URL_FOR_TEST: 'https://untrusted-ingest.example.com',

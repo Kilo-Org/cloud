@@ -92,6 +92,19 @@ test('rejects non-JSON syntax and duplicate decoded keys inside rules', () => {
   );
 });
 
+test('returns a validation issue when the JSON parser hits a nesting limit', () => {
+  const parse = jest.spyOn(JSON, 'parse').mockImplementationOnce(() => {
+    throw new RangeError('Parser nesting limit');
+  });
+
+  try {
+    const result = parseNamedMemberPermissionPolicyV2Json('{}');
+    expect(result.error?.issues[0]?.message).toBe('JSON document is nested too deeply');
+  } finally {
+    parse.mockRestore();
+  }
+});
+
 test('preserves exact own tool names, and rejects invalid keys before they can be dropped', () => {
   const tools = {
     constructor: 'deny',
@@ -384,9 +397,21 @@ test('raw wire counts UTF-8 and whitespace independently of the compact limit', 
   expect(
     parseNamedMemberPermissionPolicyV2Json('x'.repeat(256 * 1024 + 1)).error?.issues[0]?.message
   ).toBe('Effective policy body too large');
+});
+
+test('bounds raw authored UTF-8 text before parsing and allows formatting whitespace', () => {
+  const document = { tools: { read: { rules: [{ pattern: '\u00e9', action: 'ask' }] } } };
+  const json = JSON.stringify(document);
+  const padded = json + ' '.repeat(64 * 1024 - Buffer.byteLength(json));
   expectResult(
-    parseNamedPolicyV2DocumentJson('agent_permissions', '{}'.padStart(256 * 1024 + 1)),
+    parseNamedPolicyV2DocumentJson('agent_permissions', padded),
     true,
-    agentDocument({})
+    agentDocument(document)
   );
+
+  for (const text of [padded + ' ', 'x'.repeat(64 * 1024 + 1)]) {
+    expect(
+      parseNamedPolicyV2DocumentJson('agent_permissions', text).error?.issues[0]?.message
+    ).toBe('Authored policy JSON too large');
+  }
 });

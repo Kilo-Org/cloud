@@ -23,6 +23,7 @@ export const NamedPolicyKindSchema = z.enum([
 
 export const NAMED_POLICY_SCHEMA_VERSION = 1;
 export const NAMED_POLICY_EXECUTION_OSES = ['linux', 'macos', 'windows'] as const;
+const MAX_AUTHORED_POLICY_JSON_BYTES = 2 * MAX_PERMISSION_POLICY_BYTES;
 const utf8 = new TextEncoder();
 
 const agentPermissionSet = z.strictObject(AgentPermissionFields);
@@ -149,8 +150,12 @@ const strictPolicyJson = z.string().transform((text, ctx) => {
   try {
     value = JSON.parse(text);
   } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    ctx.issues.push({ code: 'custom', message: 'Invalid JSON', input: undefined });
+    if (!(error instanceof SyntaxError || error instanceof RangeError)) throw error;
+    ctx.issues.push({
+      code: 'custom',
+      message: error instanceof RangeError ? 'JSON document is nested too deeply' : 'Invalid JSON',
+      input: undefined,
+    });
     return z.NEVER;
   }
   if (hasDuplicateJsonKeys(text)) {
@@ -160,26 +165,32 @@ const strictPolicyJson = z.string().transform((text, ctx) => {
   return value;
 });
 
+function boundedPolicyJson(maxBytes: number, message: string) {
+  return z
+    .string()
+    .refine(text => text.length <= maxBytes && utf8.encode(text).length <= maxBytes, message)
+    .pipe(strictPolicyJson);
+}
+
+const authoredPolicyV2Json = boundedPolicyJson(
+  MAX_AUTHORED_POLICY_JSON_BYTES,
+  'Authored policy JSON too large'
+);
+
 export function parseNamedPolicyV2DocumentJson(
   kind: z.infer<typeof NamedPolicyKindSchema>,
   text: string
 ) {
-  const parsed = strictPolicyJson.safeParse(text);
+  const parsed = authoredPolicyV2Json.safeParse(text);
   return parsed.success
     ? NamedPolicyV2DocumentSchema.safeParse({ kind, document: parsed.data })
     : parsed;
 }
 
-const memberPermissionPolicyV2Json = z
-  .string()
-  .refine(
-    text =>
-      text.length <= MAX_MEMBER_PERMISSION_POLICY_BYTES &&
-      utf8.encode(text).length <= MAX_MEMBER_PERMISSION_POLICY_BYTES,
-    'Effective policy body too large'
-  )
-  .pipe(strictPolicyJson)
-  .pipe(NamedMemberPermissionPolicyV2Schema);
+const memberPermissionPolicyV2Json = boundedPolicyJson(
+  MAX_MEMBER_PERMISSION_POLICY_BYTES,
+  'Effective policy body too large'
+).pipe(NamedMemberPermissionPolicyV2Schema);
 
 export function parseNamedMemberPermissionPolicyV2Json(text: string) {
   return memberPermissionPolicyV2Json.safeParse(text);

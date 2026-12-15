@@ -1829,7 +1829,7 @@ jobs:
         if: matrix.suite == 'identity-store-1' || matrix.suite == 'identity-store-2'
         env:
           SHARD: ${{ matrix.suite == 'identity-store-1' && '1' || '2' }}
-        run: pnpm --filter cloudflare-uts run test:postgres -- --shard="$SHARD/2"
+        run: pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/2"
 
       - name: Exercise the UTS migration gate over local TLS
         if: matrix.suite == 'migration-gate'
@@ -2110,7 +2110,7 @@ jobs:
         if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
           SHARD: ${{ matrix.workspace.suite == 'node-1' && '1' || '2' }}
-        run: pnpm --filter cloudflare-sts run test:node -- --shard="$SHARD/2"
+        run: pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"
 
       - name: Run UTS Worker test shards
         if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'

@@ -2233,7 +2233,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
     "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
   assert.equal(node?.env.SHARD, "${{ matrix.workspace.suite == 'node-1' && '1' || '2' }}");
-  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node -- --shard="$SHARD/2"');
+  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"');
 });
 
 test('the local checks restore and save a content-addressed check cache', () => {

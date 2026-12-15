@@ -500,20 +500,28 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
     permissionPolicyTest(
       'reorders paths by touch and restores the order when the gesture is canceled',
       { tag: '@permission-policy-write' },
-      async ({ browser, page: desktopPage, baseURL, permissionFixture }) => {
+      async ({ browser, baseURL, permissionFixture }) => {
         permissionPolicyTest.setTimeout(90_000);
         const { admin, managed } = permissionFixture;
-        await signInAs(desktopPage, admin.email, groupsPath(managed));
         const context = await browser.newContext({
           baseURL,
-          storageState: await desktopPage.context().storageState(),
           viewport: { width: 375, height: 900 },
           hasTouch: true,
           isMobile: true,
         });
         try {
           const page = await context.newPage();
-          await page.goto(groupsPath(managed));
+          const csrf = await context.request.get('/api/auth/csrf');
+          expect(csrf.status()).toBe(200);
+          const { csrfToken } = z.object({ csrfToken: z.string().min(1) }).parse(await csrf.json());
+          const callbackPath = groupsPath(managed);
+          const signIn = await context.request.post('/api/auth/callback/fake-login', {
+            form: { csrfToken, email: admin.email, callbackUrl: callbackPath },
+            maxRedirects: 0,
+          });
+          expect(signIn.status()).toBe(302);
+          await page.goto(callbackPath);
+          await expect(page).toHaveURL(url => url.pathname === callbackPath);
           const editor = await openPolicyCreator(page, 'agent_permissions');
           const markdown = { pattern: '*.md', action: 'deny' };
           const wildcard = { pattern: '*', action: 'ask' };
@@ -735,7 +743,8 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(
         tool('external_directory').getByText('Access files outside the current workspace.')
       ).toBeVisible();
-      await expectDefaultUnset('bash');
+      await expectDefaultUnset('Bash');
+      await expect(defaultAction('Bash', 'Allow')).toBeDisabled();
       await expect(addCommand).toBeVisible();
       await expect(
         toolRules.getByRole('rowheader', { name: /^Todoread \/ Todowrite/ })
@@ -960,9 +969,9 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         })
       );
       await rulesTab.click();
-      const allowBashDefault = defaultAction('bash', 'Allow');
-      await allowBashDefault.click();
-      await expect(allowBashDefault).toHaveAttribute('aria-pressed', 'true');
+      const denyBashDefault = defaultAction('Bash', 'Deny');
+      await denyBashDefault.click();
+      await expect(denyBashDefault).toHaveAttribute('aria-pressed', 'true');
       await addCommand.click();
       const firstCommand = page.getByRole('textbox', { name: 'Pattern 1 for bash', exact: true });
       const secondCommand = page.getByRole('textbox', { name: 'Pattern 2 for bash', exact: true });
@@ -1014,18 +1023,17 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         .toBe(true);
       expect(JSON.parse(await json.inputValue())).toEqual({
         tools: {
-          bash: 'allow',
           edit: { fallback: 'ask', rules: [{ pattern: '*.md', action: 'deny' }] },
         },
         shell: {
-          bash: { fallback: 'ask', rules: [{ pattern: 'git status*', action: 'ask' }] },
+          bash: { fallback: 'deny', rules: [{ pattern: 'git status*', action: 'ask' }] },
         },
         by_os: {
           ...defaultAgentPermissions.by_os,
           linux: {
             tools: {},
             shell: {
-              bash: { fallback: 'ask', rules: [{ pattern: 'git diff*', action: 'allow' }] },
+              bash: { fallback: 'deny', rules: [{ pattern: 'git diff*', action: 'allow' }] },
             },
           },
           macos: { tools: { edit: { rules: [{ pattern: '*.tmp', action: 'ask' }] } } },

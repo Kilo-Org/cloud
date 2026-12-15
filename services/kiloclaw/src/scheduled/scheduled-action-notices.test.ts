@@ -548,10 +548,11 @@ describe('dispatchOne email web internal auth', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('defers with origin_mismatch for an untrusted backend origin', async () => {
+  it('defers with origin_mismatch for an untrusted production backend origin', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const mintTokens = mintStub();
     const env = {
+      WORKER_ENV: 'production',
       BACKEND_API_URL: 'https://kilo.test',
       INTERNAL_API_SECRET: 'internal-secret',
       STS: { mintTokens },
@@ -569,30 +570,33 @@ describe('dispatchOne email web internal auth', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('sends the local internal secret to loopback in development even with an STS binding', async () => {
-    const mintTokens = mintStub();
-    const env = {
-      WORKER_ENV: 'development',
-      BACKEND_API_URL: 'http://localhost:3000',
-      INTERNAL_API_SECRET: 'internal-secret',
-      STS: { mintTokens },
-    } as unknown as KiloClawEnv;
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(null, { status: 200 }));
+  it.each(['http://localhost:3000', 'https://dev-tunnel.example.test'])(
+    'sends the development secret to %s even with an STS binding',
+    async backend => {
+      const mintTokens = mintStub();
+      const env = {
+        WORKER_ENV: 'development',
+        BACKEND_API_URL: backend,
+        INTERNAL_API_SECRET: 'internal-secret',
+        STS: { mintTokens },
+      } as unknown as KiloClawEnv;
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 200 }));
 
-    const result = await dispatchOne(env, makeRow());
+      const result = await dispatchOne(env, makeRow());
 
-    expect(result).toEqual({ ok: true });
-    const [url, init] = fetchSpy.mock.calls[0] as unknown as [
-      string,
-      { headers: Record<string, string> },
-    ];
-    expect(url).toBe('http://localhost:3000/api/internal/kiloclaw/scheduled-action-side-effects');
-    expect(init.headers).toEqual({
-      'Content-Type': 'application/json',
-      'X-Internal-Secret': 'internal-secret',
-    });
-    expect(mintTokens).not.toHaveBeenCalled();
-  });
+      expect(result).toEqual({ ok: true });
+      const [url, init] = fetchSpy.mock.calls[0] as unknown as [
+        string,
+        { headers: Record<string, string> },
+      ];
+      expect(url).toBe(`${backend}/api/internal/kiloclaw/scheduled-action-side-effects`);
+      expect(init.headers).toEqual({
+        'Content-Type': 'application/json',
+        'X-Internal-Secret': 'internal-secret',
+      });
+      expect(mintTokens).not.toHaveBeenCalled();
+    }
+  );
 });

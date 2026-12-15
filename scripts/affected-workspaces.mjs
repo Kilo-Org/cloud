@@ -888,9 +888,9 @@ export function selectAffected({
         } else {
           read(from, to);
           readRuntime(from, to);
-          const anyInTarget = changedFiles.some(
-            changed => owner(dirs, changed) === to && !changed.endsWith('.md')
-          );
+          const anyInTarget =
+            from !== to &&
+            changedFiles.some(changed => owner(dirs, changed) === to && !changed.endsWith('.md'));
           if (anyInTarget) {
             conditionalRefs.push({
               from,

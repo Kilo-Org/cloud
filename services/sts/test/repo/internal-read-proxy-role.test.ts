@@ -293,6 +293,10 @@ function suiteFor(label: string, superUrl: string | undefined) {
               id serial PRIMARY KEY,
               ip text NOT NULL
             );
+            CREATE TABLE public.anonymous_safety_identifiers (
+              http_ip_id integer PRIMARY KEY,
+              openrouter_upstream_safety_identifier text NOT NULL
+            );
             CREATE TABLE public.ja4_digest (
               id serial PRIMARY KEY,
               digest text NOT NULL
@@ -417,6 +421,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
             'shared_cloud_agent_sessions',
             'shared_cli_sessions',
             'http_ip',
+            'anonymous_safety_identifiers',
             'ja4_digest',
             'byok_api_keys',
             'webhook_events_v2',

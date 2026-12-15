@@ -73,6 +73,11 @@ const userManagementItems: MenuItem[] = [
     icon: () => <Users />,
   },
   {
+    title: () => 'Anonymous Safety IDs',
+    url: '/admin/safety-identifiers',
+    icon: () => <FileSearch />,
+  },
+  {
     title: () => 'Deletion queue',
     url: '/admin/deletion-queue',
     icon: () => <Trash2 />,

@@ -289,6 +289,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.kiloclawVersions.setRolloutPercent mutation [admin] -> trpc.admin.kiloclawVersions",
   "admin.kiloclawVersions.syncCatalog mutation [admin] -> trpc.admin.kiloclawVersions",
   "admin.kiloclawVersions.updateVersionStatus mutation [admin] -> trpc.admin.kiloclawVersions",
+  "admin.lookupAnonymousSafetyIdentifier mutation [admin] -> trpc.admin.lookupAnonymousSafetyIdentifier",
   "admin.maintenance.cancel mutation [admin] -> trpc.admin.maintenance",
   "admin.maintenance.create mutation [admin] -> trpc.admin.maintenance",
   "admin.maintenance.list query [admin] -> trpc.admin.maintenance",

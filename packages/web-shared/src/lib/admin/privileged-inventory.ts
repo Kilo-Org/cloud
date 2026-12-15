@@ -143,6 +143,11 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
 
 const adminRootPolicies: Record<string, AdminAreaPolicy> = {
   getPermissions: { read: 'platform_read', write: 'platform_write', target: 'none' },
+  lookupAnonymousSafetyIdentifier: {
+    read: 'platform_read',
+    write: 'platform_read',
+    target: 'none',
+  },
 };
 
 function adminEntry(id: string, route: string, policy: AdminAreaPolicy): PrivilegedInventoryEntry {

@@ -89,6 +89,8 @@ export const watchPrCiInboxRedisKey = (input: {
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
 
+export const ANONYMOUS_SAFETY_CURSOR = redisKey('anonymous-safety-identifiers:before-ip-id:v1');
+
 /**
  * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is
  * its canonical ISO start. Expiring; see `buildScheduledAutoRoutingUsageHours`.

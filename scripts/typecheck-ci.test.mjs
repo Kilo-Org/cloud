@@ -1921,21 +1921,25 @@ test('the extension verify job installs the closure its steps read', () => {
 });
 
 // The Chrome bundle resolves the extension and the workspace packages it
-// imports, so each shard installs that closure and the root project. Ten
+// imports, so each shard installs that closure and the root project. Fourteen
 // shards cut the single-worker suite's wall time; the shard count must match
-// the `--shard=$SHARD/10` command.
-test('the Chrome e2e shards install the extension closure and run ten shards', () => {
+// the `--shard=$SHARD/14` command.
+test('the Chrome e2e shards install the extension closure and run fourteen shards', () => {
   const job = workflows['extension-ci.yml'].jobs['e2e-chrome-shard'];
   assert.equal(
     job.steps.find(step => step.name === 'Install dependencies').run,
     "pnpm install --frozen-lockfile --filter 'kilo-extension...' --filter kilocode-monorepo",
     'a shard installs the extension closure and the root project'
   );
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'ten shards run');
-  assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/10)');
+  assert.deepEqual(
+    job.strategy.matrix.shard,
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+    'fourteen shards run'
+  );
+  assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/14)');
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
-  assert.match(run.run, /"--shard=\$SHARD\/10"/);
+  assert.match(run.run, /"--shard=\$SHARD\/14"/);
 });
 
 // The account database job runs the root `drizzle` script, which executes

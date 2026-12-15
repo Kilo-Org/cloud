@@ -383,13 +383,15 @@ describe('Worker-to-Worker caller props', () => {
     });
 
   it('accepts the required top-level and dev bindings', () => {
+    expect(problemsOf(agent(), uts([utsAdmission]))).toEqual([]);
+  });
+
+  it('rejects the retired Code Review caller binding to Cloud Agent Next', () => {
     expect(
-      problemsOf(
-        agent(),
-        uts([utsAdmission]),
-        consumer({ name: 'kilo-code-review-worker', services: [codeReview] })
-      )
-    ).toEqual([]);
+      problemsOf(consumer({ name: 'kilo-code-review-worker', services: [codeReview] }))
+    ).toContain(
+      `${PATH} (top level): CLOUD_AGENT_NEXT: caller kilo-code-review-worker is not allowed by cloud-agent-next`
+    );
   });
 
   it.each([admission, security, session, codeReview])(

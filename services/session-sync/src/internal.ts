@@ -1,5 +1,10 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { kilocode_users } from '@kilocode/db/schema';
+import {
+  cloud_agent_code_review_attempts,
+  cloud_agent_code_reviews,
+  kilocode_users,
+} from '@kilocode/db/schema';
+import { CODE_REVIEWER_SUBJECT_PREFIX } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import type { InternalRouteContract } from '@kilocode/worker-utils/internal-service-receiver';
@@ -18,7 +23,6 @@ import {
   sessionSummariesRequestSchema,
   SESSION_SYNC_INTERNAL_BODY_BYTES,
   type ResolvedSessionScope,
-  type SessionIdentityLineage,
   type SessionIdentityLookupResponse,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { and, eq } from 'drizzle-orm';
@@ -108,6 +112,92 @@ export async function liveBotReviewCreatorCheck(
   return rows.length > 0;
 }
 
+/** The one trusted code-review execution creator for an organization. */
+export function botReviewCreatorUserID(organizationID: string): string {
+  return `${CODE_REVIEWER_SUBJECT_PREFIX}-${organizationID}`;
+}
+
+export type BotReviewBindingResult = 'ok' | 'not_found' | 'conflict';
+
+/** Checks that a trusted review or attempt record owns the requested session identifiers. */
+export type BotReviewBindingCheck = (
+  env: Pick<Env, 'HYPERDRIVE'>,
+  input: {
+    organizationID: string;
+    reviewID?: string;
+    attemptID?: string;
+    sessionID?: string;
+    cloudAgentSessionId?: string;
+  }
+) => Promise<BotReviewBindingResult>;
+
+export async function liveBotReviewBindingCheck(
+  env: Pick<Env, 'HYPERDRIVE'>,
+  input: {
+    organizationID: string;
+    reviewID?: string;
+    attemptID?: string;
+    sessionID?: string;
+    cloudAgentSessionId?: string;
+  }
+): Promise<BotReviewBindingResult> {
+  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+  let record: { cloudAgentSessionId: string | null; cliSessionId: string | null } | undefined;
+  if (input.reviewID !== undefined) {
+    const [row] = await db
+      .select({
+        cloudAgentSessionId: cloud_agent_code_reviews.session_id,
+        cliSessionId: cloud_agent_code_reviews.cli_session_id,
+      })
+      .from(cloud_agent_code_reviews)
+      .where(
+        and(
+          eq(cloud_agent_code_reviews.id, input.reviewID),
+          eq(cloud_agent_code_reviews.owned_by_organization_id, input.organizationID)
+        )
+      )
+      .limit(1);
+    record = row;
+  } else if (input.attemptID !== undefined) {
+    const [row] = await db
+      .select({
+        attemptSessionId: cloud_agent_code_review_attempts.session_id,
+        attemptCliSessionId: cloud_agent_code_review_attempts.cli_session_id,
+        reviewSessionId: cloud_agent_code_reviews.session_id,
+        reviewCliSessionId: cloud_agent_code_reviews.cli_session_id,
+      })
+      .from(cloud_agent_code_review_attempts)
+      .innerJoin(
+        cloud_agent_code_reviews,
+        eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
+      )
+      .where(
+        and(
+          eq(cloud_agent_code_review_attempts.id, input.attemptID),
+          eq(cloud_agent_code_reviews.owned_by_organization_id, input.organizationID)
+        )
+      )
+      .limit(1);
+    if (row !== undefined) {
+      record = {
+        cloudAgentSessionId: row.attemptSessionId ?? row.reviewSessionId,
+        cliSessionId: row.attemptCliSessionId ?? row.reviewCliSessionId,
+      };
+    }
+  }
+  if (record === undefined) return 'not_found';
+  if (
+    input.cloudAgentSessionId !== undefined &&
+    record.cloudAgentSessionId !== input.cloudAgentSessionId
+  ) {
+    return 'conflict';
+  }
+  if (input.sessionID !== undefined && record.cliSessionId !== input.sessionID) {
+    return 'conflict';
+  }
+  return 'ok';
+}
+
 function failure(error: SyncError): Response {
   const response = jsonResponse(errorBody(error), {
     status: ERROR_STATUS[error.code],
@@ -152,7 +242,8 @@ function userParam(id: string | undefined): Result<string> {
  */
 export function createInternalRoutes(
   organizationAccess: OrganizationAccessCheck = liveOrganizationAccess,
-  botReviewCreatorCheck: BotReviewCreatorCheck = liveBotReviewCreatorCheck
+  botReviewCreatorCheck: BotReviewCreatorCheck = liveBotReviewCreatorCheck,
+  botReviewBindingCheck: BotReviewBindingCheck = liveBotReviewBindingCheck
 ): Hono<{ Bindings: Env }> {
   type C = Context<{ Bindings: Env }>;
   const routes = new Hono<{ Bindings: Env }>();
@@ -187,7 +278,9 @@ export function createInternalRoutes(
   /**
    * Resolves the native lineage of a summary whose row carries no Cloud Agent binding. Hosted
    * root rows answer `hosted` directly; local or descendant rows read their native session entity
-   * through the session object, and a failure stays retryable instead of guessing `local_cli`.
+   * through the session object. For a descendant, the ancestor chain is followed through the
+   * creator index to the hosted root, so `rootCloudAgentSessionId` is the authoritative upload
+   * scope the caller's assertion must match. A failure stays retryable instead of guessing.
    */
   const enrichIdentityLineage = async (
     c: C,
@@ -196,24 +289,63 @@ export function createInternalRoutes(
   ): Promise<Result<SessionIdentityLookupResponse>> => {
     if (response.outcome !== 'live' || response.lineage.kind !== 'unknown') return ok(response);
     const sessionID = response.summary.sessionID;
-    let parent: Result<{ parentSessionId: string | null }>;
-    try {
-      parent = await getSessionSyncDOStub(c.env, {
-        tenant: response.summary.tenant,
-        sessionID,
-      }).sessionParent({
-        principal: { userID, tenant: response.summary.tenant },
-        sessionID,
-      });
-    } catch {
-      return fail('tenant_unavailable', 'Session lineage is temporarily unavailable');
-    }
+    const tenant = response.summary.tenant;
+    const readParent = async (targetSessionID: string, targetTenant: Tenant) => {
+      try {
+        return await getSessionSyncDOStub(c.env, {
+          tenant: targetTenant,
+          sessionID: targetSessionID,
+        }).sessionParent({
+          principal: { userID, tenant: targetTenant },
+          sessionID: targetSessionID,
+        });
+      } catch {
+        return fail('tenant_unavailable', 'Session lineage is temporarily unavailable');
+      }
+    };
+    const parent = await readParent(sessionID, tenant);
     if (!parent.ok) return parent;
-    const lineage: SessionIdentityLineage =
-      parent.value.parentSessionId === null
-        ? { kind: 'local_cli', parentSessionId: null }
-        : { kind: 'descendant', parentSessionId: parent.value.parentSessionId };
-    return ok({ ...response, lineage });
+    if (parent.value.parentSessionId === null) {
+      return ok({ ...response, lineage: { kind: 'local_cli', parentSessionId: null } });
+    }
+    const immediateParentSessionId = parent.value.parentSessionId;
+    const visited = new Set<string>([sessionID]);
+    let current = immediateParentSessionId;
+    let rootCloudAgentSessionId: string | null = null;
+    for (let depth = 0; depth < 64; depth += 1) {
+      if (visited.has(current)) break;
+      visited.add(current);
+      let lookup: Result<SessionIdentityLookupResponse>;
+      try {
+        lookup = await getTenantStub(c.env, { type: 'user', id: userID }).lookupSessionIdentity({
+          sessionID: current,
+        });
+      } catch {
+        return fail('tenant_unavailable', 'Session lineage is temporarily unavailable');
+      }
+      if (!lookup.ok) return lookup;
+      if (lookup.value.outcome !== 'live') break;
+      const ancestor = lookup.value.summary;
+      if (ancestor.tenant.type !== tenant.type || ancestor.tenant.id !== tenant.id) {
+        break;
+      }
+      if (ancestor.cloudAgentSessionId !== null) {
+        rootCloudAgentSessionId = ancestor.cloudAgentSessionId;
+        break;
+      }
+      const next = await readParent(ancestor.sessionID, ancestor.tenant);
+      if (!next.ok) return next;
+      if (next.value.parentSessionId === null) break;
+      current = next.value.parentSessionId;
+    }
+    return ok({
+      ...response,
+      lineage: {
+        kind: 'descendant',
+        parentSessionId: immediateParentSessionId,
+        rootCloudAgentSessionId,
+      },
+    });
   };
 
   /**
@@ -563,6 +695,12 @@ export function createInternalRoutes(
         message: 'Invalid bot review lookup body',
       });
     }
+    if (request.data.creatorUserID !== botReviewCreatorUserID(request.data.organizationID)) {
+      return refuse('bot_review', {
+        code: 'trusted_bot_creator_required',
+        message: 'The creator is not the organization code-review bot',
+      });
+    }
     let trusted: boolean;
     try {
       trusted = await botReviewCreatorCheck(c.env, { userID: request.data.creatorUserID });
@@ -589,6 +727,29 @@ export function createInternalRoutes(
     if (!allowed) {
       return jsonResponse(
         { outcome: 'revoked' },
+        { status: 200, headers: { 'cache-control': 'no-store' } }
+      );
+    }
+    let binding: BotReviewBindingResult;
+    try {
+      binding = await botReviewBindingCheck(c.env, {
+        organizationID: request.data.organizationID,
+        ...(request.data.reviewID === undefined ? {} : { reviewID: request.data.reviewID }),
+        ...(request.data.attemptID === undefined ? {} : { attemptID: request.data.attemptID }),
+        ...(request.data.sessionID === undefined ? {} : { sessionID: request.data.sessionID }),
+        ...(request.data.cloudAgentSessionId === undefined
+          ? {}
+          : { cloudAgentSessionId: request.data.cloudAgentSessionId }),
+      });
+    } catch {
+      return refuse('bot_review', {
+        code: 'tenant_unavailable',
+        message: 'The review binding check is temporarily unavailable',
+      });
+    }
+    if (binding !== 'ok') {
+      return jsonResponse(
+        { outcome: 'conflict' },
         { status: 200, headers: { 'cache-control': 'no-store' } }
       );
     }
@@ -638,7 +799,7 @@ export function createInternalRoutes(
         sessions.push(scope);
         continue;
       }
-      const tenant = scope.outcome === 'live' ? scope.summary.tenant : scope.tenant;
+      const tenant = scope.tenant;
       const allowed = await accessAllowed(c, userID.value, tenant);
       if (allowed === null) {
         return refuse('scopes', {

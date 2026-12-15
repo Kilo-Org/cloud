@@ -2,7 +2,6 @@ import { bytesToBase64url, base64urlToBytes } from '@kilocode/worker-utils/base6
 import type {
   ResolvedSessionScope,
   SessionIdentityLookupResponse,
-  SessionIdentityLineage,
   SessionScopesResponse,
   SessionSummary,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
@@ -528,9 +527,13 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
       if (row.deleted_at !== null) {
         return { outcome: 'deleted', sessionID, tenant, deletedAt: row.deleted_at };
       }
-      const lineage: SessionIdentityLineage =
-        row.cloud_agent_session_id === null ? { kind: 'unknown' } : { kind: 'hosted' };
-      return { outcome: 'live', sessionID, summary: toSessionSummary(row), lineage };
+      return {
+        outcome: 'live',
+        sessionID,
+        tenant,
+        cloudAgentSessionId: row.cloud_agent_session_id,
+        createdOnPlatform: row.created_on_platform,
+      };
     });
     return ok({ sessions });
   }

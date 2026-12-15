@@ -245,7 +245,12 @@ export type SessionLookupResponse = z.infer<typeof sessionLookupResponseSchema>;
  */
 export const sessionIdentityLineageSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('hosted') }),
-  z.strictObject({ kind: z.literal('descendant'), parentSessionId: sessionIdSchema }),
+  z.strictObject({
+    kind: z.literal('descendant'),
+    parentSessionId: sessionIdSchema,
+    /** The root chat's Cloud Agent id, which is the descendant's upload scope. */
+    rootCloudAgentSessionId: z.string().min(1).max(256).nullable(),
+  }),
   z.strictObject({ kind: z.literal('local_cli'), parentSessionId: sessionIdSchema.nullable() }),
   z.strictObject({ kind: z.literal('unknown') }),
 ]);
@@ -289,21 +294,28 @@ export const sessionIdentityLookupResponseSchema = z.discriminatedUnion('outcome
 export type SessionIdentityLookupResponse = z.infer<typeof sessionIdentityLookupResponseSchema>;
 
 /**
- * Trusted bot-review creator binding. Only the `web` workload may call this route, and Session
- * Sync refuses a creator that is not a bot account. It resolves the bot's own creator index for
- * exactly one review organization, so a human viewer's access never narrows to a caller-supplied
- * `(userId, orgId)` lookup.
+ * Trusted bot-review creator binding. Only the `web` workload may call this route; Session Sync
+ * requires the creator to be the organization's bot account, verifies the named review or
+ * attempt record belongs to that organization and names the requested session identifiers, and
+ * only then reads the creator's own index. An unrelated session owned by a bot in the same
+ * organization is rejected.
  */
 export const botReviewSessionLookupRequestSchema = z
   .strictObject({
     version: z.literal(1),
     creatorUserID: idSchema,
     organizationID: z.uuid(),
+    /** The trusted review or attempt record that names the session identifiers below. */
+    reviewID: z.uuid().optional(),
+    attemptID: z.uuid().optional(),
     sessionID: sessionIdSchema.optional(),
     cloudAgentSessionId: idSchema.optional(),
   })
   .refine(value => value.sessionID !== undefined || value.cloudAgentSessionId !== undefined, {
     message: 'One of sessionID or cloudAgentSessionId is required',
+  })
+  .refine(value => (value.reviewID === undefined) !== (value.attemptID === undefined), {
+    message: 'Exactly one of reviewID or attemptID is required',
   });
 export type BotReviewSessionLookupRequest = z.infer<typeof botReviewSessionLookupRequestSchema>;
 
@@ -321,8 +333,9 @@ export const resolvedSessionScopeSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('live'),
     sessionID: sessionIdSchema,
-    summary: sessionSummarySchema,
-    lineage: sessionIdentityLineageSchema,
+    tenant: sessionSyncTenantSchema,
+    cloudAgentSessionId: z.string().min(1).max(256).nullable(),
+    createdOnPlatform: z.string().max(64).nullable(),
   }),
   z.strictObject({
     outcome: z.literal('deleted'),

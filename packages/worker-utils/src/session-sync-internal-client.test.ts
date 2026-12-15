@@ -191,6 +191,7 @@ describe('Session Sync internal client', () => {
         version: 1,
         creatorUserID: 'bot-1',
         organizationID: '11111111-1111-4111-8111-111111111111',
+        reviewID: '22222222-2222-4222-8222-222222222222',
         cloudAgentSessionId: 'workspace_1',
       })
     ).resolves.toEqual({ ok: true, value: { outcome: 'absent' } });

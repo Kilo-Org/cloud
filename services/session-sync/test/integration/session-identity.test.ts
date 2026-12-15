@@ -5,7 +5,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import type { Env } from '../../src/env';
 import {
+  botReviewCreatorUserID,
   createInternalRoutes,
+  type BotReviewBindingCheck,
   type BotReviewCreatorCheck,
   type OrganizationAccessCheck,
 } from '../../src/internal';
@@ -34,10 +36,11 @@ const ALLOCATION = 'alloc-identity';
 
 function appFor(
   organizationAccess: OrganizationAccessCheck,
-  botCheck: BotReviewCreatorCheck = async () => true
+  botCheck: BotReviewCreatorCheck = async () => true,
+  bindingCheck: BotReviewBindingCheck = async () => 'ok'
 ) {
   const app = new Hono<{ Bindings: Env }>();
-  app.route('/internal', createInternalRoutes(organizationAccess, botCheck));
+  app.route('/internal', createInternalRoutes(organizationAccess, botCheck, bindingCheck));
   return app;
 }
 
@@ -90,9 +93,11 @@ async function hosted(
   return sessionID;
 }
 
-async function descendant(principal: Principal): Promise<{ sessionID: string; parentID: string }> {
+async function descendant(
+  principal: Principal,
+  parentID: string
+): Promise<{ sessionID: string; parentID: string }> {
   const sessionID = newSessionID();
-  const parentID = newSessionID();
   const sourceID = crypto.randomUUID();
   const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
   const registered = await stub.register({
@@ -253,9 +258,13 @@ describe('organization and descendant resolution', () => {
     await expect(response.json()).resolves.toEqual({ outcome: 'revoked' });
   });
 
-  it('resolves a descendant subagent session through its native parent lineage', async () => {
+  it('resolves a descendant subagent session through its native parent lineage and root scope', async () => {
     const principal = personal(`identity-child-${crypto.randomUUID()}`);
-    const { sessionID, parentID } = await descendant(principal);
+    const rootCloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    const rootSessionID = await hosted(principal, {
+      cloudAgentSessionId: rootCloudAgentSessionId,
+    });
+    const { sessionID } = await descendant(principal, rootSessionID);
     const app = appFor(async () => true);
     const response = await call(
       app,
@@ -266,7 +275,36 @@ describe('organization and descendant resolution', () => {
     await expect(response.json()).resolves.toMatchObject({
       outcome: 'live',
       summary: { sessionID, cloudAgentSessionId: null },
-      lineage: { kind: 'descendant', parentSessionId: parentID },
+      lineage: {
+        kind: 'descendant',
+        parentSessionId: rootSessionID,
+        rootCloudAgentSessionId,
+      },
+    });
+  });
+
+  it('resolves the root scope of a descendant from a different root correctly', async () => {
+    const principal = personal(`identity-child-other-${crypto.randomUUID()}`);
+    const rootCloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    const otherRootCloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    const rootSessionID = await hosted(principal, {
+      cloudAgentSessionId: rootCloudAgentSessionId,
+    });
+    await hosted(principal, { cloudAgentSessionId: otherRootCloudAgentSessionId });
+    const { sessionID } = await descendant(principal, rootSessionID);
+    const response = await call(
+      appFor(async () => true),
+      `/internal/users/${encodeURIComponent(principal.userID)}/sessions/identity`,
+      { version: 1, sessionID },
+      await summariesHeaders()
+    );
+    await expect(response.json()).resolves.toMatchObject({
+      outcome: 'live',
+      lineage: {
+        kind: 'descendant',
+        parentSessionId: rootSessionID,
+        rootCloudAgentSessionId,
+      },
     });
   });
 
@@ -291,17 +329,20 @@ describe('organization and descendant resolution', () => {
 });
 
 describe('trusted bot-review creator binding', () => {
-  it('resolves an organization bot-created session for the trusted creator binding', async () => {
+  it('resolves an organization bot-created session for the verified review binding', async () => {
     const organizationID = crypto.randomUUID();
-    const botUserID = `bot-review-${crypto.randomUUID()}`;
+    const botUserID = botReviewCreatorUserID(organizationID);
     const bot = member(botUserID, organizationID);
     const sessionID = await hosted(bot, {
       cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
       title: 'Org review',
     });
+    const reviewID = crypto.randomUUID();
     const app = appFor(
       async () => true,
-      async () => true
+      async () => true,
+      async (_env, input) =>
+        input.reviewID === reviewID && input.sessionID === sessionID ? 'ok' : 'conflict'
     );
     const response = await call(
       app,
@@ -310,6 +351,7 @@ describe('trusted bot-review creator binding', () => {
         version: 1,
         creatorUserID: botUserID,
         organizationID,
+        reviewID,
         sessionID,
       },
       await summariesHeaders()
@@ -321,37 +363,95 @@ describe('trusted bot-review creator binding', () => {
     });
   });
 
-  it('refuses a creator that is not a trusted bot account', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('rejects an unrelated session owned by the same bot and organization', async () => {
     const organizationID = crypto.randomUUID();
+    const botUserID = botReviewCreatorUserID(organizationID);
+    const bot = member(botUserID, organizationID);
+    const approvedSession = await hosted(bot, {
+      cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+    });
+    const unrelatedSession = await hosted(bot, {
+      cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+    });
+    const reviewID = crypto.randomUUID();
     const app = appFor(
       async () => true,
-      async () => false
+      async () => true,
+      async (_env, input) =>
+        input.reviewID === reviewID && input.sessionID === approvedSession ? 'ok' : 'conflict'
     );
     const response = await call(
       app,
       '/internal/bot-reviews/sessions/lookup',
       {
         version: 1,
-        creatorUserID: `not-a-bot-${crypto.randomUUID()}`,
+        creatorUserID: botUserID,
         organizationID,
-        sessionID: newSessionID(),
+        reviewID,
+        sessionID: unrelatedSession,
       },
       await summariesHeaders()
     );
-    expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toMatchObject({
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ outcome: 'conflict' });
+  });
+
+  it('refuses a creator that is not the trusted organization code-review bot', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const organizationID = crypto.randomUUID();
+    const headers = await summariesHeaders();
+    const wrongCreator = await call(
+      appFor(
+        async () => true,
+        async () => true
+      ),
+      '/internal/bot-reviews/sessions/lookup',
+      {
+        version: 1,
+        creatorUserID: `not-a-bot-${crypto.randomUUID()}`,
+        organizationID,
+        reviewID: crypto.randomUUID(),
+        sessionID: newSessionID(),
+      },
+      headers
+    );
+    expect(wrongCreator.status).toBe(403);
+    await expect(wrongCreator.json()).resolves.toMatchObject({
+      error: { code: 'trusted_bot_creator_required' },
+    });
+
+    const untrustedBot = await call(
+      appFor(
+        async () => true,
+        async () => false
+      ),
+      '/internal/bot-reviews/sessions/lookup',
+      {
+        version: 1,
+        creatorUserID: botReviewCreatorUserID(organizationID),
+        organizationID,
+        reviewID: crypto.randomUUID(),
+        sessionID: newSessionID(),
+      },
+      headers
+    );
+    expect(untrustedBot.status).toBe(403);
+    await expect(untrustedBot.json()).resolves.toMatchObject({
       error: { code: 'trusted_bot_creator_required' },
     });
   });
 
   it('reports tenant mismatch, revoked and absent for bot reviews', async () => {
     const organizationID = crypto.randomUUID();
-    const botUserID = `bot-review-${crypto.randomUUID()}`;
+    const botUserID = botReviewCreatorUserID(organizationID);
     const bot = member(botUserID, organizationID);
+    const personalSession = await hosted(personal(botUserID), {
+      cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+    });
     const sessionID = await hosted(bot, {
       cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
     });
+    const reviewID = crypto.randomUUID();
     const path = '/internal/bot-reviews/sessions/lookup';
     const headers = await summariesHeaders();
 
@@ -364,8 +464,9 @@ describe('trusted bot-review creator binding', () => {
       {
         version: 1,
         creatorUserID: botUserID,
-        organizationID: crypto.randomUUID(),
-        sessionID,
+        organizationID,
+        reviewID,
+        sessionID: personalSession,
       },
       headers
     );
@@ -377,22 +478,64 @@ describe('trusted bot-review creator binding', () => {
         async () => true
       ),
       path,
-      { version: 1, creatorUserID: botUserID, organizationID, sessionID },
+      { version: 1, creatorUserID: botUserID, organizationID, reviewID, sessionID },
       headers
     );
     await expect(revoked.json()).resolves.toEqual({ outcome: 'revoked' });
 
-    const otherBot = `bot-other-${crypto.randomUUID()}`;
     const absent = await call(
       appFor(
         async () => true,
         async () => true
       ),
       path,
-      { version: 1, creatorUserID: otherBot, organizationID, sessionID },
+      { version: 1, creatorUserID: botUserID, organizationID, reviewID, sessionID: newSessionID() },
       headers
     );
     await expect(absent.json()).resolves.toEqual({ outcome: 'absent' });
+  });
+
+  it('passes the trusted attempt binding to the binding check', async () => {
+    const organizationID = crypto.randomUUID();
+    const botUserID = botReviewCreatorUserID(organizationID);
+    const bot = member(botUserID, organizationID);
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    const sessionID = await hosted(bot, { cloudAgentSessionId });
+    const attemptID = crypto.randomUUID();
+    const seen: unknown[] = [];
+    const app = appFor(
+      async () => true,
+      async () => true,
+      async (_env, input) => {
+        seen.push(input);
+        return input.attemptID === attemptID && input.cloudAgentSessionId === cloudAgentSessionId
+          ? 'ok'
+          : 'conflict';
+      }
+    );
+    const response = await call(
+      app,
+      '/internal/bot-reviews/sessions/lookup',
+      {
+        version: 1,
+        creatorUserID: botUserID,
+        organizationID,
+        attemptID,
+        cloudAgentSessionId,
+      },
+      await summariesHeaders()
+    );
+    await expect(response.json()).resolves.toMatchObject({
+      outcome: 'live',
+      summary: { sessionID },
+    });
+    expect(seen).toEqual([
+      {
+        organizationID,
+        attemptID,
+        cloudAgentSessionId,
+      },
+    ]);
   });
 
   it('admits only the web workload on the bot-review route', async () => {
@@ -406,13 +549,15 @@ describe('trusted bot-review creator binding', () => {
       'session-ingest',
       'session-sync:summaries.read'
     );
+    const organizationID = crypto.randomUUID();
     const response = await call(
       app,
       '/internal/bot-reviews/sessions/lookup',
       {
         version: 1,
-        creatorUserID: 'bot-1',
-        organizationID: crypto.randomUUID(),
+        creatorUserID: botReviewCreatorUserID(organizationID),
+        organizationID,
+        reviewID: crypto.randomUUID(),
         sessionID: newSessionID(),
       },
       headers
@@ -422,18 +567,19 @@ describe('trusted bot-review creator binding', () => {
 });
 
 describe('notification scope resolution', () => {
-  it('returns the exact tenant per session and never defaults unknown to personal', async () => {
+  it('returns only identity and tenant scope per session without summary metadata', async () => {
     const organizationID = crypto.randomUUID();
     const org = member(`scopes-org-${crypto.randomUUID()}`, organizationID);
-    const orgSession = await hosted(org, {
-      cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
-    });
+    const orgCloudId = `workspace_${crypto.randomUUID()}`;
+    const orgSession = await hosted(org, { cloudAgentSessionId: orgCloudId });
     const personalPrincipal = personal(`scopes-personal-${crypto.randomUUID()}`);
+    const personalCloudId = `workspace_${crypto.randomUUID()}`;
     const personalSession = await hosted(personalPrincipal, {
-      cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+      cloudAgentSessionId: personalCloudId,
     });
+    const deletedCloudId = `workspace_${crypto.randomUUID()}`;
     const deletedSession = await hosted(personalPrincipal, {
-      cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+      cloudAgentSessionId: deletedCloudId,
     });
     await getSessionSyncDOStub(testEnv, {
       tenant: personalPrincipal.tenant,
@@ -452,16 +598,27 @@ describe('notification scope resolution', () => {
       { version: 1, sessionIds: [orgSession, unknown] },
       headers
     );
-    await expect(orgResponse.json()).resolves.toMatchObject({
-      sessions: [
-        {
-          outcome: 'live',
-          sessionID: orgSession,
-          summary: { tenant: { type: 'organization', id: organizationID } },
-        },
-        { outcome: 'absent', sessionID: unknown },
-      ],
-    });
+    const orgBody = (await orgResponse.json()) as {
+      sessions: Array<Record<string, unknown>>;
+    };
+    expect(orgBody.sessions).toEqual([
+      {
+        outcome: 'live',
+        sessionID: orgSession,
+        tenant: { type: 'organization', id: organizationID },
+        cloudAgentSessionId: orgCloudId,
+        createdOnPlatform: null,
+      },
+      { outcome: 'absent', sessionID: unknown },
+    ]);
+    expect(Object.keys(orgBody.sessions[0] ?? {}).sort()).toEqual([
+      'cloudAgentSessionId',
+      'createdOnPlatform',
+      'outcome',
+      'sessionID',
+      'tenant',
+    ]);
+    expect(JSON.stringify(orgBody)).not.toContain('summary');
 
     const personalResponse = await call(
       app,
@@ -469,21 +626,26 @@ describe('notification scope resolution', () => {
       { version: 1, sessionIds: [personalSession, deletedSession, unknown] },
       headers
     );
-    await expect(personalResponse.json()).resolves.toMatchObject({
-      sessions: [
-        {
-          outcome: 'live',
-          sessionID: personalSession,
-          summary: { tenant: personalPrincipal.tenant },
-        },
-        {
-          outcome: 'deleted',
-          sessionID: deletedSession,
-          tenant: personalPrincipal.tenant,
-        },
-        { outcome: 'absent', sessionID: unknown },
-      ],
-    });
+    const personalBody = (await personalResponse.json()) as {
+      sessions: Array<Record<string, unknown>>;
+    };
+    expect(personalBody.sessions).toEqual([
+      {
+        outcome: 'live',
+        sessionID: personalSession,
+        tenant: personalPrincipal.tenant,
+        cloudAgentSessionId: personalCloudId,
+        createdOnPlatform: null,
+      },
+      {
+        outcome: 'deleted',
+        sessionID: deletedSession,
+        tenant: personalPrincipal.tenant,
+        deletedAt: expect.any(Number),
+      },
+      { outcome: 'absent', sessionID: unknown },
+    ]);
+    expect(JSON.stringify(personalBody)).not.toContain('summary');
   });
 
   it('marks an organization session revoked when the creator membership ended', async () => {

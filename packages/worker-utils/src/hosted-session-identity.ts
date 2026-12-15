@@ -31,7 +31,11 @@ export type HostedSessionTenant = SessionSyncTenant;
 export type HostedSessionLineage =
   | { kind: 'workspace'; worktreeId: string }
   | { kind: 'standalone' }
-  | { kind: 'descendant'; parentSessionId: string | null }
+  | {
+      kind: 'descendant';
+      parentSessionId: string | null;
+      rootCloudAgentSessionId: string | null;
+    }
   | { kind: 'local_cli' };
 
 export type HostedSessionIdentity = {
@@ -250,17 +254,26 @@ export function classifySessionSyncIdentityResponse(input: {
       }
       const lineage = response.lineage;
       let resolvedLineage: HostedSessionLineage;
+      let cloudAgentSessionScopeId: string | null;
       if (lineage.kind === 'descendant') {
-        resolvedLineage = { kind: 'descendant', parentSessionId: lineage.parentSessionId };
+        resolvedLineage = {
+          kind: 'descendant',
+          parentSessionId: lineage.parentSessionId,
+          rootCloudAgentSessionId: lineage.rootCloudAgentSessionId,
+        };
+        cloudAgentSessionScopeId = lineage.rootCloudAgentSessionId;
       } else if (lineage.kind === 'local_cli') {
         resolvedLineage = { kind: 'local_cli' };
+        cloudAgentSessionScopeId = null;
       } else if (summary.cloudAgentSessionId !== null) {
         resolvedLineage = { kind: 'standalone' };
+        cloudAgentSessionScopeId = summary.cloudAgentSessionId;
       } else {
         resolvedLineage =
           lineage.kind === 'hosted'
             ? { kind: 'standalone' }
-            : { kind: 'descendant', parentSessionId: null };
+            : { kind: 'descendant', parentSessionId: null, rootCloudAgentSessionId: null };
+        cloudAgentSessionScopeId = null;
       }
       return {
         kind: 'resolved',
@@ -269,7 +282,7 @@ export function classifySessionSyncIdentityResponse(input: {
           cloudAgentSessionId: summary.cloudAgentSessionId,
           creatorUserId: expected.creatorUserId,
           tenant: summary.tenant,
-          cloudAgentSessionScopeId: null,
+          cloudAgentSessionScopeId,
           lineage: resolvedLineage,
           summary,
         },

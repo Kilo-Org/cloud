@@ -257,7 +257,11 @@ describe('classifySessionSyncIdentityResponse', () => {
         response: {
           outcome: 'live',
           summary: { ...summary, sessionID: 'ses_child', cloudAgentSessionId: null },
-          lineage: { kind: 'descendant', parentSessionId: 'ses_parent' },
+          lineage: {
+            kind: 'descendant',
+            parentSessionId: 'ses_parent',
+            rootCloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          },
         },
         expected: { creatorUserId: 'user-1', sessionId: 'ses_child' },
       })
@@ -266,7 +270,12 @@ describe('classifySessionSyncIdentityResponse', () => {
       identity: {
         kiloSessionId: 'ses_child',
         cloudAgentSessionId: null,
-        lineage: { kind: 'descendant', parentSessionId: 'ses_parent' },
+        cloudAgentSessionScopeId: 'workspace_11111111-1111-4111-8111-111111111111',
+        lineage: {
+          kind: 'descendant',
+          parentSessionId: 'ses_parent',
+          rootCloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        },
       },
     });
     expect(

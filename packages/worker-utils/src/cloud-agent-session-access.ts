@@ -7,6 +7,7 @@ import {
   cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  operation_ledgers,
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
@@ -43,11 +44,13 @@ import {
  * `cloud_agent_worktrees` names a workspace, its owner and its tenant, and its `session_manifest`
  * names every workspace member with both the Kilo session id and the Cloud Agent runtime id.
  * Session Sync's creator-scoped identity index names standalone sessions and descendant/subagent
- * sessions with their exact tenant. Postgres remains the authority on live organization
- * membership. A retired `cli_sessions_v2` row is consulted only through the shared truth table in
- * `hosted-session-identity`: confirmed local CLI or independently confirmed historical rows only,
- * and never after a deleted, retiring, wrong-tenant, wrong-creator, revoked, conflicting or
- * unavailable authoritative result.
+ * sessions with their exact tenant. A descendant's root Cloud Agent scope comes from its native
+ * parent chain, so a scoped caller (for example Session Ingest's upload assertion) supplies its
+ * expected scope and the resolver compares it with that authoritative root id. Postgres remains
+ * the authority on live organization membership. A retired `cli_sessions_v2` row is consulted
+ * only through the shared truth table in `hosted-session-identity`: confirmed local CLI or
+ * independently confirmed historical rows only, and never after a deleted, retiring, wrong-tenant,
+ * wrong-creator, revoked, conflicting or unavailable authoritative result.
  */
 
 export type SessionSyncIdentityReadResult =
@@ -62,11 +65,24 @@ export type SessionSyncIdentityReader = (input: {
   tenant?: SessionSyncTenant;
 }) => Promise<SessionSyncIdentityReadResult>;
 
+export type HostedSessionLookupQuery = {
+  kiloUserId: string;
+  kiloSessionId?: string;
+  cloudAgentSessionId?: string;
+  expectedCloudAgentSessionScopeId?: string;
+  expectedOrganizationId?: string | null;
+};
+
 export type HostedSessionAccessResolution =
   | {
       status: 'resolved';
       identity: HostedSessionIdentity;
       source: 'worktree_manifest' | 'session_sync';
+      /**
+       * Present when a manifest-backed session has no Session Sync summary and the shared truth
+       * table authorized an exact-match historical legacy row for metadata hydration.
+       */
+      legacyFallbackBasis?: LegacyFallbackBasis;
     }
   | {
       status: 'fallback';
@@ -243,8 +259,16 @@ type LegacySessionCandidate = {
 /** The retired-row lookup, kept only for sessions no manifest carries or Session Sync knows. */
 async function queryLegacySessionCandidate(
   db: SessionAccessDb,
-  query: AccessibleSessionQuery
+  query: HostedSessionLookupQuery
 ): Promise<LegacySessionCandidate | null> {
+  const identityConditions: SQL[] = [];
+  if (query.kiloSessionId !== undefined) {
+    identityConditions.push(eq(cli_sessions_v2.session_id, query.kiloSessionId));
+  }
+  if (query.cloudAgentSessionId !== undefined) {
+    identityConditions.push(eq(cli_sessions_v2.cloud_agent_session_id, query.cloudAgentSessionId));
+  }
+  if (identityConditions.length === 0) return null;
   const membershipJoin = organizationMembershipJoinCondition({
     kiloUserId: query.kiloUserId,
     organizationIdColumn: cli_sessions_v2.organization_id,
@@ -261,9 +285,7 @@ async function queryLegacySessionCandidate(
           )
         : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id);
   const sessionCondition =
-    'cloudAgentSessionId' in query
-      ? eq(cli_sessions_v2.cloud_agent_session_id, query.cloudAgentSessionId)
-      : eq(cli_sessions_v2.session_id, query.kiloSessionId);
+    identityConditions.length === 1 ? identityConditions[0] : and(...identityConditions);
 
   const [row] = await db
     .select({
@@ -288,8 +310,7 @@ async function queryLegacySessionCandidate(
         eq(cli_sessions_v2.kilo_user_id, query.kiloUserId),
         sessionCondition,
         scopeCondition,
-        'expectedCloudAgentSessionScopeId' in query &&
-          query.expectedCloudAgentSessionScopeId !== undefined
+        query.expectedCloudAgentSessionScopeId !== undefined
           ? eq(cli_sessions_v2.cloud_agent_session_scope_id, query.expectedCloudAgentSessionScopeId)
           : undefined
       )
@@ -325,34 +346,39 @@ async function queryLegacyAccessibleSession(
 /** The retired row may already be committed to deletion or cleanup in session-ingest. */
 async function legacySessionRetirement(
   db: SessionAccessDb,
-  query: { kiloUserId: string; kiloSessionId: string; organizationId?: string | null }
+  query: { kiloUserId: string; kiloSessionId: string }
 ): Promise<boolean> {
-  const scope =
-    query.organizationId === undefined || query.organizationId === null
-      ? and(
-          eq(cli_session_retirements.kilo_user_id, query.kiloUserId),
-          eq(cli_session_retirements.session_id, query.kiloSessionId)
-        )
-      : eq(cli_session_retirements.session_id, query.kiloSessionId);
   const [row] = await db
     .select({ sessionId: cli_session_retirements.session_id })
     .from(cli_session_retirements)
-    .where(scope)
+    .where(
+      and(
+        eq(cli_session_retirements.kilo_user_id, query.kiloUserId),
+        eq(cli_session_retirements.session_id, query.kiloSessionId)
+      )
+    )
     .limit(1);
   return row !== undefined;
 }
 
 /**
  * True when the session must not be reopened from Session Sync or legacy fallback: a retirement
- * row already names it, or a workspace whose deletion has started (or completed) still records it
- * as a member. The live-workspace lookup excludes those rows, so without this guard the still-live
- * legacy row or summary could authorize a deleting workspace's stream.
+ * row owned by the creator names it, or a workspace whose deletion has started (or completed)
+ * still records it as a member. The live-workspace lookup excludes those rows, so without this
+ * guard the still-live legacy row or summary could authorize a deleting workspace's stream.
  */
 export async function queryRetiringHostedSession(
   db: SessionAccessDb,
   query: { kiloUserId: string; kiloSessionId: string; organizationId?: string | null }
 ): Promise<boolean> {
-  if (await legacySessionRetirement(db, query)) return true;
+  if (
+    await legacySessionRetirement(db, {
+      kiloUserId: query.kiloUserId,
+      kiloSessionId: query.kiloSessionId,
+    })
+  ) {
+    return true;
+  }
   const tenantCondition =
     query.organizationId === undefined
       ? undefined
@@ -386,8 +412,13 @@ export async function queryRetiringHostedSession(
 
 async function retiringWorkspaceClaimsCloudAgentSession(
   db: SessionAccessDb,
-  query: AccessibleCloudAgentSessionQuery
+  query: {
+    kiloUserId: string;
+    cloudAgentSessionId?: string;
+    expectedOrganizationId?: string | null;
+  }
 ): Promise<boolean> {
+  if (query.cloudAgentSessionId === undefined) return false;
   const tenantCondition =
     query.expectedOrganizationId === undefined
       ? undefined
@@ -416,6 +447,42 @@ async function retiringWorkspaceClaimsCloudAgentSession(
   return workspace !== undefined;
 }
 
+/**
+ * A committed single-chat or workspace delete records the exact hosted binding in the operation
+ * ledger before its Session Sync tombstone settles. That record is authoritative even while the
+ * creator index still answers `live`, so a resolver must check both identifiers against it before
+ * returning any identity.
+ */
+async function hasCommittedHostedDelete(
+  db: SessionAccessDb,
+  identifiers: { kiloSessionId?: string | null; cloudAgentSessionId?: string | null }
+): Promise<boolean> {
+  const bindingMatches: SQL[] = [];
+  if (identifiers.kiloSessionId !== undefined && identifiers.kiloSessionId !== null) {
+    bindingMatches.push(sql`binding->>'kiloSessionId' = ${identifiers.kiloSessionId}`);
+  }
+  if (identifiers.cloudAgentSessionId !== undefined && identifiers.cloudAgentSessionId !== null) {
+    bindingMatches.push(sql`binding->>'cloudAgentSessionId' = ${identifiers.cloudAgentSessionId}`);
+  }
+  if (bindingMatches.length === 0) return false;
+  const bindings = sql`CASE WHEN jsonb_typeof(${operation_ledgers.canonical_result}->'hostedBindings') = 'array' THEN ${operation_ledgers.canonical_result}->'hostedBindings' ELSE '[]'::jsonb END`;
+  const [row] = await db
+    .select({ id: operation_ledgers.id })
+    .from(operation_ledgers)
+    .where(
+      and(
+        eq(operation_ledgers.domain, 'session'),
+        eq(operation_ledgers.intent, 'delete_hosted_session'),
+        sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${bindings}) AS binding
+          WHERE ${or(...bindingMatches)}
+        )`
+      )
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
 async function hasSessionOrganizationAccess(
   db: SessionAccessDb,
   kiloUserId: string,
@@ -438,54 +505,55 @@ export async function queryAccessibleCloudAgentSession(
   db: SessionAccessDb,
   query: AccessibleCloudAgentSessionQuery
 ): Promise<AccessibleCloudAgentSession | null> {
-  const session = await queryAccessibleSession(db, query);
+  const workspace = await readManifestWorkspaceForCloudAgentSession(db, query);
+  if (workspace !== null) {
+    const member = manifestMembers(workspace.session_manifest).find(
+      entry => entry.cloudAgentSessionId === query.cloudAgentSessionId
+    );
+    if (member !== undefined) {
+      return { kiloSessionId: member.sessionId, organizationId: workspace.organization_id };
+    }
+  }
+  const session = await queryLegacyAccessibleSession(db, query);
   return session
     ? { kiloSessionId: session.kiloSessionId, organizationId: session.organizationId }
     : null;
 }
 
-function expectedSessionTenant(query: AccessibleSessionQuery): SessionSyncTenant | undefined {
+type HostedResolutionFailureStep =
+  | 'manifest'
+  | 'delete_ledger'
+  | 'retirement'
+  | 'session_sync'
+  | 'membership'
+  | 'legacy_candidate'
+  | 'legacy_retirement';
+
+function logHostedResolutionFailure(
+  step: HostedResolutionFailureStep,
+  reason: 'lookup_failed' | 'unavailable'
+): void {
+  console.warn(
+    JSON.stringify({
+      event: 'hosted_session_access_resolution_failed',
+      step,
+      reason,
+    })
+  );
+}
+
+function expectedSessionTenant(query: HostedSessionLookupQuery): SessionSyncTenant | undefined {
   if (query.expectedOrganizationId === undefined) return undefined;
   return query.expectedOrganizationId === null
     ? { type: 'user', id: query.kiloUserId }
     : { type: 'organization', id: query.expectedOrganizationId };
 }
 
-async function readManifestIdentity(
-  db: SessionAccessDb,
-  query: AccessibleSessionQuery
-): Promise<HostedSessionIdentity | null> {
-  if ('cloudAgentSessionId' in query) {
-    const workspace = await readManifestWorkspaceForCloudAgentSession(db, query);
-    if (workspace === null) return null;
-    const member = manifestMembers(workspace.session_manifest).find(
-      entry => entry.cloudAgentSessionId === query.cloudAgentSessionId
-    );
-    if (member === undefined) return null;
-    return {
-      kiloSessionId: member.sessionId,
-      cloudAgentSessionId: query.cloudAgentSessionId,
-      creatorUserId: query.kiloUserId,
-      tenant:
-        workspace.organization_id === null
-          ? { type: 'user', id: query.kiloUserId }
-          : { type: 'organization', id: workspace.organization_id },
-      cloudAgentSessionScopeId: query.cloudAgentSessionId,
-      lineage: { kind: 'workspace', worktreeId: workspace.worktree_id },
-    };
-  }
-  const workspace = await readManifestWorkspaceForKiloSession(db, query);
-  if (workspace === null) return null;
-  const member = manifestMembers(workspace.session_manifest).find(
-    entry => entry.sessionId === query.kiloSessionId
-  );
-  if (member === undefined) return null;
-  if (
-    query.expectedCloudAgentSessionScopeId !== undefined &&
-    query.expectedCloudAgentSessionScopeId !== member.cloudAgentSessionId
-  ) {
-    return null;
-  }
+function manifestIdentityFor(
+  query: HostedSessionLookupQuery,
+  workspace: ManifestWorkspaceRow,
+  member: ManifestMember
+): HostedSessionIdentity {
   return {
     kiloSessionId: member.sessionId,
     cloudAgentSessionId: member.cloudAgentSessionId,
@@ -499,16 +567,122 @@ async function readManifestIdentity(
   };
 }
 
+/**
+ * Resolves one manifest member for either or both identifiers. A pair that contradicts the
+ * manifest is a conflict, never a silent pick of one identifier.
+ */
+async function readManifestIdentity(
+  db: SessionAccessDb,
+  query: HostedSessionLookupQuery
+): Promise<HostedSessionIdentity | 'conflict' | null> {
+  let byCloud: {
+    workspace: ManifestWorkspaceRow;
+    member: ManifestMember;
+  } | null = null;
+  if (query.cloudAgentSessionId !== undefined) {
+    const workspace = await readManifestWorkspaceForCloudAgentSession(db, {
+      kiloUserId: query.kiloUserId,
+      cloudAgentSessionId: query.cloudAgentSessionId,
+      ...(query.expectedOrganizationId === undefined
+        ? {}
+        : { expectedOrganizationId: query.expectedOrganizationId }),
+    });
+    const member =
+      workspace === null
+        ? undefined
+        : manifestMembers(workspace.session_manifest).find(
+            entry => entry.cloudAgentSessionId === query.cloudAgentSessionId
+          );
+    if (workspace !== null && member !== undefined) byCloud = { workspace, member };
+  }
+  let byKilo: {
+    workspace: ManifestWorkspaceRow;
+    member: ManifestMember;
+  } | null = null;
+  if (query.kiloSessionId !== undefined) {
+    const workspace = await readManifestWorkspaceForKiloSession(db, {
+      kiloUserId: query.kiloUserId,
+      kiloSessionId: query.kiloSessionId,
+      ...(query.expectedOrganizationId === undefined
+        ? {}
+        : { expectedOrganizationId: query.expectedOrganizationId }),
+      ...(query.expectedCloudAgentSessionScopeId === undefined
+        ? {}
+        : { expectedCloudAgentSessionScopeId: query.expectedCloudAgentSessionScopeId }),
+    });
+    const member =
+      workspace === null
+        ? undefined
+        : manifestMembers(workspace.session_manifest).find(
+            entry => entry.sessionId === query.kiloSessionId
+          );
+    if (workspace !== null && member !== undefined) byKilo = { workspace, member };
+  }
+  if (byCloud !== null) {
+    if (query.kiloSessionId !== undefined && byCloud.member.sessionId !== query.kiloSessionId) {
+      return 'conflict';
+    }
+    if (
+      query.expectedCloudAgentSessionScopeId !== undefined &&
+      byCloud.member.cloudAgentSessionId !== query.expectedCloudAgentSessionScopeId
+    ) {
+      return 'conflict';
+    }
+    if (
+      byKilo !== null &&
+      (byKilo.workspace.worktree_id !== byCloud.workspace.worktree_id ||
+        byKilo.member.cloudAgentSessionId !== byCloud.member.cloudAgentSessionId)
+    ) {
+      return 'conflict';
+    }
+    return manifestIdentityFor(query, byCloud.workspace, byCloud.member);
+  }
+  if (byKilo !== null) {
+    if (
+      query.cloudAgentSessionId !== undefined &&
+      byKilo.member.cloudAgentSessionId !== query.cloudAgentSessionId
+    ) {
+      return 'conflict';
+    }
+    if (
+      query.expectedCloudAgentSessionScopeId !== undefined &&
+      byKilo.member.cloudAgentSessionId !== query.expectedCloudAgentSessionScopeId
+    ) {
+      return 'conflict';
+    }
+    return manifestIdentityFor(query, byKilo.workspace, byKilo.member);
+  }
+  return null;
+}
+
+function legacyMatchesIdentity(
+  view: LegacySessionRowView,
+  identity: HostedSessionIdentity
+): boolean {
+  if (
+    view.sessionId !== identity.kiloSessionId ||
+    view.cloudAgentSessionId !== identity.cloudAgentSessionId
+  ) {
+    return false;
+  }
+  return identity.tenant.type === 'organization'
+    ? view.organizationId === identity.tenant.id
+    : view.organizationId === null;
+}
+
 async function readSessionSyncOutcome(
   db: SessionAccessDb,
-  query: AccessibleSessionQuery,
+  query: HostedSessionLookupQuery,
   readSessionSync: SessionSyncIdentityReader,
   expectedTenant: SessionSyncTenant | undefined
 ): Promise<HostedSessionLookupOutcome> {
-  const identifiers =
-    'cloudAgentSessionId' in query
-      ? ({ cloudAgentSessionId: query.cloudAgentSessionId } as const)
-      : ({ sessionID: query.kiloSessionId } as const);
+  const identifiers = {
+    ...(query.kiloSessionId === undefined ? {} : { sessionID: query.kiloSessionId }),
+    ...(query.cloudAgentSessionId === undefined
+      ? {}
+      : { cloudAgentSessionId: query.cloudAgentSessionId }),
+  };
+  if (Object.keys(identifiers).length === 0) return { kind: 'unknown' };
   let read: SessionSyncIdentityReadResult;
   try {
     read = await readSessionSync({
@@ -516,23 +690,23 @@ async function readSessionSyncOutcome(
       ...identifiers,
       ...(expectedTenant === undefined ? {} : { tenant: expectedTenant }),
     });
-  } catch (error) {
-    return {
-      kind: 'unavailable',
-      reason: error instanceof Error ? error.name : 'session_sync_error',
-    };
+  } catch {
+    logHostedResolutionFailure('session_sync', 'unavailable');
+    return { kind: 'unavailable', reason: 'session_sync_error' };
   }
   if (!read.ok) {
     if (read.code === 'organization_access_denied') return { kind: 'wrong_tenant' };
+    logHostedResolutionFailure('session_sync', 'unavailable');
     return { kind: 'unavailable', reason: read.code };
   }
   const outcome = classifySessionSyncIdentityResponse({
     response: read.value,
     expected: {
       creatorUserId: query.kiloUserId,
-      ...('cloudAgentSessionId' in query
-        ? { cloudAgentSessionId: query.cloudAgentSessionId }
-        : { sessionId: query.kiloSessionId }),
+      ...(query.kiloSessionId === undefined ? {} : { sessionId: query.kiloSessionId }),
+      ...(query.cloudAgentSessionId === undefined
+        ? {}
+        : { cloudAgentSessionId: query.cloudAgentSessionId }),
       ...(expectedTenant === undefined ? {} : { tenant: expectedTenant }),
     },
   });
@@ -545,22 +719,20 @@ async function readSessionSyncOutcome(
     try {
       allowed = await hasSessionOrganizationAccess(db, query.kiloUserId, identity.tenant.id);
     } catch {
+      logHostedResolutionFailure('membership', 'lookup_failed');
       return { kind: 'unavailable', reason: 'membership_unavailable' };
     }
     if (!allowed) return { kind: 'revoked' };
   }
-  if (
-    'expectedCloudAgentSessionScopeId' in query &&
-    query.expectedCloudAgentSessionScopeId !== undefined
-  ) {
-    if (identity.cloudAgentSessionId === null) {
-      // A descendant summary carries no root Cloud Agent scope; only the native ancestor lineage
-      // can prove it. Fail closed until that independent lineage is checked.
+  if (query.expectedCloudAgentSessionScopeId !== undefined) {
+    const scopeID =
+      identity.lineage.kind === 'descendant'
+        ? identity.lineage.rootCloudAgentSessionId
+        : identity.cloudAgentSessionId;
+    if (scopeID === null || scopeID !== query.expectedCloudAgentSessionScopeId) {
       return { kind: 'conflict', reason: 'identifier_pair_mismatch' };
     }
-    if (identity.cloudAgentSessionId !== query.expectedCloudAgentSessionScopeId) {
-      return { kind: 'conflict', reason: 'identifier_pair_mismatch' };
-    }
+    identity.cloudAgentSessionScopeId = scopeID;
   }
   return outcome;
 }
@@ -568,27 +740,82 @@ async function readSessionSyncOutcome(
 /**
  * Strict hosted-session access resolution for migrated readers.
  *
- * Order: live workspace manifest, then the retirement journal, then the creator-scoped Session
- * Sync identity index, then the shared legacy fallback decision. A Session Sync failure or a
- * denied outcome never falls back. Standalone roots answer from Session Sync without a workspace
- * row, and descendants answer from Session Sync's native lineage without a manifest membership.
+ * Order: committed delete ledger and live workspace manifest, then the retirement journal, then
+ * the creator-scoped Session Sync identity index, then the shared legacy fallback decision. A
+ * Session Sync failure or a denied outcome never falls back. Standalone roots answer from Session
+ * Sync without a workspace row, and descendants answer from Session Sync's native lineage,
+ * including the root Cloud Agent scope used to prove an upload assertion.
  * `legacyHistoricalEvidence` must come from an independent durable record confirming a historical
- * hosted row; without it an unknown hosted legacy row is denied.
+ * hosted row; a manifest-backed historical row with an absent Session Sync summary may then use
+ * an exact-match legacy row, while an unavailable Session Sync result still denies access.
  */
 export async function resolveHostedSessionAccess(
   db: SessionAccessDb,
-  query: AccessibleSessionQuery,
+  query: HostedSessionLookupQuery,
   readSessionSync: SessionSyncIdentityReader,
   options: { legacyHistoricalEvidence?: boolean } = {}
 ): Promise<HostedSessionAccessResolution> {
+  if (query.kiloSessionId === undefined && query.cloudAgentSessionId === undefined) {
+    return { status: 'denied', reason: 'unknown_without_historical_evidence' };
+  }
   const expectedTenant = expectedSessionTenant(query);
+  const queryIdentifiers = {
+    ...(query.kiloSessionId === undefined ? {} : { kiloSessionId: query.kiloSessionId }),
+    ...(query.cloudAgentSessionId === undefined
+      ? {}
+      : { cloudAgentSessionId: query.cloudAgentSessionId }),
+  };
+  try {
+    if (await hasCommittedHostedDelete(db, queryIdentifiers)) {
+      return { status: 'denied', reason: 'deleted' };
+    }
+  } catch {
+    logHostedResolutionFailure('delete_ledger', 'lookup_failed');
+    return { status: 'denied', reason: 'unavailable' };
+  }
 
-  const manifestIdentity = await readManifestIdentity(db, query);
+  let manifestIdentity: HostedSessionIdentity | 'conflict' | null;
+  try {
+    manifestIdentity = await readManifestIdentity(db, query);
+  } catch {
+    logHostedResolutionFailure('manifest', 'lookup_failed');
+    return { status: 'denied', reason: 'unavailable' };
+  }
+  if (manifestIdentity === 'conflict') {
+    return { status: 'denied', reason: 'conflict' };
+  }
   if (manifestIdentity !== null) {
+    try {
+      if (
+        await hasCommittedHostedDelete(db, {
+          kiloSessionId: manifestIdentity.kiloSessionId,
+          cloudAgentSessionId: manifestIdentity.cloudAgentSessionId,
+        })
+      ) {
+        return { status: 'denied', reason: 'deleted' };
+      }
+    } catch {
+      logHostedResolutionFailure('delete_ledger', 'lookup_failed');
+      return { status: 'denied', reason: 'unavailable' };
+    }
+    try {
+      if (
+        await legacySessionRetirement(db, {
+          kiloUserId: query.kiloUserId,
+          kiloSessionId: manifestIdentity.kiloSessionId,
+        })
+      ) {
+        return { status: 'denied', reason: 'retiring' };
+      }
+    } catch {
+      logHostedResolutionFailure('retirement', 'lookup_failed');
+      return { status: 'denied', reason: 'unavailable' };
+    }
     let syncOutcome: HostedSessionLookupOutcome;
     try {
       syncOutcome = await readSessionSyncOutcome(db, query, readSessionSync, expectedTenant);
     } catch {
+      logHostedResolutionFailure('session_sync', 'unavailable');
       return { status: 'denied', reason: 'unavailable' };
     }
     if (syncOutcome.kind === 'resolved') {
@@ -606,30 +833,130 @@ export async function resolveHostedSessionAccess(
         source: 'worktree_manifest',
       };
     }
-    if (syncOutcome.kind === 'unknown') {
-      return { status: 'resolved', identity: manifestIdentity, source: 'worktree_manifest' };
+    if (syncOutcome.kind !== 'unknown') {
+      return { status: 'denied', reason: syncOutcome.kind };
     }
-    return { status: 'denied', reason: syncOutcome.kind };
+    if (options.legacyHistoricalEvidence === true) {
+      const manifestTenant = manifestIdentity.tenant;
+      let candidate: LegacySessionCandidate | null;
+      try {
+        candidate = await queryLegacySessionCandidate(db, {
+          kiloUserId: query.kiloUserId,
+          kiloSessionId: manifestIdentity.kiloSessionId,
+          ...(manifestIdentity.cloudAgentSessionId === null
+            ? {}
+            : { cloudAgentSessionId: manifestIdentity.cloudAgentSessionId }),
+          expectedOrganizationId: manifestTenant.type === 'organization' ? manifestTenant.id : null,
+        });
+      } catch {
+        logHostedResolutionFailure('legacy_candidate', 'lookup_failed');
+        return { status: 'denied', reason: 'unavailable' };
+      }
+      if (candidate !== null && legacyMatchesIdentity(candidate.view, manifestIdentity)) {
+        const decision = decideLegacyFallback(
+          { kind: 'unknown' },
+          classifyLegacySessionEvidence(candidate.view, { historicalEvidence: true })
+        );
+        if (decision.allow) {
+          return {
+            status: 'resolved',
+            identity: manifestIdentity,
+            source: 'worktree_manifest',
+            legacyFallbackBasis: decision.basis,
+          };
+        }
+      }
+    }
+    return { status: 'resolved', identity: manifestIdentity, source: 'worktree_manifest' };
   }
 
-  const retiring =
-    'cloudAgentSessionId' in query
-      ? await retiringWorkspaceClaimsCloudAgentSession(db, query)
-      : await queryRetiringHostedSession(db, {
-          kiloUserId: query.kiloUserId,
-          kiloSessionId: query.kiloSessionId,
-          organizationId: query.expectedOrganizationId,
-        });
-  if (retiring) return { status: 'denied', reason: 'retiring' };
+  try {
+    if (
+      query.kiloSessionId !== undefined &&
+      (await queryRetiringHostedSession(db, {
+        kiloUserId: query.kiloUserId,
+        kiloSessionId: query.kiloSessionId,
+        organizationId: query.expectedOrganizationId,
+      }))
+    ) {
+      return { status: 'denied', reason: 'retiring' };
+    }
+    if (
+      await retiringWorkspaceClaimsCloudAgentSession(db, {
+        kiloUserId: query.kiloUserId,
+        ...(query.cloudAgentSessionId === undefined
+          ? {}
+          : { cloudAgentSessionId: query.cloudAgentSessionId }),
+        ...(query.expectedOrganizationId === undefined
+          ? {}
+          : { expectedOrganizationId: query.expectedOrganizationId }),
+      })
+    ) {
+      return { status: 'denied', reason: 'retiring' };
+    }
+  } catch {
+    logHostedResolutionFailure('retirement', 'lookup_failed');
+    return { status: 'denied', reason: 'unavailable' };
+  }
 
-  let syncOutcome: HostedSessionLookupOutcome | null = null;
+  let syncOutcome: HostedSessionLookupOutcome;
   try {
     syncOutcome = await readSessionSyncOutcome(db, query, readSessionSync, expectedTenant);
   } catch {
+    logHostedResolutionFailure('session_sync', 'unavailable');
     return { status: 'denied', reason: 'unavailable' };
   }
   if (syncOutcome.kind === 'resolved') {
-    return { status: 'resolved', identity: syncOutcome.identity, source: 'session_sync' };
+    const identity = syncOutcome.identity;
+    try {
+      if (
+        await hasCommittedHostedDelete(db, {
+          kiloSessionId: identity.kiloSessionId,
+          ...(identity.cloudAgentSessionId === null
+            ? {}
+            : { cloudAgentSessionId: identity.cloudAgentSessionId }),
+        })
+      ) {
+        return { status: 'denied', reason: 'deleted' };
+      }
+    } catch {
+      logHostedResolutionFailure('delete_ledger', 'lookup_failed');
+      return { status: 'denied', reason: 'unavailable' };
+    }
+    const identityOrganizationId =
+      identity.tenant.type === 'organization'
+        ? identity.tenant.id
+        : query.expectedOrganizationId === undefined
+          ? null
+          : query.expectedOrganizationId;
+    try {
+      if (
+        await queryRetiringHostedSession(db, {
+          kiloUserId: query.kiloUserId,
+          kiloSessionId: identity.kiloSessionId,
+          organizationId: identityOrganizationId,
+        })
+      ) {
+        return { status: 'denied', reason: 'retiring' };
+      }
+      if (
+        await retiringWorkspaceClaimsCloudAgentSession(db, {
+          kiloUserId: query.kiloUserId,
+          ...(identity.cloudAgentSessionId === null
+            ? {}
+            : { cloudAgentSessionId: identity.cloudAgentSessionId }),
+          ...(identityOrganizationId === null
+            ? { expectedOrganizationId: null }
+            : { expectedOrganizationId: identityOrganizationId }),
+        })
+      ) {
+        return { status: 'denied', reason: 'retiring' };
+      }
+    } catch {
+      logHostedResolutionFailure('retirement', 'lookup_failed');
+      return { status: 'denied', reason: 'unavailable' };
+    }
+    return { status: 'resolved', identity, source: 'session_sync' };
   }
   if (syncOutcome.kind !== 'unknown') {
     return { status: 'denied', reason: syncOutcome.kind };
@@ -639,20 +966,45 @@ export async function resolveHostedSessionAccess(
   try {
     candidate = await queryLegacySessionCandidate(db, query);
   } catch {
+    logHostedResolutionFailure('legacy_candidate', 'lookup_failed');
     return { status: 'denied', reason: 'unavailable' };
   }
   if (candidate !== null) {
-    let retired: boolean;
+    if (
+      (query.kiloSessionId !== undefined && candidate.view.sessionId !== query.kiloSessionId) ||
+      (query.cloudAgentSessionId !== undefined &&
+        candidate.view.cloudAgentSessionId !== query.cloudAgentSessionId)
+    ) {
+      return { status: 'denied', reason: 'conflict' };
+    }
     try {
-      retired = await legacySessionRetirement(db, {
-        kiloUserId: query.kiloUserId,
-        kiloSessionId: candidate.view.sessionId,
-        organizationId: query.expectedOrganizationId,
-      });
+      if (
+        await hasCommittedHostedDelete(db, {
+          kiloSessionId: candidate.view.sessionId,
+          ...(candidate.view.cloudAgentSessionId === null
+            ? {}
+            : { cloudAgentSessionId: candidate.view.cloudAgentSessionId }),
+        })
+      ) {
+        return { status: 'denied', reason: 'deleted' };
+      }
     } catch {
+      logHostedResolutionFailure('delete_ledger', 'lookup_failed');
       return { status: 'denied', reason: 'unavailable' };
     }
-    if (retired) return { status: 'denied', reason: 'retiring' };
+    try {
+      if (
+        await legacySessionRetirement(db, {
+          kiloUserId: query.kiloUserId,
+          kiloSessionId: candidate.view.sessionId,
+        })
+      ) {
+        return { status: 'denied', reason: 'retiring' };
+      }
+    } catch {
+      logHostedResolutionFailure('legacy_retirement', 'lookup_failed');
+      return { status: 'denied', reason: 'unavailable' };
+    }
   }
   const evidence = classifyLegacySessionEvidence(candidate?.view ?? null, {
     historicalEvidence: options.legacyHistoricalEvidence === true,
@@ -1061,13 +1413,10 @@ async function queryAccessibleSession(
         };
       }
     }
-    // A session whose workspace deletion started must never fall through to the legacy row.
-    if (await retiringWorkspaceClaimsCloudAgentSession(db, query)) return null;
     return queryLegacyAccessibleSession(db, query);
   }
 
-  // A descendant/child session is not a manifest member; callers that need rowless descendant
-  // access use `resolveHostedSessionAccess`, which reads Session Sync's native lineage.
+  // A child session is not a manifest member: the legacy row is the only place that records it.
   const workspace = await readManifestWorkspaceForKiloSession(db, query);
   if (workspace !== null) {
     const member = manifestMembers(workspace.session_manifest).find(
@@ -1084,16 +1433,6 @@ async function queryAccessibleSession(
         cloudAgentSessionScopeId: member.cloudAgentSessionId,
       };
     }
-  }
-  // A retirement row or a workspace deletion that still names this session is authoritative.
-  if (
-    await queryRetiringHostedSession(db, {
-      kiloUserId: query.kiloUserId,
-      kiloSessionId: query.kiloSessionId,
-      organizationId: query.expectedOrganizationId,
-    })
-  ) {
-    return null;
   }
   return queryLegacyAccessibleSession(db, query);
 }

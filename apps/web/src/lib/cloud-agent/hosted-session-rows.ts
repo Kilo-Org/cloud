@@ -386,21 +386,43 @@ async function hydrateHostedRow(
   if (base === null) return null;
   const runs = await readLatestSessionRuns(database, [cloudAgentSessionId]);
   const run = runs.get(cloudAgentSessionId);
-  const [shared] = await database
-    .select({ publicId: shared_cloud_agent_sessions.public_id })
+  const [sharedRow] = await database
+    .select({
+      publicId: shared_cloud_agent_sessions.public_id,
+      kiloUserId: shared_cloud_agent_sessions.kilo_user_id,
+      sessionId: shared_cloud_agent_sessions.session_id,
+      organizationId: shared_cloud_agent_sessions.organization_id,
+      cloudAgentSessionId: shared_cloud_agent_sessions.cloud_agent_session_id,
+    })
     .from(shared_cloud_agent_sessions)
     .where(
       and(
+        eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+        eq(shared_cloud_agent_sessions.session_id, summary.sessionID),
         eq(shared_cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId),
+        organizationId === null
+          ? isNull(shared_cloud_agent_sessions.organization_id)
+          : eq(shared_cloud_agent_sessions.organization_id, organizationId),
         isNull(shared_cloud_agent_sessions.revoked_at)
       )
     )
     .orderBy(shared_cloud_agent_sessions.created_at)
     .limit(1);
+  const shared =
+    sharedRow !== undefined &&
+    sharedRow.kiloUserId === userId &&
+    sharedRow.sessionId === summary.sessionID &&
+    sharedRow.cloudAgentSessionId === cloudAgentSessionId &&
+    sharedRow.organizationId === organizationId
+      ? sharedRow
+      : undefined;
   // Cost keeps its dual-written source until a Session Sync replacement exists, and sessions
   // created before generated titles were mirrored to Session Sync keep their legacy title here.
-  const [legacy] = await database
+  // The strict resolver uses this metadata only from an exact tenant and runtime-id binding.
+  const [legacyRow] = await database
     .select({
+      organizationId: cli_sessions_v2.organization_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
       totalCostMicrodollars: cli_sessions_v2.total_cost_microdollars,
       title: cli_sessions_v2.title,
     })
@@ -408,10 +430,20 @@ async function hydrateHostedRow(
     .where(
       and(
         eq(cli_sessions_v2.session_id, summary.sessionID),
-        eq(cli_sessions_v2.kilo_user_id, userId)
+        eq(cli_sessions_v2.kilo_user_id, userId),
+        organizationId === null
+          ? isNull(cli_sessions_v2.organization_id)
+          : eq(cli_sessions_v2.organization_id, organizationId),
+        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId)
       )
     )
     .limit(1);
+  const legacy =
+    legacyRow !== undefined &&
+    legacyRow.organizationId === organizationId &&
+    legacyRow.cloudAgentSessionId === cloudAgentSessionId
+      ? legacyRow
+      : undefined;
   const resolvedTitle =
     summary.title !== null && summary.title.trim() !== '' && !isDefaultSessionTitle(summary.title)
       ? summary.title
@@ -435,22 +467,93 @@ async function hydrateHostedRow(
 async function readLegacyHostedRowForFallback(
   database: Database,
   userId: string,
-  session: { kiloSessionId: string; organizationId: string | null }
+  session: { kiloSessionId: string; organizationId: string | null },
+  cloudAgentSessionId?: string | null
 ): Promise<CliSessionV2 | null> {
+  const conditions = [
+    eq(cli_sessions_v2.session_id, session.kiloSessionId),
+    eq(cli_sessions_v2.kilo_user_id, userId),
+    session.organizationId === null
+      ? isNull(cli_sessions_v2.organization_id)
+      : eq(cli_sessions_v2.organization_id, session.organizationId),
+  ];
+  if (cloudAgentSessionId !== undefined) {
+    conditions.push(
+      cloudAgentSessionId === null
+        ? isNull(cli_sessions_v2.cloud_agent_session_id)
+        : eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId)
+    );
+  }
   const [row] = await database
     .select()
     .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.session_id, session.kiloSessionId),
-        eq(cli_sessions_v2.kilo_user_id, userId),
-        session.organizationId === null
-          ? isNull(cli_sessions_v2.organization_id)
-          : eq(cli_sessions_v2.organization_id, session.organizationId)
-      )
-    )
+    .where(and(...conditions))
     .limit(1);
   return row ?? null;
+}
+
+async function hydrateManifestLegacyRow(
+  database: Database,
+  userId: string,
+  identity: HostedSessionIdentity,
+  legacyRow: CliSessionV2
+): Promise<HostedSessionRow> {
+  const cloudAgentSessionId = identity.cloudAgentSessionId;
+  if (cloudAgentSessionId === null) {
+    throw new Error('A hosted manifest identity requires a Cloud Agent session id');
+  }
+  const organizationId = identity.tenant.type === 'organization' ? identity.tenant.id : null;
+  const placement =
+    identity.lineage.kind === 'workspace'
+      ? await findManifestWorkspaceForCloudAgentSession(
+          database,
+          { userId, organizationId },
+          cloudAgentSessionId
+        )
+      : null;
+  const runs = await readLatestSessionRuns(database, [cloudAgentSessionId]);
+  const run = runs.get(cloudAgentSessionId);
+  const [sharedRow] = await database
+    .select({
+      publicId: shared_cloud_agent_sessions.public_id,
+      kiloUserId: shared_cloud_agent_sessions.kilo_user_id,
+      sessionId: shared_cloud_agent_sessions.session_id,
+      organizationId: shared_cloud_agent_sessions.organization_id,
+      cloudAgentSessionId: shared_cloud_agent_sessions.cloud_agent_session_id,
+    })
+    .from(shared_cloud_agent_sessions)
+    .where(
+      and(
+        eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+        eq(shared_cloud_agent_sessions.session_id, identity.kiloSessionId),
+        eq(shared_cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId),
+        organizationId === null
+          ? isNull(shared_cloud_agent_sessions.organization_id)
+          : eq(shared_cloud_agent_sessions.organization_id, organizationId),
+        isNull(shared_cloud_agent_sessions.revoked_at)
+      )
+    )
+    .orderBy(shared_cloud_agent_sessions.created_at)
+    .limit(1);
+  const shared =
+    sharedRow !== undefined &&
+    sharedRow.kiloUserId === userId &&
+    sharedRow.sessionId === identity.kiloSessionId &&
+    sharedRow.cloudAgentSessionId === cloudAgentSessionId &&
+    sharedRow.organizationId === organizationId
+      ? sharedRow
+      : undefined;
+  return {
+    ...legacyRow,
+    cloud_agent_worktree_id:
+      identity.lineage.kind === 'workspace'
+        ? identity.lineage.worktreeId
+        : (legacyRow.cloud_agent_worktree_id ?? placement?.worktreeId ?? null),
+    public_id: shared?.publicId ?? null,
+    latest_run_status: run?.latestRunStatus ?? null,
+    latest_run_failure_kind: run?.latestRunFailureKind ?? null,
+    latest_run_terminal_at: run?.latestRunTerminalAt ?? null,
+  };
 }
 
 export async function resolveHostedSessionRow(
@@ -459,34 +562,39 @@ export async function resolveHostedSessionRow(
   readSessionSync: SessionSyncIdentityReader = hostedSessionIdentityReader
 ): Promise<HostedSessionRowResolution> {
   const { identity } = query;
-  const accessQuery =
-    identity.cloudAgentSessionId !== undefined
-      ? {
-          kiloUserId: query.userId,
-          cloudAgentSessionId: identity.cloudAgentSessionId,
-          ...(query.expectedOrganizationId === undefined
-            ? {}
-            : { expectedOrganizationId: query.expectedOrganizationId }),
-        }
-      : identity.sessionId !== undefined
-        ? {
-            kiloUserId: query.userId,
-            kiloSessionId: identity.sessionId,
-            ...(query.expectedOrganizationId === undefined
-              ? {}
-              : { expectedOrganizationId: query.expectedOrganizationId }),
-          }
-        : null;
-  if (accessQuery === null) {
+  if (identity.sessionId === undefined && identity.cloudAgentSessionId === undefined) {
     return { status: 'denied', reason: 'unknown_without_historical_evidence' };
   }
+  const accessQuery = {
+    kiloUserId: query.userId,
+    ...(identity.sessionId === undefined ? {} : { kiloSessionId: identity.sessionId }),
+    ...(identity.cloudAgentSessionId === undefined
+      ? {}
+      : { cloudAgentSessionId: identity.cloudAgentSessionId }),
+    ...(query.expectedOrganizationId === undefined
+      ? {}
+      : { expectedOrganizationId: query.expectedOrganizationId }),
+  };
   const resolution = await resolveHostedSessionAccess(database, accessQuery, readSessionSync, {
     legacyHistoricalEvidence: query.legacyHistoricalEvidence,
   });
   if (resolution.status === 'denied') return resolution;
   if (resolution.status === 'fallback') {
-    const row = await readLegacyHostedRowForFallback(database, query.userId, resolution.session);
+    const row = await readLegacyHostedRowForFallback(
+      database,
+      query.userId,
+      resolution.session,
+      identity.cloudAgentSessionId
+    );
     if (row === null) return { status: 'denied', reason: 'unavailable' };
+    if (
+      row.session_id !== resolution.session.kiloSessionId ||
+      row.organization_id !== resolution.session.organizationId ||
+      (identity.cloudAgentSessionId !== undefined &&
+        row.cloud_agent_session_id !== identity.cloudAgentSessionId)
+    ) {
+      return { status: 'denied', reason: 'conflict' };
+    }
     if (resolution.basis === 'confirmed_local_cli' || row.cloud_agent_session_id === null) {
       return { status: 'local_cli', sessionID: row.session_id };
     }
@@ -516,6 +624,43 @@ export async function resolveHostedSessionRow(
       lineage: resolution.identity.lineage,
     };
   }
+  if (resolution.identity.summary === undefined) {
+    if (resolution.legacyFallbackBasis === undefined) {
+      return { status: 'denied', reason: 'unknown_without_historical_evidence' };
+    }
+    const organizationId =
+      resolution.identity.tenant.type === 'organization' ? resolution.identity.tenant.id : null;
+    const legacyRow = await readLegacyHostedRowForFallback(
+      database,
+      query.userId,
+      { kiloSessionId: resolution.identity.kiloSessionId, organizationId },
+      resolution.identity.cloudAgentSessionId
+    );
+    if (legacyRow === null) {
+      return { status: 'denied', reason: 'unknown_without_historical_evidence' };
+    }
+    if (
+      legacyRow.session_id !== resolution.identity.kiloSessionId ||
+      legacyRow.kilo_user_id !== query.userId ||
+      legacyRow.organization_id !== organizationId ||
+      legacyRow.cloud_agent_session_id !== resolution.identity.cloudAgentSessionId
+    ) {
+      return { status: 'denied', reason: 'conflict' };
+    }
+    const row = await hydrateManifestLegacyRow(
+      database,
+      query.userId,
+      resolution.identity,
+      legacyRow
+    );
+    return {
+      status: 'resolved',
+      row,
+      organizationId,
+      lineage: resolution.identity.lineage,
+      source: resolution.source,
+    };
+  }
   const row = await hydrateHostedRow(database, query.userId, resolution.identity);
   if (row === null) {
     return { status: 'denied', reason: 'unknown_without_historical_evidence' };
@@ -532,9 +677,6 @@ export async function resolveHostedSessionRow(
 /**
  * One hosted session in the shape of a `cli_sessions_v2` row, for the readers that still hand that
  * shape to clients. A local CLI summary (no Cloud Agent runtime) is not a hosted session.
- *
- * Transitional compatibility reader for existing callers; migrated readers use the strict
- * `resolveHostedSessionRow` contract above.
  */
 export async function readHostedSessionRow(
   database: Database,

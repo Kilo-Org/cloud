@@ -1,14 +1,15 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  operation_ledgers,
   organizations,
 } from '@kilocode/db/schema';
 
 import {
   lookupAdminSessionBinding,
-  queryAccessibleCloudAgentSession,
   queryRetiringHostedSession,
   resolveHostedSessionAccess,
   type SessionSyncIdentityReader,
@@ -37,23 +38,17 @@ const summary = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-function fakeDb(plan: Map<unknown, unknown[][]>) {
-  const tables = new Map<unknown, { name: string; queue: unknown[][] }>();
-  const names: Record<string, string> = {
-    cli_sessions_v2: 'cli_sessions_v2',
-    cloud_agent_worktrees: 'cloud_agent_worktrees',
-    cli_session_retirements: 'cli_session_retirements',
-    organizations: 'organizations',
-  };
-  for (const [table, queue] of plan) {
-    tables.set(table, { name: names[String(table)] ?? 'unknown', queue: [...queue] });
-  }
+function fakeDb(plan: Map<unknown, unknown[][]>, failures: Map<unknown, Error> = new Map()) {
+  const tables = new Map<unknown, unknown[][]>();
+  for (const [table, queue] of plan) tables.set(table, [...queue]);
   const selected: string[] = [];
+  const whereConditions: Array<{ table: string; condition: unknown }> = [];
   const tableName = (table: unknown): string => {
     for (const [name, value] of Object.entries({
       cli_sessions_v2,
       cloud_agent_worktrees,
       cli_session_retirements,
+      operation_ledgers,
       organizations,
     })) {
       if (value === table) return name;
@@ -67,7 +62,7 @@ function fakeDb(plan: Map<unknown, unknown[][]>) {
       const chain: {
         from: (value: unknown) => typeof chain;
         leftJoin: () => typeof chain;
-        where: () => typeof chain;
+        where: (condition: unknown) => typeof chain;
         orderBy: () => typeof chain;
         limit: (count: number) => Promise<unknown[]>;
       } = {
@@ -78,18 +73,23 @@ function fakeDb(plan: Map<unknown, unknown[][]>) {
           return chain;
         },
         leftJoin: () => chain,
-        where: () => chain,
+        where: condition => {
+          whereConditions.push({ table: tableKey, condition });
+          return chain;
+        },
         orderBy: () => chain,
         limit: async count => {
-          const entry = tables.get(table);
-          const rows = entry?.queue.shift() ?? [];
+          const failure = failures.get(table);
+          if (failure !== undefined) throw failure;
+          const queue = tables.get(table);
+          const rows = queue?.shift() ?? [];
           return rows.slice(0, count);
         },
       };
       return chain;
     }),
   };
-  return { db, selected };
+  return { db, selected, whereConditions };
 }
 
 function readerReturning(...responses: unknown[]) {
@@ -238,7 +238,7 @@ describe('resolveHostedSessionAccess', () => {
     const { readSessionSync } = readerReturning(
       live(
         { sessionID: CHILD, cloudAgentSessionId: null },
-        { kind: 'descendant', parentSessionId: KILO }
+        { kind: 'descendant', parentSessionId: KILO, rootCloudAgentSessionId: CLOUD }
       )
     );
 
@@ -254,10 +254,148 @@ describe('resolveHostedSessionAccess', () => {
       identity: {
         kiloSessionId: CHILD,
         cloudAgentSessionId: null,
-        lineage: { kind: 'descendant', parentSessionId: KILO },
+        cloudAgentSessionScopeId: CLOUD,
+        lineage: {
+          kind: 'descendant',
+          parentSessionId: KILO,
+          rootCloudAgentSessionId: CLOUD,
+        },
       },
     });
     expect(selected).not.toContain('cli_sessions_v2');
+  });
+
+  it('proves the root scope of a scoped descendant and rejects a different root', async () => {
+    const valid = fakeDb(new Map<unknown, unknown[][]>());
+    const validReader = readerReturning(
+      live(
+        { sessionID: CHILD, cloudAgentSessionId: null },
+        { kind: 'descendant', parentSessionId: KILO, rootCloudAgentSessionId: CLOUD }
+      )
+    );
+    await expect(
+      resolveHostedSessionAccess(
+        valid.db as never,
+        {
+          kiloUserId: USER,
+          kiloSessionId: CHILD,
+          expectedCloudAgentSessionScopeId: CLOUD,
+        },
+        validReader.readSessionSync
+      )
+    ).resolves.toMatchObject({
+      status: 'resolved',
+      identity: {
+        kiloSessionId: CHILD,
+        cloudAgentSessionScopeId: CLOUD,
+        lineage: {
+          kind: 'descendant',
+          parentSessionId: KILO,
+          rootCloudAgentSessionId: CLOUD,
+        },
+      },
+    });
+
+    const wrongRoot = fakeDb(new Map<unknown, unknown[][]>());
+    const wrongRootReader = readerReturning(
+      live(
+        { sessionID: CHILD, cloudAgentSessionId: null },
+        {
+          kind: 'descendant',
+          parentSessionId: KILO,
+          rootCloudAgentSessionId: OTHER_CLOUD,
+        }
+      )
+    );
+    await expect(
+      resolveHostedSessionAccess(
+        wrongRoot.db as never,
+        {
+          kiloUserId: USER,
+          kiloSessionId: CHILD,
+          expectedCloudAgentSessionScopeId: CLOUD,
+        },
+        wrongRootReader.readSessionSync
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'conflict' });
+
+    const unproven = fakeDb(new Map<unknown, unknown[][]>());
+    const unprovenReader = readerReturning(
+      live(
+        { sessionID: CHILD, cloudAgentSessionId: null },
+        { kind: 'descendant', parentSessionId: KILO, rootCloudAgentSessionId: null }
+      )
+    );
+    await expect(
+      resolveHostedSessionAccess(
+        unproven.db as never,
+        {
+          kiloUserId: USER,
+          kiloSessionId: CHILD,
+          expectedCloudAgentSessionScopeId: CLOUD,
+        },
+        unprovenReader.readSessionSync
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'conflict' });
+  });
+
+  it('fails closed when both identifiers contradict the manifest, Session Sync or legacy row', async () => {
+    const manifestConflict = fakeDb(
+      new Map<unknown, unknown[][]>([[cloud_agent_worktrees, [[manifestRow()]]]])
+    );
+    const manifestReader = readerReturning(live());
+    await expect(
+      resolveHostedSessionAccess(
+        manifestConflict.db as never,
+        {
+          kiloUserId: USER,
+          kiloSessionId: KILO,
+          cloudAgentSessionId: OTHER_CLOUD,
+        },
+        manifestReader.readSessionSync
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'conflict' });
+    expect(manifestConflict.selected).not.toContain('cli_sessions_v2');
+
+    const syncConflict = fakeDb(new Map<unknown, unknown[][]>());
+    const syncReader = readerReturning(live());
+    await expect(
+      resolveHostedSessionAccess(
+        syncConflict.db as never,
+        {
+          kiloUserId: USER,
+          kiloSessionId: KILO,
+          cloudAgentSessionId: OTHER_CLOUD,
+        },
+        syncReader.readSessionSync
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'conflict' });
+    expect(syncReader.requests).toEqual([
+      {
+        userID: USER,
+        sessionID: KILO,
+        cloudAgentSessionId: OTHER_CLOUD,
+      },
+    ]);
+
+    const legacyConflict = fakeDb(
+      new Map<unknown, unknown[][]>([
+        [cli_sessions_v2, [[legacyRow({ cloudAgentSessionId: CLOUD })]]],
+      ])
+    );
+    const legacyReader = readerReturning({ outcome: 'absent' });
+    await expect(
+      resolveHostedSessionAccess(
+        legacyConflict.db as never,
+        {
+          kiloUserId: USER,
+          kiloSessionId: KILO,
+          cloudAgentSessionId: OTHER_CLOUD,
+        },
+        legacyReader.readSessionSync,
+        { legacyHistoricalEvidence: true }
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'conflict' });
   });
 
   it.each([
@@ -454,23 +592,149 @@ describe('resolveHostedSessionAccess', () => {
     expect(result).toEqual({ status: 'denied', reason: 'wrong_tenant' });
   });
 
-  it('fails closed when Session Sync is unavailable even for a manifest chat', async () => {
+  it('fails closed when Session Sync is unavailable even for a manifest chat with historical evidence', async () => {
     const plan = new Map<unknown, unknown[][]>([[cloud_agent_worktrees, [[manifestRow()]]]]);
-    const { db } = fakeDb(plan);
+    const { db, selected } = fakeDb(plan);
     const { readSessionSync } = readerReturning({ ok: false, status: 503, code: 'http_error' });
 
     await expect(
       resolveHostedSessionAccess(
         db as never,
         { kiloUserId: USER, kiloSessionId: KILO },
-        readSessionSync
+        readSessionSync,
+        { legacyHistoricalEvidence: true }
       )
     ).resolves.toEqual({ status: 'denied', reason: 'unavailable' });
+    expect(selected).not.toContain('cli_sessions_v2');
+  });
+
+  it('denies a live index entry when a committed hosted delete record exists by either identifier', async () => {
+    for (const query of [
+      { kiloUserId: USER, kiloSessionId: KILO },
+      { kiloUserId: USER, cloudAgentSessionId: CLOUD },
+    ]) {
+      const fake = fakeDb(
+        new Map<unknown, unknown[][]>([[operation_ledgers, [[{ id: 'ledger-1' }]]]])
+      );
+      const { readSessionSync, requests } = readerReturning(live());
+      await expect(
+        resolveHostedSessionAccess(fake.db as never, query, readSessionSync)
+      ).resolves.toEqual({ status: 'denied', reason: 'deleted' });
+      expect(requests).toEqual([]);
+      expect(fake.selected).not.toContain('cli_sessions_v2');
+    }
+  });
+
+  it('checks the canonical Kilo session retirement after a runtime-id lookup by creator and session', async () => {
+    const fake = fakeDb(
+      new Map<unknown, unknown[][]>([[cli_session_retirements, [[{ sessionId: KILO }]]]])
+    );
+    const { readSessionSync } = readerReturning(live());
+    await expect(
+      resolveHostedSessionAccess(
+        fake.db as never,
+        { kiloUserId: USER, cloudAgentSessionId: CLOUD },
+        readSessionSync
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'retiring' });
+
+    const dialect = new PgDialect();
+    const clauses = fake.whereConditions
+      .filter(entry => entry.table === 'cli_session_retirements')
+      .map(entry => dialect.sqlToQuery(entry.condition as never));
+    expect(clauses.length).toBeGreaterThan(0);
+    const sqlText = clauses.map(clause => clause.sql).join(' ');
+    expect(sqlText).toContain('"cli_session_retirements"."kilo_user_id" =');
+    expect(sqlText).toContain('"cli_session_retirements"."session_id" =');
+    expect(clauses.flatMap(clause => clause.params)).toEqual(expect.arrayContaining([USER, KILO]));
+  });
+
+  it('authorizes an exact-match legacy row for a manifest chat when Session Sync reports absence and evidence is supplied', async () => {
+    const plan = () =>
+      new Map<unknown, unknown[][]>([
+        [cloud_agent_worktrees, [[manifestRow()]]],
+        [cli_sessions_v2, [[legacyRow({ cloudAgentSessionId: CLOUD })]]],
+      ]);
+    const { readSessionSync } = readerReturning({ outcome: 'absent' }, { outcome: 'absent' });
+
+    const withoutEvidence = fakeDb(plan());
+    await expect(
+      resolveHostedSessionAccess(
+        withoutEvidence.db as never,
+        { kiloUserId: USER, kiloSessionId: KILO },
+        readSessionSync
+      )
+    ).resolves.toMatchObject({
+      status: 'resolved',
+      source: 'worktree_manifest',
+      identity: { kiloSessionId: KILO, cloudAgentSessionId: CLOUD },
+    });
+    expect(withoutEvidence.selected).not.toContain('cli_sessions_v2');
+
+    const withEvidence = fakeDb(plan());
+    await expect(
+      resolveHostedSessionAccess(
+        withEvidence.db as never,
+        { kiloUserId: USER, kiloSessionId: KILO },
+        readSessionSync,
+        { legacyHistoricalEvidence: true }
+      )
+    ).resolves.toMatchObject({
+      status: 'resolved',
+      source: 'worktree_manifest',
+      legacyFallbackBasis: 'confirmed_historical',
+      identity: { kiloSessionId: KILO, cloudAgentSessionId: CLOUD },
+    });
+  });
+
+  it('logs a countable privacy-safe event when a legacy candidate or retirement lookup fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const legacyFailure = fakeDb(
+      new Map(),
+      new Map([[cli_sessions_v2, new Error(`secret failure for ${USER} ${KILO}`)]])
+    );
+    await expect(
+      resolveHostedSessionAccess(
+        legacyFailure.db as never,
+        { kiloUserId: USER, kiloSessionId: KILO },
+        readerReturning({ outcome: 'absent' }).readSessionSync
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'unavailable' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = String(warn.mock.calls[0]?.[0]);
+    expect(JSON.parse(logged)).toEqual({
+      event: 'hosted_session_access_resolution_failed',
+      step: 'legacy_candidate',
+      reason: 'lookup_failed',
+    });
+    expect(logged).not.toContain(USER);
+    expect(logged).not.toContain(KILO);
+    expect(logged).not.toContain('secret');
+
+    warn.mockClear();
+    const retirementFailure = fakeDb(
+      new Map(),
+      new Map([[cli_session_retirements, new Error(`secret failure for ${USER}`)]])
+    );
+    await expect(
+      resolveHostedSessionAccess(
+        retirementFailure.db as never,
+        { kiloUserId: USER, kiloSessionId: KILO },
+        readerReturning({ outcome: 'absent' }).readSessionSync
+      )
+    ).resolves.toEqual({ status: 'denied', reason: 'unavailable' });
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+      event: 'hosted_session_access_resolution_failed',
+      step: 'retirement',
+      reason: 'lookup_failed',
+    });
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain(USER);
+    warn.mockRestore();
   });
 });
 
 describe('queryRetiringHostedSession', () => {
-  it('reports a retirement row or a deleting workspace that still names the session', async () => {
+  it('reports a retirement row owned by the creator or a deleting workspace that still names the session', async () => {
     const retirement = fakeDb(
       new Map<unknown, unknown[][]>([[cli_session_retirements, [[{ sessionId: KILO }]]]])
     );
@@ -478,9 +742,15 @@ describe('queryRetiringHostedSession', () => {
       queryRetiringHostedSession(retirement.db as never, {
         kiloUserId: USER,
         kiloSessionId: KILO,
-        organizationId: null,
+        organizationId: ORG,
       })
     ).resolves.toBe(true);
+    const dialect = new PgDialect();
+    const retirementQuery = retirement.whereConditions
+      .filter(entry => entry.table === 'cli_session_retirements')
+      .map(entry => dialect.sqlToQuery(entry.condition as never));
+    expect(retirementQuery[0]?.sql).toContain('"cli_session_retirements"."kilo_user_id" =');
+    expect(retirementQuery[0]?.sql).toContain('"cli_session_retirements"."session_id" =');
 
     const workspace = fakeDb(
       new Map<unknown, unknown[][]>([
@@ -495,24 +765,6 @@ describe('queryRetiringHostedSession', () => {
         organizationId: null,
       })
     ).resolves.toBe(true);
-  });
-});
-
-describe('queryAccessibleCloudAgentSession retirement guard', () => {
-  it('does not fall back to cli_sessions_v2 for a deleting workspace session', async () => {
-    const fake = fakeDb(
-      new Map<unknown, unknown[][]>([
-        [cloud_agent_worktrees, [[], [manifestRow({ deletion_started_at: '2026-01-01' })]]],
-      ])
-    );
-    await expect(
-      queryAccessibleCloudAgentSession(fake.db as never, {
-        kiloUserId: USER,
-        cloudAgentSessionId: CLOUD,
-        expectedOrganizationId: null,
-      })
-    ).resolves.toBeNull();
-    expect(fake.selected).not.toContain('cli_sessions_v2');
   });
 });
 

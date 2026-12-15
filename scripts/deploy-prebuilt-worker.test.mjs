@@ -32,7 +32,8 @@ test('runWranglerDeployWithRetry retries transient Cloudflare metadata error and
         return {
           status: 1,
           stdout: '',
-          stderr: '✘ [ERROR] Error Occurred: Unable to fetch bindings, routes, or services metadata from the dashboard.',
+          stderr:
+            '✘ [ERROR] Error Occurred: Unable to fetch bindings, routes, or services metadata from the dashboard.',
         };
       }
       return { status: 0, stdout: 'Deployed successfully\n', stderr: '' };
@@ -45,7 +46,11 @@ test('runWranglerDeployWithRetry retries transient Cloudflare metadata error and
   assert.equal(code, 0);
   assert.equal(calls, 2);
   assert.deepEqual(sleeps, [5000]);
-  assert.ok(stderr.some(line => line.includes('::warning::wrangler deploy failed with a transient error (attempt 1 of 3)')));
+  assert.ok(
+    stderr.some(line =>
+      line.includes('::warning::wrangler deploy failed with a transient error (attempt 1 of 3)')
+    )
+  );
 });
 
 test('runWranglerDeployWithRetry stops after maxAttempts on persistent transient error', () => {

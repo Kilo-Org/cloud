@@ -111,7 +111,7 @@ single_json() {
 
 retryable_oidc_curl_exit() {
   case $1 in
-    7 | 16 | 28 | 35 | 52 | 55 | 56 | 92) return 0 ;;
+    6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -124,14 +124,18 @@ fetch_oidc() {
     fail "No GitHub OIDC token: the job needs permissions: id-token: write"
   fi
   local attempt=1 raw="" status="" answer="" curl_rc=0 retry_base=2
+  local oidc_deadline=$((SECONDS + $1))
   if [[ ${STS_DEPLOY_TOKEN_TEST:-} == 1 && -n ${STS_DEPLOY_TOKEN_TEST_OIDC_RETRY_DELAY:-} ]]; then
     retry_base=$STS_DEPLOY_TOKEN_TEST_OIDC_RETRY_DELAY
   fi
   while :; do
     curl_rc=0
+    status=""
+    local remaining=$((oidc_deadline - SECONDS))
+    (( remaining > 0 )) || fail "GitHub did not issue an OIDC token"
     # Pass the bearer via stdin and ignore any runner curl config.
     raw=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
-      curl -q -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$1" -H @- -G \
+      curl -q -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$remaining" -H @- -G \
         --data-urlencode "audience=$AUDIENCE" -w '\n%{http_code}' "$ACTIONS_ID_TOKEN_REQUEST_URL") || curl_rc=$?
     if (( curl_rc == 0 )); then
       status=${raw##*$'\n'}
@@ -149,6 +153,10 @@ fetch_oidc() {
       fail "GitHub did not issue an OIDC token"
     fi
     local wait_seconds=$((retry_base * attempt))
+    remaining=$((oidc_deadline - SECONDS))
+    if (( remaining <= wait_seconds )); then
+      fail "GitHub did not issue an OIDC token"
+    fi
     printf '::warning::GitHub OIDC token request failed (attempt %d of %d, status=%s, curl=%d); retrying in %ds\n' \
       "$attempt" "$OIDC_MAX_ATTEMPTS" "${status:-none}" "$curl_rc" "$wait_seconds" >&2
     (( wait_seconds > 0 )) && sleep "$wait_seconds"

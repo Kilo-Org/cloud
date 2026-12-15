@@ -2273,6 +2273,43 @@ describe('organizations settings trpc router', () => {
         ).resolves.toMatchObject({ available: true, disable_new_models: true });
       });
 
+      it.each([true, false])(
+        'rejects enabling the policy with an active Auto tier (fallback: %s)',
+        async fallback => {
+          const caller = await createCallerForUser(owner.id);
+          await mutateOrganizationSettings(testOrganization.id, () => ({
+            default_model: 'kilo-auto/org',
+            org_auto_model: {
+              fallback_model: fallback ? 'kilo-auto/balanced' : 'openai/gpt-4o',
+              routes: fallback ? { code: 'openai/gpt-4o' } : { code: 'kilo-auto/frontier' },
+            },
+          }));
+          await expect(
+            caller.organizations.settings.updateNewModelsPolicy({
+              organizationId: testOrganization.id,
+              disable_new_models: true,
+            })
+          ).rejects.toThrow('Organization Auto tier');
+          expect(
+            (await getOrganizationById(testOrganization.id))?.settings.disable_new_models
+          ).toBeUndefined();
+          expect(await auditMessages(testOrganization.id)).toEqual([]);
+        }
+      );
+
+      it('allows disabling new models when an Auto tier is configured but inactive', async () => {
+        await mutateOrganizationSettings(testOrganization.id, () => ({
+          org_auto_model: { fallback_model: 'kilo-auto/balanced', routes: {} },
+        }));
+        const caller = await createCallerForUser(owner.id);
+        await expect(
+          caller.organizations.settings.updateNewModelsPolicy({
+            organizationId: testOrganization.id,
+            disable_new_models: true,
+          })
+        ).resolves.toMatchObject({ settings: { disable_new_models: true } });
+      });
+
       it('saves the policy and records an audit log', async () => {
         const caller = await createCallerForUser(owner.id);
 

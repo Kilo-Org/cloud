@@ -114,6 +114,11 @@ describe('Organization Auto tier eligibility', () => {
   test.each([
     { name: 'explicitly empty list', settings: { model_allow_list: [] }, allowed: false },
     {
+      name: 'new models disabled before the first sync',
+      settings: { disable_new_models: true, model_allow_list: ['a/x'] },
+      allowed: false,
+    },
+    {
       name: 'uninitialized legacy restriction',
       settings: { model_deny_list: ['a/x'] },
       allowed: false,

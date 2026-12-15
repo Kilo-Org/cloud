@@ -20,31 +20,6 @@ export function readModelAllowList(settings: OrganizationSettings): readonly str
 }
 
 /**
- * Whether the organization has restricted models or providers, not whether a particular model
- * can run. A new model on neither list is unavailable until sync but isn't an admin restriction.
- * Use the recorded history to identify known exclusions, with the allow list winning conflicts.
- * Reports can scope exclusions to the current catalog; Auto and the pickers use saved policy
- * without fetching a snapshot or mistaking a member-filtered picker for the full catalog.
- */
-export function hasActiveOrganizationModelPolicy(
-  settings: OrganizationSettings | undefined,
-  catalogIds?: ReadonlySet<string>
-): boolean {
-  if (!settings) return false;
-  if (settings.provider_allow_list !== undefined) return true;
-  const stored = readModelAllowList(settings);
-  if (stored?.length === 0) return true;
-  const history = settings.model_deny_list ?? [];
-  if (!stored) return history.length > 0;
-  if (history.length === 0) return false;
-  const allowed = new Set(stored.map(normalizeModelId));
-  return history.some(entry => {
-    const id = normalizeModelId(entry);
-    return !allowed.has(id) && (!catalogIds || catalogIds.has(id));
-  });
-}
-
-/**
  * The normalized model ids an enterprise organization's model policy admits, or `undefined` when
  * the allow list does not apply: for any other plan, and for an enterprise organization whose list
  * is not initialized yet. That is a new enterprise organization, or one whose settings were

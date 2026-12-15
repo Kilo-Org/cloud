@@ -278,6 +278,15 @@ export async function validateOrganizationAutoTarget(
     };
   }
 
+  const restrictions = {
+    requireModelInCurrentSnapshot: organization.plan === 'enterprise',
+    providerAllowList:
+      organization.plan === 'enterprise' ? organization.settings.provider_allow_list : undefined,
+    modelDenyList:
+      organization.plan === 'enterprise' ? (organization.settings.model_deny_list ?? []) : [],
+    modelAllowList: getEnforcedModelAllowList(organization),
+  };
+
   if (normalizedModelId.startsWith('kilo-auto/')) {
     if (!isOrganizationAutoTargetModel(normalizedModelId)) {
       return {
@@ -323,15 +332,6 @@ export async function validateOrganizationAutoTarget(
     };
   }
 
-  const enterprise = organization.plan === 'enterprise';
-  const modelAllowList = getEnforcedModelAllowList(organization);
-  const restrictions: ModelRestrictions = {
-    requireModelInCurrentSnapshot: enterprise,
-    providerAllowList: enterprise ? organization.settings.provider_allow_list : undefined,
-    modelAllowList,
-    modelDenyList:
-      enterprise && !modelAllowList ? (organization.settings.model_deny_list ?? []) : [],
-  };
   if (!(await isAllowedAutoTarget(organization, restrictions, catalogModel.id, read))) {
     return {
       kind: 'error',

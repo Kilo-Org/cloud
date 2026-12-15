@@ -69,7 +69,7 @@ export const AdminOrganizationSchema = OrganizationSchema.extend({
   has_gitlab_integration: z.boolean(),
   has_slack_integration: z.boolean(),
   has_sso_configured: z.boolean(),
-  has_provider_controls: z.boolean().nullable(),
+  has_provider_controls: z.boolean(),
   has_data_privacy: z.boolean(),
 });
 

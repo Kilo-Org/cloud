@@ -166,7 +166,7 @@ describe('collectDeniedAutoRoutingModelIds', () => {
     expect(getCachedRoutingTable).not.toHaveBeenCalled();
   });
 
-  it('checks exact table candidates against the initialized list, ignoring stale and unrelated denials', async () => {
+  it('prefilters known baseline exclusions outside a stale table without overriding the allow list', async () => {
     jest.mocked(getCachedRoutingTable).mockResolvedValue({
       routes: {
         'implementation/code_generation': [
@@ -189,17 +189,20 @@ describe('collectDeniedAutoRoutingModelIds', () => {
     await expect(collectDeniedAutoRoutingModelIds(baseline, 'efficient')).resolves.toEqual([
       'new/model:free',
       'new/model',
+      'unrelated/model',
     ]);
   });
 
-  it('checks a worker pick directly when the cached routing table is missing', async () => {
+  it('prefilters known exclusions without a cached table and still checks unknown picks', async () => {
     jest.mocked(getCachedRoutingTable).mockResolvedValue(null);
     const baseline = policy({
       memberGrant: { mode: 'organization_baseline' },
       organizationModelAllowList: new Set(),
       organizationModelDenyList: ['unrelated/model'],
     });
-    await expect(collectDeniedAutoRoutingModelIds(baseline, 'frontier')).resolves.toEqual([]);
+    await expect(collectDeniedAutoRoutingModelIds(baseline, 'frontier')).resolves.toEqual([
+      'unrelated/model',
+    ]);
     await expect(deniedAutoRoutingCandidates(baseline, ['new/model'])).resolves.toEqual([
       'new/model',
     ]);
@@ -1307,18 +1310,23 @@ describe('deniedAutoRoutingCandidates policy exemptions', () => {
         .mockImplementation(async id =>
           id === bespoke ? ({ provider: { id: 'synthetic' } } as never) : null
         );
+      const baseline = policy({
+        memberGrant: { mode: 'organization_baseline' },
+        requireModelInCurrentSnapshot: true,
+        organizationModelAllowList: new Set(),
+        organizationModelDenyList: [custom, bespoke],
+        customLlmGrantee: { organizationId, groupIds: [] },
+      });
       await expect(
-        deniedAutoRoutingCandidates(
-          policy({
-            memberGrant: { mode: 'organization_baseline' },
-            requireModelInCurrentSnapshot: true,
-            organizationModelAllowList: new Set(),
-            organizationModelDenyList: [custom, bespoke],
-            customLlmGrantee: { organizationId, groupIds: [] },
-          }),
-          [custom, bespoke, 'other/model', 'kilo-auto/frontier']
-        )
+        deniedAutoRoutingCandidates(baseline, [
+          custom,
+          bespoke,
+          'other/model',
+          'kilo-auto/frontier',
+        ])
       ).resolves.toEqual(['other/model']);
+      jest.mocked(getCachedRoutingTable).mockResolvedValueOnce(null);
+      await expect(collectDeniedAutoRoutingModelIds(baseline, 'frontier')).resolves.toEqual([]);
     } finally {
       jest.mocked(getDirectByokModel).mockResolvedValue(null);
       await deleteCustomLlmForTest(custom);

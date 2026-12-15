@@ -112,11 +112,21 @@ export async function collectDeniedAutoRoutingModelIds(
   memo?: PolicyEvaluationMemo
 ): Promise<string[]> {
   if (!policyNeedsCandidateEvaluation(policy)) return [];
-  return deniedAutoRoutingCandidates(
-    policy,
-    candidateModelIdsFromTable(await getCachedRoutingTable(router)),
-    memo
-  );
+  const candidates = candidateModelIdsFromTable(await getCachedRoutingTable(router));
+  // The worker may have a newer table. Check known exclusions too, through the same
+  // evaluator so grants and exemptions still win. Private IDs never enter a built-in pool.
+  if (policy.memberGrant.mode === 'organization_baseline') {
+    for (const id of policy.organizationModelDenyList) {
+      if (
+        id.trim() &&
+        !policy.organizationModelAllowList?.has(id) &&
+        !isByokPrivateModelId(id.toLowerCase())
+      ) {
+        candidates.push(id);
+      }
+    }
+  }
+  return deniedAutoRoutingCandidates(policy, candidates, memo);
 }
 
 /**
@@ -197,15 +207,12 @@ export async function deniedAutoRoutingCandidates(
   await Promise.all(
     uniqueCandidates.map(async modelId => {
       const decision = await memo.getDecision(modelId);
-      if (decision.allowed) {
-        if (
-          !(await kiloRoutesExhausted(modelId, decision.eligibleProviderRoutes)) ||
-          (await keyServing(modelId, decision))
-        ) {
-          allowed.add(modelId);
-        } else {
-          directByokCandidates.push(modelId);
-        }
+      if (
+        decision.allowed &&
+        (!(await kiloRoutesExhausted(modelId, decision.eligibleProviderRoutes)) ||
+          (await keyServing(modelId, decision)))
+      ) {
+        allowed.add(modelId);
         return;
       }
       // A key cannot override a baseline model block. A selected grant can still admit a
@@ -217,7 +224,7 @@ export async function deniedAutoRoutingCandidates(
         return;
       }
       directByokCandidates.push(modelId);
-      if (allowsInferenceProviderUserByok(decision)) {
+      if (!decision.allowed && allowsInferenceProviderUserByok(decision)) {
         allowedForInferenceProviderUserByok.push(modelId);
       }
     })

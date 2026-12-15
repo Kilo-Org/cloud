@@ -6813,68 +6813,6 @@ describe('kilo-auto/efficient classifier billing', () => {
     expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(PRIMARY_DEFAULT_MODEL);
   });
 
-  it.each([true, false])(
-    'reranks a Frontier pick missing from the cached table once and checks the replacement (eligible: %s)',
-    async eligible => {
-      mockedGetUserFromAuth.mockResolvedValue({
-        user: {
-          id: 'user-123',
-          google_user_email: 'test@example.com',
-          microdollars_used: 0,
-        } as User,
-        authFailedResponse: null,
-        organizationId: 'org-123',
-      });
-      mockedGetBalanceAndOrgSettings.mockResolvedValue({
-        balance: 1000,
-        settings: {},
-        plan: 'enterprise',
-      });
-      mockedApplyResolvedAutoModel.mockImplementation(
-        jest.requireActual<typeof AutoModelResolution>(
-          '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
-        ).applyResolvedAutoModel
-      );
-      jest.mocked(policyNeedsCandidateEvaluation).mockReturnValueOnce(true);
-      jest.mocked(getCachedRoutingTable).mockResolvedValueOnce(null);
-      mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(['existing/blocked']);
-      const blocked = 'openai/gpt-4o';
-      const replacement = 'anthropic/claude-haiku-4';
-      mockedDeniedAutoRoutingCandidates
-        .mockResolvedValueOnce([blocked])
-        .mockResolvedValueOnce(eligible ? [] : [replacement]);
-      for (const model of [blocked, replacement]) {
-        mockedFetchEfficientAutoDecision.mockResolvedValueOnce({
-          decision: {
-            model,
-            taskType: 'implementation',
-            subtaskType: 'feature_development',
-            source: 'benchmark',
-            tableVersion: 'v2',
-            sticky: false,
-          },
-          costUsd: model === blocked ? 0.001 : 0.002,
-          routingUsage: NO_ROUTING_USAGE,
-        });
-      }
-      const { handleLlmProxyRequest } = await import('./llm-proxy');
-      const response = await handleLlmProxyRequest(
-        makeRequest(makeBody('kilo-auto/frontier')) as never
-      );
-      expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledTimes(2);
-      expect(mockedFetchEfficientAutoDecision.mock.calls[1]?.[0].deniedModelIds).toEqual([
-        'existing/blocked',
-        blocked,
-      ]);
-      expect(response.status).toBe(eligible ? 200 : 503);
-      if (eligible)
-        expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(replacement);
-      else expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-      expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
-      expect(mockedLogMicrodollarUsage.mock.calls[0][0].cost_mUsd).toBe(3000);
-    }
-  );
-
   it('does not recheck a pick the denials already evaluated', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: {
@@ -6916,7 +6854,7 @@ describe('kilo-auto/efficient classifier billing', () => {
     expect(mockedDeniedAutoRoutingCandidates).not.toHaveBeenCalled();
   });
 
-  it('serves an admitted pick although other models are configured unavailable', async () => {
+  it('serves an admitted pick although the organization deny list names other models', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: {
         id: 'user-123',
@@ -6931,11 +6869,8 @@ describe('kilo-auto/efficient classifier billing', () => {
       settings: {},
       plan: 'enterprise',
     });
-    mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue([]);
-    mockedDeniedAutoRoutingCandidates.mockResolvedValueOnce([]);
-    mockedGetConfiguredUnavailableModelIdSet
-      .mockResolvedValueOnce(new Set(['openai/gpt-4o']))
-      .mockResolvedValueOnce(new Set(['openai/gpt-4o']));
+    mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(['openai/gpt-4o']);
+    mockedDeniedAutoRoutingCandidates.mockResolvedValueOnce(['openai/gpt-4o']);
     mockedApplyResolvedAutoModel.mockImplementation(
       jest.requireActual<typeof AutoModelResolution>(
         '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'

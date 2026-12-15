@@ -33,9 +33,8 @@ import {
 
 export type EffectiveOrganizationModelPolicy = {
   requireModelInCurrentSnapshot: boolean;
-  /** Only populated for an Enterprise organization awaiting allow-list initialization. */
   organizationModelDenyList: string[];
-  /** The normalized baseline. An explicit empty set admits no catalog models. */
+  /** The initialized baseline wins over denial history. Without it, the deny list decides. */
   organizationModelAllowList?: ReadonlySet<string>;
   organizationProviderCeiling?: string[];
   memberGrant:
@@ -68,11 +67,9 @@ export function evaluateEffectiveModelAccessPolicy(
   context: OrganizationGroupPolicyContext
 ): EffectiveOrganizationModelPolicy {
   const organizationRestrictionsEnabled = context.organization.plan === 'enterprise';
-  const organizationModelAllowList = getEnforcedModelAllowList(context.organization);
-  const organizationModelDenyList =
-    organizationRestrictionsEnabled && !organizationModelAllowList
-      ? (context.organization.settings.model_deny_list ?? []).map(normalizeModelId)
-      : [];
+  const organizationModelDenyList = organizationRestrictionsEnabled
+    ? (context.organization.settings.model_deny_list ?? []).map(normalizeModelId)
+    : [];
   // An absent list means no ceiling; a present one, empty or not, is enforced as
   // written. Both forms are compared in the catalog's canonical slug form.
   const configuredProviderAllowList = context.organization.settings.provider_allow_list;
@@ -86,7 +83,7 @@ export function evaluateEffectiveModelAccessPolicy(
   // Organization admins manage both.
   const organizationFields = {
     organizationModelDenyList,
-    organizationModelAllowList,
+    organizationModelAllowList: getEnforcedModelAllowList(context.organization),
     organizationProviderCeiling,
     dataCollection: context.organization.settings.data_collection,
     policyRevision: context.policyRevision,

@@ -106,6 +106,7 @@ export function classifyControlPlaneFailure(
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
     case 'credential_upgrade_required':
     case 'repository_access_failed':
+    case 'github_repository_access_denied':
     case 'github_installation_token_rejected':
     case 'github_ip_allow_list':
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
@@ -196,10 +197,10 @@ export function classifyControlPlaneFailure(
 
 /**
  * A reason that already names a confirmed workspace cause but carries no subtype
- * fact. The route records an organization's IP allow-list denial as a reason
- * only, so the message keeps its existing copy and callback payload; the
- * classifier still needs the subtype the wrapper path produces for the same
- * provider refusal, or a confirmed organization limit counts as unknown.
+ * fact. The route records a provider's access refusal as a reason only, so the
+ * message keeps its own copy and callback payload; the classifier still needs
+ * the subtype the wrapper path produces for the same refusal, or a confirmed
+ * cause counts as unknown.
  */
 function classifierWorkspaceSubtype(
   reason: string | undefined
@@ -207,6 +208,8 @@ function classifierWorkspaceSubtype(
   switch (reason) {
     case 'github_ip_allow_list':
       return 'git_ip_allow_list_blocked';
+    case 'github_repository_access_denied':
+      return 'git_authentication_failed';
     default:
       return undefined;
   }

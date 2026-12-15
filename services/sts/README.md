@@ -2561,6 +2561,13 @@ dedicated zone: it refuses an intercepting route, a stray DNS record or an unpro
 `A`/`AAAA`/`CNAME` record there (the apex `NS`/`SOA` records, which can never be proxied, are the
 one exception), and a WAF `skip`/`allow` rule there.
 
+Changing `STS_ISSUER` also changes the manager login issuer (`STS_ISSUER` + `/manager-auth`), so
+update the Issuer on every Infisical JWT Auth identity (refresher, minting, crud, dev-crud) right
+after the STS deploy. Until then Infisical refuses manager logins with 403, so manager reads fail,
+and the STS deploy-token and GitHub App token endpoints answer retryable 503 (`unavailable`).
+Before removing an old Custom Domain, confirm every identity's JWKS URL and the Infisical webhook
+point at the new origin (`https://sts.kilo-sts.dev`).
+
 ## Self-serve secret CRUD (Step 14)
 
 The web app's `/admin/secrets` page is a thin BFF over STS's internal secret-CRUD routes
@@ -2688,6 +2695,11 @@ https://infisical.com/docs/api-reference/endpoints/jwt-auth/login):
 | Audience | `https://eu.infisical.com/identities/<that identity's id>` |
 | Subject | `sts:production:refresher` |
 | Access token TTL and max TTL | 600 seconds |
+
+The issuer must equal `STS_ISSUER` + `/manager-auth` (`src/env.ts` builds the login JWT issuer
+from `STS_ISSUER` and `MANAGER_AUTH_PATH`). An `STS_ISSUER` change therefore changes the manager
+login issuer, and every Infisical JWT Auth identity must have its Issuer updated right after
+the STS deploy (see "Dedicated STS zone cutover").
 
 The deploy-token object logs in as a second identity, `sts-minting-production`, and only for the
 `/ci/minting` read. It carries the same JWKS URL, issuer

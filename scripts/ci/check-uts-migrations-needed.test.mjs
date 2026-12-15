@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { checkUtsMigrationsNeeded } from './check-uts-migrations-needed.mjs';
+import { checkUtsMigrationsNeeded, sanitizeOutputValue } from './check-uts-migrations-needed.mjs';
 
 const BEFORE = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
@@ -177,7 +177,6 @@ test('diff failure fails closed', () => {
 
 test('any UTS migration or launcher input change runs migrations', () => {
   for (const path of [
-    'services/uts/src/db/migrations/0001_init.sql',
     'services/uts/migrations/0002_more.sql',
     'services/uts/drizzle/0001_old.sql',
     'services/uts/drizzle/meta/_journal.json',
@@ -187,9 +186,15 @@ test('any UTS migration or launcher input change runs migrations', () => {
     'services/uts/drizzle.config.ts',
     'services/uts/package.json',
     'packages/sts-contracts/src/index.ts',
+    'package.json',
+    'pnpm-workspace.yaml',
+    'patches/pg@8.23.1.patch',
+    '.github/workflows/ci.yml',
     '.github/workflows/uts-production-migrations.yml',
     '.github/actions/sts-db-lease/action.yml',
+    'scripts/ci/check-uts-migrations-needed.mjs',
     'pnpm-lock.yaml',
+    '.nvmrc',
   ]) {
     const { outcome, gitCalls, ghCalls } = evaluate({
       gitOptions: { diffOutput: `docs/readme.md\0${path}\0` },
@@ -403,5 +408,8 @@ test('CLI prints GITHUB_OUTPUT-compatible lines and fails closed without github 
   assert.equal(lines.length, 2);
   assert.equal(lines[0], 'run_migrate=true');
   assert.match(lines[1], /^reason=\S/);
-  assert.ok(!lines[1].includes('\n'));
+  assert.equal(
+    sanitizeOutputValue('  bad\nreason\twith\r\nnewlines  '),
+    'bad reason with newlines'
+  );
 });

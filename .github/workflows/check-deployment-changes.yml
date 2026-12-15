@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     # Every deployment waits on this job. Allow for a cold partial clone of
     # main and GitHub API paging below.
     timeout-minutes: 10

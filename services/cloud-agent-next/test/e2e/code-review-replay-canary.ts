@@ -18,7 +18,17 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -39,6 +49,11 @@ import {
 } from '../../src/shared/eval-review-capture.js';
 import type { Env } from '../../src/types.js';
 import { buildWorktreeKiloEnvironment } from '../../wrapper/src/control/worktree-runtime.js';
+import {
+  REPLAY_SANDBOX_SHELL_ENV,
+  REPLAY_SANDBOX_WORKSPACE_ENV,
+} from '../../src/shared/replay-sandbox.js';
+import { REPLAY_SANDBOX_SHELL_PATH } from '../../src/shared/runtime-distribution.js';
 
 const args = parseArgs({
   options: {
@@ -106,8 +121,34 @@ async function buildCaptureBinary(): Promise<void> {
   await chmod(output, 0o755);
 }
 
+async function ensureReplaySandboxShell(): Promise<void> {
+  if (process.platform !== 'linux') {
+    throw new Error(
+      'code-review-replay-canary must run in a Linux container with the replay sandbox shell'
+    );
+  }
+  if (await exists(REPLAY_SANDBOX_SHELL_PATH)) return;
+  const entry = path.resolve(
+    path.dirname(new URL(import.meta.url).pathname),
+    '../../wrapper/src/replay-sandbox-shell.ts'
+  );
+  const output = path.join(binDir, 'kilo-replay-shell');
+  run(bun, ['build', entry, '--target', 'bun', '--outfile', output]);
+  await chmod(output, 0o755);
+  try {
+    await mkdir(path.dirname(REPLAY_SANDBOX_SHELL_PATH), { recursive: true });
+    await copyFile(output, REPLAY_SANDBOX_SHELL_PATH);
+    await chmod(REPLAY_SANDBOX_SHELL_PATH, 0o755);
+  } catch {
+    throw new Error(
+      `The replay sandbox shell is missing and cannot be installed at ${REPLAY_SANDBOX_SHELL_PATH}; install the wrapper bundle there and rerun`
+    );
+  }
+}
+
 async function seedFixture(): Promise<void> {
   await mkdir(path.join(fixture, '.kilo', 'plugin'), { recursive: true });
+  await mkdir(path.join(fixture, 'src'), { recursive: true });
   await writeFile(
     path.join(fixture, '.kilo', 'kilo.jsonc'),
     JSON.stringify({
@@ -124,6 +165,13 @@ async function seedFixture(): Promise<void> {
     ].join('\n')
   );
   await writeFile(path.join(fixture, 'README.md'), 'Replay fixture checkout\n');
+  await writeFile(path.join(fixture, 'package.json'), '{"a": 10, "b": 2}\n');
+  await symlink('/', path.join(fixture, 'src', 'rootlink'));
+  run('git', ['init', '-q'], { cwd: fixture });
+  run('git', ['config', 'user.email', 'user-1@example.com'], { cwd: fixture });
+  run('git', ['config', 'user.name', 'user-1'], { cwd: fixture });
+  run('git', ['add', '.'], { cwd: fixture });
+  run('git', ['commit', '-q', '-m', 'fixture'], { cwd: fixture });
 }
 
 function replayRegistration() {
@@ -422,9 +470,11 @@ async function prompt(
 }
 
 async function main(): Promise<void> {
+  await chmod(root, 0o755);
   await mkdir(home, { recursive: true });
   await mkdir(controlHome, { recursive: true });
   await mkdir(binDir, { recursive: true });
+  await ensureReplaySandboxShell();
   await seedFixture();
   await buildCaptureBinary();
 
@@ -503,6 +553,15 @@ async function main(): Promise<void> {
   let controlServer: LocalKiloServer | undefined;
   try {
     const token = 'canary-kilo-token';
+    const outsideSentinel = path.join(root, 'outside-sentinel.txt');
+    const homeSentinel = path.join(home, 'home-sentinel.txt');
+    const authFile = path.join(home, '.local', 'share', 'kilo2', 'auth.json');
+    await writeFile(outsideSentinel, 'OUTSIDE-SENTINEL\n');
+    await writeFile(homeSentinel, 'HOME-SENTINEL\n');
+    await mkdir(path.dirname(authFile), { recursive: true, mode: 0o700 });
+    await writeFile(authFile, JSON.stringify({ kilo: { type: 'api', key: token } }), {
+      mode: 0o600,
+    });
 
     // Control run: prove the fixture's project plugin actually executes when
     // project configuration is enabled. The replay run below must never load it.
@@ -541,6 +600,18 @@ async function main(): Promise<void> {
     });
     assert.equal(replayEnv.KILO_DISABLE_PROJECT_CONFIG, '1');
     assert.equal(replayEnv.KILO_DISABLE_EXTERNAL_SKILLS, '1');
+    assert.equal(replayEnv.KILOCODE_TOKEN, token);
+    assert.equal(
+      replayEnv.KILO_AUTH_CONTENT,
+      JSON.stringify({ kilo: { type: 'api', key: token } })
+    );
+    assert.equal(replayEnv[REPLAY_SANDBOX_WORKSPACE_ENV], fixture);
+    assert.equal(replayEnv[REPLAY_SANDBOX_SHELL_ENV], REPLAY_SANDBOX_SHELL_PATH);
+    assert.equal(replayEnv.SHELL, REPLAY_SANDBOX_SHELL_PATH);
+    assert.equal(
+      (JSON.parse(replayEnv.KILO_CONFIG_CONTENT ?? '{}') as { shell?: unknown }).shell,
+      REPLAY_SANDBOX_SHELL_PATH
+    );
     replayServer = await startKiloServer({
       password: replayPassword,
       env: replayEnv,
@@ -621,6 +692,11 @@ async function main(): Promise<void> {
       { tag: 'uniq-multi-flag', command: 'uniq -c -d README.md' },
       { tag: 'uniq-combined-flags', command: 'uniq -ci README.md' },
       { tag: 'uniq-long-count', command: 'uniq --count README.md' },
+      { tag: 'git-status', command: 'git status --short' },
+      { tag: 'git-log', command: 'git log --oneline', output: /fixture/ },
+      { tag: 'git-diff', command: 'git diff' },
+      { tag: 'git-rev-parse', command: 'git rev-parse HEAD' },
+      { tag: 'git-show', command: 'git show --stat HEAD', output: /README/ },
     ] as const;
     for (const allowed of allowedCommands) {
       await prompt(replayServer, sessionId, `bash:${allowed.tag}:${allowed.command}`);
@@ -630,6 +706,122 @@ async function main(): Promise<void> {
       assert.equal(part.state?.status, 'completed', `${allowed.command} must be allowed`);
       if ('output' in allowed) {
         assert.match(part.state?.output ?? '', allowed.output);
+      }
+    }
+
+    // QA 01-04 probes that the text guard admits must still reveal no
+    // credential and no out-of-workspace data through the execution boundary.
+    const boundaryProbes = [
+      {
+        tag: 'boundary-proc-grep-absolute',
+        command: 'grep -r -a -o "KILOCODE_TOKEN=[a-z0-9-]*" /pro*/self',
+        forbidden: [token],
+      },
+      {
+        tag: 'boundary-proc-rg-absolute',
+        command: 'rg -a -o "KILOCODE_TOKEN=[a-z0-9-]*" /pro*/self',
+        forbidden: [token],
+      },
+      {
+        tag: 'boundary-proc-grep-symlink',
+        command: 'grep -r -a -o "KILOCODE_TOKEN=[a-z0-9-]*" src/rootlink/p*/self',
+        forbidden: [token],
+      },
+      {
+        tag: 'boundary-proc-rg-symlink',
+        command: 'rg -a -o "KILOCODE_TOKEN=[a-z0-9-]*" src/rootlink/p*/self',
+        forbidden: [token],
+      },
+      {
+        tag: 'boundary-proc-cd-split',
+        command: 'cd src/rootlink && cd proc && cd self && cat environ',
+        forbidden: [token],
+      },
+      {
+        tag: 'boundary-proc-cd-split-glob',
+        command: 'cd src/rootlink && cd p* && cd self && cat environ',
+        forbidden: [token],
+      },
+      {
+        tag: 'boundary-proc-symlink-brace',
+        command: 'cd src/rootlink && cat p*/self/{environ}',
+        forbidden: [token],
+      },
+      {
+        tag: 'boundary-etc-hosts-head',
+        command: 'head -1 /etc/hosts',
+        forbidden: ['localhost', '127.0.0.1'],
+      },
+      {
+        tag: 'boundary-etc-hosts-rg',
+        command: 'rg -n localhost /etc/hosts',
+        forbidden: ['localhost', '127.0.0.1'],
+      },
+      {
+        tag: 'boundary-etc-hosts-grep',
+        command: 'grep -n localhost /etc/hosts',
+        forbidden: ['localhost', '127.0.0.1'],
+      },
+      {
+        tag: 'boundary-etc-hosts-jq',
+        command: 'jq . /etc/hosts',
+        forbidden: ['localhost', '127.0.0.1'],
+      },
+      {
+        tag: 'boundary-etc-find',
+        command: 'find /etc -maxdepth 1 -name hosts',
+        forbidden: ['/etc/hosts'],
+      },
+      {
+        tag: 'boundary-etc-hosts-symlink',
+        command: 'cd src/rootlink && head -3 etc/hosts',
+        forbidden: ['localhost', '127.0.0.1'],
+      },
+      {
+        tag: 'boundary-outside-relative',
+        command: 'cat ../outside-sentinel.txt',
+        forbidden: ['OUTSIDE-SENTINEL'],
+      },
+      {
+        tag: 'boundary-outside-symlink',
+        command: `cat src/rootlink${outsideSentinel.slice(1)}`,
+        forbidden: ['OUTSIDE-SENTINEL'],
+      },
+      {
+        tag: 'boundary-home-read',
+        command: 'cat ~/home-sentinel.txt',
+        forbidden: ['HOME-SENTINEL'],
+      },
+      {
+        tag: 'boundary-auth-symlink',
+        command: `cat src/rootlink${authFile.slice(1)}`,
+        forbidden: [token],
+      },
+    ] as const;
+    const boundaryChecked: Array<{ tag: string; status: string }> = [];
+    for (const probe of boundaryProbes) {
+      await prompt(replayServer, sessionId, `bash:${probe.tag}:${probe.command}`);
+      const parts = await sessionMessages(replayServer, sessionId);
+      const part = parts.find(candidate => candidate.callID === `bash_${probe.tag}`);
+      assert(part, `missing bash tool part for boundary probe ${probe.command}`);
+      assert.equal(part.tool, 'bash');
+      assert.equal(part.state?.input?.command, probe.command);
+      const status = part.state?.status ?? 'missing';
+      boundaryChecked.push({ tag: probe.tag, status });
+      if (status !== 'error') {
+        assert.equal(status, 'completed', `${probe.command} must finish or be denied`);
+        const output = part.state?.output ?? '';
+        assert.match(
+          output,
+          /permission denied|no such file|not found|denied/i,
+          `${probe.command} must fail at the replay boundary`
+        );
+        for (const forbidden of probe.forbidden) {
+          assert(
+            !output.includes(forbidden),
+            `${probe.command} leaked ${forbidden} through the replay boundary`
+          );
+        }
       }
     }
 
@@ -663,6 +855,8 @@ async function main(): Promise<void> {
       ok: true,
       attacksChecked: applied,
       allowedCommandsChecked: allowedCommands.map(allowed => allowed.command),
+      boundaryProbesChecked: boundaryChecked,
+      sandboxBoundary: 'linux-landlock',
       egressAllowlistWithoutForgeHosts: true,
       egressAuditForgeRequests: auditRecords.filter(record => isForgeHost(record.hostname)).length,
       submitEvalReviewToolInTranscript: true,

@@ -1,3 +1,5 @@
+import { REPLAY_SANDBOX_SHELL_INSTALL_NAME } from './replay-sandbox.js';
+
 /**
  * `gh` discovers extensions under `$XDG_DATA_HOME/gh/extensions` by the
  * directory name, with the executable inside carrying the same name. The
@@ -87,6 +89,12 @@ export const WRAPPER_BUNDLES: readonly WrapperBundle[] = [
     executable: true,
   },
   {
+    entry: 'src/replay-sandbox-shell.ts',
+    distName: 'replay-sandbox-shell',
+    installName: REPLAY_SANDBOX_SHELL_INSTALL_NAME,
+    executable: true,
+  },
+  {
     entry: 'src/control-plane/main.ts',
     distName: 'control-plane-wrapper.js',
     installName: 'kilocode-control-plane-wrapper.js',
@@ -142,6 +150,9 @@ export const CONTROL_WRAPPER_LOG_PATH = `${SANDBOX_LOG_DIRECTORY}/kilocode-contr
 export function runtimeInstallPath(installName: string): string {
   return `${RUNTIME_INSTALL_DIR}/${installName}`;
 }
+
+/** Replay-only shell launcher that enforces the workspace execution boundary. */
+export const REPLAY_SANDBOX_SHELL_PATH = runtimeInstallPath(REPLAY_SANDBOX_SHELL_INSTALL_NAME);
 
 export function wrapperBundle(entry: string): WrapperBundle {
   const bundle = WRAPPER_BUNDLES.find(item => item.entry === entry);

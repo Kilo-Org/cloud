@@ -69,6 +69,7 @@ export function ModelAccessForm({
   providerAllowList,
   modelAllowList,
   modelDenyList,
+  disableNewModels,
   providerNames,
   gateway,
   gatewayIsError,
@@ -92,6 +93,7 @@ export function ModelAccessForm({
   providerAllowList: readonly string[] | undefined;
   modelAllowList?: readonly string[];
   modelDenyList: readonly string[] | undefined;
+  disableNewModels?: boolean;
   providerNames: Readonly<Record<string, string>>;
   gateway: OrgGatewaySettings | undefined;
   gatewayIsError: boolean;
@@ -126,6 +128,7 @@ export function ModelAccessForm({
       provider_allow_list: providerAllowList,
       model_allow_list: modelAllowList,
       model_deny_list: modelDenyList,
+      disable_new_models: disableNewModels,
     };
     const rows = modelRows({
       catalog,
@@ -135,12 +138,16 @@ export function ModelAccessForm({
     const modelIds = rows.filter(row => !row.exempt).map(row => row.id);
     const exemptModelIds = new Set(rows.filter(row => row.exempt).map(row => row.id));
     const serverDraft = initialDraft(settings, providers, modelIds);
+    // A partial catalog can hide an edited id. Its classification can change
+    // even when all visible switches stay the same.
     const syncedKey = JSON.stringify([
       serverDraft,
-      modelAllowList === undefined ? (modelDenyList ?? []) : null,
+      modelAllowList === undefined,
+      modelDenyList ?? [],
+      disableNewModels ?? false,
     ]);
     return { syncedKey, settings, providers, modelIds, exemptModelIds, serverDraft, rows };
-  }, [catalog, models, providerAllowList, modelAllowList, modelDenyList]);
+  }, [catalog, models, providerAllowList, modelAllowList, modelDenyList, disableNewModels]);
   const { syncedKey: serverKey, providers, modelIds, serverDraft, rows } = source;
   // The providers the gateway catalog itself names: the phone's only provider
   // evidence, so a saved slug is a value to keep, never proof the rest arrived.

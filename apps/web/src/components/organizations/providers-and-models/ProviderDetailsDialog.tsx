@@ -42,6 +42,7 @@ export function ProviderDetailsDialog({
   enabledProviderSlugs,
   infoProviderModels,
   allowedModelIds,
+  pendingAutoEnable,
   isKiloByokOnlyOffering,
   formatPriceCompact,
   onToggleProviderEnabled,
@@ -56,6 +57,7 @@ export function ProviderDetailsDialog({
   enabledProviderSlugs: ReadonlySet<string>;
   infoProviderModels: ReadonlyArray<ProviderModelRow>;
   allowedModelIds: ReadonlySet<string>;
+  pendingAutoEnable?: ReadonlySet<string>;
   isKiloByokOnlyOffering: IsKiloByokOnlyOffering;
   formatPriceCompact: (raw: string) => string;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
@@ -69,7 +71,9 @@ export function ProviderDetailsDialog({
   const providerModelIds = infoProviderModels.map(model => model.modelId);
   const hasModels = providerModelIds.length > 0;
   const allModelsAllowed = providerModelIds.every(modelId => allowedModelIds.has(modelId));
-  const noModelsAllowed = providerModelIds.every(modelId => !allowedModelIds.has(modelId));
+  const noModelsAllowed = providerModelIds.every(
+    modelId => !allowedModelIds.has(modelId) && !pendingAutoEnable?.has(modelId)
+  );
 
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>

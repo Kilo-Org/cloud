@@ -194,6 +194,7 @@ test.describe('organization model allow list', () => {
       await expect(modelCheckbox(page, modelB)).not.toBeChecked();
       // C is on neither list. The form agrees with enforcement before the next sync.
       await expect(modelCheckbox(page, modelC)).not.toBeChecked();
+      await expect(page.getByRole('button', { name: 'Keep disabled' })).toHaveCount(0);
 
       await modelCheckbox(page, modelB).click();
       await expect(modelCheckbox(page, modelB)).toBeChecked();
@@ -307,6 +308,39 @@ test.describe('organization model allow list', () => {
       });
       expect((await readSettings(id)).model_allow_list).toEqual([modelC]);
       await expect(modelCheckbox(page, modelC)).toBeChecked();
+    });
+  });
+
+  test('Disable all shown keeps a pending model off when new models are enabled by default', async ({
+    page,
+  }) => {
+    await withOrganization(page, baseSettings, async id => {
+      await openProvidersAndModels(page, id);
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
+      await page.getByRole('button', { name: /^Disable all shown/ }).click();
+      const input = await saveAndCaptureInput(page);
+      expect(input.model_changes).toEqual({ enable: [], disable: [modelA, modelC] });
+      const settings = await readSettings(id);
+      expect(settings.model_allow_list).toEqual([]);
+      expect(settings.model_deny_list?.toSorted()).toEqual([modelA, modelB, modelC]);
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
+    });
+  });
+
+  test('an admin can keep a pending model disabled without changing any checked models', async ({
+    page,
+  }) => {
+    await withOrganization(page, baseSettings, async id => {
+      await openProvidersAndModels(page, id);
+      const keepDisabled = page.getByRole('button', { name: 'Keep disabled' });
+      await keepDisabled.click();
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await keepDisabled.click();
+      const input = await saveAndCaptureInput(page);
+      expect(input.model_changes).toEqual({ enable: [], disable: [modelC] });
+      expect((await readSettings(id)).model_allow_list).toEqual([modelA]);
+      await expect(keepDisabled).toHaveCount(0);
     });
   });
 

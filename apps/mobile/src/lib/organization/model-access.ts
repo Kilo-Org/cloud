@@ -1,6 +1,7 @@
 import {
   modelAllowListChanges,
-  modelAllowListFromSettings,
+  type ModelSelection,
+  modelSelectionFromSettings,
   normalizeModelId,
   setModelsAllowed as setModelIdsAllowed,
 } from '@kilocode/app-shared/organizations/model-access';
@@ -28,11 +29,9 @@ export type CatalogModel = Readonly<
   }
 >;
 
-export type ModelAccessDraft = {
+export type ModelAccessDraft = ModelSelection & {
   /** Every provider that may serve the organization; the server stores it sorted. */
   providerAllowList: readonly string[];
-  /** Normalized enabled ids, independent of the provider switches. */
-  modelAllowList: readonly string[];
 };
 
 function sortedUnique(values: readonly string[]): string[] {
@@ -153,13 +152,14 @@ export function initialDraft(
     provider_allow_list?: readonly string[];
     model_allow_list?: readonly string[];
     model_deny_list?: readonly string[];
+    disable_new_models?: boolean;
   },
   catalogProviders: readonly string[],
   catalogModelIds: readonly string[]
 ): ModelAccessDraft {
   return {
     providerAllowList: canonicalProviders(settings.provider_allow_list ?? catalogProviders),
-    modelAllowList: modelAllowListFromSettings(settings, catalogModelIds),
+    ...modelSelectionFromSettings(settings, catalogModelIds),
   };
 }
 
@@ -210,19 +210,16 @@ export function setModelsAllowed(
   nextAllowed: boolean
 ): ModelAccessDraft {
   return {
-    ...draft,
-    modelAllowList: setModelIdsAllowed({
-      draftModelAllowList: draft.modelAllowList,
-      modelIds,
-      nextAllowed,
-    }),
+    providerAllowList: draft.providerAllowList,
+    ...setModelIdsAllowed(draft, modelIds, nextAllowed),
   };
 }
 
 export function draftsEqual(a: ModelAccessDraft, b: ModelAccessDraft): boolean {
   return (
     a.providerAllowList.join('\n') === b.providerAllowList.join('\n') &&
-    a.modelAllowList.join('\n') === b.modelAllowList.join('\n')
+    a.modelAllowList.join('\n') === b.modelAllowList.join('\n') &&
+    (a.pendingAutoEnable ?? []).join('\n') === (b.pendingAutoEnable ?? []).join('\n')
   );
 }
 
@@ -341,10 +338,7 @@ export function modelAccessSave(params: {
   return {
     kind: 'ready',
     providerAllowList,
-    modelChanges: modelAllowListChanges(
-      params.baseline.modelAllowList,
-      params.draft.modelAllowList
-    ),
+    modelChanges: modelAllowListChanges(params.baseline, params.draft),
   };
 }
 

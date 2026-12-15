@@ -32,10 +32,7 @@ import {
   useProvidersAndModelsAllowListsState,
   type ProviderPolicyFilter,
 } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
-import {
-  modelAllowListChanges,
-  modelAllowListFromSettings,
-} from '@kilocode/app-shared/organizations/model-access';
+import { modelSelectionFromSettings } from '@kilocode/app-shared/organizations/model-access';
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
@@ -178,20 +175,33 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
   }, [openRouterModels, preferredIndexByModelId, providerIndex]);
 
   const loadAllowLists = useCallback(
-    (saved: OrganizationSettings) => {
-      actions.initFromServer({
-        modelAllowList: modelAllowListFromSettings(saved, selectors.allModelIds),
+    (saved: OrganizationSettings, type: 'INIT_FROM_SERVER' | 'REFRESH_FROM_SERVER') => {
+      dispatch({
+        type,
+        models: modelSelectionFromSettings(saved, selectors.allModelIds),
         providerAllowList: saved.provider_allow_list ?? selectors.allProviderSlugsWithEndpoints,
       });
     },
-    [actions, selectors.allModelIds, selectors.allProviderSlugsWithEndpoints]
+    [dispatch, selectors.allModelIds, selectors.allProviderSlugsWithEndpoints]
   );
 
   useEffect(() => {
     // An empty or failed fetch cannot initialize the catalog-minus-denials fallback.
-    if (!organizationData || !selectors.allModelIds.length || state.status === 'ready') return;
-    loadAllowLists(organizationData.settings ?? {});
-  }, [loadAllowLists, organizationData, selectors.allModelIds.length, state.status]);
+    if (!organizationData || !selectors.allModelIds.length) return;
+    loadAllowLists(
+      {
+        ...organizationData.settings,
+        disable_new_models:
+          gatewaySettings?.disable_new_models ?? organizationData.settings?.disable_new_models,
+      },
+      'REFRESH_FROM_SERVER'
+    );
+  }, [
+    gatewaySettings?.disable_new_models,
+    loadAllowLists,
+    organizationData,
+    selectors.allModelIds.length,
+  ]);
 
   const enabledProviderSlugs = selectors.enabledProviderSlugs;
   const allowedModelIds = selectors.allowedModelIds;
@@ -233,10 +243,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     if (!hasUnsavedChanges || !canEditLists) return;
     if (state.status !== 'ready') return;
 
-    const modelChanges = modelAllowListChanges(
-      state.initialModelAllowList,
-      state.draftModelAllowList
-    );
+    const modelChanges = selectors.modelChanges;
     try {
       const result = await updateOrganizationSettings.mutateAsync({
         organizationId,
@@ -246,7 +253,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       });
 
       // Saving can also classify unseen models or preserve changes from another admin.
-      loadAllowLists(result.settings);
+      loadAllowLists(result.settings, 'INIT_FROM_SERVER');
       toast.success('Success! The providers and models have been updated for your organization.');
     } catch {
       toast.error('Failed to save settings. Please try again.');
@@ -256,6 +263,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     hasUnsavedChanges,
     loadAllowLists,
     organizationId,
+    selectors.modelChanges,
     state,
     updateOrganizationSettings,
   ]);
@@ -554,6 +562,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
                 onSearchChange={actions.setModelSearch}
                 onEnabledOnlyChange={actions.setModelSelectedOnly}
                 allowedModelIds={allowedModelIds}
+                pendingAutoEnable={selectors.pendingAutoEnable}
                 enabledProviderSlugs={enabledProviderSlugs}
                 byokOnlyProviderSlugs={byokOnlyProviderSlugs}
                 isKiloByokOnlyOffering={isKiloByokOnlyOffering}
@@ -650,6 +659,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           enabledProviderSlugs={enabledProviderSlugs}
           infoProviderModels={infoProviderModels}
           allowedModelIds={allowedModelIds}
+          pendingAutoEnable={selectors.pendingAutoEnable}
           isKiloByokOnlyOffering={isKiloByokOnlyOffering}
           formatPriceCompact={formatPriceCompact}
           onToggleProviderEnabled={handleToggleProviderEnabled}

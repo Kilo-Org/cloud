@@ -206,6 +206,7 @@ describe('initialDraft', () => {
     expect(draft).toEqual({
       providerAllowList: ['anthropic'],
       modelAllowList: ['openai/gpt', 'other/model'],
+      pendingAutoEnable: ['anthropic/claude'],
     });
   });
 

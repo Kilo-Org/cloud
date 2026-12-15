@@ -31,6 +31,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 type FormProps = Readonly<{
   canEdit: boolean;
   providerAllowList: readonly string[] | undefined;
+  modelAllowList?: readonly string[];
   modelDenyList: readonly string[];
 }>;
 
@@ -320,6 +321,15 @@ describe('ModelAccessForm leave guard', () => {
     denyOneModel(root);
 
     expect(h.guard.enabled).toBe(true);
+  });
+
+  it('guards an explicit disable even when the unseen model already looked off', async () => {
+    const root = await mountForm({ modelAllowList: ['openai/gpt'] });
+    expect(h.guard.enabled).toBe(false);
+    denyOneModel(root);
+    expect(h.guard.enabled).toBe(true);
+    pressLabelledButton(root, i18n.t('common.cancel'));
+    expect(h.guard.enabled).toBe(false);
   });
 
   it('asks Keep editing / Discard on Back from a dirty draft, and Keep editing keeps the edit', async () => {

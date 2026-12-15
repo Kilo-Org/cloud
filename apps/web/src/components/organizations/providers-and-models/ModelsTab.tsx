@@ -22,6 +22,7 @@ export function ModelsTab({
   onSearchChange,
   onEnabledOnlyChange,
   allowedModelIds,
+  pendingAutoEnable,
   enabledProviderSlugs,
   byokOnlyProviderSlugs = NO_PROVIDERS,
   isKiloByokOnlyOffering = NO_KILO_BYOK_ONLY_OFFERINGS,
@@ -41,6 +42,7 @@ export function ModelsTab({
   onSearchChange: (value: string) => void;
   onEnabledOnlyChange: (value: boolean) => void;
   allowedModelIds: ReadonlySet<string>;
+  pendingAutoEnable?: ReadonlySet<string>;
   enabledProviderSlugs: ReadonlySet<string>;
   /** Enabled providers among these only serve the organization's own keys. */
   byokOnlyProviderSlugs?: ReadonlySet<string>;
@@ -57,7 +59,7 @@ export function ModelsTab({
     .filter(row => !row.unavailableReason && !allowedModelIds.has(row.modelId))
     .map(row => row.modelId);
   const modelsToDisable = filteredModelRows
-    .filter(row => allowedModelIds.has(row.modelId))
+    .filter(row => allowedModelIds.has(row.modelId) || pendingAutoEnable?.has(row.modelId))
     .map(row => row.modelId);
 
   return (
@@ -148,6 +150,25 @@ export function ModelsTab({
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium">{row.modelName}</div>
                       <div className="text-muted-foreground mt-0.5 text-xs">{row.modelId}</div>
+                      {pendingAutoEnable?.has(row.modelId) && (
+                        <div className="text-muted-foreground mt-1 flex items-center gap-2 text-xs">
+                          Enables on the next sync or model save.
+                          {canEdit && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isSaving}
+                              onClick={event => {
+                                event.preventDefault();
+                                onToggleModelAllowed(row.modelId, false);
+                              }}
+                            >
+                              Keep disabled
+                            </Button>
+                          )}
+                        </div>
+                      )}
                       {row.unavailableReason && (
                         <div className="type-label text-status-warning mt-1">
                           {row.unavailableReason}

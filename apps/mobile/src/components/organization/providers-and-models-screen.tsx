@@ -168,6 +168,7 @@ export function OrganizationProvidersAndModelsScreen() {
         providerAllowList={membership.data.settings.provider_allow_list}
         modelAllowList={membership.data.settings.model_allow_list}
         modelDenyList={membership.data.settings.model_deny_list}
+        disableNewModels={membership.data.settings.disable_new_models}
         providerNames={providerNames}
         gateway={gateway.data}
         gatewayIsError={gateway.isError}

@@ -136,6 +136,7 @@ function element(
     onRetryCatalog?: () => void;
     modelAllowList?: readonly string[];
     modelDenyList?: readonly string[];
+    disableNewModels?: boolean;
     catalog?: readonly CatalogModel[];
     models?: readonly AvailableModel[];
   } = {}
@@ -152,6 +153,7 @@ function element(
     providerAllowList,
     modelAllowList: overrides.modelAllowList,
     modelDenyList: overrides.modelDenyList ?? [],
+    disableNewModels: overrides.disableNewModels,
     providerNames: {},
     gateway: undefined,
     gatewayIsError: false,
@@ -288,6 +290,104 @@ afterEach(() => {
 });
 
 describe('ModelAccessForm save', () => {
+  it('persists and sends an explicit bulk disable for an unseen model even though it starts off', async () => {
+    const root = render(undefined, {
+      catalog: WIDE_CATALOG,
+      modelAllowList: ['anthropic/claude'],
+      modelDenyList: ['google/gemini:free'],
+      disableNewModels: false,
+    });
+    expect(modelDraft(root).modelAllowList).toEqual(['anthropic/claude']);
+    changeDraft(
+      root,
+      setModelsAllowed(modelDraft(root), ['google/gemini', 'openai/gpt:free', 'openai/gpt'], false)
+    );
+    expect(buttonWithLabel(root, i18n.t('common.save')).props.disabled).toBe(false);
+    const changes = { enable: [], disable: ['openai/gpt'] };
+    expect(draftStore.save).toHaveBeenCalledWith({ modelChanges: changes });
+    await pressSave(root);
+    expect(saved.mutateAsync).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      model_changes: changes,
+    });
+  });
+
+  it('keeps a deliberate on-then-off choice for an unseen model across a catalog gap', async () => {
+    const policy = { modelAllowList: ['anthropic/claude'], disableNewModels: false };
+    const root = render(undefined, policy);
+    changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt', true));
+    changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt:free', false));
+    renderWithCatalog(undefined, { ...policy, catalogUnavailable: true });
+    renderWithCatalog(undefined, { ...policy, catalog: WIDE_CATALOG });
+    await pressSave(root);
+    expect(saved.mutateAsync).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
+    });
+  });
+
+  it('restores an explicit disable before the catalog loads without disabling other new models', async () => {
+    const policy = { modelAllowList: ['anthropic/claude'] };
+    draftStore.kind = 'ready';
+    draftStore.value = { modelChanges: { enable: [], disable: ['openai/gpt:free'] } };
+    const root = render(undefined, { ...policy, catalogUnavailable: true });
+    renderWithCatalog(undefined, { ...policy, catalog: WIDE_CATALOG });
+    expect(modelDraft(root).pendingAutoEnable).toEqual(['google/gemini']);
+    await pressSave(root);
+    expect(saved.mutateAsync).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
+    });
+  });
+
+  it('rebases the legacy fallback and new-model setting even when the enabled ids stay the same', () => {
+    const root = render(undefined, { modelDenyList: ['openai/gpt'] });
+    const disable = () => {
+      changeDraft(root, setModelsAllowed(modelDraft(root), ['openai/gpt'], false));
+    };
+    const saveDisabled = () => buttonWithLabel(root, i18n.t('common.save')).props.disabled;
+    disable();
+    expect(saveDisabled()).toBe(true);
+    renderWithCatalog(undefined, { modelAllowList: ['anthropic/claude'], disableNewModels: true });
+    disable();
+    expect(saveDisabled()).toBe(true);
+    renderWithCatalog(undefined, { modelAllowList: ['anthropic/claude'], disableNewModels: false });
+    expect(saveDisabled()).toBe(true);
+    disable();
+    expect(saveDisabled()).toBe(false);
+    renderWithCatalog(undefined, {
+      modelAllowList: ['anthropic/claude'],
+      modelDenyList: ['openai/gpt:free'],
+    });
+    expect(saveDisabled()).toBe(true);
+  });
+
+  it('uses the saved new-model setting after a provider-only save without sending pending ids', async () => {
+    const root = render(undefined, {
+      modelAllowList: ['anthropic/claude'],
+      disableNewModels: false,
+    });
+    expect(modelDraft(root).pendingAutoEnable).toEqual(['openai/gpt']);
+    selectTab(root, 'providers');
+    const draft = list(root, 'ProviderAllowList').props.draft as ModelAccessDraft;
+    changeProviders(root, toggleProvider(draft, 'openai', false));
+    saved.mutateAsync.mockResolvedValueOnce({
+      settings: {
+        provider_allow_list: ['anthropic'],
+        model_allow_list: ['anthropic/claude'],
+        disable_new_models: true,
+      },
+    });
+    await pressSave(root);
+    expect(saved.mutateAsync).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      provider_allow_list: ['anthropic'],
+    });
+    selectTab(root, 'models');
+    expect(modelDraft(root).pendingAutoEnable).toBeUndefined();
+    expect(buttonWithLabel(root, i18n.t('common.save')).props.disabled).toBe(true);
+  });
+
   it('rebases only explicit changes while another admin changes an unrelated model', async () => {
     const root = render(undefined, {
       catalog: WIDE_CATALOG,
@@ -1136,6 +1236,7 @@ describe('ModelAccessForm durable draft', () => {
       expect(modelDraft(root)).toEqual({
         providerAllowList: ['anthropic'],
         modelAllowList: ['anthropic/claude'],
+        pendingAutoEnable: ['openai/gpt'],
       });
     });
 

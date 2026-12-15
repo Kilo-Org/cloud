@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   modelAllowListChanges,
-  modelAllowListFromSettings,
+  modelSelectionFromSettings,
   setModelsAllowed,
 } from './model-access';
 
@@ -13,35 +13,61 @@ describe('organization model access forms', () => {
       model_allow_list: ['hidden/id', 'a/x:free', 'a/x'],
       model_deny_list: ['a/x'],
     };
-    expect(modelAllowListFromSettings(settings, catalog)).toEqual(['a/x', 'hidden/id']);
+    expect(modelSelectionFromSettings(settings, catalog)).toEqual({
+      modelAllowList: ['a/x', 'hidden/id'],
+      pendingAutoEnable: ['b/y'],
+    });
   });
 
   it('distinguishes an empty allow list from an uninitialized one', () => {
-    expect(modelAllowListFromSettings({ model_allow_list: [] }, catalog)).toEqual([]);
-    expect(modelAllowListFromSettings({}, catalog)).toEqual(['a/x', 'b/y']);
+    expect(modelSelectionFromSettings({ model_allow_list: [] }, catalog).modelAllowList).toEqual(
+      []
+    );
+    expect(modelSelectionFromSettings({}, catalog)).toEqual({ modelAllowList: ['a/x', 'b/y'] });
     expect(
-      modelAllowListFromSettings({ model_deny_list: ['a/x:free', 'gone/id'] }, catalog)
-    ).toEqual(['b/y']);
+      modelSelectionFromSettings({ model_deny_list: ['a/x:free', 'gone/id'] }, catalog)
+    ).toEqual({ modelAllowList: ['b/y'] });
   });
 
   it('bulk edits affect only the requested models, with one decision per normalized ID', () => {
-    const initial = ['a/x', 'hidden/id'];
-    const enabled = setModelsAllowed({
-      draftModelAllowList: initial,
-      modelIds: catalog,
-      nextAllowed: true,
-    });
-    expect(enabled).toEqual(['a/x', 'b/y', 'hidden/id']);
-    const draft = setModelsAllowed({
-      draftModelAllowList: enabled,
-      modelIds: ['a/x:free'],
-      nextAllowed: false,
-    });
-    expect(draft).toEqual(['b/y', 'hidden/id']);
+    const initial = { modelAllowList: ['a/x', 'hidden/id'] };
+    const enabled = setModelsAllowed(initial, catalog, true);
+    expect(enabled.modelAllowList).toEqual(['a/x', 'b/y', 'hidden/id']);
+    const draft = setModelsAllowed(enabled, ['a/x:free'], false);
+    expect(draft.modelAllowList).toEqual(['b/y', 'hidden/id']);
     expect(modelAllowListChanges(initial, draft)).toEqual({ enable: ['b/y'], disable: ['a/x'] });
   });
 
   it('omits model changes for a provider-only save or when toggles cancel out', () => {
-    expect(modelAllowListChanges(['b/y', 'a/x'], ['a/x', 'b/y:free', 'b/y'])).toBeUndefined();
+    expect(
+      modelAllowListChanges(
+        { modelAllowList: ['b/y', 'a/x'] },
+        { modelAllowList: ['a/x', 'b/y:free', 'b/y'] }
+      )
+    ).toBeUndefined();
+  });
+
+  it('records a pending opt-out only for explicitly targeted models', () => {
+    const initial = modelSelectionFromSettings(
+      { model_allow_list: [], model_deny_list: ['a/x:free'] },
+      [...catalog, 'hidden/id']
+    );
+    expect(modelAllowListChanges(initial, initial)).toBeUndefined();
+    const disabled = setModelsAllowed(initial, catalog, false);
+    expect(modelAllowListChanges(initial, disabled)).toEqual({ enable: [], disable: ['b/y'] });
+    const enabled = setModelsAllowed(disabled, ['b/y'], true);
+    expect(modelAllowListChanges(initial, enabled)).toEqual({ enable: ['b/y'], disable: [] });
+    expect(setModelsAllowed(enabled, ['b/y:free'], false)).toEqual(disabled);
+  });
+
+  it('does not send extra denials when new models are already disabled by policy', () => {
+    const initial = modelSelectionFromSettings(
+      { model_allow_list: ['a/x'], disable_new_models: true },
+      catalog
+    );
+    expect(modelAllowListChanges(initial, setModelsAllowed(initial, catalog, false))).toEqual({
+      enable: [],
+      disable: ['a/x'],
+    });
   });
 });

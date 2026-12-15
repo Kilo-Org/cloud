@@ -33,7 +33,7 @@ export function formEdits({
     draft.providerAllowList.join('\n') !== baseline.providerAllowList.join('\n');
   return {
     ...(providersChanged ? { providerAllowList: [...draft.providerAllowList] } : {}),
-    modelChanges: modelAllowListChanges(baseline.modelAllowList, draft.modelAllowList) ?? {
+    modelChanges: modelAllowListChanges(baseline, draft) ?? {
       enable: [],
       disable: [],
     },
@@ -60,8 +60,8 @@ export function providerDataNotice(params: {
     : null;
 }
 
-/** Replay only local edits over a refetch or reload. A legacy policy also
- * needs the edited ids when a partial catalog no longer contains their rows. */
+/** Include edited ids during a catalog gap so both the legacy fallback and
+ * pending auto-enables still have a baseline to replay local choices against. */
 export function rebaseForm(
   source: {
     syncedKey: string;

@@ -10,9 +10,11 @@ import {
   FeedReadsListSchema,
   feedOfFeedKid,
 } from '@kilocode/uts-contracts';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
 import { FeedLedger } from '../../src/feed/ledger';
+import { feedCall } from '../../src/feed/reads';
 import {
   FEED_ALARM_INTERVAL_MS,
   FEED_BACKFILL_DEADLINE_MS,
@@ -324,5 +326,117 @@ describe('FeedReads entrypoint', () => {
   it('refuses every other caller without a call to a feed object', async () => {
     expect(await env.OTHER_READS.head(0)).toEqual({ status: 'refused' });
     expect(await env.OTHER_READS.list(0, 'A'.repeat(43))).toEqual({ status: 'refused' });
+  });
+});
+
+/**
+ * The feed Worker gives each object read 1 second (`FEED_OBJECT_TIMEOUT_MS` in `uts-feed`). A
+ * dual-accept read is admitted tokenless, so the mint may use only what the object's own deadline
+ * leaves: the object keeps its full deadline and native retries, and the call ends inside the
+ * feed Worker's window. The recovery case uses the production mint against a slow bundle; the
+ * other cases fake it to control the two timings.
+ */
+describe('FeedReads call budget', () => {
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  /** A head the feed Worker accepts: its `iat` is this second, so the head counts as current. */
+  const head = (issuedAt = Math.floor(Date.now() / 1000)) => ({
+    status: 'ok',
+    head: 'head',
+    listHash: 'A'.repeat(43),
+    issuedAt,
+  });
+  /** A bundle that answers only after `delayMs`: the production mint has to give up on it. */
+  const slowBundle = (delayMs: number): BundleBinding => ({
+    getBundle: async () => {
+      await sleep(delayMs);
+      return {
+        status: 'ok',
+        workload: 'uts',
+        environment: 'development',
+        etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
+        stale: false,
+        fetchedAt: new Date().toISOString(),
+        secrets: {},
+        missing: [],
+      };
+    },
+  });
+  const headCall = (ctx: ExecutionContext, call: () => Promise<unknown>, mintMs: number) =>
+    feedCall(
+      env,
+      config,
+      ctx,
+      { caller: 'uts-feed-local' },
+      0,
+      FeedReadsHeadSchema,
+      'uts.feed_reads.head',
+      'head',
+      call,
+      async budget => {
+        await sleep(Math.min(mintMs, budget ?? mintMs));
+        return { status: 'absent' };
+      }
+    );
+
+  it('recovers a read when the production mint gives up and the object answers', async () => {
+    const ctx = createExecutionContext();
+    // The real mint reads this bundle through `env.STS`; it answers long after the 150 ms
+    // dual-accept budget. Without that budget the mint would wait its whole 500 ms cap.
+    const slowEnv = { ...env, STS: slowBundle(1_000) };
+    const startedAt = Date.now();
+    let objectStartedAt = 0;
+    const answer = await feedCall(
+      slowEnv,
+      config,
+      ctx,
+      { caller: 'uts-feed-local' },
+      0,
+      FeedReadsHeadSchema,
+      'uts.feed_reads.head',
+      'head',
+      async () => {
+        objectStartedAt = Date.now();
+        await sleep(600);
+        return head();
+      }
+    );
+    const elapsed = Date.now() - startedAt;
+    await waitOnExecutionContext(ctx);
+    // The base waits 500 ms for the mint, then 600 ms in the object: 1 100 ms, past the feed
+    // Worker's window. The capped mint leaves the object its 800 ms, so the read answers `ok`.
+    expect(answer).toMatchObject({ status: 'ok', head: 'head' });
+    expect(elapsed).toBeLessThan(1000);
+    // The object keeps its full deadline, so its remaining budget stays above the 500 ms below
+    // which `stubRetryForDeadline` disables native retries.
+    expect(objectStartedAt - startedAt).toBeLessThanOrEqual(200);
+  });
+
+  it('preserves a read the base delivers near the end of the feed Worker window', async () => {
+    const ctx = createExecutionContext();
+    const startedAt = Date.now();
+    const answer = await headCall(
+      ctx,
+      async () => {
+        await sleep(760);
+        return head();
+      },
+      200
+    );
+    const elapsed = Date.now() - startedAt;
+    await waitOnExecutionContext(ctx);
+    // The base answers at 200 + 760 = 960 ms; the bounded mint answers earlier, not later.
+    expect(answer).toMatchObject({ status: 'ok', head: 'head' });
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('answers unavailable inside the feed Worker window when the object outlives its deadline', async () => {
+    const ctx = createExecutionContext();
+    const startedAt = Date.now();
+    const answer = await headCall(ctx, () => new Promise<never>(() => undefined), 500);
+    const elapsed = Date.now() - startedAt;
+    await waitOnExecutionContext(ctx);
+    expect(answer).toEqual({ status: 'unavailable' });
+    // The base let the object run 800 ms after a 500 ms mint; the call now ends at 950 ms.
+    expect(elapsed).toBeLessThan(1000);
   });
 });

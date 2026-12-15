@@ -115,9 +115,17 @@ type RpcKeys =
  * longer than any DO caller deadline, and these objects never needed STS before: a slow bundle
  * must degrade to the rollout outcomes (`legacy` for an absent token, `unavailable` for a
  * presented one, no token from a caller), never stall signing. The abandoned read keeps loading
- * in the background, so the next call in the isolate verifies against the warm bundle.
+ * in the background, so the next call in the isolate verifies against the warm bundle. A caller
+ * whose own window is shorter passes `bundleTimeoutMs`, so the read never outlives the work it
+ * authenticates.
  */
 const KEYS_READ_TIMEOUT_MS = 500;
+
+/** One mint's options: the clock, and the shorter bundle wait a bounded caller needs. */
+export type DoRpcMintOptions = {
+  nowMs?: number;
+  bundleTimeoutMs?: number;
+};
 
 /** One bundle key value: genuinely absent, malformed-but-present, or usable. */
 function keyValue(
@@ -142,7 +150,8 @@ function keyValue(
 async function readRpcKeys(
   env: SecretsEnv,
   config: Pick<UtsConfig, 'environment'>,
-  ctx: SecretsExecutionContext | undefined
+  ctx: SecretsExecutionContext | undefined,
+  timeoutMs: number = KEYS_READ_TIMEOUT_MS
 ): Promise<RpcKeys> {
   // Direct Worker secrets first, synchronously: a valid direct key answers with zero STS hops,
   // and a malformed direct key fails closed instead of falling back to the bundle. Only a fully
@@ -163,7 +172,7 @@ async function readRpcKeys(
   // A read the timeout abandons must never surface as an unhandled rejection.
   void pending.catch(() => undefined);
   const { promise: timedOut, resolve } = Promise.withResolvers<'timed_out'>();
-  const timer = setTimeout(() => resolve('timed_out'), KEYS_READ_TIMEOUT_MS);
+  const timer = setTimeout(() => resolve('timed_out'), timeoutMs);
   let read: Awaited<typeof pending>;
   try {
     const settled = await Promise.race([pending, timedOut]);
@@ -192,9 +201,12 @@ async function readRpcKeys(
 async function readRpcKeysSafe(
   env: SecretsEnv,
   config: Pick<UtsConfig, 'environment'>,
-  ctx: SecretsExecutionContext | undefined
+  ctx: SecretsExecutionContext | undefined,
+  timeoutMs?: number
 ): Promise<RpcKeys> {
-  return await readRpcKeys(env, config, ctx).catch((): RpcKeys => ({ status: 'unavailable' }));
+  return await readRpcKeys(env, config, ctx, timeoutMs).catch((): RpcKeys => ({
+    status: 'unavailable',
+  }));
 }
 
 /**
@@ -275,15 +287,17 @@ function logAuth(
  * `absent` (tokenless) only in `dual-accept` mode, and answers `unavailable` in `enforce` mode
  * so the caller surfaces its retryable outcome instead of sending a tokenless call an enforcing
  * callee would refuse. A malformed provisioned key answers `misconfigured` in every mode.
+ * `options.bundleTimeoutMs` shortens the bundle wait for a caller whose own window is shorter
+ * than the default cap; a read that hits it degrades exactly as an STS-unavailable read does.
  */
 export async function mintDoRpcAuth(
   env: SecretsEnv,
   config: DoRpcAuthConfig,
   ctx: SecretsExecutionContext | undefined,
   target: DoRpcTarget,
-  nowMs: number = Date.now()
+  options: DoRpcMintOptions = {}
 ): Promise<DoRpcMintResult> {
-  const keys = await readRpcKeysSafe(env, config, ctx);
+  const keys = await readRpcKeysSafe(env, config, ctx, options.bundleTimeoutMs);
   if (keys.status === 'misconfigured') return { status: 'misconfigured' };
   if (keys.status === 'unavailable') {
     console.error(
@@ -297,6 +311,7 @@ export async function mintDoRpcAuth(
     return config.doRpcAuthMode === 'enforce' ? { status: 'unavailable' } : { status: 'absent' };
   }
   if (keys.primary === undefined) return { status: 'absent' };
+  const nowMs = options.nowMs ?? Date.now();
   const token = base64UrlEncode(await sign(keys.primary, target, Math.floor(nowMs / BUCKET_MS)));
   return { status: 'token', token };
 }

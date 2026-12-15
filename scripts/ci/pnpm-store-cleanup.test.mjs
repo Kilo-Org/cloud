@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(
-  new URL('../.github/actions/pnpm-store/cleanup/cleanup.cjs', import.meta.url),
+  new URL('../../.github/actions/pnpm-store/cleanup/cleanup.cjs', import.meta.url),
 );
 
 function createWorkspace(t) {

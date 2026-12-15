@@ -129,6 +129,7 @@ const TOKEN_REVOKE_CURSOR_KEY = 'github-token-revoke-cursor';
 const SealedRevocationSchema = z.strictObject({
   sealed: z.strictObject({ iv: z.string().min(1), ciphertext: z.string().min(1) }),
   workload: z.string().min(1),
+  policyIdentityDigest: z.string().length(43).optional(),
   installation: z.string().min(1),
   repositories: z.array(z.string()),
   permissions: z.record(z.string(), z.enum(['read', 'write'])),
@@ -325,10 +326,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             grant => grant.installation === input.grant.installation
           );
     if (candidates.length === 0) return { status: 'denied', reason: 'grant_not_allowed' };
+    if (bundledPolicy === null) return UNAVAILABLE;
+    const currentPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
-      bundledPolicy === null ||
-      (input.policyIdentityDigest !== undefined &&
-        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+      input.policyIdentityDigest !== undefined &&
+      input.policyIdentityDigest !== currentPolicyIdentityDigest
     ) {
       return UNAVAILABLE;
     }
@@ -408,7 +410,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         installationConfig,
         asked,
         input.permissions,
-        deadline
+        deadline,
+        currentPolicyIdentityDigest
       );
     } finally {
       await this.#scheduleAlarm(Date.now(), false);
@@ -423,7 +426,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     installationConfig: GithubAppInstallationConfig,
     repositories: string[],
     permissions: Record<string, 'read' | 'write'>,
-    deadline: number
+    deadline: number,
+    currentPolicyIdentityDigest: string
   ): Promise<GithubAppTokenMintResult> {
     // A relay mint runs beside the key read, so its latency hides under the manager read; a
     // failed warm-up only logs inside `#relayTokenForGithub` and the client asks again later.
@@ -617,6 +621,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       const revocation: SealedRevocation = {
         sealed,
         workload: caller.workload,
+        policyIdentityDigest: currentPolicyIdentityDigest,
         installation: grant.installation,
         repositories: created.token.repositories,
         permissions: created.token.permissions,
@@ -1009,22 +1014,28 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         nextCheck =
           nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, entry.expiresAt);
         const policy = index.get(this.#config.environment, entry.workload);
+        const identityMatches =
+          policy !== null &&
+          (entry.policyIdentityDigest === undefined ||
+            entry.policyIdentityDigest === (await policyIdentityDigest(policy)));
         const grants = policy === null ? [] : githubAppTokenGrants(policy);
-        const covered = grants.some(
-          grant =>
-            grant.installation === entry.installation &&
-            entry.repositories.every(repository =>
-              grant.repositories.some(listed => listed.toLowerCase() === repository.toLowerCase())
-            ) &&
-            Object.entries(entry.permissions).every(([name, level]) => {
-              // GitHub adds `metadata: read` to every installation token, grant or not.
-              if (name === 'metadata' && level === 'read') return true;
-              const allowedByName: Readonly<Record<string, 'read' | 'write' | undefined>> =
-                grant.permissions;
-              const allowed = allowedByName[name];
-              return allowed !== undefined && (level === 'read' || allowed === 'write');
-            })
-        );
+        const covered =
+          identityMatches &&
+          grants.some(
+            grant =>
+              grant.installation === entry.installation &&
+              entry.repositories.every(repository =>
+                grant.repositories.some(listed => listed.toLowerCase() === repository.toLowerCase())
+              ) &&
+              Object.entries(entry.permissions).every(([name, level]) => {
+                // GitHub adds `metadata: read` to every installation token, grant or not.
+                if (name === 'metadata' && level === 'read') return true;
+                const allowedByName: Readonly<Record<string, 'read' | 'write' | undefined>> =
+                  grant.permissions;
+                const allowed = allowedByName[name];
+                return allowed !== undefined && (level === 'read' || allowed === 'write');
+              })
+          );
         if (covered) continue;
         let revoked = false;
         try {

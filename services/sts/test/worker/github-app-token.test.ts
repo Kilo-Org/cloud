@@ -663,6 +663,86 @@ describe('mint', () => {
     expect(deletes[0].authorization).toBe(`token ${token.token}`);
   });
 
+  it('revokes an outstanding token when policy.identity is narrowed without changing its grant', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    const sealedEntry = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) =>
+        [...state.storage.kv.list<Record<string, unknown>>({ prefix: 'github-token-revoke:' })][0]
+    );
+    expect(sealedEntry?.[1].policyIdentityDigest).toBe(
+      await fixtureIdentityDigest(authority.policies, config.environment, 'ci-app-token')
+    );
+    // Still covered: unchanged identity and grant revoke nothing.
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    // Narrow only policy.identity (refs); the github-app-token grant is unchanged.
+    GithubAppTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (environment, workload) => {
+        const policy = authority.policies.get(environment, workload);
+        return policy !== null &&
+          workload === 'ci-app-token' &&
+          policy.identity.kind === 'github-oidc'
+          ? {
+              ...policy,
+              identity: { ...policy.identity, refs: ['refs/heads/release'] },
+            }
+          : policy;
+      },
+    };
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].path).toBe('/installation/token');
+    expect(deletes[0].authorization).toBe(`token ${token.token}`);
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length
+    );
+    expect(remaining).toBe(0);
+  });
+
+  it('keeps a pre-existing sealed entry without policyIdentityDigest parseable and grant-checked', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+      const [entry] = [
+        ...state.storage.kv.list<Record<string, unknown>>({ prefix: 'github-token-revoke:' }),
+      ];
+      if (entry === undefined) throw new Error('no sealed entry');
+      const [key, sealed] = entry;
+      const legacy: Record<string, unknown> = { ...sealed };
+      delete legacy.policyIdentityDigest;
+      state.storage.kv.put(key, legacy);
+    });
+    // Unchanged policy: the legacy entry is not dropped or spuriously revoked.
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length
+    );
+    expect(remaining).toBe(1);
+
+    // Withdrawing the grant still revokes a legacy entry through grant coverage.
+    GithubAppTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (environment, workload) => {
+        const policy = authority.policies.get(environment, workload);
+        return policy !== null && workload === 'ci-app-token' ? { ...policy, dynamic: [] } : policy;
+      },
+    };
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].authorization).toBe(`token ${token.token}`);
+  });
+
   it('revokes a sealed token past the first kv.list page when its grant is withdrawn', async () => {
     const installed = fake();
     vi.spyOn(console, 'warn').mockImplementation(() => {});

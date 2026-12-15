@@ -824,9 +824,11 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
   });
 
   it('returns 503 busy with Retry-After when maxInFlight is reached', async () => {
+    const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     const { relay } = setup(
       async () => {
+        entered.resolve();
         await gate.promise;
         return Response.json({
           id: STS_GITHUB_APP_RELAY.installationId,
@@ -841,6 +843,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       authorization: stsAppAssertion(),
     };
     const first = relay(request(STS_INSTALL_PATH, headers));
+    await entered.promise;
     const second = await relay(request(STS_INSTALL_PATH, headers));
     expect(second.status).toBe(503);
     expect(second.headers.get('retry-after')).toBe('1');

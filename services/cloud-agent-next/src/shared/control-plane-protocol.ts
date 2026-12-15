@@ -115,6 +115,22 @@ export type ReviewPublicationRecoveryProvider = z.infer<
 >;
 
 /**
+ * What the wrapper observed of the Bitbucket review's summary write command when
+ * the turn closed without a verified summary. `not_attempted` means no write
+ * command matched the trusted pull request; `attempted_no_exit` means a matching
+ * command ran but reported no exit status; the other two name the exit class of
+ * the last matching attempt. The value is one fixed enum, so it never carries
+ * command text, a path, a comment body or provider output.
+ */
+export const reviewPublicationSummaryWriteSchema = z.enum([
+  'not_attempted',
+  'attempted_no_exit',
+  'attempted_exit_zero',
+  'attempted_exit_nonzero',
+]);
+export type ReviewPublicationSummaryWrite = z.infer<typeof reviewPublicationSummaryWriteSchema>;
+
+/**
  * Event name the wrapper uses inside `session.events` to report one GitHub
  * code-review publication decision. The Sandbox DO logs it as a countable event
  * and does not forward it, so telemetry never becomes session content.

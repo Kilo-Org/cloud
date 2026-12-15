@@ -4,8 +4,10 @@ import {
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
+  observeBitbucketSummaryWrite,
   observesPublicationToolCall,
   publicationSignalClass,
+  summaryWriteStopSignal,
 } from './publication-recovery.js';
 import type { ActivityTool } from './control-plane/harness-activity.js';
 
@@ -304,6 +306,59 @@ describe('Bitbucket publication classification', () => {
       output: '{"verified":true,"commentId":99}',
     };
     expect(classifyBitbucketPublicationToolPart(githubTool, TARGET)).toBeNull();
+  });
+});
+
+describe('Bitbucket summary write stop signal', () => {
+  const SCRATCH = '/tmp/bb-00000000-0000-4000-8000-000000000001/input.json';
+  const TARGET = {
+    pullRequestId: 42,
+    expectedHeadSha: 'a'.repeat(40),
+  };
+  const SUMMARY_RESPONSE = JSON.stringify({
+    id: 501,
+    content: { raw: '## Code Review Summary\n\n**Status:** No Issues Found' },
+  });
+  const CREATE = `bb comments create 42 --input - < ${SCRATCH}`;
+
+  it('records an attempted write that exited non-zero', () => {
+    const attempt = observeBitbucketSummaryWrite(shellTool(CREATE, 1, SUMMARY_RESPONSE), TARGET);
+    expect(attempt).toEqual({ kind: 'create', exit: 'non-zero' });
+    expect(summaryWriteStopSignal(attempt)).toBe('attempted_exit_nonzero');
+  });
+
+  it('records an uncredited write that exited zero', () => {
+    const attempt = observeBitbucketSummaryWrite(shellTool(CREATE, 0, 'not json'), TARGET);
+    expect(attempt).toEqual({ kind: 'create', exit: 'zero' });
+    expect(summaryWriteStopSignal(attempt)).toBe('attempted_exit_zero');
+  });
+
+  it('records a matching write whose completed tool reported no exit status', () => {
+    const attempt = observeBitbucketSummaryWrite(shellTool(CREATE, undefined), TARGET);
+    expect(attempt).toEqual({ kind: 'create', exit: 'absent' });
+    expect(summaryWriteStopSignal(attempt)).toBe('attempted_no_exit');
+  });
+
+  it('records no attempt when no write to the trusted pull request was seen', () => {
+    expect(
+      observeBitbucketSummaryWrite(
+        shellTool(`bb comments create 43 --input - < ${SCRATCH}`, 1, SUMMARY_RESPONSE),
+        TARGET
+      )
+    ).toBeNull();
+    expect(
+      observeBitbucketSummaryWrite(
+        shellTool(`bb comments list 42 --input - < ${SCRATCH}`, 0, SUMMARY_RESPONSE),
+        TARGET
+      )
+    ).toBeNull();
+    expect(summaryWriteStopSignal(null)).toBe('not_attempted');
+  });
+
+  it('credits a completed zero-exit write, so the turn records no stop signal', () => {
+    expect(
+      classifyBitbucketPublicationToolPart(shellTool(CREATE, 0, SUMMARY_RESPONSE), TARGET)
+    ).toEqual({ kind: 'verified-bitbucket' });
   });
 });
 

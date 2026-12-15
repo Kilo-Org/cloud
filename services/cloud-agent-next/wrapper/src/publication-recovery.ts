@@ -9,6 +9,7 @@ import {
   CODE_REVIEW_PUBLICATION_ERROR_CODES,
   type CodeReviewPublicationErrorCode,
   type ControlPlaneReviewPublicationTarget,
+  type ReviewPublicationSummaryWrite,
 } from '../../src/shared/control-plane-protocol.js';
 import type { ActivityTool } from './control-plane/harness-activity.js';
 
@@ -333,6 +334,51 @@ const BITBUCKET_SUMMARY_INPUT_PATH =
   /^\/tmp\/bb-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/input\.json$/i;
 
 /**
+ * How a Bitbucket summary write command ended, as far as the turn observed it.
+ * `absent` is a completed shell tool that reported no exit status.
+ */
+export type BitbucketSummaryWriteExit = 'zero' | 'non-zero' | 'absent';
+
+/** A Bitbucket summary write command the turn ran, with its exit class. */
+export type BitbucketSummaryWriteAttempt = {
+  kind: 'create' | 'update';
+  exit: BitbucketSummaryWriteExit;
+};
+
+/**
+ * The summary write command the turn ran, whatever its outcome, or null. The
+ * command must name the trusted pull request, so a write or a read aimed at
+ * another request is never reported as an attempt. This reads only the command
+ * text and the exit status; the body, the scratch path and the output are never
+ * kept.
+ */
+export function observeBitbucketSummaryWrite(
+  tool: ActivityTool,
+  target: BitbucketReviewTarget
+): BitbucketSummaryWriteAttempt | null {
+  if (tool.status !== 'completed') return null;
+  if (!BITBUCKET_PUBLICATION_SHELL_TOOLS.has(tool.name)) return null;
+  if (tool.command === undefined) return null;
+  const kind = matchesBitbucketSummaryCommand(tool.command, target.pullRequestId);
+  if (kind === null) return null;
+  const exit: BitbucketSummaryWriteExit =
+    tool.exit === undefined ? 'absent' : tool.exit === 0 ? 'zero' : 'non-zero';
+  return { kind, exit };
+}
+
+/**
+ * The bounded telemetry value for a turn-close warning: whether a summary write
+ * was attempted at all and, when it was, its exit class. Null is no attempt.
+ */
+export function summaryWriteStopSignal(
+  attempt: BitbucketSummaryWriteAttempt | null
+): ReviewPublicationSummaryWrite {
+  if (attempt === null) return 'not_attempted';
+  if (attempt.exit === 'absent') return 'attempted_no_exit';
+  return attempt.exit === 'zero' ? 'attempted_exit_zero' : 'attempted_exit_nonzero';
+}
+
+/**
  * Reads a positive Bitbucket publication signal: a completed shell tool whose
  * own command is one direct `bb comments create <pr> --input - < <file>` or
  * `bb comments update <pr> <comment-id> --input - < <file>`, exiting 0, and
@@ -347,17 +393,14 @@ export function classifyBitbucketPublicationToolPart(
   tool: ActivityTool,
   target: BitbucketReviewTarget
 ): PublicationRecoverySignal | null {
-  if (tool.status !== 'completed') return null;
-  if (!BITBUCKET_PUBLICATION_SHELL_TOOLS.has(tool.name)) return null;
-  if (tool.exit !== 0 || tool.command === undefined) return null;
-  const write = matchesBitbucketSummaryCommand(tool.command, target.pullRequestId);
-  if (write === null) return null;
+  const write = observeBitbucketSummaryWrite(tool, target);
+  if (write?.exit !== 'zero') return null;
   // The same create command publishes an inline finding when its JSON carries
   // an `inline` target. Only the CLI's own response proves which comment the
   // provider stored, and the body rule is the one the provider CLI and this
   // wrapper share in src/shared/bitbucket-review-summary.ts. The web verifier
   // applies an equivalent rule separately, so keep the two in sync.
-  if (write === 'create' && !isBitbucketSummaryResponse(tool.output)) return null;
+  if (write.kind === 'create' && !isBitbucketSummaryResponse(tool.output)) return null;
   return { kind: 'verified-bitbucket' };
 }
 

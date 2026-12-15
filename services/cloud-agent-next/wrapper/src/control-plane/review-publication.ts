@@ -6,8 +6,11 @@ import {
   decidePublicationRecovery,
   isVerifiedPublicationSignal,
   messageInfoReportsAssistantError,
+  observeBitbucketSummaryWrite,
   observesPublicationToolCall,
   publicationSignalClass,
+  summaryWriteStopSignal,
+  type BitbucketSummaryWriteAttempt,
   type PublicationRecoveryDecision,
   type PublicationRecoverySignal,
 } from '../publication-recovery.js';
@@ -17,6 +20,7 @@ import type {
   CodeReviewPublicationResult,
   ControlPlaneReviewPublicationTarget,
   GitLabReviewRecoveryWarning,
+  ReviewPublicationSummaryWrite,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ActivityMessage, HarnessActivity } from './harness-activity.js';
 
@@ -33,7 +37,11 @@ export function createReviewPublication(input: {
   bitbucketReviewTarget?: BitbucketReviewTarget;
   submit: (signal: AbortSignal) => Promise<void>;
   abortAndResume: () => void;
-  warn: (message: string, recoveryReason?: GitLabReviewRecoveryWarning) => void;
+  warn: (
+    message: string,
+    recoveryReason?: GitLabReviewRecoveryWarning,
+    summaryWrite?: ReviewPublicationSummaryWrite
+  ) => void;
   /** Emits the countable GitHub publication decision; unused without a GitHub target. */
   report: (result: CodeReviewPublicationResult) => void;
   /** V2 completion must also confirm the recovery submission's response and drain. */
@@ -56,6 +64,8 @@ export function createReviewPublication(input: {
   let reported: CodeReviewPublicationResult | undefined;
   /** The publish tool was seen in any status; only then can a null signal mean a failed call. */
   let observedCall = false;
+  /** The last Bitbucket summary write the turn ran, whatever its outcome. */
+  let bitbucketSummaryWrite: BitbucketSummaryWriteAttempt | null = null;
   /** The event feed was interrupted, so a hidden publish call cannot be ruled out. */
   let incompleteObservation = false;
   let assistantMessage: { id: string; created?: number } | undefined;
@@ -164,6 +174,10 @@ export function createReviewPublication(input: {
       if (messages.get(messageId)?.role !== 'assistant') return;
       if (activity.type === 'part' && activity.part.tool) {
         if (!directTarget && observesPublicationToolCall(activity.part.tool)) observedCall = true;
+        if (bitbucketTarget !== undefined) {
+          const write = observeBitbucketSummaryWrite(activity.part.tool, bitbucketTarget);
+          if (write !== null) bitbucketSummaryWrite = write;
+        }
         if (!isVerifiedPublicationSignal(signal)) {
           const result =
             gitlabTarget !== undefined
@@ -211,7 +225,13 @@ export function createReviewPublication(input: {
           signal === null
         ) {
           unverifiedWarned = true;
-          input.warn('Review summary was not verified as published', 'unverified');
+          input.warn(
+            'Review summary was not verified as published',
+            'unverified',
+            bitbucketTarget === undefined
+              ? undefined
+              : summaryWriteStopSignal(bitbucketSummaryWrite)
+          );
         }
         return false;
       }

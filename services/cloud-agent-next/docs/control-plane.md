@@ -1564,7 +1564,13 @@ the legacy profile restrictions.
   because its own turn already completed. The wrapper applies that at the one place it settles an
   outcome and completes the review, which the callback then classifies as missing or published. The
   wrapper emits the warning event; the Sandbox DO logs it as
-  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed`. A newer
+  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed`. The turn-close
+  warning (reason `unverified`) also carries `reviewPublicationSummaryWrite`, one fixed value:
+  `not_attempted` when no `bb comments create` or `bb comments update` command named the trusted pull
+  request, otherwise the last matching attempt's exit class (`attempted_exit_zero`,
+  `attempted_exit_nonzero`, or `attempted_no_exit` when the tool reported no exit status). The Sandbox
+  DO logs it as `summaryWrite` with the cloud session id; it never carries command text, a path, a
+  comment body or provider output, and it changes no recovery decision or review status. A newer
   accepted prompt on the same session ends the recovery prompt's ownership, so a failure after it
   fails the review normally. Failures of the review's own turn are unchanged.
 - Every GitHub code review reports each publication recovery decision from the wrapper as

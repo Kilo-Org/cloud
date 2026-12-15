@@ -19,6 +19,7 @@ import {
   type ControlPlaneWrapperOutcome,
   type GitLabReviewRecoveryWarning,
   type ReviewPublicationRecoveryProvider,
+  type ReviewPublicationSummaryWrite,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
@@ -426,7 +427,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
     sessionId: string,
     message: string,
     reviewRecoveryWarning?: GitLabReviewRecoveryWarning,
-    reviewPublicationRecoveryProvider?: ReviewPublicationRecoveryProvider
+    reviewPublicationRecoveryProvider?: ReviewPublicationRecoveryProvider,
+    reviewPublicationSummaryWrite?: ReviewPublicationSummaryWrite
   ): void {
     log(`turn: warning - ${message}`);
     emitEvents(sessionId, [
@@ -442,6 +444,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           ...(reviewPublicationRecoveryProvider === undefined
             ? {}
             : { reviewPublicationRecoveryProvider }),
+          ...(reviewPublicationSummaryWrite === undefined ? {} : { reviewPublicationSummaryWrite }),
         },
       },
     ]);
@@ -773,13 +776,14 @@ export function createTurnManager(deps: TurnManagerDeps) {
             void finalize(turn);
           });
         },
-        warn: (message, reason) =>
+        warn: (message, reason, summaryWrite) =>
           emitWarning(
             route.sessionId,
             message,
             reason,
             route.reviewPublicationTarget?.platform ??
-              (route.bitbucketReviewTarget === undefined ? undefined : 'bitbucket')
+              (route.bitbucketReviewTarget === undefined ? undefined : 'bitbucket'),
+            summaryWrite
           ),
         report: result => emitReviewPublicationResult(route.sessionId, result),
       });

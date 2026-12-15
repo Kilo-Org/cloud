@@ -19,6 +19,7 @@ import {
   controlPlaneWorkspaceStoppedPayloadSchema,
   gitLabReviewRecoveryWarningSchema,
   reviewPublicationRecoveryProviderSchema,
+  reviewPublicationSummaryWriteSchema,
   type ControlPlaneEventsNotification,
   type ControlPlaneOutcome,
   type ControlPlaneOutcomeDiagnostic,
@@ -300,10 +301,15 @@ export function createSessionPeers(
         const provider = reviewPublicationRecoveryProviderSchema.safeParse(
           event.properties.reviewPublicationRecoveryProvider
         );
+        const summaryWrite = reviewPublicationSummaryWriteSchema.safeParse(
+          event.properties.reviewPublicationSummaryWrite
+        );
         logger
           .withFields({
             event: `code_review_${provider.success ? provider.data : 'gitlab'}_publication_recovery_warning`,
+            sessionId: frame.sessionId,
             reason: reason.data,
+            ...(summaryWrite.success ? { summaryWrite: summaryWrite.data } : {}),
           })
           .warn('Review publication recovery warning');
       }

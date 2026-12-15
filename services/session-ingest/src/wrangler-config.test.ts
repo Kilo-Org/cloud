@@ -101,7 +101,6 @@ describe('session-ingest wrangler.jsonc', () => {
       ...VARS,
       WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
-      STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
       SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: 'sts-only',
       SESSION_INGEST_CALLER_ACCEPT: 'binding-only',
       SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',

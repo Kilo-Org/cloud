@@ -8,12 +8,11 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { productionStsRoute } from './production-sts-route';
 
 /**
- * The production-only gateway STS routes during the dedicated-zone cutover: a token naming the
- * secondary issuer verifies against the primary key set only while `STS_ISSUER_SECONDARY` names
- * it. Synthetic keys only.
+ * The production-only gateway STS routes: only a token naming the production STS issuer verifies
+ * against its key set. Synthetic keys only.
  */
 
-const SECONDARY = 'https://sts.kiloapps.io';
+const FOREIGN = 'https://sts.example.test';
 const KID = 'sts-test-0';
 let keys: Promise<{ privateKey: CryptoKey; jwk: Record<string, unknown> }> | null = null;
 function stsKeys() {
@@ -61,9 +60,8 @@ afterEach(() => {
 });
 
 describe('productionStsRoute', () => {
-  test('verifies a secondary-issuer token when STS_ISSUER_SECONDARY names it', async () => {
+  test('verifies a production-issuer token against the production key set', async () => {
     process.env.VERCEL_ENV = 'production';
-    process.env.STS_ISSUER_SECONDARY = SECONDARY;
     const fetched: string[] = [];
     const { jwk } = await stsKeys();
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
@@ -73,41 +71,18 @@ describe('productionStsRoute', () => {
       return Response.json({ keys: [jwk] });
     }) as typeof fetch;
 
-    const result = await route().verify(`Bearer ${await token(SECONDARY)}`);
+    const result = await route().verify(`Bearer ${await token(STS_ISSUERS.production)}`);
 
     expect(result?.ok).toBe(true);
     expect(fetched).toEqual([`${STS_ISSUERS.production}${JWKS_PATH}`]);
   });
 
-  test('accepts a draining-issuer token while STS_ISSUER_SECONDARY still holds the step-2 primary (rolling release)', async () => {
+  test('refuses a foreign-issuer token', async () => {
     process.env.VERCEL_ENV = 'production';
-    process.env.STS_ISSUER_SECONDARY = STS_ISSUERS.production;
     const { jwk } = await stsKeys();
     globalThis.fetch = jest.fn(async () => Response.json({ keys: [jwk] })) as typeof fetch;
 
-    const result = await route().verify(`Bearer ${await token(SECONDARY)}`);
-
-    expect(result?.ok).toBe(true);
-  });
-
-  test('fails closed on an unclean secondary even during the rolling release', async () => {
-    process.env.VERCEL_ENV = 'production';
-    process.env.STS_ISSUER_SECONDARY = `${STS_ISSUERS.production}/x`;
-    const { jwk } = await stsKeys();
-    globalThis.fetch = jest.fn(async () => Response.json({ keys: [jwk] })) as typeof fetch;
-
-    const result = await route().verify(`Bearer ${await token(SECONDARY)}`);
-
-    expect(result).toBeNull();
-  });
-
-  test('refuses a secondary-issuer token when STS_ISSUER_SECONDARY is unset', async () => {
-    process.env.VERCEL_ENV = 'production';
-    delete process.env.STS_ISSUER_SECONDARY;
-    const { jwk } = await stsKeys();
-    globalThis.fetch = jest.fn(async () => Response.json({ keys: [jwk] })) as typeof fetch;
-
-    const result = await route().verify(`Bearer ${await token(SECONDARY)}`);
+    const result = await route().verify(`Bearer ${await token(FOREIGN)}`);
 
     expect(result?.ok).toBe(false);
   });

@@ -137,7 +137,7 @@ export function bundleResponse(result: BundleResult): Response {
 }
 
 function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVerifier {
-  const key = `${config.issuer}|${config.environment}|${config.secondaryIssuer ?? ''}`;
+  const key = `${config.issuer}|${config.environment}`;
   const cached = verifierCache;
   if (cached !== null && cached.key === key && cached.policies === policies) {
     return cached.instance;

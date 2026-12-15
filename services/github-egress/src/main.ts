@@ -49,9 +49,6 @@ function main(): void {
         resourceMetadataUrl: `${config.publicUrl}/.well-known/oauth-protected-resource`,
         sts: {
           issuer: STS_ISSUERS[environment],
-          ...(config.stsAdditionalIssuers.length === 0
-            ? {}
-            : { additionalIssuers: config.stsAdditionalIssuers }),
           jwks: httpJwksSource(STS_ISSUERS[environment]),
         },
       }),

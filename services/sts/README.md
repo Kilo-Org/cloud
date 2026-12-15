@@ -309,7 +309,7 @@ key out of service:
    the kid, its state, the cause (`listed`, or `same_ring` for the next key dropped with its
    current key) and the replacement kid.
 4. Remove the policy grant too if the workload itself is the problem (design 6.1).
-5. Verify: `curl -s https://sts.kiloapps.io/.well-known/jwks.json` no longer lists the kid or its
+5. Verify: `curl -s https://sts.kilo-sts.dev/.well-known/jwks.json` no longer lists the kid or its
    shard's old next kid, and a new token's header names another kid.
 
 Worst case for the removed key: a verifier keeps a removed kid until its own key-set copy expires
@@ -505,7 +505,6 @@ at the start of each entry.
 |---|---|
 | `STS_ENVIRONMENT` | `production`, or `development` in the local block. Also the Durable Object name prefix. |
 | `STS_ISSUER` | Public base URL, `https://sts.kilo-sts.dev` in production. |
-| `STS_ISSUER_SECONDARY` | A second issuer origin whose `aud` provider tokens may carry during the dedicated-zone cutover ([runbook](#dedicated-sts-zone-cutover-runbook)). Empty: only `STS_ISSUER` is accepted (dormant). A non-empty value that is not a clean origin beside `STS_ISSUER` fails `readConfig`. |
 | `MANAGER_BASE_URL` | Infisical Cloud base URL, `https://eu.infisical.com`. |
 | `MANAGER_PROJECT_ID` | The Infisical project `kilo`. |
 | `MANAGER_ENVIRONMENT_SLUG` | `production` (`local` in the local block). |
@@ -972,7 +971,7 @@ Secret values never appear in an audit event, a log line or a Durable Object res
 A Vercel function's own OIDC token (header `x-vercel-oidc-token`) carries the team-wide audience
 `https://vercel.com/<team slug>`, which every project and every preview deployment of the team
 shares; STS refuses it. The caller first exchanges it for a token whose only audience is the STS
-issuer (`https://sts.kiloapps.io`). The exchange (`POST https://oidc.vercel.com/~token` with
+issuer (`https://sts.kilo-sts.dev`). The exchange (`POST https://oidc.vercel.com/~token` with
 `{ token, aud }`, what `getVercelOidcToken({ audience })` in `@vercel/oidc` 3.8 or later calls)
 keeps the base token's `exp`, sets `aud`, adds `act` `{ iat, aud: "https://vercel.com/<team slug>" }`,
 and issues from the team slug issuer (https://vercel.com/docs/oidc/reference,
@@ -1105,8 +1104,8 @@ healthy load, or at most two GETs within the same 4 s budget if the first fails 
 
 A CI job proves itself with its GitHub Actions OIDC token
 (https://docs.github.com/en/actions/reference/security/oidc), requested with the STS issuer of the
-environment it calls as the audience (`https://sts.kiloapps.io`):
-`curl -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://sts.kiloapps.io"`.
+environment it calls as the audience (`https://sts.kilo-sts.dev`):
+`curl -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://sts.kilo-sts.dev"`.
 The job needs `permissions: id-token: write`. It sends that token as the bearer of
 `POST /v1/bundle` and gets its policy's bundle. Any other audience, including the GitHub default,
 is refused.
@@ -2066,14 +2065,14 @@ grants require it), and revokes in an `always()` step:
 
 ```sh
 oidc() { curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-  "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://sts.kiloapps.io" | jq -r .value; }
-answer=$(curl -sS --fail-with-body -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token \
+  "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://sts.kilo-sts.dev" | jq -r .value; }
+answer=$(curl -sS --fail-with-body -X POST https://sts.kilo-sts.dev/v1/ci/cloudflare-deploy-token \
   -H "Authorization: Bearer $(oidc)" -H 'content-type: application/json' \
   -d '{"script":"<worker>"}')
 echo "::add-mask::$(jq -r .token <<<"$answer")"
 # CLOUDFLARE_API_TOKEN=<.token> pnpm run deploy && pnpm run watch:deploy
 # then, in an always() step, with a fresh OIDC token:
-curl -sS -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token/revoke \
+curl -sS -X POST https://sts.kilo-sts.dev/v1/ci/cloudflare-deploy-token/revoke \
   -H "Authorization: Bearer $(oidc)" -H 'content-type: application/json' \
   -d "{\"tokenId\":\"$(jq -r .tokenId <<<"$answer")\"}"
 ```
@@ -2554,43 +2553,13 @@ unchecked.
 
 ### Dedicated STS zone cutover (runbook)
 
-STS moves from `sts.kiloapps.io` on the shared `kiloapps.io` zone to a hostname on a
-single-purpose Cloudflare zone, so no other tenant of the shared zone can route, resolve or
-firewall-exempt traffic for the STS hostname. Steps 1 (the dedicated zone), 2 (dual-accept), and 3 (move the issuer) are in place: production
-`STS_ISSUER` names the new origin on STS and mints under it, while `STS_ISSUER_SECONDARY` names
-the old origin on STS and every Worker receiver (`test/repo/issuer-defaults.test.ts` pins those
-manifests, and Vercel apps read the same var from Vercel production env) until its five-minute
-tokens drain. Each step keeps both issuers working while
-five-minute service tokens drain, so no step needs a maintenance window; rolling a step back is
-restoring its previous var values.
-
-1. **Provision the dedicated zone (no traffic moves).** Create the zone and its one hostname as a
-   Worker Custom Domain to the same `sts` Worker, with the hostname's DNS record proxied and no
-   other DNS record in the zone besides Cloudflare's own apex `NS`/`SOA` records. Set both
-   `vars.STS_WATCH_DEDICATED_HOSTNAME` and
-   `vars.STS_WATCH_DEDICATED_ZONE_ID` (exactly one set fails the watch on purpose) and confirm a
-   scheduled watch run passes: it now refuses an intercepting route in either zone, a stray DNS
-   record or an unproxied `A`/`AAAA`/`CNAME` record in the dedicated zone (the apex `NS`/`SOA`
-   records, which can never be proxied, are the one exception), and a WAF `skip`/`allow` rule there.
-2. **Dual-accept the new issuer (nothing mints under it yet).** Set `STS_ISSUER_SECONDARY` to the
-   new origin on STS, so a provider token addressed to either origin verifies, and on every
-   receiver (`STS_ISSUER_SECONDARY` for `@kilocode/worker-utils` receivers,
-   `sts.additionalIssuers` from `acceptedStsIssuers` elsewhere), so a service token naming either
-   `iss` verifies against the one published key set. Confirm the old origin still mints and
-   verifies end to end.
-3. **Move the issuer.** First merge the code change that updates `STS_ISSUERS.production` in
-   `@kilocode/sts-contracts` (and the `STS_ISSUER` defaults the repo pins against it) to the new
-   origin: a receiver derives its primary through `stsIssuerOf`, which accepts only that canonical
-   entry, so no var-only swap can move a receiver's primary. Deploy that code, point client and
-   provider audience configuration at the new origin, then swap the pair on STS and every
-   receiver: `STS_ISSUER` becomes the new origin and `STS_ISSUER_SECONDARY` becomes the old
-   origin. STS and the receivers validate the secondary as a clean origin beside the actual
-   primary (`cleanOriginBeside`), so the old origin stays a valid secondary after the swap. Wait
-   past the longest token lifetime plus skew
-   (service tokens live five minutes) so every token minted under the old `iss` has expired.
-4. **Retire the old hostname.** Clear `STS_ISSUER_SECONDARY` on STS and every receiver, then
-   remove the old Custom Domain and its DNS from the shared zone. Keep the two dedicated watch
-   vars set: the dedicated zone stays a watched target for as long as STS serves from it.
+STS serves from `sts.kilo-sts.dev` on the single-purpose `kilo-sts.dev` Cloudflare zone, so no
+other tenant of a shared zone can route, resolve or firewall-exempt traffic for the STS hostname.
+Production `STS_ISSUER` names that origin on STS and every receiver accepts that one issuer alone
+(`test/repo/issuer-defaults.test.ts` pins those manifests). The deployment watch monitors the
+dedicated zone: it refuses an intercepting route, a stray DNS record or an unproxied
+`A`/`AAAA`/`CNAME` record there (the apex `NS`/`SOA` records, which can never be proxied, are the
+one exception), and a WAF `skip`/`allow` rule there.
 
 ## Self-serve secret CRUD (Step 14)
 
@@ -2714,8 +2683,8 @@ https://infisical.com/docs/api-reference/endpoints/jwt-auth/login):
 | Field | Value |
 |---|---|
 | Configuration | JWKS |
-| JWKS URL | `https://sts.kiloapps.io/manager-auth/.well-known/jwks.json` |
-| Issuer | `https://sts.kiloapps.io/manager-auth` |
+| JWKS URL | `https://sts.kilo-sts.dev/manager-auth/.well-known/jwks.json` |
+| Issuer | `https://sts.kilo-sts.dev/manager-auth` |
 | Audience | `https://eu.infisical.com/identities/<that identity's id>` |
 | Subject | `sts:production:refresher` |
 | Access token TTL and max TTL | 600 seconds |
@@ -2757,7 +2726,7 @@ refreshes as usual. `/ci` holds the CI bundles (`/ci/ci-<job>`); `/ci/minting` b
 `/sts-deploy` (design 4.2).
 
 **Webhook.** One `secrets.modified` webhook per environment, scoped to that environment, of type
-General, to `https://sts.kiloapps.io/manager-webhook`,
+General, to `https://sts.kilo-sts.dev/manager-webhook`,
 with a secret key (https://infisical.com/docs/documentation/platform/webhooks). The STS Worker
 checks `x-infisical-signature` (`t=<ms>;<hex HMAC-SHA256 of the body>`) itself, refuses a timestamp
 more than 5 minutes from now, and acts only on its own project and environment; only a verified
@@ -2822,7 +2791,7 @@ update.
 
 A hosted manager (Infisical) login has one real limitation locally. A hosted identity's JWT Auth
 trusts only the hosted key set
-(`https://sts.kiloapps.io/manager-auth/.well-known/jwks.json`), while the local `SignerDO`
+(`https://sts.kilo-sts.dev/manager-auth/.well-known/jwks.json`), while the local `SignerDO`
 generates a different key and serves it at
 `http://localhost:8825/manager-auth/.well-known/jwks.json`. Infisical Cloud cannot fetch a key set
 from `localhost`. A local cold bundle read against Infisical therefore needs a developer-scoped
@@ -2839,7 +2808,7 @@ The deploy workflow discovers `services/sts` on its own, so merging this Worker 
 production. Complete and verify every item below before merging.
 
 1. **Zone and route.** The `kiloapps.io` zone is in account `e115e769bcdd4c3d66af59d3332cb394`,
-   and no DNS record named `sts.kiloapps.io` exists (the deploy creates the custom domain and fails
+   and no DNS record named `sts.kilo-sts.dev` exists (the deploy creates the custom domain and fails
    on a conflicting record). Verify: Cloudflare dashboard → `kiloapps.io` → DNS shows no
    `sts` record.
 2. **Audit queue.** `kilo-audit` exists (a producer binding to a missing queue fails the deploy),
@@ -2860,7 +2829,7 @@ production. Complete and verify every item below before merging.
 
 After the merge, in this order:
 
-1. **Key set.** `curl -sf https://sts.kiloapps.io/manager-auth/.well-known/jwks.json` answers 200
+1. **Key set.** `curl -sf https://sts.kilo-sts.dev/manager-auth/.well-known/jwks.json` answers 200
    with one `ES256` key.
 2. **JWT Auth.** Add JWT Auth to the production identity with the values in "Infisical setup".
    Infisical refuses to create JWT Auth until its JWKS URL resolves, which is why this step comes

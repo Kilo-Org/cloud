@@ -7,7 +7,6 @@ import {
   internalCredentialAcceptance,
   type InternalCredentialAcceptance,
 } from '@kilocode/worker-utils/internal-service-receiver';
-import { stsAdditionalIssuersOfDeployment } from '../../sts-deployment';
 import { waitUntil } from '@vercel/functions';
 
 /**
@@ -85,20 +84,11 @@ export function productionStsRoute(config: {
     async verify(authorization) {
       if (!isProduction()) return null;
       if (verifier === undefined) {
-        const additionalIssuers = stsAdditionalIssuersOfDeployment(
-          process.env,
-          'production',
-          issuer
-        );
-        // A misconfigured secondary fails closed: production is pinned to `sts-only`, so no
-        // verifier here means the caller refuses the request instead of using a shared secret.
-        if (additionalIssuers === null) return null;
         verifier = createVerifier({
           audience,
           environment: 'production',
           sts: {
             issuer,
-            ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
             jwks: httpJwksSource(issuer),
           },
           resourceMetadataUrl: metadataUrl,

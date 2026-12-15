@@ -2,7 +2,6 @@ import {
   MANAGER_AUTH_PATH,
   MANAGER_JWKS_PATH,
   StsEnvironmentSchema,
-  cleanOriginBeside,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
@@ -163,16 +162,6 @@ export const JwksSnapshotKeyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,
 export const EnvVarsSchema = z.object({
   STS_ENVIRONMENT: StsEnvironmentSchema,
   STS_ISSUER: z.url().transform(withoutTrailingSlash),
-  /**
-   * A second issuer origin whose `aud` provider tokens may carry during the dedicated-zone
-   * cutover (README "Dedicated STS zone cutover"). Empty or absent: only `STS_ISSUER` is an
-   * accepted audience, so the prep stays dormant. `readConfig` refuses a non-empty value that
-   * is not a clean origin beside `STS_ISSUER`.
-   */
-  STS_ISSUER_SECONDARY: z
-    .union([z.literal(''), z.url().transform(withoutTrailingSlash)])
-    .optional()
-    .default(''),
   MANAGER_BASE_URL: z.url().transform(withoutTrailingSlash),
   MANAGER_PROJECT_ID: z.string().min(1),
   MANAGER_ENVIRONMENT_SLUG: z.string().min(1),
@@ -286,9 +275,7 @@ export type ManagerConfig = {
 export type StsConfig = {
   environment: StsEnvironment;
   issuer: string;
-  /** The secondary issuer origin of the dedicated-zone cutover, or null while dormant. */
-  secondaryIssuer: string | null;
-  /** Every accepted provider-token audience: `[issuer]`, or `[issuer, secondaryIssuer]`. */
+  /** Every accepted provider-token audience: `[issuer]`. */
   acceptedIssuers: readonly string[];
   jurisdiction: 'eu' | 'none';
   /** The refresher identity's login: every folder read but `/ci/minting`. */
@@ -406,7 +393,6 @@ function managerConfig(
 type EnvCacheSnapshot = {
   STS_ENVIRONMENT: Env['STS_ENVIRONMENT'];
   STS_ISSUER: Env['STS_ISSUER'];
-  STS_ISSUER_SECONDARY: Env['STS_ISSUER_SECONDARY'];
   MANAGER_BASE_URL: Env['MANAGER_BASE_URL'];
   MANAGER_PROJECT_ID: Env['MANAGER_PROJECT_ID'];
   MANAGER_ENVIRONMENT_SLUG: Env['MANAGER_ENVIRONMENT_SLUG'];
@@ -443,7 +429,6 @@ function envSnapshot(env: Env): EnvCacheSnapshot {
   return {
     STS_ENVIRONMENT: env.STS_ENVIRONMENT,
     STS_ISSUER: env.STS_ISSUER,
-    STS_ISSUER_SECONDARY: env.STS_ISSUER_SECONDARY,
     MANAGER_BASE_URL: env.MANAGER_BASE_URL,
     MANAGER_PROJECT_ID: env.MANAGER_PROJECT_ID,
     MANAGER_ENVIRONMENT_SLUG: env.MANAGER_ENVIRONMENT_SLUG,
@@ -478,7 +463,6 @@ export function readConfig(env: Env): StsConfig {
     if (
       env.STS_ENVIRONMENT === s.STS_ENVIRONMENT &&
       env.STS_ISSUER === s.STS_ISSUER &&
-      env.STS_ISSUER_SECONDARY === s.STS_ISSUER_SECONDARY &&
       env.MANAGER_BASE_URL === s.MANAGER_BASE_URL &&
       env.MANAGER_PROJECT_ID === s.MANAGER_PROJECT_ID &&
       env.MANAGER_ENVIRONMENT_SLUG === s.MANAGER_ENVIRONMENT_SLUG &&
@@ -507,24 +491,10 @@ export function readConfig(env: Env): StsConfig {
     }
   }
   const vars = EnvVarsSchema.parse(env);
-  let secondaryIssuer: string | null = null;
-  if (vars.STS_ISSUER_SECONDARY !== '') {
-    const secondary = cleanOriginBeside(
-      vars.STS_ENVIRONMENT,
-      vars.STS_ISSUER,
-      vars.STS_ISSUER_SECONDARY
-    );
-    if (secondary === null) {
-      throw new Error('STS_ISSUER_SECONDARY must be a clean origin beside STS_ISSUER');
-    }
-    secondaryIssuer = secondary;
-  }
   const config: StsConfig = {
     environment: vars.STS_ENVIRONMENT,
     issuer: vars.STS_ISSUER,
-    secondaryIssuer,
-    acceptedIssuers:
-      secondaryIssuer === null ? [vars.STS_ISSUER] : [vars.STS_ISSUER, secondaryIssuer],
+    acceptedIssuers: [vars.STS_ISSUER],
     jurisdiction: vars.DO_JURISDICTION,
     manager: managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher'),
     minting: managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),

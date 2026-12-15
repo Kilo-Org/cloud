@@ -4,7 +4,6 @@ import {
   WEB_CANARY_TOKEN,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
-import { PREVIOUS_PRODUCTION_STS_ISSUER } from '@kilocode/web-shared/lib/sts-deployment';
 
 const STS_CANARY_ROUTE_PATH = '/api/internal/sts-canary';
 /** The Next rewrite repeats this RFC 9728 §3.1 path because it cannot import this module. */
@@ -29,9 +28,7 @@ export function resolveStsCanaryDiscovery(
   appUrl: string,
   stsUrl: string
 ): StsCanaryDiscovery | null {
-  // Vercel rolling-release overlap (step 3): a pre-flip production `STS_URL` maps to the
-  // current primary, so discovery resolves and names the new issuer instead of failing closed.
-  const issuer = stsUrl === PREVIOUS_PRODUCTION_STS_ISSUER ? STS_ISSUERS.production : stsUrl;
+  const issuer = stsUrl;
   const environment = STS_ENVIRONMENTS.find(name => STS_ISSUERS[name] === issuer);
   if (environment === undefined || !issuer.startsWith('https://')) return null;
 

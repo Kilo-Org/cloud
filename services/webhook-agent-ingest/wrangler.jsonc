@@ -49,7 +49,6 @@
     // refuses every read.
     "ENVIRONMENT": "production",
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "STS_RESOURCE_ORIGIN": "https://hooks.kilosessions.ai",
     // `POST /api/callbacks/execution` requires the STS service token
     // (`webhook-agent-ingest:execution.callback`) plus the live capability. Production pins this

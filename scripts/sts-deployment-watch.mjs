@@ -22,19 +22,17 @@ export const CLOUDFLARE_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
 
 /**
- * Same-account integrity surface outside STS (watchdog v2). STS reaches `sts.kiloapps.io` by a
- * Worker Custom Domain, so no Workers route may intercept that hostname: routes run before
- * Custom Domains. The zone id and the pinned script `tag` (the tag `ci-deploy-sts` may write,
- * services/sts/src/policy/... scriptTags) are overridable by env: `STS_WATCH_ZONE_ID` and
- * `STS_WATCH_EXPECTED_SCRIPT_TAG`. A recreated STS script answers with a new tag. The route and
- * Custom Domain checks run only when `STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true'` (see
- * `readIntegrityFindings`); the script-tag check always runs. The dedicated STS zone of the
- * cutover (services/sts README "Dedicated STS zone cutover") joins as a second target only when
- * both `STS_WATCH_DEDICATED_HOSTNAME` and `STS_WATCH_DEDICATED_ZONE_ID` are set; exactly one set
- * throws, so a half-configured watch never runs quiet.
+ * Same-account integrity surface outside STS (watchdog v2). STS reaches `sts.kilo-sts.dev` by a
+ * Worker Custom Domain on its dedicated `kilo-sts.dev` zone, so no Workers route may intercept
+ * that hostname: routes run before Custom Domains. The zone id and the pinned script `tag` (the
+ * tag `ci-deploy-sts` may write, services/sts/src/policy/... scriptTags) are overridable by env:
+ * `STS_WATCH_ZONE_ID` and `STS_WATCH_EXPECTED_SCRIPT_TAG`. A recreated STS script answers with a
+ * new tag. The route, Custom Domain, DNS and WAF checks run only when
+ * `STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true'` (see `readIntegrityFindings`); the script-tag
+ * check always runs.
  */
-export const STS_HOSTNAME = 'sts.kiloapps.io';
-export const KILOAPPS_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+export const STS_HOSTNAME = 'sts.kilo-sts.dev';
+export const KILO_STS_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
 export const PINNED_STS_SCRIPT_TAG = '1c85818c62ee49379f27b2592db9330a';
 /** Minted STS deploy tokens are named `sts-<environment>-<workload>-<run>-<slot>` and always expire. */
 const STS_TOKEN_NAME_PREFIXES = ['sts-production-', 'sts-staging-'];
@@ -349,13 +347,13 @@ function ledgerKeyPart(value) {
 
 /**
  * Whether a Workers route pattern can intercept `hostname`. Patterns are globs (`*`
- * crosses labels and paths) and may carry a scheme (`https://sts.kiloapps.io/oauth*`) or a
- * path scope (`sts.kiloapps.io/v1/*`): any path on a host glob matching the hostname
+ * crosses labels and paths) and may carry a scheme (`https://sts.kilo-sts.dev/oauth*`) or a
+ * path scope (`sts.kilo-sts.dev/v1/*`): any path on a host glob matching the hostname
  * intercepts it, because a route on that host runs before the Custom Domain. So the scheme
  * is stripped, the pattern is split on its first `/`, and only the host glob is matched
- * (case-insensitively) against the hostname: `sts.kiloapps.io/*`, `*.kiloapps.io/token*`,
- * `*sts.kiloapps.io*` and `*` all match `sts.kiloapps.io`, while `other.kiloapps.io/*` and
- * `evil-sts.kiloapps.io/*` do not.
+ * (case-insensitively) against the hostname: `sts.kilo-sts.dev/*`, `*.kilo-sts.dev/token*`,
+ * `*sts.kilo-sts.dev*` and `*` all match `sts.kilo-sts.dev`, while `other.kilo-sts.dev/*` and
+ * `evil-sts.kilo-sts.dev/*` do not.
  */
 export function routeInterceptsHostname(pattern, hostname) {
   if (typeof pattern !== 'string' || pattern === '' || typeof hostname !== 'string') return false;
@@ -386,14 +384,12 @@ export function routeInterceptsSts(pattern) {
  * is reached by Custom Domain), so every intercepting route is a finding, whatever it points
  * at. An ephemeral STS token carries the `sts-<environment>-` name prefix and an expiry (STS
  * always sets one); a same-named token without an expiry is not one STS handed over.
- * `tokens` is null when the token check is not configured. `routes` and `domains` are null
- * when the routes/Custom Domains checks are not enabled (`STS_WATCH_ROUTES_DOMAINS_ENABLED`
- * is not `true`), and then produce no findings at all. `targets` names every watched hostname
- * and its zone (default: the primary STS hostname alone); `routesByZone` maps a zone id to its
- * routes when the targets span zones, and a bare `routes` list serves every target without it.
- * `dedicated` is the dedicated-zone read (`{ hostname, dnsRecords, wafRules }`) or null: that
- * zone is single-purpose, so a DNS record of any other name, an unproxied record for the
- * hostname, or a WAF custom rule that skips or allows is a finding.
+ * `tokens` is null when the token check is not configured. `routes`, `domains` and `zone` are
+ * null when the routes/Custom Domains checks are not enabled
+ * (`STS_WATCH_ROUTES_DOMAINS_ENABLED` is not `true`), and then produce no findings at all.
+ * `zone` is the dedicated-zone read (`{ dnsRecords, wafRules }`): that zone is single-purpose,
+ * so a DNS record of any other name, an unproxied record for the hostname, or a WAF custom
+ * rule that skips or allows is a finding.
  */
 export function integrityFindings({
   routes,
@@ -403,9 +399,7 @@ export function integrityFindings({
   tokens,
   allowedTokenIds,
   now,
-  targets = [{ hostname: STS_HOSTNAME, zoneId: KILOAPPS_ZONE_ID }],
-  routesByZone = null,
-  dedicated = null,
+  zone = null,
 }) {
   const findings = [];
   const seen = new Set();
@@ -415,90 +409,81 @@ export function integrityFindings({
     seen.add(key);
     findings.push({ kind, key, message });
   };
-  for (const target of targets) {
-    const targetRoutes = routesByZone ? (routesByZone[target.zoneId] ?? []) : (routes ?? []);
-    for (const route of targetRoutes) {
-      if (!routeInterceptsHostname(route.pattern, target.hostname)) continue;
-      add(
-        'route',
-        target.hostname === STS_HOSTNAME
-          ? (route.id ?? route.pattern)
-          : `${target.hostname}-${route.id ?? route.pattern}`,
-        `Workers route ${route.pattern} can intercept ${target.hostname} and points to ${route.script ?? 'no Worker'} (route id ${route.id ?? 'unknown'}); routes run before Custom Domains`
-      );
-    }
+  for (const route of routes ?? []) {
+    if (!routeInterceptsHostname(route.pattern, STS_HOSTNAME)) continue;
+    add(
+      'route',
+      route.id ?? route.pattern,
+      `Workers route ${route.pattern} can intercept ${STS_HOSTNAME} and points to ${route.script ?? 'no Worker'} (route id ${route.id ?? 'unknown'}); routes run before Custom Domains`
+    );
   }
-  if (dedicated !== null) {
-    let hasDedicatedRecord = false;
-    for (const record of dedicated.dnsRecords ?? []) {
+  if (zone !== null) {
+    let hasRecord = false;
+    for (const record of zone.dnsRecords ?? []) {
       // Cloudflare always lists the apex NS and SOA records; they can never be proxied and
       // name the zone, not a stray hostname, so they are not findings.
       if (record.type === 'NS' || record.type === 'SOA') continue;
       if (
-        record.name.toLowerCase() === dedicated.hostname &&
+        record.name.toLowerCase() === STS_HOSTNAME &&
         (record.type === 'A' || record.type === 'AAAA' || record.type === 'CNAME')
       )
-        hasDedicatedRecord = true;
-      if (record.name.toLowerCase() !== dedicated.hostname)
+        hasRecord = true;
+      if (record.name.toLowerCase() !== STS_HOSTNAME)
         add(
           'dns-record',
-          `${dedicated.hostname}-${record.id ?? record.name}`,
-          `DNS record ${record.name} (id ${record.id ?? 'unknown'}) exists in the dedicated STS zone of ${dedicated.hostname}; only that hostname may`
+          `${STS_HOSTNAME}-${record.id ?? record.name}`,
+          `DNS record ${record.name} (id ${record.id ?? 'unknown'}) exists in the dedicated STS zone of ${STS_HOSTNAME}; only that hostname may`
         );
       else if (record.type !== 'A' && record.type !== 'AAAA' && record.type !== 'CNAME')
         add(
           'dns-record',
-          `${dedicated.hostname}-${record.id ?? record.name}`,
-          `DNS record ${dedicated.hostname} (id ${record.id ?? 'unknown'}) in the dedicated STS zone has unexpected type ${record.type ?? 'unknown'}; only A, AAAA or CNAME may`
+          `${STS_HOSTNAME}-${record.id ?? record.name}`,
+          `DNS record ${STS_HOSTNAME} (id ${record.id ?? 'unknown'}) in the dedicated STS zone has unexpected type ${record.type ?? 'unknown'}; only A, AAAA or CNAME may`
         );
       else if (record.proxied !== true)
         add(
           'dns-unproxied',
-          `${dedicated.hostname}-${record.id ?? record.name}`,
-          `DNS record ${dedicated.hostname} (id ${record.id ?? 'unknown'}) in the dedicated STS zone is not proxied; traffic can bypass Cloudflare`
+          `${STS_HOSTNAME}-${record.id ?? record.name}`,
+          `DNS record ${STS_HOSTNAME} (id ${record.id ?? 'unknown'}) in the dedicated STS zone is not proxied; traffic can bypass Cloudflare`
         );
     }
-    if (!hasDedicatedRecord)
+    if (!hasRecord)
       add(
         'dns-missing',
-        dedicated.hostname,
-        `No A, AAAA or CNAME DNS record for ${dedicated.hostname} exists in the dedicated STS zone; ${dedicated.hostname} does not resolve in that zone`
+        STS_HOSTNAME,
+        `No A, AAAA or CNAME DNS record for ${STS_HOSTNAME} exists in the dedicated STS zone; ${STS_HOSTNAME} does not resolve in that zone`
       );
-    for (const rule of dedicated.wafRules ?? []) {
+    for (const rule of zone.wafRules ?? []) {
       if (rule.enabled === false || rule.disabled === true) continue;
       if (rule.action !== 'skip' && rule.action !== 'allow') continue;
       add(
         'waf-rule',
-        `${dedicated.hostname}-${rule.id ?? rule.action}`,
-        `WAF custom rule (id ${rule.id ?? 'unknown'}) in the dedicated STS zone of ${dedicated.hostname} has action ${rule.action}; skip and allow can exempt traffic from the firewall`
+        `${STS_HOSTNAME}-${rule.id ?? rule.action}`,
+        `WAF custom rule (id ${rule.id ?? 'unknown'}) in the dedicated STS zone of ${STS_HOSTNAME} has action ${rule.action}; skip and allow can exempt traffic from the firewall`
       );
     }
   }
-  for (const target of targets) {
-    const targetDomains = domains
-      ? domains.filter(domain => domain.hostname === target.hostname)
-      : null;
-    if (targetDomains !== null && targetDomains.length === 0) {
+  const targetDomains = domains ? domains.filter(domain => domain.hostname === STS_HOSTNAME) : null;
+  if (targetDomains !== null && targetDomains.length === 0) {
+    add(
+      'custom-domain-missing',
+      STS_HOSTNAME,
+      `Worker Custom Domain ${STS_HOSTNAME} is missing; ${STS_HOSTNAME} does not resolve to the sts Worker`
+    );
+  } else if (targetDomains !== null) {
+    if (targetDomains.length > 1)
       add(
-        'custom-domain-missing',
-        target.hostname,
-        `Worker Custom Domain ${target.hostname} is missing; ${target.hostname} does not resolve to the sts Worker`
+        'custom-domain-duplicate',
+        targetDomains.map(domain => domain.id).join('-'),
+        `${targetDomains.length} Worker Custom Domains claim ${STS_HOSTNAME} (${targetDomains.map(domain => domain.service).join(', ')}); exactly one, to sts, may`
       );
-    } else if (targetDomains !== null) {
-      if (targetDomains.length > 1)
+    for (const domain of targetDomains)
+      if (domain.service !== STS_SCRIPTS.production)
         add(
-          'custom-domain-duplicate',
-          targetDomains.map(domain => domain.id).join('-'),
-          `${targetDomains.length} Worker Custom Domains claim ${target.hostname} (${targetDomains.map(domain => domain.service).join(', ')}); exactly one, to sts, may`
+          'custom-domain',
+          domain.id ?? domain.service,
+          `Worker Custom Domain ${STS_HOSTNAME} points to ${domain.service} (id ${domain.id ?? 'unknown'}), not sts`
         );
-      for (const domain of targetDomains)
-        if (domain.service !== STS_SCRIPTS.production)
-          add(
-            'custom-domain',
-            domain.id ?? domain.service,
-            `Worker Custom Domain ${target.hostname} points to ${domain.service} (id ${domain.id ?? 'unknown'}), not sts`
-          );
-    }
   }
   if (scriptTag !== expectedTag)
     add(
@@ -1036,27 +1021,13 @@ async function priorHealthReceipt(env, fetchImpl, gh, currentWatermarkId) {
  * runs only when `STS_WATCH_ALLOWED_TOKEN_IDS` is set (comma-separated allowlist): until the
  * watch token holds Account API Tokens Read, the other checks still run.
  * `STS_WATCH_ZONE_ID` and `STS_WATCH_EXPECTED_SCRIPT_TAG` override the pinned defaults when set.
- * The dedicated STS zone joins the targets only when both `STS_WATCH_DEDICATED_HOSTNAME` and
- * `STS_WATCH_DEDICATED_ZONE_ID` are set; exactly one set throws before any read. Under the same
- * routes/domains gate, the dedicated zone alone also reads its DNS records and its WAF custom
- * rules entrypoint (a 404 entrypoint is an empty ruleset). Route reads run once per distinct zone.
+ * Under the same routes/domains gate, the dedicated zone also reads its DNS records and its WAF
+ * custom rules entrypoint (a 404 entrypoint is an empty ruleset).
  */
 async function readIntegrityFindings(env, fetchImpl, now) {
   const headers = { authorization: `Bearer ${env.CLOUDFLARE_TOKEN}` };
   const account = `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}`;
-  const zoneId = env.STS_WATCH_ZONE_ID || KILOAPPS_ZONE_ID;
-  const dedicatedHostname = (env.STS_WATCH_DEDICATED_HOSTNAME || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\.$/, '');
-  const dedicatedZoneId = env.STS_WATCH_DEDICATED_ZONE_ID || '';
-  if ((dedicatedHostname === '') !== (dedicatedZoneId === ''))
-    throw new Error(
-      'STS_WATCH_DEDICATED_HOSTNAME and STS_WATCH_DEDICATED_ZONE_ID must be set together'
-    );
-  const targets = [{ hostname: STS_HOSTNAME, zoneId }];
-  if (dedicatedHostname !== '')
-    targets.push({ hostname: dedicatedHostname, zoneId: dedicatedZoneId, dedicated: true });
+  const zoneId = env.STS_WATCH_ZONE_ID || KILO_STS_ZONE_ID;
   const expectedTag = env.STS_WATCH_EXPECTED_SCRIPT_TAG || PINNED_STS_SCRIPT_TAG;
   const routesDomainsEnabled = env.STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true';
   const cfList = async (url, what) => {
@@ -1073,25 +1044,21 @@ async function readIntegrityFindings(env, fetchImpl, now) {
       throw new Error(`Cloudflare ${what} could not be read`);
     return totalPages;
   };
-  let routesByZone = null;
+  let routes = null;
   let domains = null;
-  let dedicated = null;
+  let zone = null;
   if (routesDomainsEnabled) {
-    routesByZone = {};
-    for (const targetZoneId of [...new Set(targets.map(target => target.zoneId))]) {
-      const zoneRoutes = await cfList(
-        `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(targetZoneId)}/workers/routes`,
-        'routes of a watched zone'
-      );
-      for (const route of zoneRoutes)
-        if (typeof route?.pattern !== 'string')
-          throw new Error('Cloudflare routes of a watched zone could not be read');
-      routesByZone[targetZoneId] = zoneRoutes;
-    }
-    if (dedicatedHostname !== '') {
+    routes = await cfList(
+      `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/workers/routes`,
+      'routes of the dedicated STS zone'
+    );
+    for (const route of routes)
+      if (typeof route?.pattern !== 'string')
+        throw new Error('Cloudflare routes of the dedicated STS zone could not be read');
+    {
       const dnsRecords = [];
       for (let page = 1; page <= 20; page += 1) {
-        const url = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(dedicatedZoneId)}/dns_records?page=${page}&per_page=100`;
+        const url = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/dns_records?page=${page}&per_page=100`;
         const body = await getJson(fetchImpl, url, headers);
         if (body?.success !== true || !Array.isArray(body.result))
           throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
@@ -1106,7 +1073,7 @@ async function readIntegrityFindings(env, fetchImpl, now) {
       }
       const wafBody = await getJson(
         fetchImpl,
-        `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(dedicatedZoneId)}/rulesets/phases/http_request_firewall_custom/entrypoint`,
+        `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/rulesets/phases/http_request_firewall_custom/entrypoint`,
         headers,
         { allowNotFound: true }
       );
@@ -1119,7 +1086,7 @@ async function readIntegrityFindings(env, fetchImpl, now) {
           if (typeof rule?.action !== 'string')
             throw new Error('Cloudflare WAF rules of the dedicated STS zone could not be read');
       }
-      dedicated = { hostname: dedicatedHostname, dnsRecords, wafRules };
+      zone = { dnsRecords, wafRules };
     }
     domains = [];
     for (let page = 1; page <= 20; page += 1) {
@@ -1165,16 +1132,14 @@ async function readIntegrityFindings(env, fetchImpl, now) {
     }
   }
   return integrityFindings({
-    routes: routesByZone ? (routesByZone[zoneId] ?? []) : null,
+    routes,
     domains,
     scriptTag,
     expectedTag,
     tokens,
     allowedTokenIds,
     now,
-    targets,
-    routesByZone,
-    dedicated,
+    zone,
   });
 }
 

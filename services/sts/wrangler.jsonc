@@ -37,10 +37,7 @@
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   // Starts the refresher after a deploy without waiting for a read (README).
   "triggers": { "crons": ["*/5 * * * *"] },
-  // Temporary one-deploy bootstrap: empty routes skips publishCustomDomains (keeping both live
-  // custom domains sts.kiloapps.io and sts.kilo-sts.dev attached) so live sts receives the updated
-  // ci-deploy-sts.yaml kilo-sts.dev zone grant before Step 4 declares sts.kilo-sts.dev alone.
-  "routes": [],
+  "routes": [{ "pattern": "sts.kilo-sts.dev", "zone_name": "kilo-sts.dev", "custom_domain": true }],
   // The UTS verifier sources (staff tokens): the key set and the signed revocation feed. STS
   // reads the verifier methods only; the feed admits this deployed name in production
   // (services/uts-feed/src/reader.ts).
@@ -55,9 +52,6 @@
   "vars": {
     "STS_ENVIRONMENT": "production",
     "STS_ISSUER": "https://sts.kilo-sts.dev",
-    // Dedicated-zone cutover step 3 (README "Dedicated STS zone cutover"): mint under the new
-    // issuer; dual-accept the old issuer while its five-minute tokens drain.
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     // Per-workload broker caller-proof soak (src/broker-auth.ts): named workloads must present
     // a verified caller HMAC; unlisted workloads keep the dual-accept legacy path.
     "STS_BROKER_CALLER_ENFORCE_WORKLOADS": "o11y,uts",
@@ -151,7 +145,6 @@
         "STS_ENVIRONMENT": "development",
         // Its own loopback issuer: the local run signs with its own keys, never the hosted ones.
         "STS_ISSUER": "http://localhost:8825",
-        "STS_ISSUER_SECONDARY": "",
         "STS_BROKER_CALLER_ENFORCE_WORKLOADS": "",
         "MANAGER_BASE_URL": "http://localhost:8826",
         "MANAGER_PROJECT_ID": "kilo-local",

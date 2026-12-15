@@ -1265,12 +1265,8 @@ const KILO_STS_DEV_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
 
 function matchesCustomDomainZones(policy: Policy, zones: readonly string[]): boolean {
   if (!matchesCustomDomainDeployIdentity(policy)) return false;
-  if (sameList(zones, [KILOAPPS_IO_ZONE_ID])) return true;
-  return (
-    policy.workload === 'ci-deploy-sts' &&
-    (sameList(zones, [KILOAPPS_IO_ZONE_ID, KILO_STS_DEV_ZONE_ID]) ||
-      sameList(zones, [KILO_STS_DEV_ZONE_ID]))
-  );
+  if (policy.workload === 'ci-deploy-sts') return sameList(zones, [KILO_STS_DEV_ZONE_ID]);
+  return sameList(zones, [KILOAPPS_IO_ZONE_ID]);
 }
 
 function matchesCustomDomainDeployIdentity(policy: Policy): boolean {

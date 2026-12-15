@@ -303,7 +303,7 @@ it('enqueues only authenticated local Web receipts and reconciles the outbox, ho
   expect(await listObjectKeys('dead-letter/')).toEqual([]);
 });
 
-it('admits a token naming the secondary issuer when STS_ISSUER_SECONDARY is set', async () => {
+it('refuses a token naming a foreign issuer', async () => {
   const auth = await signingFixture();
   const posted = recordingFetch(request => {
     if (request.url === `${LOCAL_STS_ISSUER}/.well-known/jwks.json`) return auth.reply();
@@ -311,11 +311,10 @@ it('admits a token naming the secondary issuer when STS_ISSUER_SECONDARY is set'
   });
   vi.stubGlobal('fetch', posted.impl);
   const queued: Uint8Array[] = [];
-  const secondary = 'http://127.0.0.1:8826';
+  const foreign = 'http://127.0.0.1:8826';
   const target: Env = {
     ...env,
     CREDENTIAL_ISSUANCE_RECEIPTS: 'true',
-    STS_ISSUER_SECONDARY: secondary,
     CREDENTIAL_ISSUANCE_WEB_QUEUE: {
       send: async bytes => {
         queued.push(bytes);
@@ -326,12 +325,9 @@ it('admits a token naming the secondary issuer when STS_ISSUER_SECONDARY is set'
     },
   };
   const bytes = await encodeAuditBatch(batch(webEvent(1)));
-  const token = await auth.signedToken({ iss: secondary });
-  expect((await ingress(target, bytes, token)).status).toBe(202);
-  expect(queued).toHaveLength(1);
-  expect((await ingress({ ...target, STS_ISSUER_SECONDARY: undefined }, bytes, token)).status).toBe(
-    401
-  );
+  const token = await auth.signedToken({ iss: foreign });
+  expect((await ingress(target, bytes, token)).status).toBe(401);
+  expect(queued).toHaveLength(0);
 });
 
 it('allows only UTS completions on its exact environment queue and refuses relabelled C4 without retaining input', async () => {

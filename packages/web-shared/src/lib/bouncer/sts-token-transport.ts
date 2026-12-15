@@ -55,8 +55,7 @@ export function createBouncerTransportFor(options: {
   if (environment !== 'production') {
     throw new BouncerStsConfigError('Bouncer accepts STS tokens from production deployments only');
   }
-  // `stsIssuerOfDeployment` maps the pre-flip production `STS_URL` to the current primary
-  // during the step-3 Vercel rolling release; any other value fails closed.
+  // Only the exact production `STS_URL` resolves; any other value fails closed.
   const stsIssuer = stsIssuerOfDeployment(options.runtime, options.stsUrl);
   if (stsIssuer === null) {
     throw new BouncerStsConfigError('STS_URL is not the production STS issuer');

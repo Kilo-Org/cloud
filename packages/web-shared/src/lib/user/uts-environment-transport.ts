@@ -20,10 +20,7 @@ import {
 } from '@kilocode/verify';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
-import {
-  PREVIOUS_PRODUCTION_STS_ISSUER,
-  isLoopbackStsUrl,
-} from '@kilocode/web-shared/lib/sts-deployment';
+import { isLoopbackStsUrl } from '@kilocode/web-shared/lib/sts-deployment';
 
 /**
  * The UTS ports of this deployment's environment, shared by every web verifier of UTS tokens.
@@ -133,14 +130,7 @@ export function utsEnvironmentTransportFor(
   // and the local feed share one issuer. Production pins its own issuer. All environments require
   // an authenticated feed; only the public key set is readable without a workload token.
   const stsIssuer = STS_ISSUERS[environment];
-  // Vercel rolling-release overlap (step 3): production env may still carry the pre-flip
-  // `STS_URL`; map it to the current primary instead of failing closed.
-  const resolvedStsUrl =
-    environment === 'production' && stsUrl === PREVIOUS_PRODUCTION_STS_ISSUER
-      ? stsIssuer
-      : environment === 'development' && stsUrl === ''
-        ? stsIssuer
-        : stsUrl;
+  const resolvedStsUrl = environment === 'development' && stsUrl === '' ? stsIssuer : stsUrl;
   const local = environment === 'development' && isLoopbackStsUrl(resolvedStsUrl);
   if (!local && resolvedStsUrl !== stsIssuer) {
     return { status: 'unconfigured', reason: `STS_URL is not the ${environment} STS issuer` };

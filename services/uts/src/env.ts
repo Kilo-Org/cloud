@@ -1,5 +1,4 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
-import { STS_ISSUERS, stsAdditionalIssuers } from '@kilocode/sts-contracts';
 import {
   isKiloExtensionRedirect,
   readSandboxV1Allowlist,
@@ -48,8 +47,6 @@ const OriginSchema = z.string().refine(value => {
 const EnvVarsSchema = z
   .object({
     UTS_ENVIRONMENT: UtsEnvironmentSchema,
-    /** A second STS issuer origin accepted beside `STS_ISSUERS` during the dedicated-zone cutover. */
-    STS_ISSUER_SECONDARY: z.string().optional(),
     UTS_EXTENSION_REDIRECT_URIS: z
       .string()
       .transform(value => value.split(','))
@@ -189,8 +186,6 @@ export type RelyingParty = {
 
 export type UtsConfig = {
   environment: UtsEnvironment;
-  /** Further accepted STS issuers from `STS_ISSUER_SECONDARY`; absent accepts the primary alone. */
-  stsAdditionalIssuers?: readonly string[];
   endpoints: UtsEndpoints;
   jurisdiction: 'eu' | 'none';
   /**
@@ -240,7 +235,6 @@ export type UtsConfig = {
 
 export type Env = {
   UTS_ENVIRONMENT: string;
-  STS_ISSUER_SECONDARY?: string;
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
@@ -377,16 +371,7 @@ export function readConfig(env: Env): UtsConfig {
   const held = configByEnv.get(env);
   if (held !== undefined) return held;
   const vars = EnvVarsSchema.parse(env);
-  const stsAdditional = stsAdditionalIssuers(
-    vars.UTS_ENVIRONMENT,
-    STS_ISSUERS[vars.UTS_ENVIRONMENT],
-    vars.STS_ISSUER_SECONDARY
-  );
-  if (stsAdditional === null) {
-    throw new Error('STS_ISSUER_SECONDARY must be a clean origin beside the STS issuer');
-  }
   const config: UtsConfig = {
-    ...(stsAdditional.length === 0 ? {} : { stsAdditionalIssuers: stsAdditional }),
     ...(vars.PAT_LOOKUP_CONNECTIONS === undefined
       ? {}
       : { patLookupConnections: vars.PAT_LOOKUP_CONNECTIONS }),

@@ -42,7 +42,6 @@
     // the secret on deploy.
     "GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "STS_RESOURCE_ORIGIN": "https://git-token-service.kilosessions.ai",
     "WORKER_ENV": "production",
   },

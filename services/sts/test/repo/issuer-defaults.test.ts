@@ -15,12 +15,15 @@ import { repoRoot } from './repo';
 
 const StsManifestSchema = z.looseObject({
   dev: z.looseObject({ port: z.number() }),
-  vars: z.looseObject({ STS_ISSUER: z.string(), STS_ISSUER_SECONDARY: z.string() }),
+  vars: z.looseObject({
+    STS_ISSUER: z.string(),
+    STS_ISSUER_SECONDARY: z.string().optional(),
+  }),
   env: z.looseObject({
     local: z.looseObject({
       vars: z.looseObject({
         STS_ISSUER: z.string(),
-        STS_ISSUER_SECONDARY: z.string(),
+        STS_ISSUER_SECONDARY: z.string().optional(),
         MANAGER_BASE_URL: z.string(),
       }),
     }),
@@ -31,9 +34,6 @@ const stsManifest = () =>
   StsManifestSchema.parse(
     experimental_readRawConfig({ config: join(repoRoot, 'services/sts/wrangler.jsonc') }).rawConfig
   );
-
-/** The previous production origin of cutover step 3: dual-accepted everywhere while its tokens drain. */
-const PREVIOUS_STS_ISSUER = 'https://sts.kiloapps.io';
 
 const ReceiverManifestSchema = z.looseObject({
   vars: z.looseObject({ STS_ISSUER_SECONDARY: z.string().optional() }).optional(),
@@ -111,23 +111,20 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(manifest.env.local.vars.MANAGER_BASE_URL).toBe(managerOrigin);
   });
 
-  it('dual-accepts the previous production issuer in production STS only (cutover step 3)', () => {
+  it('sets no secondary issuer on STS (the dedicated-zone cutover is complete)', () => {
     const manifest = stsManifest();
     expect(manifest.vars.STS_ISSUER).toBe(STS_ISSUERS.production);
-    expect(manifest.vars.STS_ISSUER_SECONDARY).toBe(PREVIOUS_STS_ISSUER);
-    expect(manifest.env.local.vars.STS_ISSUER_SECONDARY).toBe('');
+    expect(manifest.vars.STS_ISSUER_SECONDARY).toBeUndefined();
+    expect(manifest.env.local.vars.STS_ISSUER_SECONDARY).toBeUndefined();
   });
 
-  it.each(STS_RECEIVER_MANIFESTS)(
-    'dual-accepts the previous production issuer in production vars of %s only',
-    path => {
-      const manifest = receiverManifest(path);
-      expect(manifest.vars?.STS_ISSUER_SECONDARY).toBe(PREVIOUS_STS_ISSUER);
-      for (const block of Object.values(manifest.env ?? {})) {
-        expect(block.vars?.STS_ISSUER_SECONDARY ?? '').toBe('');
-      }
+  it.each(STS_RECEIVER_MANIFESTS)('sets no secondary issuer in any block of %s', path => {
+    const manifest = receiverManifest(path);
+    expect(manifest.vars?.STS_ISSUER_SECONDARY).toBeUndefined();
+    for (const block of Object.values(manifest.env ?? {})) {
+      expect(block.vars?.STS_ISSUER_SECONDARY).toBeUndefined();
     }
-  );
+  });
 
   it('serves the local STS issuer on the manifest dev port', () => {
     expect(stsManifest().dev.port).toBe(Number(new URL(LOCAL_STS_ISSUER).port));

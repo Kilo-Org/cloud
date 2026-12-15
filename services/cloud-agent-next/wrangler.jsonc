@@ -107,7 +107,6 @@
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "CALLBACK_SENDER_AUTH_WEB": "sts",
     "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
     // Code Review independently of the web switch: its receiver admits a dual credential and the

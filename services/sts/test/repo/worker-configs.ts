@@ -110,7 +110,6 @@ export const EU_ARCHIVE_BUCKETS: readonly string[] = ['kilo-audit-archive'];
 
 /** Hostnames the STS and relay configs serve, with the config (by top-level name) that owns each. */
 const INTERNAL_HOSTS: ReadonlyMap<string, string> = new Map([
-  ['sts.kiloapps.io', 'sts'],
   ['sts.kilo-sts.dev', 'sts'],
   ['audit-relay.kiloapps.io', 'audit-relay'],
 ]);

@@ -35,7 +35,6 @@ export type Env = Omit<
   | 'STS_CANARY_ENABLED'
   | 'STS_URL'
   | 'STS_ENVIRONMENT'
-  | 'STS_ISSUER_SECONDARY'
   | 'WEB_STS_CANARY_URL'
 > &
   PublishAuthEnv & {

@@ -10,7 +10,6 @@ import {
   githubAppTokenResultHttpStatus,
 } from '@kilocode/sts-contracts';
 import { isConfirmedProductionRuntime, STS_URL } from '@kilocode/web-shared/lib/config.server';
-import { PREVIOUS_PRODUCTION_STS_ISSUER } from '@kilocode/web-shared/lib/sts-deployment';
 import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import { getCache } from '@vercel/functions';
@@ -774,14 +773,11 @@ function sharedInstallationToken(): SharedInstallationToken {
 }
 
 /**
- * The production STS issuer this deployment mints from. During the step-3 Vercel rolling
- * release the shared production env may still carry the pre-flip `STS_URL`; it maps to the
- * current primary. `null`: `STS_URL` names no known production issuer.
+ * The production STS issuer this deployment mints from. `null`: `STS_URL` names no known
+ * production issuer.
  */
 function productionStsIssuer(): string | null {
-  return STS_URL === STS_ISSUERS.production || STS_URL === PREVIOUS_PRODUCTION_STS_ISSUER
-    ? STS_ISSUERS.production
-    : null;
+  return STS_URL === STS_ISSUERS.production ? STS_ISSUERS.production : null;
 }
 
 export async function getGitHubAdminStatsToken(): Promise<string> {

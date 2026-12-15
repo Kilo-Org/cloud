@@ -38,7 +38,6 @@
   "vars": {
     "ENVIRONMENT": "production",
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "STS_RESOURCE_ORIGIN": "https://model-eval-ingest.engineering-e11.workers.dev",
   },
   "triggers": {

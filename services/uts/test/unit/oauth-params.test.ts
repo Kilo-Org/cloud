@@ -270,7 +270,6 @@ describe('request parameters', () => {
         'https://pages-dev.kiloapps.io': 'pages-dev',
         'https://ai-gateway.kilo.ai': 'kilo-gateway',
         'https://sts.kilo-sts.dev': 'sts',
-        'https://sts.kiloapps.io': 'sts',
         'https://internal-read-proxy.kiloapps.io': 'internal-read-proxy',
       },
       development: {

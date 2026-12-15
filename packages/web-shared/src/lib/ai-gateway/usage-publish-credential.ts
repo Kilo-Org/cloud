@@ -17,7 +17,7 @@ export const USAGE_INGEST_STS_ORIGINS: Readonly<Record<PublishEnvironment, strin
  * Only Vercel production publishes over STS. Previews and processes outside Vercel have no STS
  * destination.
  */
-function publishEnvironment(runtime: VercelRuntime): PublishEnvironment | null {
+export function usagePublishEnvironment(runtime: VercelRuntime): PublishEnvironment | null {
   const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === 'production' && target === 'production') return 'production';
   return null;
@@ -35,7 +35,7 @@ export function stsPublishTarget(
   runtime: VercelRuntime,
   usageIngestUrl: string | undefined
 ): StsPublishTarget | null {
-  const environment = publishEnvironment(runtime);
+  const environment = usagePublishEnvironment(runtime);
   if (environment === null) return null;
   const origin = USAGE_INGEST_STS_ORIGINS[environment];
   if (usageIngestUrl !== `${origin}/usage`) return null;

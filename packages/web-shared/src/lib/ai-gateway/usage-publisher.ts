@@ -1,7 +1,5 @@
 import 'server-only';
 
-import { isConfirmedVercelProductionSts } from '../sts-deployment';
-
 import { captureException } from '@sentry/nextjs';
 import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
@@ -15,6 +13,7 @@ import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-servi
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import {
   stsPublishTarget,
+  usagePublishEnvironment,
   type PublishEnvironment,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publish-credential';
 import type {
@@ -320,11 +319,8 @@ type PublisherTarget =
 
 /** Resolves the destination without reading any credentials or minting a token. */
 function publisherTarget(path: IngestPath): PublisherTarget | null {
-  if (isConfirmedVercelProductionSts(process.env)) {
-    const target = stsPublishTarget(
-      { VERCEL_ENV: process.env.VERCEL_ENV, VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV },
-      USAGE_INGEST_URL
-    );
+  if (usagePublishEnvironment(process.env) !== null) {
+    const target = stsPublishTarget(process.env, USAGE_INGEST_URL);
     return (
       target && { kind: 'sts', url: `${target.origin}${path}`, environment: target.environment }
     );

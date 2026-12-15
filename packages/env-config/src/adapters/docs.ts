@@ -12,11 +12,28 @@ function escapeCell(value: string): string {
     .trim();
 }
 
+function formatInlineCode(text: string): string {
+  let maxRun = 0;
+  let currentRun = 0;
+  for (const ch of text) {
+    if (ch === '`') {
+      currentRun++;
+      if (currentRun > maxRun) maxRun = currentRun;
+    } else {
+      currentRun = 0;
+    }
+  }
+  const fence = '`'.repeat(maxRun + 1);
+  const needsPadding = text.startsWith('`') || text.endsWith('`');
+  return needsPadding ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
 function formatValueCell(value: string | undefined, manual: boolean): string {
   if (manual) return '_manual_';
   if (value === undefined) return '—';
+  if (value === '') return '_empty_';
   const trimmed = value.length > 64 ? `${value.slice(0, 61)}…` : value;
-  return `\`${escapeCell(trimmed)}\``;
+  return formatInlineCode(escapeCell(trimmed));
 }
 
 function formatTargetsCell(entry: CatalogEntry): string {

@@ -76,7 +76,7 @@ targets:
     teamId: team_ItxRShuUkJaEd9GmXMEEgunb
   eas:mobile:
     kind: eas
-    projectDir: apps/mobile
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
   github:repo:
     kind: github-repo
     repository: Kilo-Org/cloud
@@ -191,9 +191,31 @@ vars:
     expect(() => loadManifest(path.join(dupGithubCase, 'env.yaml'))).toThrow(
       /shares physical destination/
     );
+
+    const dupGithubEnvCase = createTempDir({
+      'env.yaml': `
+targets:
+  gh:a:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: Production
+  gh:b:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: production
+vars:
+  FOO:
+    description: Demo.
+    production: one
+    targets: [gh:a]
+`,
+    });
+    expect(() => loadManifest(path.join(dupGithubEnvCase, 'env.yaml'))).toThrow(
+      /shares physical destination/
+    );
   });
 
-  it('rejects path traversal, duplicate keys, empty GitHub vars, unsupported EAS values, and redacts YAML source errors', () => {
+  it('rejects path traversal, GITHUB_ prefix, empty EAS values, and redacts YAML source errors', () => {
     const escapeDir = createTempDir({
       'env.yaml': `
 targets:
@@ -209,20 +231,39 @@ vars:
     });
     expect(() => loadManifest(path.join(escapeDir, 'env.yaml'))).toThrow(ManifestLoadError);
 
-    const flagEasDir = createTempDir({
+    const ghReservedDir = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  GITHUB_CUSTOM:
+    description: Reserved GitHub prefix.
+    production: nope
+    targets: [github:repo]
+`,
+    });
+    expect(() => loadManifest(path.join(ghReservedDir, 'env.yaml'))).toThrow(
+      /cannot start with 'GITHUB_'/
+    );
+
+    const emptyEasDir = createTempDir({
       'env.yaml': `
 targets:
   eas:mobile:
     kind: eas
-    projectDir: apps/mobile
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
 vars:
-  BAD_EAS:
-    description: Starts with dash.
-    production: --force
+  EMPTY_EAS:
+    description: Empty EAS value.
+    production: ""
     targets: [eas:mobile]
 `,
     });
-    expect(() => loadManifest(path.join(flagEasDir, 'env.yaml'))).toThrow(/cannot start with '-'/);
+    expect(() => loadManifest(path.join(emptyEasDir, 'env.yaml'))).toThrow(
+      /cannot have an empty string value/
+    );
 
     const badYamlDir = createTempDir({
       'env.yaml': 'vars:\n  SECRET_TEXT: [unclosed_super_sensitive_marker_xyz\n',

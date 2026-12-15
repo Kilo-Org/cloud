@@ -66,12 +66,27 @@ describe('wrangler JSONC adapter', () => {
     });
   });
 
-  it('supports compact single-line JSONC objects when inserting new vars blocks', () => {
-    const compact = '{"name":"compact-worker","env":{"local":{"name":"compact-local"}}}';
+  it('supports UTF-8 BOM and compact single-line JSONC objects (both missing and existing vars blocks)', () => {
+    const compact = '\uFEFF{"name":"compact-worker","env":{"local":{"name":"compact-local"}}}';
     const withTop = updateWranglerVars(compact, new Map([['FOO', 'bar']]));
     expect(readWranglerVars(withTop)).toEqual(new Map([['FOO', 'bar']]));
 
-    const withLocal = updateWranglerVars(withTop, new Map([['MODE', 'dev']]), 'local');
+    // Adding a second key to an existing compact vars block without trailing comma must stay valid JSONC.
+    const withAdded = updateWranglerVars(
+      withTop,
+      new Map([
+        ['FOO', 'bar'],
+        ['SECOND', 'baz'],
+      ])
+    );
+    expect(readWranglerVars(withAdded)).toEqual(
+      new Map([
+        ['FOO', 'bar'],
+        ['SECOND', 'baz'],
+      ])
+    );
+
+    const withLocal = updateWranglerVars(withAdded, new Map([['MODE', 'dev']]), 'local');
     expect(readWranglerVars(withLocal, 'local')).toEqual(new Map([['MODE', 'dev']]));
   });
 

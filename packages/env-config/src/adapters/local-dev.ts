@@ -31,12 +31,13 @@ export function exportLocalTargetVars(manifest: LoadedManifest, targetId: string
 }
 
 /**
- * Formats a dotenv value so it round-trips identically through `dev/local/env-sync/parse.ts`
- * (`stripEnvQuotes`) and standard dotenv loaders:
+ * Formats a dotenv value so it round-trips identically through BOTH Node's `util.parseEnv`
+ * (`--env-file`) and `dev/local/env-sync/parse.ts` (`stripEnvQuotes`):
  * - Safe bare tokens are emitted unquoted.
- * - Single-line values without single quotes use `'...'` (verbatim: preserves tabs, `#`, `"`, `\`).
- * - Values containing single quotes or newlines use `"..."` escaping only `\\`, `\"`, and `\n`
- *   (exact inverse of `stripEnvQuotes`, never emitting `\t` escapes that dotenv leaves literal).
+ * - Single-line values without `'` use `'...'` (verbatim in both parsers: preserves tabs, `#`, `"`, `\`).
+ * - Values containing `'` or `\n` (without `"` or `\`) use `"..."` with `\n` escaped (identical in both parsers).
+ * - Rejects values with `\r`, or combinations (`"` or `\` alongside `'` or `\n`) where Node's
+ *   `util.parseEnv` and `stripEnvQuotes` diverge on backslash/quote unescaping.
  */
 export function formatDotenvValue(value: string): string {
   if (value.includes('\r')) {
@@ -51,8 +52,12 @@ export function formatDotenvValue(value: string): string {
   if (!value.includes("'") && !value.includes('\n')) {
     return `'${value}'`;
   }
-  const escaped = value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n');
-  return `"${escaped}"`;
+  if (value.includes('"') || value.includes('\\')) {
+    throw new Error(
+      'Dotenv value combines single-quote/newline with double-quote or backslash, which cannot round-trip identically in Node parseEnv and dev/local/env-sync'
+    );
+  }
+  return `"${value.replaceAll('\n', '\\n')}"`;
 }
 
 /**

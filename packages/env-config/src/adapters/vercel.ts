@@ -19,20 +19,31 @@ const VercelEnvListResponseSchema = z.object({
   envs: z.array(VercelEnvRecordSchema),
 });
 
+const VercelCreateResponseSchema = z.object({
+  created: z.unknown().optional(),
+  failed: z
+    .array(
+      z.object({
+        error: z.object({ message: z.string().optional(), code: z.string().optional() }).optional(),
+      })
+    )
+    .optional(),
+  id: z.string().min(1).optional(),
+});
+
 export type VercelManagedRecord = {
   id: string;
   key: string;
   value: string;
-  /** All built-in Vercel targets currently attached to this record. */
-  targets: string[];
-  /** Any custom Vercel environment IDs also attached to this record. */
-  customEnvironmentIds: string[];
 };
 
 export type VercelReadResult = {
   current: Map<string, string>;
   records: Map<string, VercelManagedRecord>;
-  /** Keys skipped because they are encrypted/sensitive/secret/system or branch-scoped. */
+  /**
+   * Keys skipped because they are encrypted/sensitive/secret/system, branch-scoped, or shared
+   * across non-production/custom environments (cannot be atomically split via Vercel REST API).
+   */
   skippedProtected: string[];
 };
 
@@ -66,9 +77,14 @@ function normalizeTargets(target: string[] | string | undefined): string[] {
 }
 
 /**
- * Reads ONLY `type === 'plain'` production environment variables from a Vercel project.
- * Any `encrypted`, `sensitive`, `secret`, `system`, non-production, or gitBranch-pinned record is
- * left untouched and never included in `current`.
+ * Reads ONLY production-exclusive `type === 'plain'` environment variables from a Vercel project.
+ *
+ * Safety invariants:
+ * - Any `encrypted`, `sensitive`, `secret`, `system`, or `gitBranch`-scoped record is classified as
+ *   protected and never modified or deleted.
+ * - Any `plain` record shared with `preview`, `development`, or `customEnvironmentIds` is also
+ *   classified as protected so the reconciler never performs a non-atomic detach-then-create split
+ *   that could briefly drop a live production binding.
  */
 export async function readVercelProductionPlainVars(
   scope: VercelTargetScope,
@@ -101,8 +117,11 @@ export async function readVercelProductionPlainVars(
     const targets = normalizeTargets(item.target);
     if (!targets.includes('production')) continue;
 
-    // Never touch encrypted/sensitive/secret/system vars or gitBranch-specific vars.
-    if (item.type !== 'plain' || (item.gitBranch !== undefined && item.gitBranch !== null)) {
+    const otherTargets = targets.filter(t => t !== 'production');
+    const hasCustomEnvs = (item.customEnvironmentIds?.length ?? 0) > 0;
+    const isBranchScoped = item.gitBranch !== undefined && item.gitBranch !== null;
+
+    if (item.type !== 'plain' || isBranchScoped || otherTargets.length > 0 || hasCustomEnvs) {
       skippedProtected.push(item.key);
       continue;
     }
@@ -113,32 +132,16 @@ export async function readVercelProductionPlainVars(
       id: item.id,
       key: item.key,
       value,
-      targets,
-      customEnvironmentIds: item.customEnvironmentIds ?? [],
     });
   }
 
   return { current, records, skippedProtected };
 }
 
-type VercelPatchPayload = {
-  value?: string;
-  target: string[];
-  customEnvironmentIds?: string[];
-  type: 'plain';
-};
-
 /**
- * Applies a reconciliation plan to Vercel `plain` production environment variables.
- *
- * Multi-target & custom-environment safety:
- * - Refuses to write if `plan.conflicts` is non-empty (a desired key already exists as protected).
- * - If an existing plain record covers non-production targets or `customEnvironmentIds`, updating
- *   or deleting it for `production` detaches `'production'` while preserving all other targets and
- *   `customEnvironmentIds`.
- * - If creating the new production-only record fails after detaching `'production'`, rolls back the
- *   detached record to its original `targets` and `customEnvironmentIds` so production never loses
- *   the variable.
+ * Applies a reconciliation plan to production-exclusive Vercel `plain` environment variables.
+ * Every update and delete targets the exact verified record ID; every create validates the
+ * response payload (`failed` array empty and record created).
  */
 export async function applyVercelPlan(
   scope: VercelTargetScope,
@@ -153,18 +156,18 @@ export async function applyVercelPlan(
   const apiBase = deps.apiBase ?? VERCEL_API_BASE;
   const headers = buildHeaders(deps.token);
   const query = teamQuery(scope.teamId);
-  const projectBase = `${apiBase}/v10/projects/${encodeURIComponent(scope.projectId)}/env`;
-  const patchBase = `${apiBase}/v9/projects/${encodeURIComponent(scope.projectId)}/env`;
+  const createUrl = `${apiBase}/v10/projects/${encodeURIComponent(scope.projectId)}/env${query}`;
+  const itemBase = `${apiBase}/v9/projects/${encodeURIComponent(scope.projectId)}/env`;
 
-  const createProductionPlain = async (key: string, value: string): Promise<void> => {
+  for (const op of plan.creates) {
     const response = await fetchWithRetry(
-      `${projectBase}${query}`,
+      createUrl,
       {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          key,
-          value,
+          key: op.key,
+          value: op.value,
           type: 'plain',
           target: ['production'],
         }),
@@ -173,111 +176,76 @@ export async function applyVercelPlan(
     );
     if (!response.ok) {
       throw new RemoteApiError(
-        `Vercel create env '${key}' failed (${String(response.status)}) on ${scope.projectName}`,
+        `Vercel create env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
         response.status,
         response.status === 429 || response.status >= 500
       );
     }
-  };
-
-  const patchRecord = async (
-    id: string,
-    key: string,
-    payload: VercelPatchPayload
-  ): Promise<void> => {
-    const response = await fetchWithRetry(
-      `${patchBase}/${encodeURIComponent(id)}${query}`,
-      {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify(payload),
-      },
-      deps.retry
-    );
-    if (!response.ok) {
-      throw new RemoteApiError(
-        `Vercel update env '${key}' failed (${String(response.status)}) on ${scope.projectName}`,
-        response.status,
-        response.status === 429 || response.status >= 500
+    const rawBody: unknown = await response.json();
+    const parsed = VercelCreateResponseSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new Error(`Vercel create env '${op.key}' returned an unexpected response body`);
+    }
+    if (parsed.data.failed && parsed.data.failed.length > 0) {
+      const reason = parsed.data.failed[0]?.error?.code ?? 'failed';
+      throw new Error(
+        `Vercel create env '${op.key}' reported partial failure (${reason}) on ${scope.projectName}`
       );
     }
-  };
-
-  for (const op of plan.creates) {
-    await createProductionPlain(op.key, op.value);
+    if (parsed.data.created === undefined && parsed.data.id === undefined) {
+      throw new Error(
+        `Vercel create env '${op.key}' returned no created record on ${scope.projectName}`
+      );
+    }
   }
 
   for (const op of plan.updates) {
     const existing = existingRecords.get(op.key);
     if (!existing) {
       throw new Error(
-        `Refusing Vercel update for '${op.key}': no eligible plaintext production record found`
+        `Refusing Vercel update for '${op.key}': no eligible production-exclusive plaintext record found`
       );
     }
-    const otherTargets = existing.targets.filter(target => target !== 'production');
-    const hasCustomEnvs = existing.customEnvironmentIds.length > 0;
-
-    if (otherTargets.length === 0 && !hasCustomEnvs) {
-      await patchRecord(existing.id, op.key, {
-        value: op.after,
-        target: ['production'],
-        type: 'plain',
-      });
-    } else {
-      const detachPayload: VercelPatchPayload = {
-        target: otherTargets,
-        type: 'plain',
-        ...(hasCustomEnvs ? { customEnvironmentIds: existing.customEnvironmentIds } : {}),
-      };
-      await patchRecord(existing.id, op.key, detachPayload);
-      try {
-        await createProductionPlain(op.key, op.after);
-      } catch (createError) {
-        const restorePayload: VercelPatchPayload = {
-          target: existing.targets,
+    const response = await fetchWithRetry(
+      `${itemBase}/${encodeURIComponent(existing.id)}${query}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          value: op.after,
+          target: ['production'],
           type: 'plain',
-          ...(hasCustomEnvs ? { customEnvironmentIds: existing.customEnvironmentIds } : {}),
-        };
-        try {
-          await patchRecord(existing.id, op.key, restorePayload);
-        } catch (rollbackError) {
-          const createMsg =
-            createError instanceof Error ? createError.message : String(createError);
-          const rollbackMsg =
-            rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
-          throw new Error(
-            `${createMsg}; rollback of detached Vercel record '${op.key}' also failed: ${rollbackMsg}`
-          );
-        }
-        throw createError;
-      }
+        }),
+      },
+      deps.retry
+    );
+    if (!response.ok) {
+      throw new RemoteApiError(
+        `Vercel update env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
+        response.status,
+        response.status === 429 || response.status >= 500
+      );
     }
   }
 
   for (const op of plan.deletes) {
     const existing = existingRecords.get(op.key);
-    if (!existing) continue;
-    const otherTargets = existing.targets.filter(target => target !== 'production');
-    const hasCustomEnvs = existing.customEnvironmentIds.length > 0;
-    if (otherTargets.length > 0 || hasCustomEnvs) {
-      await patchRecord(existing.id, op.key, {
-        target: otherTargets,
-        type: 'plain',
-        ...(hasCustomEnvs ? { customEnvironmentIds: existing.customEnvironmentIds } : {}),
-      });
-    } else {
-      const response = await fetchWithRetry(
-        `${patchBase}/${encodeURIComponent(existing.id)}${query}`,
-        { method: 'DELETE', headers },
-        deps.retry
+    if (!existing) {
+      throw new Error(
+        `Refusing Vercel delete for '${op.key}': no eligible production-exclusive plaintext record found`
       );
-      if (!response.ok && response.status !== 404) {
-        throw new RemoteApiError(
-          `Vercel delete env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
-          response.status,
-          response.status === 429 || response.status >= 500
-        );
-      }
+    }
+    const response = await fetchWithRetry(
+      `${itemBase}/${encodeURIComponent(existing.id)}${query}`,
+      { method: 'DELETE', headers },
+      deps.retry
+    );
+    if (!response.ok && response.status !== 404) {
+      throw new RemoteApiError(
+        `Vercel delete env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
+        response.status,
+        response.status === 429 || response.status >= 500
+      );
     }
   }
 }

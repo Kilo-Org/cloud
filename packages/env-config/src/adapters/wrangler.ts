@@ -40,7 +40,7 @@ export type WranglerVarEntry = {
 
 function tokenizeJsonc(source: string): Token[] {
   const tokens: Token[] = [];
-  let i = 0;
+  let i = source.startsWith('\uFEFF') ? 1 : 0;
   const len = source.length;
 
   while (i < len) {
@@ -466,9 +466,7 @@ export function updateWranglerVars(
           : `${varsIndent}  `;
 
       const lastKept = keptProperties[keptProperties.length - 1];
-      if (lastKept && lastKept.trailingCommaEnd === undefined) {
-        edits.push({ start: lastKept.valueEnd, end: lastKept.valueEnd, replacement: ',' });
-      }
+      const needsComma = lastKept !== undefined && lastKept.trailingCommaEnd === undefined;
 
       const insertionLines = newKeys.map(key => {
         const val = desired.get(key) ?? '';
@@ -478,12 +476,28 @@ export function updateWranglerVars(
       const closeLineStart = source.lastIndexOf('\n', varsObj.closeToken.start - 1) + 1;
       const isCloseOnOwnLine = source.slice(closeLineStart, varsObj.closeToken.start).trim() === '';
       if (!isCloseOnOwnLine) {
-        edits.push({
-          start: varsObj.closeToken.start,
-          end: varsObj.closeToken.start,
-          replacement: `\n${insertionLines.join('\n')}\n${varsIndent}`,
-        });
+        // Combine comma and new entries into one edit when closing brace is inline (e.g. `{"OLD":"x"}`).
+        if (needsComma && lastKept.valueEnd < varsObj.closeToken.start) {
+          edits.push({ start: lastKept.valueEnd, end: lastKept.valueEnd, replacement: ',' });
+          edits.push({
+            start: varsObj.closeToken.start,
+            end: varsObj.closeToken.start,
+            replacement: `\n${insertionLines.join('\n')}\n${varsIndent}`,
+          });
+        } else {
+          const inlineEntries = newKeys
+            .map(key => `${JSON.stringify(key)}:${JSON.stringify(desired.get(key) ?? '')}`)
+            .join(',');
+          edits.push({
+            start: varsObj.closeToken.start,
+            end: varsObj.closeToken.start,
+            replacement: `${needsComma ? ',' : ''}${inlineEntries}`,
+          });
+        }
       } else {
+        if (needsComma) {
+          edits.push({ start: lastKept.valueEnd, end: lastKept.valueEnd, replacement: ',' });
+        }
         edits.push({
           start: closeLineStart,
           end: closeLineStart,

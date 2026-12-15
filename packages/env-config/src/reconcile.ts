@@ -5,10 +5,14 @@ import { computeReconcilePlan, ProtectedVarConflictError, type ReconcilePlan } f
 import { loadManifest, type LoadedManifest, type ResolvedTarget } from './load';
 import { loadStsSecretNames, runSecretGuard, type SecretGuardViolation } from './secret-guard';
 import { spliceEnvironmentCatalog } from './adapters/docs';
-import { applyEasPlan, readEasProductionPlainVars, type EasCommandRunner } from './adapters/eas';
+import { applyEasPlan, readEasProductionPlainVars, type EasManagedRecord } from './adapters/eas';
 import { applyGithubPlan, readGithubVariables } from './adapters/github';
 import type { HttpRetryOptions } from './adapters/http';
-import { applyVercelPlan, readVercelProductionPlainVars } from './adapters/vercel';
+import {
+  applyVercelPlan,
+  readVercelProductionPlainVars,
+  type VercelManagedRecord,
+} from './adapters/vercel';
 import { readWranglerVarEntries, updateWranglerVars } from './adapters/wrangler';
 import type { RepoVisibility, TargetId } from './schema';
 
@@ -25,8 +29,7 @@ export type RemoteAuthConfig = {
   expoToken?: string;
   githubApiBase?: string;
   vercelApiBase?: string;
-  easBin?: string;
-  easRun?: EasCommandRunner;
+  expoApiUrl?: string;
   retry?: HttpRetryOptions;
 };
 
@@ -35,8 +38,8 @@ export type ValidateResult =
   | { ok: false; violations: SecretGuardViolation[] };
 
 /**
- * Resolves `relPath` inside `repoRoot` and verifies via `realpathSync` that neither path traversal
- * nor symlinks escape the canonical repository root.
+ * Resolves `relPath` inside `repoRoot` and inspects every path component via `lstatSync` to
+ * reject absolute paths, `..` traversal, and ANY symlink component (including dangling symlinks).
  */
 export function resolveContainedRepoPath(repoRoot: string, relPath: string): string {
   if (path.isAbsolute(relPath)) {
@@ -49,18 +52,27 @@ export function resolveContainedRepoPath(repoRoot: string, relPath: string): str
     throw new Error(`Path '${relPath}' escapes repository root`);
   }
 
-  // Canonicalize existing path (or existing parent directory if creating a new file) to block symlink escapes.
-  let checkPath = candidate;
-  while (!fs.existsSync(checkPath)) {
-    const parent = path.dirname(checkPath);
-    if (parent === checkPath) break;
-    checkPath = parent;
-  }
-  if (fs.existsSync(checkPath)) {
-    const canonicalCheck = fs.realpathSync(checkPath);
-    const relReal = path.relative(canonicalRoot, canonicalCheck);
-    if (relReal.startsWith('..') || path.isAbsolute(relReal)) {
-      throw new Error(`Path '${relPath}' escapes repository root via symlink`);
+  const segments = relFromRoot.split(path.sep).filter(Boolean);
+  let cursor = canonicalRoot;
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(cursor);
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 'ENOENT'
+      ) {
+        // Remaining leaf does not exist yet (e.g. creating docs file); no earlier segment was a symlink.
+        break;
+      }
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Path '${relPath}' traverses a symlink component, which is forbidden`);
     }
   }
 
@@ -117,10 +129,15 @@ export function hashTargetProductionVars(manifest: LoadedManifest, targetId: Tar
   return createHash('sha256').update(JSON.stringify(sortedEntries)).digest('hex');
 }
 
+type PreparedFileWrite = {
+  change: FileSyncChange;
+  absPath: string;
+  updatedContent?: string;
+};
+
 /**
- * Synchronizes (or checks in dry-run mode) all Git-tracked generated targets:
- * - Cloudflare Worker `wrangler.jsonc` `"vars"` blocks (comment-preserving, repo-contained, manual-safe)
- * - Optional `ENVIRONMENT.md` generated non-secret catalog
+ * Synchronizes (or checks in dry-run mode) all Git-tracked generated targets.
+ * Preflights ALL paths, canonical destination uniqueness, and JSONC edits BEFORE writing any file.
  */
 export function syncTrackedFiles(options: {
   manifest: LoadedManifest;
@@ -129,13 +146,23 @@ export function syncTrackedFiles(options: {
   docsPath?: string;
   targetFilter?: ReadonlySet<string>;
 }): FileSyncChange[] {
-  const changes: FileSyncChange[] = [];
+  const prepared: PreparedFileWrite[] = [];
+  const seenDestinations = new Map<string, string>();
 
   for (const target of options.manifest.targets.values()) {
     if (target.definition.kind !== 'worker') continue;
     if (options.targetFilter && !options.targetFilter.has(target.id)) continue;
 
     const absPath = resolveContainedRepoPath(options.repoRoot, target.definition.wranglerPath);
+    const destKey = `${absPath}::${target.definition.wranglerEnv ?? '<root>'}`;
+    const existingTarget = seenDestinations.get(destKey);
+    if (existingTarget !== undefined) {
+      throw new Error(
+        `Worker targets '${existingTarget}' and '${target.id}' resolve to the same destination '${destKey}'`
+      );
+    }
+    seenDestinations.set(destKey, target.id);
+
     const original = fs.readFileSync(absPath, 'utf8');
     const entries = readWranglerVarEntries(original, target.definition.wranglerEnv);
     const current = new Map<string, string>();
@@ -158,11 +185,14 @@ export function syncTrackedFiles(options: {
     });
 
     if (!plan.hasChanges) {
-      changes.push({
-        targetId: target.id,
-        filePath: target.definition.wranglerPath,
-        changed: false,
-        plan,
+      prepared.push({
+        absPath,
+        change: {
+          targetId: target.id,
+          filePath: target.definition.wranglerPath,
+          changed: false,
+          plan,
+        },
       });
       continue;
     }
@@ -173,14 +203,15 @@ export function syncTrackedFiles(options: {
       target.definition.wranglerEnv,
       manualKeys
     );
-    if (options.write && updated !== original) {
-      fs.writeFileSync(absPath, updated, 'utf8');
-    }
-    changes.push({
-      targetId: target.id,
-      filePath: target.definition.wranglerPath,
-      changed: updated !== original,
-      plan,
+    prepared.push({
+      absPath,
+      updatedContent: updated !== original ? updated : undefined,
+      change: {
+        targetId: target.id,
+        filePath: target.definition.wranglerPath,
+        changed: updated !== original,
+        plan,
+      },
     });
   }
 
@@ -189,23 +220,61 @@ export function syncTrackedFiles(options: {
     const original = fs.existsSync(absDocs) ? fs.readFileSync(absDocs, 'utf8') : '';
     const updated = spliceEnvironmentCatalog(original, options.manifest);
     const changed = updated !== original;
-    if (options.write && changed) {
-      fs.writeFileSync(absDocs, updated, 'utf8');
-    }
-    changes.push({
-      targetId: 'docs:environment-md',
-      filePath: options.docsPath,
-      changed,
+    prepared.push({
+      absPath: absDocs,
+      updatedContent: changed ? updated : undefined,
+      change: {
+        targetId: 'docs:environment-md',
+        filePath: options.docsPath,
+        changed,
+      },
     });
   }
 
-  return changes;
+  if (options.write) {
+    for (const item of prepared) {
+      if (item.updatedContent !== undefined) {
+        fs.writeFileSync(item.absPath, item.updatedContent, 'utf8');
+      }
+    }
+  }
+
+  return prepared.map(item => item.change);
 }
+
+type PreparedRemoteTarget =
+  | {
+      kind: 'github';
+      target: ResolvedTarget;
+      scope:
+        | { kind: 'github-repo'; repository: string }
+        | { kind: 'github-env'; repository: string; environment: string };
+      plan: ReconcilePlan;
+      deps: { token: string; apiBase?: string; retry?: HttpRetryOptions };
+    }
+  | {
+      kind: 'vercel';
+      target: ResolvedTarget;
+      scope: { projectId: string; projectName: string; teamId?: string };
+      plan: ReconcilePlan;
+      records: Map<string, VercelManagedRecord>;
+      deps: { token: string; apiBase?: string; retry?: HttpRetryOptions };
+    }
+  | {
+      kind: 'eas';
+      target: ResolvedTarget;
+      scope: { projectId: string };
+      plan: ReconcilePlan;
+      records: Map<string, EasManagedRecord>;
+      deps: { expoToken: string; apiUrl?: string; retry?: HttpRetryOptions };
+    };
 
 /**
  * Plans (and optionally applies) reconciliation for remote hosted targets (`github-repo`,
- * `github-env`, `vercel`, `eas`). Refuses to write if any desired key conflicts with a protected
- * remote record.
+ * `github-env`, `vercel`, `eas`).
+ *
+ * Two-phase execution: reads live state, computes ALL plans, validates ALL credentials, and checks
+ * ALL protected-key conflicts across EVERY selected target BEFORE executing ANY remote mutation.
  */
 export async function reconcileRemoteTargets(options: {
   manifest: LoadedManifest;
@@ -215,8 +284,9 @@ export async function reconcileRemoteTargets(options: {
   targetFilter?: ReadonlySet<string>;
   kindFilter?: ReadonlySet<'github-repo' | 'github-env' | 'vercel' | 'eas'>;
 }): Promise<ReconcilePlan[]> {
-  const plans: ReconcilePlan[] = [];
+  const prepared: PreparedRemoteTarget[] = [];
 
+  // Phase 1: preflight every selected target before any write occurs.
   for (const target of options.manifest.targets.values()) {
     const def = target.definition;
     if (def.kind === 'worker' || def.kind === 'local') continue;
@@ -243,13 +313,7 @@ export async function reconcileRemoteTargets(options: {
         current,
         manualKeys,
       });
-      if (options.apply && plan.conflicts.length > 0) {
-        throw new ProtectedVarConflictError(target.id, plan.conflicts);
-      }
-      if (options.apply && plan.hasChanges) {
-        await applyGithubPlan(def, plan, deps);
-      }
-      plans.push(plan);
+      prepared.push({ kind: 'github', target, scope: def, plan, deps });
       continue;
     }
 
@@ -271,13 +335,7 @@ export async function reconcileRemoteTargets(options: {
         manualKeys,
         skippedSecrets: skippedProtected,
       });
-      if (options.apply && plan.conflicts.length > 0) {
-        throw new ProtectedVarConflictError(target.id, plan.conflicts);
-      }
-      if (options.apply && plan.hasChanges) {
-        await applyVercelPlan(def, plan, records, deps);
-      }
-      plans.push(plan);
+      prepared.push({ kind: 'vercel', target, scope: def, plan, records, deps });
       continue;
     }
 
@@ -286,14 +344,12 @@ export async function reconcileRemoteTargets(options: {
       if (!expoToken) {
         throw new Error(`EXPO_TOKEN is required to reconcile target '${target.id}'`);
       }
-      const containedDir = resolveContainedRepoPath(options.repoRoot, def.projectDir);
       const deps = {
         expoToken,
-        projectDir: containedDir,
-        easBin: options.auth.easBin,
-        run: options.auth.easRun,
+        apiUrl: options.auth.expoApiUrl,
+        retry: options.auth.retry,
       };
-      const { current, records, skippedProtected } = await readEasProductionPlainVars(deps);
+      const { current, records, skippedProtected } = await readEasProductionPlainVars(def, deps);
       const plan = computeReconcilePlan({
         targetId: target.id,
         desired,
@@ -301,15 +357,30 @@ export async function reconcileRemoteTargets(options: {
         manualKeys,
         skippedSecrets: skippedProtected,
       });
-      if (options.apply && plan.conflicts.length > 0) {
-        throw new ProtectedVarConflictError(target.id, plan.conflicts);
-      }
-      if (options.apply && plan.hasChanges) {
-        await applyEasPlan(plan, records, deps);
-      }
-      plans.push(plan);
+      prepared.push({ kind: 'eas', target, scope: def, plan, records, deps });
     }
   }
 
-  return plans;
+  // Command-wide conflict gate BEFORE any mutation runs.
+  if (options.apply) {
+    for (const item of prepared) {
+      if (item.plan.conflicts.length > 0) {
+        throw new ProtectedVarConflictError(item.plan.targetId, item.plan.conflicts);
+      }
+    }
+
+    // Phase 2: apply plans now that all selected targets passed preflight.
+    for (const item of prepared) {
+      if (!item.plan.hasChanges) continue;
+      if (item.kind === 'github') {
+        await applyGithubPlan(item.scope, item.plan, item.deps);
+      } else if (item.kind === 'vercel') {
+        await applyVercelPlan(item.scope, item.plan, item.records, item.deps);
+      } else {
+        await applyEasPlan(item.scope, item.plan, item.records, item.deps);
+      }
+    }
+  }
+
+  return prepared.map(item => item.plan);
 }

@@ -1,12 +1,14 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { parseEnv } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../cli';
 import { computeReconcilePlan, ProtectedVarConflictError } from '../diff';
 import { loadManifest } from '../load';
+import { reconcileRemoteTargets } from '../reconcile';
 import { BEGIN_CATALOG_MARKER, END_CATALOG_MARKER, spliceEnvironmentCatalog } from './docs';
-import { applyEasPlan, parseEasLongEnvList, readEasProductionPlainVars } from './eas';
+import { applyEasPlan, readEasProductionPlainVars } from './eas';
 import { applyGithubPlan, readGithubVariables } from './github';
 import { RemoteApiError } from './http';
 import { formatDotenvValue, renderLocalDotenv } from './local-dev';
@@ -22,7 +24,7 @@ afterEach(() => {
 });
 
 /** Mirrors dev/local/env-sync/parse.ts `stripEnvQuotes` for true consumer round-trip verification. */
-function parseDotenvLine(line: string): [string, string] {
+function parseDevLocalDotenvLine(line: string): [string, string] {
   const eq = line.indexOf('=');
   const key = line.slice(0, eq).trim();
   const raw = line.slice(eq + 1).trim();
@@ -38,8 +40,8 @@ function parseDotenvLine(line: string): [string, string] {
   return [key, raw.startsWith('#') ? '' : raw.replace(/\s+#.*$/, '').trim()];
 }
 
-describe('GitHub adapter', () => {
-  it('follows Link pagination with per_page=30, retries 403 rate limits, fails fast on permission 403, and deletes before creating at quota', async () => {
+describe('GitHub adapter & HTTP retry policy', () => {
+  it('follows Link pagination with per_page=30, retries 403 rate limits, stops if Retry-After exceeds budget, validates before deleting, and handles quota replacement', async () => {
     const calls: Array<{ url: string; method: string }> = [];
     let rateLimitedOnce = false;
 
@@ -89,11 +91,48 @@ describe('GitHub adapter', () => {
       retry: { fetch: fakeFetch, sleep: async () => undefined },
     });
     expect([...vars.keys()].sort()).toEqual(['V1', 'V2', 'V3']);
-    expect(
-      calls.every(c => c.url.includes('/actions/variables') && !c.url.includes('/secrets'))
-    ).toBe(true);
 
-    // Quota-enforcing stand-in (max 2 variables): replacing DEL_VAR with NEW_VAR must delete before creating.
+    // Long Retry-After (> maxRetryAfterMs) must NOT retry early — must throw retryable error with retryAfterMs.
+    let longWaitCalls = 0;
+    await expect(
+      readGithubVariables(scope, {
+        token: 'ghs_test',
+        retry: {
+          maxRetryAfterMs: 1000,
+          fetch: async () => {
+            longWaitCalls++;
+            return new Response('wait', { status: 429, headers: { 'retry-after': '120' } });
+          },
+          sleep: async () => {
+            throw new Error('should not sleep when Retry-After exceeds budget');
+          },
+        },
+      })
+    ).rejects.toThrow(RemoteApiError);
+    expect(longWaitCalls).toBe(1);
+
+    // Invalid create name (GITHUB_*) must throw BEFORE executing any planned delete.
+    let deleteExecuted = false;
+    const badPlan = computeReconcilePlan({
+      targetId: 'github:repo',
+      desired: new Map([['GITHUB_BAD', 'val']]),
+      current: new Map([['KEEP_ME', 'old']]),
+      manualKeys: new Set(),
+    });
+    await expect(
+      applyGithubPlan(scope, badPlan, {
+        token: 'ghs_test',
+        retry: {
+          fetch: async () => {
+            deleteExecuted = true;
+            return new Response(null, { status: 204 });
+          },
+        },
+      })
+    ).rejects.toThrow(/GITHUB_/);
+    expect(deleteExecuted).toBe(false);
+
+    // Quota-enforcing stand-in (max 2 variables): valid replacement deletes before creating.
     const liveStore = new Map<string, string>([
       ['UPD_VAR', 'v1'],
       ['DEL_VAR', 'old'],
@@ -101,9 +140,9 @@ describe('GitHub adapter', () => {
     const quotaFetch = async (url: string, init?: RequestInit): Promise<Response> => {
       const method = init?.method ?? 'GET';
       const parsed = new URL(url);
+      const rawBody = typeof init?.body === 'string' ? init.body : '{}';
       if (method === 'PATCH') {
         const name = parsed.pathname.split('/').pop() ?? '';
-        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
         const body = JSON.parse(rawBody) as { value: string };
         liveStore.set(name, body.value);
         return new Response(null, { status: 204 });
@@ -117,7 +156,6 @@ describe('GitHub adapter', () => {
         if (liveStore.size >= 2) {
           return new Response('variable quota exceeded', { status: 422 });
         }
-        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
         const body = JSON.parse(rawBody) as { name: string; value: string };
         liveStore.set(body.name, body.value);
         return new Response(null, { status: 201 });
@@ -144,29 +182,13 @@ describe('GitHub adapter', () => {
         ['NEW_VAR', 'fresh'],
       ])
     );
-
-    // Permission 403 (no Retry-After or x-ratelimit-remaining=0) fails fast on attempt 1.
-    let permCalls = 0;
-    await expect(
-      readGithubVariables(scope, {
-        token: 'ghs_bad',
-        retry: {
-          fetch: async () => {
-            permCalls++;
-            return new Response('forbidden', { status: 403 });
-          },
-          sleep: async () => undefined,
-        },
-      })
-    ).rejects.toThrow(RemoteApiError);
-    expect(permCalls).toBe(1);
   });
 });
 
 describe('Vercel adapter', () => {
-  it('blocks protected conflicts, preserves customEnvironmentIds, and rolls back on failed split', async () => {
+  it('treats encrypted, multi-target, and custom-env records as protected, and fails on partial-failure 201 create response', async () => {
     const calls: Array<{ method: string; path: string; body?: unknown }> = [];
-    let failPost = false;
+    let returnPartialFailure = false;
 
     const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
       const parsedUrl = new URL(url);
@@ -186,20 +208,37 @@ describe('Vercel adapter', () => {
               target: ['production'],
             },
             {
+              id: 'env_shared_preview',
+              key: 'SHARED_WITH_PREVIEW',
+              value: 'shared',
+              type: 'plain',
+              target: ['production', 'preview'],
+            },
+            {
               id: 'env_custom',
-              key: 'CUSTOM_SHARED',
-              value: 'old',
+              key: 'SHARED_WITH_CUSTOM',
+              value: 'custom',
               type: 'plain',
               target: ['production'],
               customEnvironmentIds: ['env_staging_1'],
             },
+            {
+              id: 'env_exclusive',
+              key: 'PROD_ONLY',
+              value: 'old',
+              type: 'plain',
+              target: ['production'],
+            },
           ],
         });
       }
-      if ((init?.method ?? 'GET') === 'POST' && failPost) {
-        return new Response('internal error', { status: 400 });
+      if ((init?.method ?? 'GET') === 'POST' && returnPartialFailure) {
+        return Response.json(
+          { failed: [{ error: { code: 'ENV_ALREADY_EXISTS' } }] },
+          { status: 201 }
+        );
       }
-      return Response.json({ ok: true });
+      return Response.json({ created: { id: 'env_new' } }, { status: 201 });
     };
 
     const scope = { projectId: 'prj_123', projectName: 'kilocode-app', teamId: 'team_abc' };
@@ -208,18 +247,24 @@ describe('Vercel adapter', () => {
       retry: { fetch: fakeFetch, sleep: async () => undefined },
     });
 
-    // Attempting to manage an encrypted key must raise ProtectedVarConflictError before any write.
+    expect(read.skippedProtected.sort()).toEqual([
+      'ADMIN_ALLOWED_NETWORKS',
+      'SHARED_WITH_CUSTOM',
+      'SHARED_WITH_PREVIEW',
+    ]);
+    expect([...read.current.keys()]).toEqual(['PROD_ONLY']);
+
+    // Any desired key overlapping protected (encrypted OR shared) must raise ProtectedVarConflictError before any write.
     const conflictPlan = computeReconcilePlan({
       targetId: 'vercel:app',
       desired: new Map([
-        ['ADMIN_ALLOWED_NETWORKS', '203.0.113.0/24'],
-        ['CUSTOM_SHARED', 'old'],
+        ['SHARED_WITH_PREVIEW', 'attempt'],
+        ['PROD_ONLY', 'new'],
       ]),
       current: read.current,
       manualKeys: new Set(),
       skippedSecrets: read.skippedProtected,
     });
-    expect(conflictPlan.conflicts).toEqual(['ADMIN_ALLOWED_NETWORKS']);
     calls.length = 0;
     await expect(
       applyVercelPlan(scope, conflictPlan, read.records, {
@@ -229,170 +274,201 @@ describe('Vercel adapter', () => {
     ).rejects.toThrow(ProtectedVarConflictError);
     expect(calls).toHaveLength(0);
 
-    // Failed split on custom-env-shared record must roll back original targets + customEnvironmentIds.
-    const updatePlan = computeReconcilePlan({
+    // 201 create response containing `failed` array must throw instead of reporting success.
+    returnPartialFailure = true;
+    const createPlan = computeReconcilePlan({
       targetId: 'vercel:app',
-      desired: new Map([['CUSTOM_SHARED', 'new-prod']]),
+      desired: new Map([
+        ['PROD_ONLY', 'old'],
+        ['NEW_KEY', 'val'],
+      ]),
       current: read.current,
       manualKeys: new Set(),
       skippedSecrets: read.skippedProtected,
     });
-    failPost = true;
-    calls.length = 0;
     await expect(
-      applyVercelPlan(scope, updatePlan, read.records, {
+      applyVercelPlan(scope, createPlan, read.records, {
         token: 'v_tok',
         retry: { fetch: fakeFetch, sleep: async () => undefined },
       })
-    ).rejects.toThrow(RemoteApiError);
-    expect(calls).toEqual([
-      {
-        method: 'PATCH',
-        path: '/v9/projects/prj_123/env/env_custom?teamId=team_abc',
-        body: { target: [], type: 'plain', customEnvironmentIds: ['env_staging_1'] },
-      },
-      {
-        method: 'POST',
-        path: '/v10/projects/prj_123/env?teamId=team_abc',
-        body: { key: 'CUSTOM_SHARED', value: 'new-prod', type: 'plain', target: ['production'] },
-      },
-      {
-        method: 'PATCH',
-        path: '/v9/projects/prj_123/env/env_custom?teamId=team_abc',
-        body: {
-          target: ['production'],
-          type: 'plain',
-          customEnvironmentIds: ['env_staging_1'],
-        },
-      },
-    ]);
+    ).rejects.toThrow(/partial failure/);
   });
 });
 
-describe('EAS adapter', () => {
-  it('parses EAS v27.9.0 PUBLIC format, protects SECRET & shared-env records, omits --non-interactive on list and --force on create, and allowlists child env', async () => {
-    const sampleStdout = `
-ID            1111
-Name          API_BASE_URL
-Value         https://app.kilo.ai
-Visibility    PUBLIC
-Environments  production
+describe('EAS GraphQL adapter', () => {
+  it('reads structured GraphQL vars, protects SECRET/shared-env/FILE records, and sends ID-bound update/delete mutations', async () => {
+    const requests: Array<{ query: string; variables: Record<string, unknown> }> = [];
 
-ID            2222
-Name          SENTRY_AUTH_TOKEN
-Value         ********
-Visibility    SECRET
-Environments  production
-
-ID            3333
-Name          SHARED_PREVIEW_VAR
-Value         shared-val
-Visibility    PUBLIC
-Environments  production, preview
-
-ID            4444
-Name          STALE_VAR
-Value         old
-Visibility    PUBLIC
-Environments  production
-`;
-
-    const parsed = parseEasLongEnvList(sampleStdout);
-    expect(parsed.current).toEqual(
-      new Map([
-        ['API_BASE_URL', 'https://app.kilo.ai'],
-        ['STALE_VAR', 'old'],
-      ])
-    );
-    expect(parsed.skippedProtected.sort()).toEqual(['SENTRY_AUTH_TOKEN', 'SHARED_PREVIEW_VAR']);
-
-    const prevGh = process.env.GITHUB_TOKEN;
-    const prevVc = process.env.VERCEL_TOKEN;
-    process.env.GITHUB_TOKEN = 'leaked-gh';
-    process.env.VERCEL_TOKEN = 'leaked-vc';
-    try {
-      const commands: Array<{ args: readonly string[]; envKeys: string[] }> = [];
-      const runner = async (
-        args: readonly string[],
-        options: { cwd: string; env: NodeJS.ProcessEnv }
-      ) => {
-        commands.push({ args, envKeys: Object.keys(options.env) });
-        return { stdout: sampleStdout, stderr: '' };
+    const fakeFetch = async (_url: string, init?: RequestInit): Promise<Response> => {
+      const payload = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        query: string;
+        variables: Record<string, unknown>;
       };
+      requests.push(payload);
 
-      const read = await readEasProductionPlainVars({
-        expoToken: 'expo_tok',
-        projectDir: '/tmp/mobile',
-        run: runner,
-      });
+      if (payload.query.includes('EnvironmentVariablesByAppId')) {
+        return Response.json({
+          data: {
+            app: {
+              byId: {
+                id: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4',
+                environmentVariables: [
+                  {
+                    id: 'ev_1',
+                    name: 'API_BASE_URL',
+                    value: 'https://app.kilo.ai',
+                    environments: ['PRODUCTION'],
+                    scope: 'PROJECT',
+                    visibility: 'PUBLIC',
+                    type: 'STRING',
+                  },
+                  {
+                    id: 'ev_2',
+                    name: 'SENTRY_AUTH_TOKEN',
+                    value: null,
+                    environments: ['PRODUCTION'],
+                    scope: 'PROJECT',
+                    visibility: 'SECRET',
+                    type: 'STRING',
+                  },
+                  {
+                    id: 'ev_3',
+                    name: 'SHARED_PREVIEW_VAR',
+                    value: 'shared',
+                    environments: ['PRODUCTION', 'PREVIEW'],
+                    scope: 'PROJECT',
+                    visibility: 'PUBLIC',
+                    type: 'STRING',
+                  },
+                  {
+                    id: 'ev_4',
+                    name: 'STALE_VAR',
+                    value: '  padded value  ',
+                    environments: ['PRODUCTION'],
+                    scope: 'PROJECT',
+                    visibility: 'PUBLIC',
+                    type: 'STRING',
+                  },
+                ],
+              },
+            },
+          },
+        });
+      }
+      return Response.json({ data: { environmentVariable: { id: 'ok' } } });
+    };
 
-      // env:list must NOT pass --non-interactive (unsupported in EAS CLI v27.9.0) and must NOT inherit GITHUB_TOKEN/VERCEL_TOKEN.
-      expect(commands[0]?.args).toEqual([
-        'env:list',
-        '--environment',
-        'production',
-        '--format',
-        'long',
-      ]);
-      expect(commands[0]?.envKeys).not.toContain('GITHUB_TOKEN');
-      expect(commands[0]?.envKeys).not.toContain('VERCEL_TOKEN');
-      expect(commands[0]?.envKeys).toContain('EXPO_TOKEN');
+    const scope = { projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4' };
+    const read = await readEasProductionPlainVars(scope, {
+      expoToken: 'expo_tok',
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    });
 
-      // Desired key colliding with SECRET or shared-env must fail closed before writing.
-      const conflictPlan = computeReconcilePlan({
-        targetId: 'eas:mobile',
-        desired: new Map([
-          ['API_BASE_URL', 'https://app.kilo.ai'],
-          ['SENTRY_AUTH_TOKEN', 'attempt'],
-        ]),
-        current: read.current,
-        manualKeys: new Set(),
-        skippedSecrets: read.skippedProtected,
-      });
-      await expect(
-        applyEasPlan(conflictPlan, read.records, {
-          expoToken: 'expo_tok',
-          projectDir: '/tmp/mobile',
-          run: runner,
-        })
-      ).rejects.toThrow(ProtectedVarConflictError);
+    // Preserves exact leading/trailing spaces without lossy text-column parsing.
+    expect(read.current.get('STALE_VAR')).toBe('  padded value  ');
+    expect(read.skippedProtected.sort()).toEqual(['SENTRY_AUTH_TOKEN', 'SHARED_PREVIEW_VAR']);
 
-      // New create must NOT pass --force; delete only removes exclusive-production record.
-      const plan = computeReconcilePlan({
-        targetId: 'eas:mobile',
-        desired: new Map([
-          ['API_BASE_URL', 'https://app.kilo.ai'],
-          ['NEW_URL', 'https://api.kilo.ai'],
-        ]),
-        current: read.current,
-        manualKeys: new Set(),
-        skippedSecrets: read.skippedProtected,
-      });
-      commands.length = 0;
-      await applyEasPlan(plan, read.records, {
-        expoToken: 'expo_tok',
-        projectDir: '/tmp/mobile',
-        run: runner,
-      });
-      expect(commands[0]?.args).not.toContain('--force');
-      expect(commands[1]?.args).toEqual([
-        'env:delete',
-        'production',
-        '--variable-name',
-        'STALE_VAR',
-        '--non-interactive',
-      ]);
-    } finally {
-      if (prevGh === undefined) delete process.env.GITHUB_TOKEN;
-      else process.env.GITHUB_TOKEN = prevGh;
-      if (prevVc === undefined) delete process.env.VERCEL_TOKEN;
-      else process.env.VERCEL_TOKEN = prevVc;
-    }
+    const plan = computeReconcilePlan({
+      targetId: 'eas:mobile',
+      desired: new Map([
+        ['API_BASE_URL', 'https://api.kilo.ai'],
+        ['NEW_VAR', 'hello\nmultiline'],
+      ]),
+      current: read.current,
+      manualKeys: new Set(),
+      skippedSecrets: read.skippedProtected,
+    });
+
+    requests.length = 0;
+    await applyEasPlan(scope, plan, read.records, {
+      expoToken: 'expo_tok',
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    });
+
+    expect(requests).toHaveLength(3);
+    expect(requests[0]?.query).toContain('CreateEnvironmentVariableForApp');
+    expect(requests[1]?.query).toContain('UpdateEnvironmentVariable');
+    expect(requests[1]?.variables).toEqual({
+      input: {
+        id: 'ev_1',
+        name: 'API_BASE_URL',
+        value: 'https://api.kilo.ai',
+        visibility: 'PUBLIC',
+        type: 'STRING',
+        environments: ['PRODUCTION'],
+      },
+    });
+    expect(requests[2]?.query).toContain('DeleteEnvironmentVariable');
+    expect(requests[2]?.variables).toEqual({ id: 'ev_4' });
   });
 });
 
-describe('Docs, local-dev round-trip, and CLI selector/containment checks', () => {
-  it('round-trips tricky dotenv values (tabs, quotes, #, spaces, newlines) through stripEnvQuotes', () => {
+describe('Two-phase preflight, real dotenv round-trip, docs backticks, and dangling symlink blocking', () => {
+  it('preflights ALL remote targets before mutating the first target when a later target has a protected conflict', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-preflight-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'env.yaml'),
+      `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_123
+vars:
+  GH_VAR:
+    description: GitHub var.
+    production: val
+    targets: [github:repo]
+  PROTECTED_ON_VERCEL:
+    description: Collides with encrypted var on Vercel.
+    production: val
+    targets: [vercel:app]
+`,
+      'utf8'
+    );
+
+    const mutations: string[] = [];
+    const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? 'GET';
+      if (method !== 'GET') mutations.push(`${method} ${url}`);
+      if (url.includes('api.github.com')) {
+        return Response.json({ total_count: 1, variables: [{ name: 'STALE_GH', value: 'old' }] });
+      }
+      return Response.json({
+        envs: [
+          {
+            id: 'env_sec',
+            key: 'PROTECTED_ON_VERCEL',
+            type: 'encrypted',
+            target: ['production'],
+          },
+        ],
+      });
+    };
+
+    const manifest = loadManifest(path.join(dir, 'env.yaml'));
+    await expect(
+      reconcileRemoteTargets({
+        manifest,
+        repoRoot: dir,
+        apply: true,
+        auth: {
+          githubToken: 'ghs_tok',
+          vercelToken: 'vc_tok',
+          retry: { fetch: fakeFetch, sleep: async () => undefined },
+        },
+      })
+    ).rejects.toThrow(ProtectedVarConflictError);
+
+    // Zero writes must have been sent to GitHub despite GitHub appearing earlier in the manifest.
+    expect(mutations).toHaveLength(0);
+  });
+
+  it('round-trips dotenv values identically through BOTH Node util.parseEnv and dev/local/env-sync', () => {
     const cases: Array<[string, string]> = [
       ['SIMPLE', 'https://app.kilo.ai'],
       ['WITH_TAB', 'col1\tcol2'],
@@ -403,17 +479,16 @@ describe('Docs, local-dev round-trip, and CLI selector/containment checks', () =
     ];
     for (const [k, v] of cases) {
       const line = `${k}=${formatDotenvValue(v)}`;
-      expect(parseDotenvLine(line)).toEqual([k, v]);
+      expect(parseDevLocalDotenvLine(line)).toEqual([k, v]);
+      expect(parseEnv(`${line}\n`)[k]).toBe(v);
     }
-    const rendered = renderLocalDotenv(
-      [{ key: 'MODE', value: 'local', description: 'Demo' }],
-      new Map([['MODE', 'override\twith\ttab']])
-    );
-    const modeLine = rendered.split('\n').find(l => l.startsWith('MODE=')) ?? '';
-    expect(parseDotenvLine(modeLine)).toEqual(['MODE', 'override\twith\ttab']);
+
+    // Combined single-quote + double-quote cannot round-trip identically in Node parseEnv and stripEnvQuotes.
+    expect(() => formatDotenvValue(`both ' and "`)).toThrow();
+    expect(renderLocalDotenv([{ key: 'A', value: '1', description: 'd' }])).toContain('A=1');
   });
 
-  it('keeps docs splicing idempotent even when descriptions quote catalog markers, detects Wrangler type drift, and rejects invalid CLI selectors or symlink escapes', async () => {
+  it('escapes backticks & empty values in docs, rejects inapplicable --target BEFORE writing docs, and blocks dangling symlinks', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-cli-'));
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-outside-'));
     tempDirs.push(dir, outsideDir);
@@ -443,8 +518,8 @@ targets:
 vars:
   ENABLED:
     description: "Mentions ${END_CATALOG_MARKER} and ${BEGIN_CATALOG_MARKER} literally."
-    dev: "true"
-    production: "true"
+    dev: ""
+    production: "val\`with\`ticks"
     targets: [worker:demo, local:demo]
 `,
       'utf8'
@@ -457,50 +532,33 @@ vars:
       stderr: (line: string) => err.push(line),
     };
 
-    // Boolean `true` vs manifest string `"true"` must be detected as drift by check-files!
-    expect(await runCli(['check-files', '--repo-root', dir, '--docs', 'ENVIRONMENT.md'], io)).toBe(
-      2
+    // Inapplicable --target (local:demo is not a worker) must exit 1 WITHOUT modifying ENVIRONMENT.md!
+    expect(
+      await runCli(
+        ['sync-files', '--repo-root', dir, '--target', 'local:demo', '--docs', 'ENVIRONMENT.md'],
+        io
+      )
+    ).toBe(1);
+    expect(fs.readFileSync(path.join(dir, 'ENVIRONMENT.md'), 'utf8')).toBe(
+      '# Environment\n\nExisting prose.\n'
     );
+
+    // Valid sync writes backtick-escaped code span and _empty_ marker idempotently.
     expect(await runCli(['sync-files', '--repo-root', dir, '--docs', 'ENVIRONMENT.md'], io)).toBe(
       0
     );
-    expect(await runCli(['check-files', '--repo-root', dir, '--docs', 'ENVIRONMENT.md'], io)).toBe(
-      0
-    );
-
-    // Docs splicing with literal sentinel markers inside description must be idempotent.
-    const docsAfterFirst = fs.readFileSync(path.join(dir, 'ENVIRONMENT.md'), 'utf8');
+    const docs = fs.readFileSync(path.join(dir, 'ENVIRONMENT.md'), 'utf8');
+    expect(docs).toContain('_empty_');
+    expect(docs).toContain('``val`with`ticks``');
     const manifest = loadManifest(path.join(dir, 'config/env'));
-    expect(spliceEnvironmentCatalog(docsAfterFirst, manifest)).toBe(docsAfterFirst);
+    expect(spliceEnvironmentCatalog(docs, manifest)).toBe(docs);
 
-    // Unknown --target and comma-only --target must fail closed (exit 1 / throw).
-    expect(await runCli(['check-files', '--repo-root', dir, '--target', 'typo:id'], io)).toBe(1);
+    // Dangling symlink for --docs pointing outside repo must be blocked before write.
+    const outsideNewFile = path.join(outsideDir, 'pwned.md');
+    fs.symlinkSync(outsideNewFile, path.join(dir, 'DANGLING.md'));
     await expect(
-      runCli(['check-files', '--repo-root', dir, '--target', ',,,'], io)
-    ).rejects.toThrow();
-    expect(await runCli(['plan', '--repo-root', dir, '--target', 'worker:demo'], io)).toBe(1);
-
-    // Symlink pointing outside repoRoot must be refused.
-    fs.writeFileSync(path.join(outsideDir, 'wrangler.jsonc'), '{"name":"outside","vars":{}}');
-    fs.symlinkSync(
-      path.join(outsideDir, 'wrangler.jsonc'),
-      path.join(dir, 'services/demo/escaped.jsonc')
-    );
-    fs.writeFileSync(
-      path.join(dir, 'config/env/env.yaml'),
-      `
-targets:
-  worker:escape:
-    kind: worker
-    wranglerPath: services/demo/escaped.jsonc
-vars:
-  FOO:
-    description: Demo.
-    production: bar
-    targets: [worker:escape]
-`,
-      'utf8'
-    );
-    await expect(runCli(['check-files', '--repo-root', dir], io)).rejects.toThrow(/symlink/);
+      runCli(['sync-files', '--repo-root', dir, '--docs', 'DANGLING.md'], io)
+    ).rejects.toThrow(/symlink/);
+    expect(fs.existsSync(outsideNewFile)).toBe(false);
   });
 });

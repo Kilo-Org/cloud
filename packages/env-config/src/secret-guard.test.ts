@@ -149,10 +149,12 @@ vars:
 `,
     });
     const manifest = loadManifest(path.join(privateDir, 'env.yaml'));
-    expect(runSecretGuard(manifest)).toEqual([]);
+    // Defaults to public fail-closed unless caller explicitly opts into private.
+    expect(runSecretGuard(manifest)[0]?.kind).toBe('forbidden_public_repo_key');
     expect(runSecretGuard(manifest, { enforcedVisibility: 'public' })[0]?.kind).toBe(
       'forbidden_public_repo_key'
     );
+    expect(runSecretGuard(manifest, { enforcedVisibility: 'private' })).toEqual([]);
   });
 
   it('screens values excluded by only:, descriptions, nonlocal localhost.* hosts, and prod loopback DB URLs', () => {

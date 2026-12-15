@@ -185,11 +185,12 @@ export async function runCli(
 
   const manifestPath = resolveDefaultManifestPath(args.repoRoot, args.manifestPath);
   const stsPolicyDir = resolveDefaultStsPolicyDir(args.repoRoot, args.stsPolicyDir);
+  const enforcedVisibility: RepoVisibility = args.enforcedVisibility ?? 'public';
   const validation = loadAndValidateManifest({
     manifestPath,
     stsPolicyDir,
     requireStsPolicyDir: args.stsPolicyDir !== undefined,
-    enforcedVisibility: args.enforcedVisibility,
+    enforcedVisibility,
   });
 
   if (!validation.ok) {
@@ -217,9 +218,7 @@ export async function runCli(
 
   if (args.command === 'validate') {
     const effectiveVisibility =
-      args.enforcedVisibility === 'public' || manifest.visibility === 'public'
-        ? 'public'
-        : 'private';
+      enforcedVisibility === 'public' || manifest.visibility === 'public' ? 'public' : 'private';
     const summary = {
       ok: true,
       visibility: effectiveVisibility,
@@ -235,6 +234,15 @@ export async function runCli(
   }
 
   if (args.command === 'sync-files' || args.command === 'check-files') {
+    if (targetFilter) {
+      const matchedWorker = [...targetFilter].some(
+        id => manifest.targets.get(id)?.definition.kind === 'worker'
+      );
+      if (!matchedWorker) {
+        io.stderr('No worker target matched --target filter');
+        return 1;
+      }
+    }
     const write = args.command === 'sync-files';
     const changes = syncTrackedFiles({
       manifest,
@@ -243,13 +251,6 @@ export async function runCli(
       docsPath: args.docsPath,
       targetFilter,
     });
-    if (
-      args.targetFlagProvided &&
-      changes.filter(c => c.targetId !== 'docs:environment-md').length === 0
-    ) {
-      io.stderr('No worker target matched --target filter');
-      return 1;
-    }
     const dirty = changes.filter(c => c.changed);
     if (args.json) {
       io.stdout(

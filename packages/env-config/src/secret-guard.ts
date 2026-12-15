@@ -418,10 +418,11 @@ export function runSecretGuard(
   options: SecretGuardOptions = {}
 ): SecretGuardViolation[] {
   const stsSecretNames = options.stsSecretNames ?? new Set<string>();
+  // Fail closed as public unless the trusted caller explicitly selects private; a manifest can
+  // only tighten private -> public, never relax public -> private.
+  const callerVisibility: RepoVisibility = options.enforcedVisibility ?? 'public';
   const effectiveVisibility: RepoVisibility =
-    options.enforcedVisibility === 'public' || manifest.visibility === 'public'
-      ? 'public'
-      : 'private';
+    callerVisibility === 'public' || manifest.visibility === 'public' ? 'public' : 'private';
 
   const violations: SecretGuardViolation[] = [];
   const seen = new Set<string>();

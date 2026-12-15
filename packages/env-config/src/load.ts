@@ -115,9 +115,9 @@ function physicalDestinationKey(def: TargetDefinition): string {
     case 'github-repo':
       return `github-repo:${def.repository.toLowerCase()}`;
     case 'github-env':
-      return `github-env:${def.repository.toLowerCase()}::${def.environment}`;
+      return `github-env:${def.repository.toLowerCase()}::${def.environment.toLowerCase()}`;
     case 'eas':
-      return `eas:${normalizePosixPath(def.projectDir)}`;
+      return `eas:${def.projectId.toLowerCase()}`;
     case 'worker':
       return `worker:${normalizePosixPath(def.wranglerPath)}::${def.wranglerEnv ?? '<root>'}`;
     case 'local':
@@ -345,34 +345,31 @@ export function loadManifest(manifestPath: string): LoadedManifest {
             );
             return;
           }
-          if (
-            (target.definition.kind === 'github-repo' || target.definition.kind === 'github-env') &&
-            value.length === 0
-          ) {
-            issues.push(
-              `${relPath}: GitHub Actions variable '${key}' on '${binding.target}' cannot have an empty string value`
-            );
-            return;
-          }
-          if (target.definition.kind === 'eas' && env === 'production') {
+          if (target.definition.kind === 'github-repo' || target.definition.kind === 'github-env') {
+            if (key.toUpperCase().startsWith('GITHUB_')) {
+              issues.push(
+                `${relPath}: GitHub Actions variable '${key}' on '${binding.target}' cannot start with 'GITHUB_'`
+              );
+              return;
+            }
             if (value.length === 0) {
               issues.push(
-                `${relPath}: EAS variable '${key}' on '${binding.target}' cannot have an empty string value`
+                `${relPath}: GitHub Actions variable '${key}' on '${binding.target}' cannot have an empty string value`
               );
               return;
             }
-            if (value.startsWith('-')) {
+            if (Buffer.byteLength(value, 'utf8') > 49_152) {
               issues.push(
-                `${relPath}: EAS variable '${key}' on '${binding.target}' cannot start with '-' (incompatible with EAS CLI flag parsing)`
+                `${relPath}: GitHub Actions variable '${key}' on '${binding.target}' exceeds the 48 KiB value limit`
               );
               return;
             }
-            if (value.includes('\n') || value.includes('\r')) {
-              issues.push(
-                `${relPath}: EAS variable '${key}' on '${binding.target}' cannot contain newlines`
-              );
-              return;
-            }
+          }
+          if (target.definition.kind === 'eas' && env === 'production' && value.length === 0) {
+            issues.push(
+              `${relPath}: EAS variable '${key}' on '${binding.target}' cannot have an empty string value`
+            );
+            return;
           }
           bucket.set(key, {
             key,

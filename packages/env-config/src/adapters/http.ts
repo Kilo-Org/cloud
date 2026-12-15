@@ -4,24 +4,27 @@ export type HttpRetryOptions = {
   fetch?: FetchLike;
   maxAttempts?: number;
   baseDelayMs?: number;
+  maxRetryAfterMs?: number;
   sleep?: (ms: number) => Promise<void>;
 };
 
 export class RemoteApiError extends Error {
   readonly status: number;
   readonly retryable: boolean;
+  readonly retryAfterMs?: number;
 
-  constructor(message: string, status: number, retryable: boolean) {
+  constructor(message: string, status: number, retryable: boolean, retryAfterMs?: number) {
     super(message);
     this.name = 'RemoteApiError';
     this.status = status;
     this.retryable = retryable;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
 const DEFAULT_MAX_ATTEMPTS = 4;
 const DEFAULT_BASE_DELAY_MS = 500;
-const MAX_RETRY_AFTER_MS = 30_000;
+const DEFAULT_MAX_RETRY_AFTER_MS = 30_000;
 
 function defaultSleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -29,44 +32,53 @@ function defaultSleep(ms: number): Promise<void> {
   return promise;
 }
 
-function parseRetryAfterMs(response: Response): number | undefined {
+function parseProviderRetryDelayMs(response: Response): number | undefined {
   const retryAfter = response.headers.get('retry-after');
   if (retryAfter) {
     const seconds = Number(retryAfter);
     if (Number.isFinite(seconds) && seconds >= 0) {
-      return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS);
+      return Math.ceil(seconds * 1000);
     }
     const timestamp = Date.parse(retryAfter);
     if (Number.isFinite(timestamp)) {
-      return Math.min(Math.max(0, timestamp - Date.now()), MAX_RETRY_AFTER_MS);
+      return Math.max(0, timestamp - Date.now());
     }
   }
   const resetEpoch = response.headers.get('x-ratelimit-reset');
   if (resetEpoch) {
     const seconds = Number(resetEpoch);
     if (Number.isFinite(seconds) && seconds > 0) {
-      return Math.min(Math.max(0, seconds * 1000 - Date.now()), MAX_RETRY_AFTER_MS);
+      return Math.max(0, seconds * 1000 - Date.now());
     }
   }
   return undefined;
 }
 
-function isRetryableResponse(response: Response): boolean {
+function isRetryableResponse(response: Response, method: string): boolean {
   const { status } = response;
-  if (status === 408 || status === 429 || (status >= 500 && status <= 599)) {
+  const isPost = method.toUpperCase() === 'POST';
+
+  // For non-idempotent POST requests, retry ONLY on explicit pre-execution rate-limit / unavailable
+  // responses (429, 503, or rate-limited 403), never on ambiguous 500/502/504 after a write may have committed.
+  if (status === 429 || status === 503) {
     return true;
   }
-  // GitHub reports primary and secondary rate limits with HTTP 403 plus rate-limit headers.
   if (status === 403) {
     if (response.headers.get('retry-after') !== null) return true;
     if (response.headers.get('x-ratelimit-remaining') === '0') return true;
+  }
+  if (!isPost && (status === 408 || (status >= 500 && status <= 599))) {
+    return true;
   }
   return false;
 }
 
 /**
- * Executes an HTTP request with bounded retries on transport failures, 408, 429, rate-limited 403,
- * and 5xx. Non-retryable 4xx permission/validation responses fail fast without retrying.
+ * Executes an HTTP request with bounded retries on retryable responses:
+ * - Honors the full provider `Retry-After` / `x-ratelimit-reset` wait when within `maxRetryAfterMs`;
+ *   if the provider asks to wait longer than the local budget, stops immediately and throws a
+ *   retryable `RemoteApiError` with `retryAfterMs` instead of retrying early.
+ * - Never replays non-idempotent `POST` requests after ambiguous transport errors.
  */
 export async function fetchWithRetry(
   url: string,
@@ -76,26 +88,39 @@ export async function fetchWithRetry(
   const fetchFn: FetchLike = options.fetch ?? ((input, reqInit) => fetch(input, reqInit));
   const maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
+  const maxRetryAfterMs = options.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS;
   const sleep = options.sleep ?? defaultSleep;
+  const method = (init.method ?? 'GET').toUpperCase();
+  const isPost = method === 'POST';
 
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const response = await fetchFn(url, init);
-      if (response.ok || !isRetryableResponse(response) || attempt === maxAttempts) {
+      if (response.ok || !isRetryableResponse(response, method) || attempt === maxAttempts) {
         return response;
       }
-      const retryAfter = parseRetryAfterMs(response);
-      const delayMs = retryAfter ?? baseDelayMs * 2 ** (attempt - 1);
+      const providerDelay = parseProviderRetryDelayMs(response);
+      if (providerDelay !== undefined && providerDelay > maxRetryAfterMs) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new RemoteApiError(
+          `Rate limited (${String(response.status)}); provider requested retry after ${String(Math.ceil(providerDelay / 1000))}s (exceeds local wait budget)`,
+          response.status,
+          true,
+          providerDelay
+        );
+      }
+      const delayMs = providerDelay ?? baseDelayMs * 2 ** (attempt - 1);
       await response.body?.cancel().catch(() => undefined);
       await sleep(delayMs);
     } catch (error) {
+      if (error instanceof RemoteApiError) throw error;
       lastError = error;
-      if (attempt === maxAttempts) break;
+      if (isPost || attempt === maxAttempts) break;
       await sleep(baseDelayMs * 2 ** (attempt - 1));
     }
   }
 
   const reason = lastError instanceof Error ? lastError.message : String(lastError);
-  throw new RemoteApiError(`Network error calling ${url}: ${reason}`, 0, true);
+  throw new RemoteApiError(`Network error calling ${url}: ${reason}`, 0, !isPost);
 }

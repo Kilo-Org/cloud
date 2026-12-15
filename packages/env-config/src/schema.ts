@@ -59,8 +59,8 @@ const GithubEnvTargetSchema = z.strictObject({
 
 const EasTargetSchema = z.strictObject({
   kind: z.literal('eas'),
-  /** Repo-relative path to the Expo app directory holding eas.json (e.g. `apps/mobile`). */
-  projectDir: RepoRelativePathSchema,
+  /** Expo EAS project UUID (e.g. `2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4`). */
+  projectId: z.uuid(),
 });
 
 const WorkerTargetSchema = z.strictObject({

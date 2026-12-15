@@ -123,6 +123,21 @@ export async function readGithubVariables(
  * GitHub's 500-repo / 100-env variable cap converges without hitting quota errors.
  * Never touches `/actions/secrets`.
  */
+function assertValidGithubVariable(name: string, value: string): void {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name.length > 100) {
+    throw new Error(`Invalid GitHub Actions variable name '${name}'`);
+  }
+  if (name.toUpperCase().startsWith('GITHUB_')) {
+    throw new Error(`GitHub Actions variable '${name}' cannot start with 'GITHUB_'`);
+  }
+  if (value.length === 0) {
+    throw new Error(`GitHub Actions variable '${name}' cannot have an empty string value`);
+  }
+  if (Buffer.byteLength(value, 'utf8') > 49_152) {
+    throw new Error(`GitHub Actions variable '${name}' exceeds GitHub's 48 KiB value limit`);
+  }
+}
+
 export async function applyGithubPlan(
   scope: GithubTargetScope,
   plan: ReconcilePlan,
@@ -130,6 +145,15 @@ export async function applyGithubPlan(
 ): Promise<void> {
   if (plan.conflicts.length > 0) {
     throw new ProtectedVarConflictError(plan.targetId, plan.conflicts);
+  }
+
+  // Validate every create and update BEFORE executing any delete so a rejected create can never
+  // leave an earlier delete committed.
+  for (const op of plan.updates) {
+    assertValidGithubVariable(op.key, op.after);
+  }
+  for (const op of plan.creates) {
+    assertValidGithubVariable(op.key, op.value);
   }
 
   const apiBase = deps.apiBase ?? GITHUB_API_BASE;

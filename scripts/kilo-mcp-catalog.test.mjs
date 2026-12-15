@@ -397,15 +397,24 @@ function resolveSpecifier(specifier, fromFile, byName) {
  */
 function webTestFilterPaths() {
   const ci = load(readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8'));
-  // The changes job carries several inline filter steps, so the one that
-  // defines the backend filter is selected by its content, not by order.
-  const filtersByStep = (ci.jobs?.changes?.steps ?? []).flatMap(candidate => {
-    if (typeof candidate.with?.filters !== 'string') return [];
-    const filters = load(candidate.with.filters);
-    return Array.isArray(filters.kilocode_backend) ? [filters] : [];
-  });
-  const filters = filtersByStep[0];
-  assert.ok(filters, 'ci.yml: the changes job must carry kilocode_backend as an inline filter');
+  // ci.yml evaluates all path filters through scripts/ci/match-path-filters.mjs,
+  // which reads scripts/ci/ci-path-filters.json.
+  const filterStep = (ci.jobs?.changes?.steps ?? []).find(
+    candidate =>
+      typeof candidate.run === 'string' &&
+      candidate.run.includes('scripts/ci/match-path-filters.mjs')
+  );
+  assert.ok(
+    filterStep,
+    'ci.yml: the changes job must evaluate filters via scripts/ci/match-path-filters.mjs'
+  );
+  const filters = JSON.parse(
+    readFileSync(join(repoRoot, 'scripts', 'ci', 'ci-path-filters.json'), 'utf8')
+  );
+  assert.ok(
+    Array.isArray(filters.kilocode_backend),
+    'scripts/ci/ci-path-filters.json must define kilocode_backend filter paths'
+  );
   return filters.kilocode_backend;
 }
 

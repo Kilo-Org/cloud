@@ -56,7 +56,7 @@ if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [
       && git cat-file -e "$before" 2>/dev/null; then
     base="$before"
   else
-    base=$(git rev-parse --verify HEAD~1 2>/dev/null || true)
+    base=""
   fi
 else
   event_base=""

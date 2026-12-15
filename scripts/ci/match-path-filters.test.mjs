@@ -71,7 +71,7 @@ test('PR web source change selects related web test mode while merge_group selec
   assert.equal(dbOut.web_test_mode, 'full');
 });
 
-test('matchesFilterPattern handles root and nested ** globs', () => {
+test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII paths', () => {
   assert.equal(matchesFilterPattern('package.json', '**/package.json'), true);
   assert.equal(matchesFilterPattern('apps/web/package.json', '**/package.json'), true);
   assert.equal(
@@ -82,4 +82,41 @@ test('matchesFilterPattern handles root and nested ** globs', () => {
     matchesFilterPattern('apps/web/src/app/api/foo/route.ts', 'apps/web/src/app/**/route.ts'),
     true
   );
+  assert.equal(
+    matchesFilterPattern('apps/web/src/app/.well-known/webauthn/route.ts', 'apps/web/src/**'),
+    true
+  );
+  assert.equal(
+    matchesFilterPattern(
+      'apps/web/src/app/.well-known/webauthn/route.ts',
+      'apps/web/src/app/**/route.ts'
+    ),
+    true
+  );
+  assert.equal(
+    matchesFilterPattern('services/session-ingest/.dev.vars.example', 'services/session-ingest/**'),
+    true
+  );
+  assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
+});
+
+test('PR touching both web source and another workspace falls back to full 8-shard web-test', () => {
+  const mixed = evaluateFilters({
+    changedFiles: [
+      'apps/web/src/lib/utils.ts',
+      'services/cloud-agent-next/src/shared/preview-port.ts',
+    ],
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  assert.equal(mixed.kilocode_backend, 'true');
+  assert.equal(mixed.web_test_mode, 'full');
+  assert.equal(mixed.web_test_shards, '[1,2,3,4,5,6,7,8]');
+
+  const withDocs = evaluateFilters({
+    changedFiles: ['apps/web/src/lib/utils.ts', 'docs/notes.md'],
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  assert.equal(withDocs.web_test_mode, 'related');
 });

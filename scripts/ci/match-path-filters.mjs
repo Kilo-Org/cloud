@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 
-import { isDependencyInput } from '../affected-workspaces.mjs';
+import { isDependencyInput, isNeutral } from '../affected-workspaces.mjs';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 
@@ -35,10 +35,16 @@ const RELATED_WEB_ROOTS = [
 const MAX_RELATED_FILES = 30;
 const FULL_WEB_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
 
+// dorny/paths-filter matched with picomatch `{ dot: true }`; path.matchesGlob
+// has no dot option, so rewrite leading dots on both sides before matching.
+const undot = value => value.replace(/(^|\/)\./g, '$1\uE000');
+
 export function matchesFilterPattern(file, pattern) {
-  if (posix.matchesGlob(file, pattern)) return true;
+  const target = undot(file);
+  const glob = undot(pattern);
+  if (posix.matchesGlob(target, glob)) return true;
   // Leading `**/` also matches root-level files (e.g. `**/package.json` matches `package.json`).
-  if (pattern.startsWith('**/') && posix.matchesGlob(file, pattern.slice(3))) return true;
+  if (glob.startsWith('**/') && posix.matchesGlob(target, glob.slice(3))) return true;
   return false;
 }
 
@@ -91,13 +97,16 @@ export function evaluateFilters({
   const webSourceFiles = changedFiles.filter(file =>
     RELATED_WEB_ROOTS.some(pattern => pattern.test(file))
   );
-  const allBackendFilesAreWebSources =
+  // Only narrow web-test to --findRelatedTests when every non-neutral changed
+  // file is a web/web-shared/ai-gateway source file (prevents skipping tests
+  // that read @cloud-agent-shared/*, other workspace packages, or data files).
+  const onlyWebSourcesChanged =
     webSourceFiles.length > 0 &&
-    changedFiles
-      .filter(file => filters.kilocode_backend.some(pattern => matchesFilterPattern(file, pattern)))
-      .every(file => RELATED_WEB_ROOTS.some(pattern => pattern.test(file)));
+    changedFiles.every(
+      file => RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) || isNeutral(file)
+    );
 
-  if (!forceFullWeb && allBackendFilesAreWebSources) {
+  if (!forceFullWeb && onlyWebSourcesChanged) {
     outputs.web_test_mode = 'related';
     outputs.web_test_shards = '[1]';
     outputs.web_test_files = JSON.stringify(webSourceFiles);
@@ -120,11 +129,15 @@ if (import.meta.main) {
     try {
       execFileSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], { stdio: 'ignore' });
       baseValid = true;
-      changedFiles = execFileSync('git', ['diff', '--no-renames', '--name-only', baseSha, 'HEAD'], {
-        encoding: 'utf8',
-        maxBuffer: 64 * 1024 * 1024,
-      })
-        .split('\n')
+      changedFiles = execFileSync(
+        'git',
+        ['diff', '-z', '--no-renames', '--name-only', baseSha, 'HEAD'],
+        {
+          encoding: 'utf8',
+          maxBuffer: 64 * 1024 * 1024,
+        }
+      )
+        .split('\0')
         .filter(Boolean);
     } catch {
       baseValid = false;

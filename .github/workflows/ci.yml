@@ -77,6 +77,7 @@ jobs:
       # closed to full CI on direct pushes, admin bypasses, or any API error.
       - name: Verify canonical merge-queue CI reuse on main
         id: main_reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -156,6 +157,12 @@ jobs:
           affected=$(node scripts/affected-workspaces.mjs "$BASE_SHA")
           jq . <<< "$affected"
           groups=$(node scripts/affected-workspaces.mjs --groups <<< "$affected")
+          # extension-ci.yml has no merge_group trigger, so a scoped merge_group
+          # batch that reaches apps/extension keeps the trpc typecheck and lint
+          # rows here.
+          if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] && jq -e '.dirs | index("apps/extension") != null' <<< "$affected" >/dev/null; then
+            groups=$(jq -c '{typecheck_groups: ((.typecheck_groups + ["trpc"]) | unique), lint_groups: ((.lint_groups + ["trpc"]) | unique)}' <<< "$groups")
+          fi
           typecheck_groups_non_trpc=$(jq -c '[.typecheck_groups[] | select(. != "trpc")]' <<< "$groups")
           lint_groups_non_trpc=$(jq -c '[.lint_groups[] | select(. != "trpc")]' <<< "$groups")
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
@@ -209,7 +216,11 @@ jobs:
               "cloudflare-webhook-agent-ingest",
               "cloudflare-scim-sync",
               "@kilocode/harness-sdk",
-              "kiloclaw-billing"
+              "kiloclaw-billing",
+              "kilo-mcp",
+              "cloudflare-session-ingest",
+              "@kilocode/worker-utils",
+              "@kilocode/auto-routing-contracts"
             ] as $heavy |
             [.[] | .name as $n |
               if $n == "cloudflare-sts" then

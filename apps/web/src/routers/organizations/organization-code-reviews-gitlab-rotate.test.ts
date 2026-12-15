@@ -28,6 +28,8 @@ import {
   organization_memberships,
   organizations,
   platform_integrations,
+  support_access_grants,
+
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 
@@ -110,7 +112,11 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       await db
         .delete(organization_memberships)
         .where(eq(organization_memberships.organization_id, organizationId));
+      await db
+        .delete(support_access_grants)
+        .where(eq(support_access_grants.organization_id, organizationId));
       await db.delete(organizations).where(eq(organizations.id, organizationId));
+
     }
     if (SEED_USER_IDS.length > 0) {
       await db.delete(kilocode_users).where(inArray(kilocode_users.id, SEED_USER_IDS));
@@ -283,10 +289,22 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       const { organization } = await makeOrgAndOwner();
       const admin = await insertTestUser({ is_admin: true });
       SEED_USER_IDS.push(admin.id);
+      const now = new Date();
+      await db.insert(support_access_grants).values({
+        actor_kilo_user_id: admin.id,
+        organization_id: organization.id,
+        action_class: 'support_read',
+        status: 'active',
+        reason: 'investigating a customer report',
+        requested_duration_seconds: 1800,
+        issued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+      });
       await seedGitLabIntegration(organization.id, {
         gitlab_instance_url: 'https://gitlab.example.com',
       });
       mockIsGitLabCredentialConnected.mockResolvedValue(false);
+
 
       const caller = await createSessionCallerForUser(admin.id);
       const status = await caller.organizations.reviewAgent.getGitLabStatus({

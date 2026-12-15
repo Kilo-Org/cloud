@@ -120,7 +120,7 @@ describe('resolveServiceSenderAuth', () => {
     });
 
     const sender = resolveServiceSenderAuth({ localSts: true, url: HTTPS_URL, runtime });
-    const legacyHeaders = jest.fn<() => Promise<Record<string, string>>>();
+    const legacyHeaders = jest.fn(async () => ({ 'X-Internal-Secret': 'legacy-secret' }));
     const mint = jest.mocked(stsCallerToken);
     await expect(
       serviceSenderHeaders({

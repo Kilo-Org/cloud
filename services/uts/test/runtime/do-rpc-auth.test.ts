@@ -19,7 +19,7 @@ import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
 import { getFeedStub, getManagerAuthStub, getSignerStub } from '../../src/dos/stubs';
 import { resetManagerKeySet, signManagerLoginJwt } from '../../src/manager/key-set';
 import { grantEntry } from './oauth-support';
-import { claims, resetSigner } from './support';
+import { claims, DO_RPC_FIXTURE_KEY, resetSigner } from './support';
 import { config, env } from './test-env';
 
 /**
@@ -29,7 +29,7 @@ import { config, env } from './test-env';
  * every forged call here succeeds like a valid one, so the refusals are the regression proof.
  */
 
-const PRIMARY = 'do-rpc-hmac-primary-fixture-key-0001';
+const PRIMARY = DO_RPC_FIXTURE_KEY;
 const PREVIOUS = 'do-rpc-hmac-previous-fixture-key-0002';
 const WRONG = 'do-rpc-hmac-wrong-fixture-key-9999';
 const SIGNER = 7;
@@ -192,25 +192,10 @@ describe('do rpc auth: signer', () => {
     expect(after.keys.map(key => key.kid)).toContain(kid);
   });
 
-  it('still serves a legacy caller without a token and logs the legacy counter', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    expect((await signer().sign(claims())).status).toBe('signed');
-    const lines = log.mock.calls.map(([line]) => String(line));
-    const authLine = lines
-      .map(line => {
-        try {
-          return JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          return null;
-        }
-      })
-      .find(parsed => parsed?.['event'] === 'uts.do_rpc.auth');
-    expect(authLine).toMatchObject({
-      class: 'UtsSignerDO',
-      method: 'sign',
-      mode: 'legacy',
-      reason: 'absent',
+  it('refuses a caller without a token', async () => {
+    await expect(signer().sign(claims())).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
     });
   });
 });
@@ -225,7 +210,7 @@ describe('do rpc auth: feed', () => {
     ).resolves.toEqual({ status: 'refused', reason: 'unauthorized' });
   });
 
-  it('gates the reads: forged publicKeys and head tokens are refused, legacy still works', async () => {
+  it('refuses missing or forged tokens on feed reads', async () => {
     await expect(feed().publicKeys(token(WRONG, feedTarget('publicKeys')))).resolves.toEqual({
       status: 'refused',
       reason: 'unauthorized',
@@ -233,7 +218,7 @@ describe('do rpc auth: feed', () => {
     await expect(feed().head(undefined, token(WRONG, feedTarget('head')))).resolves.toEqual({
       status: 'refused',
     });
-    expect((await feed().publicKeys()).status).toBe('ok');
+    expect((await feed().publicKeys()).status).toBe('refused');
     expect((await feed().publicKeys(token(PRIMARY, feedTarget('publicKeys')))).status).toBe('ok');
   });
 });
@@ -290,16 +275,14 @@ function stsBinding(answer: BundleResult): BundleBinding {
 }
 
 describe('do rpc auth: direct verify and mint against a fake STS bundle', () => {
-  const dual: DoRpcAuthConfig = {
+  const authConfig: DoRpcAuthConfig = {
     environment: 'production',
     jurisdiction: 'eu',
-    doRpcAuthMode: 'dual-accept',
   };
-  const enforce: DoRpcAuthConfig = { ...dual, doRpcAuthMode: 'enforce' };
   const prodTarget: DoRpcTarget = {
     class: UTS_SIGNER_DO_CLASS,
     method: 'sign',
-    object: signerRpcIdentity(dual, SIGNER),
+    object: signerRpcIdentity(authConfig, SIGNER),
   };
 
   it('verifies a valid token and refuses a forged one when the bundle holds the key', async () => {
@@ -307,27 +290,36 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const fakeEnv = { STS: stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: PRIMARY })) };
     await expect(
-      verifyDoRpcAuth(fakeEnv, dual, undefined, prodTarget, token(PRIMARY, prodTarget))
+      verifyDoRpcAuth(fakeEnv, authConfig, undefined, prodTarget, token(PRIMARY, prodTarget))
     ).resolves.toEqual({ mode: 'verified' });
     await expect(
-      verifyDoRpcAuth(fakeEnv, dual, undefined, prodTarget, token(WRONG, prodTarget))
+      verifyDoRpcAuth(fakeEnv, authConfig, undefined, prodTarget, token(WRONG, prodTarget))
     ).resolves.toEqual({ mode: 'refused' });
   });
 
-  it('dual-accepts a presented token while the DO bundle is still keyless, and enforces once flipped', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  it('fails closed without a provisioned key', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const presented = token(PRIMARY, prodTarget);
     await expect(
-      verifyDoRpcAuth({ STS: stsBinding(okBundle({})) }, dual, undefined, prodTarget, presented)
-    ).resolves.toEqual({ mode: 'legacy', reason: 'do_bundle_pending' });
-    const lines = log.mock.calls.map(([line]) => String(line));
-    expect(lines.some(line => line.includes('uts.do_rpc.auth_legacy'))).toBe(true);
+      mintDoRpcAuth({ STS: stsBinding(okBundle({})) }, authConfig, undefined, prodTarget)
+    ).resolves.toEqual({ status: 'unavailable' });
     await expect(
-      verifyDoRpcAuth({ STS: stsBinding(okBundle({})) }, enforce, undefined, prodTarget, presented)
+      verifyDoRpcAuth(
+        { STS: stsBinding(okBundle({})) },
+        authConfig,
+        undefined,
+        prodTarget,
+        presented
+      )
     ).resolves.toEqual({ mode: 'unavailable' });
     await expect(
-      verifyDoRpcAuth({ STS: stsBinding(okBundle({})) }, enforce, undefined, prodTarget, undefined)
+      verifyDoRpcAuth(
+        { STS: stsBinding(okBundle({})) },
+        authConfig,
+        undefined,
+        prodTarget,
+        undefined
+      )
     ).resolves.toEqual({ mode: 'refused' });
   });
 
@@ -336,12 +328,9 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const fakeEnv = { STS: stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: 'too-short' })) };
     await expect(
-      verifyDoRpcAuth(fakeEnv, dual, undefined, prodTarget, token(PRIMARY, prodTarget))
+      verifyDoRpcAuth(fakeEnv, authConfig, undefined, prodTarget, token(PRIMARY, prodTarget))
     ).resolves.toEqual({ mode: 'unavailable' });
-    await expect(verifyDoRpcAuth(fakeEnv, dual, undefined, prodTarget, undefined)).resolves.toEqual(
-      { mode: 'unavailable' }
-    );
-    await expect(mintDoRpcAuth(fakeEnv, dual, undefined, prodTarget)).resolves.toEqual({
+    await expect(mintDoRpcAuth(fakeEnv, authConfig, undefined, prodTarget)).resolves.toEqual({
       status: 'misconfigured',
     });
     const lines = error.mock.calls.map(([line]) => String(line));
@@ -357,21 +346,24 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
       }),
     };
     await expect(
-      verifyDoRpcAuth({ STS: throwing }, dual, undefined, prodTarget, token(PRIMARY, prodTarget))
+      verifyDoRpcAuth(
+        { STS: throwing },
+        authConfig,
+        undefined,
+        prodTarget,
+        token(PRIMARY, prodTarget)
+      )
     ).resolves.toEqual({ mode: 'unavailable' });
-    await expect(mintDoRpcAuth({ STS: throwing }, enforce, undefined, prodTarget)).resolves.toEqual(
-      { status: 'unavailable' }
-    );
+    await expect(
+      mintDoRpcAuth({ STS: throwing }, authConfig, undefined, prodTarget)
+    ).resolves.toEqual({ status: 'unavailable' });
   });
 
-  it('mint degrades tokenless only in dual-accept when STS is unavailable, never in enforce', async () => {
+  it('mint fails closed when STS is unavailable', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     await expect(
-      mintDoRpcAuth({ STS: stsBinding(STS_UNAVAILABLE) }, dual, undefined, prodTarget)
-    ).resolves.toEqual({ status: 'absent' });
-    await expect(
-      mintDoRpcAuth({ STS: stsBinding(STS_UNAVAILABLE) }, enforce, undefined, prodTarget)
+      mintDoRpcAuth({ STS: stsBinding(STS_UNAVAILABLE) }, authConfig, undefined, prodTarget)
     ).resolves.toEqual({ status: 'unavailable' });
     const lines = error.mock.calls.map(([line]) => String(line));
     expect(lines.some(line => line.includes('uts.do_rpc.mint_unavailable'))).toBe(true);
@@ -383,12 +375,14 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     const binding = stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: WRONG }));
     const directEnv = { STS: binding, UTS_DO_RPC_HMAC_KEY: PRIMARY };
     const now = midBucketNow();
-    const minted = await mintDoRpcAuth(directEnv, dual, undefined, prodTarget, { nowMs: now });
+    const minted = await mintDoRpcAuth(directEnv, authConfig, undefined, prodTarget, {
+      nowMs: now,
+    });
     expect(minted).toEqual({ status: 'token', token: token(PRIMARY, prodTarget, 0, now) });
     await expect(
       verifyDoRpcAuth(
         directEnv,
-        dual,
+        authConfig,
         undefined,
         prodTarget,
         token(PRIMARY, prodTarget, 0, now),
@@ -411,7 +405,7 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     await expect(
       verifyDoRpcAuth(
         directEnv,
-        dual,
+        authConfig,
         undefined,
         prodTarget,
         token(PREVIOUS, prodTarget, 0, now),
@@ -426,18 +420,18 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const binding = stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: PRIMARY }));
     const badPrimary = { STS: binding, UTS_DO_RPC_HMAC_KEY: 'too-short' };
-    await expect(mintDoRpcAuth(badPrimary, dual, undefined, prodTarget)).resolves.toEqual({
+    await expect(mintDoRpcAuth(badPrimary, authConfig, undefined, prodTarget)).resolves.toEqual({
       status: 'misconfigured',
     });
     await expect(
-      verifyDoRpcAuth(badPrimary, dual, undefined, prodTarget, token(PRIMARY, prodTarget))
+      verifyDoRpcAuth(badPrimary, authConfig, undefined, prodTarget, token(PRIMARY, prodTarget))
     ).resolves.toEqual({ mode: 'unavailable' });
     const badPrevious = {
       STS: binding,
       UTS_DO_RPC_HMAC_KEY: PRIMARY,
       UTS_DO_RPC_HMAC_KEY_PREVIOUS: 'too-short',
     };
-    await expect(mintDoRpcAuth(badPrevious, dual, undefined, prodTarget)).resolves.toEqual({
+    await expect(mintDoRpcAuth(badPrevious, authConfig, undefined, prodTarget)).resolves.toEqual({
       status: 'misconfigured',
     });
     expect(binding.getBundle).not.toHaveBeenCalled();
@@ -449,7 +443,7 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     const binding = stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: PRIMARY }));
     const now = midBucketNow();
     await expect(
-      mintDoRpcAuth({ STS: binding }, dual, undefined, prodTarget, { nowMs: now })
+      mintDoRpcAuth({ STS: binding }, authConfig, undefined, prodTarget, { nowMs: now })
     ).resolves.toEqual({ status: 'token', token: token(PRIMARY, prodTarget, 0, now) });
     expect(binding.getBundle).toHaveBeenCalled();
   });
@@ -464,8 +458,8 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     };
     const startedAt = Date.now();
     await expect(
-      mintDoRpcAuth({ STS: pending }, dual, undefined, prodTarget, { bundleTimeoutMs: 50 })
-    ).resolves.toEqual({ status: 'absent' });
+      mintDoRpcAuth({ STS: pending }, authConfig, undefined, prodTarget, { bundleTimeoutMs: 50 })
+    ).resolves.toEqual({ status: 'unavailable' });
     // The default cap is 500 ms; the 50 ms budget must end the wait, not the old cap.
     expect(Date.now() - startedAt).toBeLessThan(400);
   });

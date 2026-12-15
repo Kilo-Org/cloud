@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { runInDurableObject } from 'cloudflare:test';
 import {
   SignerKeysReadSchema,
@@ -11,11 +12,38 @@ import {
 } from '@kilocode/uts-contracts';
 import type { RevocationFeedSource } from '@kilocode/verify';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
+import {
+  feedRpcIdentity,
+  managerAuthRpcIdentity,
+  signerRpcIdentity,
+  UTS_FEED_DO_CLASS,
+  UTS_MANAGER_AUTH_DO_CLASS,
+  UTS_SIGNER_DO_CLASS,
+} from '../../src/dos/rpc-auth';
 import { getKeySetShardStub, getSignerStub, KEY_SET_SHARD_COUNT } from '../../src/dos/stubs';
 import { signFeedHead } from '../../src/feed/head';
 import type { SignableClaims } from '../../src/keys/claims';
 import { type FeedEntry, serializeList } from '../../src/revocation/entries';
 import { config, env } from './test-env';
+
+export const DO_RPC_FIXTURE_KEY = 'do-rpc-hmac-primary-fixture-key-0001';
+
+export function fixtureRpcAuth(
+  kind: 'signer' | 'feed' | 'manager',
+  method: string,
+  index = 0
+): string {
+  const [className, object] =
+    kind === 'signer'
+      ? [UTS_SIGNER_DO_CLASS, signerRpcIdentity(config, index)]
+      : kind === 'feed'
+        ? [UTS_FEED_DO_CLASS, feedRpcIdentity(config, index)]
+        : [UTS_MANAGER_AUTH_DO_CLASS, managerAuthRpcIdentity(config)];
+  const bucket = Math.floor(Date.now() / 30_000);
+  return createHmac('sha256', DO_RPC_FIXTURE_KEY)
+    .update(`v1\n${className}\n${method}\n${object}\n${bucket}`)
+    .digest('base64url');
+}
 
 /**
  * The UTS revocation feed as a verifier reads it: heads signed now under a feed key the test

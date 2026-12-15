@@ -197,12 +197,18 @@ if [ -n "$group" ]; then
           filters+=(--filter "$name")
         done <<< "$package_group_members"
       else
+        other_group="packages-2"
+        [ "$group" = "packages-2" ] && other_group="packages-1"
+        other_members=$(node "$script_dir/affected-workspaces.mjs" --package-group "$other_group")
         while IFS= read -r name; do
           [ -z "$name" ] && continue
           case "$name" in
             web | @kilocode/trpc | @kilocode/storybook | kilo-app | kilo-extension) ;;
             *)
               if grep -Fxq -- "$name" <<< "$package_group_members"; then
+                filters+=(--filter "$name")
+              elif [ "$group" = "packages-1" ] && ! grep -Fxq -- "$name" <<< "$other_members"; then
+                # Fail closed for any workspace missed by static partition enumeration.
                 filters+=(--filter "$name")
               fi
               ;;

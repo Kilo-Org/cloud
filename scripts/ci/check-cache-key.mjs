@@ -383,6 +383,15 @@ export function computeCheckCacheKey({
   cwd = process.cwd(),
 }) {
   const uncacheable = { cacheable: false, key: '' };
+  // Repository-wide policy suites inspect arbitrary repo files via join(repoRoot, ...)
+  // beyond ROOT_FILES and relative imports; fail closed and always run them (~25s).
+  if (
+    kind === 'test' &&
+    ((target === 'cloudflare-sts' && shard === 'node') ||
+      (target === 'cloudflare-uts' && shard === 'repo-script'))
+  ) {
+    return uncacheable;
+  }
   try {
     const workspaces = loadWorkspaces(cwd);
     if (!workspaces) return uncacheable;

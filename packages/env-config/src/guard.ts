@@ -190,61 +190,27 @@ function isKnownPublicKeyName(key: string): boolean {
   return false;
 }
 
-function hasForbiddenDatabaseCredentialUri(
-  value: string,
-  allowDevLoopback: boolean,
-  isProse: boolean
-): boolean {
+/**
+ * Fail-closed database/cache credential URI detector.
+ *
+ * For every database/cache URI scheme (`postgres://`, `redis://`, etc.), any `@` appearing before
+ * the first path/query/fragment delimiter (`/`, `?`, `#`) is treated as embedded credentials
+ * regardless of embedded quotes, backticks, spaces, tabs, or newlines. Only cleanly parsed `dev`
+ * loopback URLs (`localhost`, `127.0.0.1`, `::1`, `host.docker.internal`) with no trailing `@`
+ * after the URL token are permitted. Descriptions that mention both a credential-free DB URL and
+ * a contact email can terminate the URL with `/` (e.g. `redis://localhost:6379/`).
+ */
+function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: boolean): boolean {
   DB_URI_SCHEME_PREFIX.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = DB_URI_SCHEME_PREFIX.exec(value)) !== null) {
-    const start = match.index;
-    const openingDelim = isProse && start > 0 ? value[start - 1] : '';
-    let scoped = value.slice(start);
-    let hasEnclosingDelim = false;
-    if (openingDelim === '`') {
-      // Match an exact CommonMark backtick delimiter run of equal length.
-      let runLen = 0;
-      for (let i = start - 1; i >= 0 && value[i] === '`'; i--) {
-        runLen++;
-      }
-      const closingRun = '`'.repeat(runLen);
-      let searchPos = start + match[0].length;
-      while (searchPos < value.length) {
-        const idx = value.indexOf(closingRun, searchPos);
-        if (idx === -1) break;
-        const prevIsTick = idx > 0 && value[idx - 1] === '`';
-        const nextIsTick = idx + runLen < value.length && value[idx + runLen] === '`';
-        if (!prevIsTick && !nextIsTick) {
-          scoped = value.slice(start, idx);
-          hasEnclosingDelim = true;
-          break;
-        }
-        searchPos = idx + 1;
-      }
-    } else if (openingDelim === '"' || openingDelim === "'") {
-      // Require a real closing-token boundary (end of string or whitespace/closing punctuation)
-      // so an embedded apostrophe/quote inside userinfo does not terminate the scan before `@`.
-      let searchPos = start + match[0].length;
-      while (searchPos < value.length) {
-        const idx = value.indexOf(openingDelim, searchPos);
-        if (idx === -1) break;
-        const afterChar = idx + 1 < value.length ? value[idx + 1] : '';
-        if (afterChar === '' || /[\s.,;:!?)\]}]/.test(afterChar)) {
-          scoped = value.slice(start, idx);
-          hasEnclosingDelim = true;
-          break;
-        }
-        searchPos = idx + 1;
-      }
-    }
-
-    const afterScheme = scoped.slice(match[0].length);
+    const tail = value.slice(match.index);
+    const afterScheme = tail.slice(match[0].length);
     const firstDelim = afterScheme.search(/[/?#]/);
     const rawAuthority = firstDelim === -1 ? afterScheme : afterScheme.slice(0, firstDelim);
 
-    const tokenEnd = scoped.search(/[\s"'<>]/);
-    const candidate = tokenEnd === -1 ? scoped : scoped.slice(0, tokenEnd);
+    const tokenEnd = tail.search(/[\s"'`<>]/);
+    const candidate = tokenEnd === -1 ? tail : tail.slice(0, tokenEnd);
 
     let parsed: URL;
     try {
@@ -258,19 +224,7 @@ function hasForbiddenDatabaseCredentialUri(
       Math.max(0, candidate.length - match[0].length)
     );
     const truncatedRemainder = rawAuthority.slice(candidateAuthorityLen);
-
-    // Non-prose values and explicitly quote/backtick-bounded URLs in prose inspect the entire
-    // bounded authority (`@` anywhere fails closed, catching punctuation/space/tab/newline creds
-    // while ignoring trailing emails outside the closing quote). Unquoted prose URLs reject
-    // authority continuations (including tabs/newlines) without crossing spaces into emails.
-    const hasTruncatedCreds =
-      !isProse || hasEnclosingDelim
-        ? truncatedRemainder.includes('@')
-        : /^["'<>][^/?# ]*@/.test(truncatedRemainder) ||
-          /^\s+@/.test(truncatedRemainder) ||
-          /^[\t\r\n]+[^/?# "'<>]*@/.test(truncatedRemainder);
-
-    if (hasTruncatedCreds) {
+    if (truncatedRemainder.includes('@')) {
       return true;
     }
 
@@ -292,8 +246,7 @@ function checkValueContent(
   sourceFile: string,
   value: string,
   allowDevLoopback: boolean,
-  violations: SecretGuardViolation[],
-  isProse = false
+  violations: SecretGuardViolation[]
 ): void {
   for (const pattern of SECRET_VALUE_PATTERNS) {
     if (pattern.regex.test(value)) {
@@ -307,7 +260,7 @@ function checkValueContent(
       });
     }
   }
-  if (hasForbiddenDatabaseCredentialUri(value, allowDevLoopback, isProse)) {
+  if (hasForbiddenDatabaseCredentialUri(value, allowDevLoopback)) {
     violations.push({
       kind: 'secret_value_pattern',
       target: targetId,
@@ -432,8 +385,7 @@ function checkCatalogEntry(
     entry.sourceFile,
     entry.description,
     false,
-    violations,
-    true
+    violations
   );
 
   const allKeys = new Set<string>([entry.canonicalKey]);

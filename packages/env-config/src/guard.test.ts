@@ -328,7 +328,11 @@ vars:
     production: "${fakeQuotedPassDb}"
     targets: [github:repo]
   BENIGN_URI_WITH_EMAIL:
-    description: "Connect to \\"redis://localhost:6379\\" then contact ops@kilo.ai for support.\\nEmail support@kilo.ai if down."
+    description: "Connect to \\"redis://localhost:6379/\\" then contact ops@kilo.ai for support.\\nEmail support@kilo.ai if down."
+    production: benign
+    targets: [github:repo]
+  LEAKED_DESC_UNQUOTED_SPACE_DB:
+    description: "Avoid leaking ${fakeSpaceSplitDb} in docs."
     production: benign
     targets: [github:repo]
   LEAKED_SPACE_SPLIT_DB:
@@ -391,6 +395,7 @@ vars:
       'LEAKED_DESC_QUOTED_SPACE_DB:secret_value_pattern',
       'LEAKED_DESC_QUOTED_TAB_DB:secret_value_pattern',
       'LEAKED_DESC_SAME_QUOTE_DB:secret_value_pattern',
+      'LEAKED_DESC_UNQUOTED_SPACE_DB:secret_value_pattern',
       'LEAKED_NEWLINE_SPLIT_DB:secret_value_pattern',
       'LEAKED_PEM:secret_value_pattern',
       'LEAKED_PREFIX_BYPASS_DB:secret_value_pattern',

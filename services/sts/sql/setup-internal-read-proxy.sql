@@ -35,8 +35,8 @@
 --   any non-system schema outside `public`.
 -- - Fails closed and rolls back if any excluded table, partition of an excluded table, excluded
 --   column, write privilege, view/sequence privilege, non-public schema privilege (except Supabase
---   `pgsodium`'s default PUBLIC USAGE with zero relation/sequence privileges and an explicit 8-signature
---   allowlist of Supabase's `pgsodium` SECURITY DEFINER helpers pinned by full `regprocedure`),
+--   `pgsodium`'s default PUBLIC USAGE with zero relation/sequence privileges and an explicit 3-signature
+--   allowlist of Supabase's read-only `pgsodium` SECURITY DEFINER metadata readers pinned by full `regprocedure`),
 --   PUBLIC default ACL, direct database TEMP grant, or unpinned callable SECURITY DEFINER routine
 --   is reachable by `kilocode_internal_read_proxy` (directly or through `PUBLIC`).
 -- Never run with `psql -a` or `-e`. Re-running rotates the password and refreshes grants cleanly.
@@ -717,10 +717,11 @@ BEGIN
   END LOOP;
 
   -- Zero callable EXECUTE on SECURITY DEFINER routines across all non-system schemas (requiring
-  -- both schema USAGE and routine EXECUTE). Supabase's `pgsodium` ships exactly 8 PUBLIC-callable
-  -- SECURITY DEFINER helpers (metadata readers over `valid_key` without `raw_key`, plus write
-  -- helpers blocked by read-only sessions and the replica). Pin those 8 exact full `regprocedure`
-  -- signatures so any other routine or same-name overload fails closed, and refuse any direct grant.
+  -- both schema USAGE and routine EXECUTE). Only Supabase's 3 read-only `pgsodium` metadata
+  -- readers over `valid_key` without `raw_key` are pinned by exact full `regprocedure`
+  -- signature; write-capable helpers are not exempt because `default_transaction_read_only`
+  -- is USERSET and read-only logins can override it on the primary database. Any other
+  -- routine or same-name overload fails closed, and any direct grant is refused.
   FOR fn IN
     SELECT p.oid, p.oid::regprocedure AS sig, n.nspname, p.proacl, p.proowner
     FROM pg_catalog.pg_proc p
@@ -741,14 +742,9 @@ BEGIN
       IF pg_catalog.has_schema_privilege(proxy_role, fn.nspname, 'USAGE')
         AND pg_catalog.has_function_privilege(proxy_role, fn.oid, 'EXECUTE')
         AND fn.sig::text NOT IN (
-          'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
-          'pgsodium.disable_security_label_trigger()',
-          'pgsodium.enable_security_label_trigger()',
           'pgsodium.get_key_by_id(uuid)',
           'pgsodium.get_key_by_name(text)',
-          'pgsodium.get_named_keys(text)',
-          'pgsodium.mask_role(regrole,text,text)',
-          'pgsodium.update_mask(oid,boolean)'
+          'pgsodium.get_named_keys(text)'
         ) THEN
         RAISE EXCEPTION '% can execute unpinned pgsodium SECURITY DEFINER routine %',
           proxy_role, fn.sig;

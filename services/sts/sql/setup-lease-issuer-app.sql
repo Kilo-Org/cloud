@@ -601,7 +601,9 @@ BEGIN
     RAISE EXCEPTION 'PUBLIC holds % on schema %', schema_priv.privilege_type, schema_priv.name;
   END LOOP;
 
-  -- Check SECURITY DEFINER functions across every non-system schema, pinning Supabase's 8 pgsodium helpers.
+  -- Check SECURITY DEFINER functions across every non-system schema, pinning only Supabase's
+  -- 3 read-only pgsodium metadata readers; write-capable pgsodium helpers fail closed because
+  -- `default_transaction_read_only` is USERSET and `kilo_lease_issuer` has no read-only defaults.
   FOR fn IN
     SELECT p.oid::regprocedure AS sig, n.nspname
     FROM pg_catalog.pg_proc p
@@ -616,14 +618,9 @@ BEGIN
       AND acl.grantee = 0
   LOOP
     IF fn.nspname = 'pgsodium' AND fn.sig::text IN (
-      'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
-      'pgsodium.disable_security_label_trigger()',
-      'pgsodium.enable_security_label_trigger()',
       'pgsodium.get_key_by_id(uuid)',
       'pgsodium.get_key_by_name(text)',
-      'pgsodium.get_named_keys(text)',
-      'pgsodium.mask_role(regrole,text,text)',
-      'pgsodium.update_mask(oid,boolean)'
+      'pgsodium.get_named_keys(text)'
     ) THEN
       CONTINUE;
     END IF;

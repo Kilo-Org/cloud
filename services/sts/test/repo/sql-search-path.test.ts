@@ -30,6 +30,41 @@ function linesOf(name: string): string[] {
   return readFileSync(join(serviceRoot, 'sql', name), 'utf8').split('\n');
 }
 
+const PGSODIUM_ALLOWLIST_SCRIPTS = [
+  'harden-runtime-db-roles.sql',
+  'setup-internal-read-proxy.sql',
+  'setup-lease-issuer-app.sql',
+  'setup-lease-issuer-uts.sql',
+] as const;
+
+const PGSODIUM_READ_ONLY_READERS = [
+  'pgsodium.get_key_by_id(uuid)',
+  'pgsodium.get_key_by_name(text)',
+  'pgsodium.get_named_keys(text)',
+] as const;
+
+const PGSODIUM_WRITE_CAPABLE = [
+  'pgsodium.create_key',
+  'pgsodium.disable_security_label_trigger',
+  'pgsodium.enable_security_label_trigger',
+  'pgsodium.mask_role',
+  'pgsodium.update_mask',
+] as const;
+
+describe('operator SQL pgsodium SECURITY DEFINER allowlist', () => {
+  it.each(PGSODIUM_ALLOWLIST_SCRIPTS)(
+    '%s pins only the three read-only pgsodium metadata readers',
+    name => {
+      const sql = readFileSync(join(serviceRoot, 'sql', name), 'utf8');
+      const pinned = [...sql.matchAll(/'(pgsodium\.[^']+)'/g)].map(match => match[1]).sort();
+      expect(pinned).toEqual([...PGSODIUM_READ_ONLY_READERS].sort());
+      for (const writeCapable of PGSODIUM_WRITE_CAPABLE) {
+        expect(sql).not.toContain(writeCapable);
+      }
+    }
+  );
+});
+
 describe('operator SQL search_path pins', () => {
   it.each(OPERATOR_SCRIPTS)('%s pins search_path right after every BEGIN', name => {
     const lines = linesOf(name);

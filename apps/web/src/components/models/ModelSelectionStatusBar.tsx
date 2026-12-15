@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 
 interface ModelSelectionStatusBarProps {
   isVisible: boolean;
+  isSaving?: boolean;
   selectedProvidersCount: number;
   selectedModelsCount: number;
   onSave: () => void;
@@ -14,6 +15,7 @@ interface ModelSelectionStatusBarProps {
 
 export function ModelSelectionStatusBar({
   isVisible,
+  isSaving = false,
   selectedProvidersCount,
   selectedModelsCount,
   onSave,
@@ -38,6 +40,7 @@ export function ModelSelectionStatusBar({
           <div className="flex items-center gap-2">
             <Button
               variant="default"
+              disabled={isSaving}
               onClick={onCancel}
               size="sm"
               className="flex items-center gap-2"
@@ -47,6 +50,7 @@ export function ModelSelectionStatusBar({
             </Button>
             <Button
               variant="primary"
+              disabled={isSaving}
               onClick={onSave}
               size="sm"
               className="flex items-center gap-2"

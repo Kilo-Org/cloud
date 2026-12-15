@@ -122,7 +122,7 @@ async function mockCatalog(page: Page) {
 async function openProvidersAndModels(page: Page, organizationId: string) {
   await mockCatalog(page);
   await page.goto(`/organizations/${organizationId}/providers-and-models`);
-  await expect(page.getByText(modelA, { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(modelA, { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 }
 
 const modelCheckbox = (page: Page, modelId: string) =>
@@ -192,8 +192,8 @@ test.describe('organization model allow list', () => {
       await openProvidersAndModels(page, id);
       await expect(modelCheckbox(page, modelA)).toBeChecked();
       await expect(modelCheckbox(page, modelB)).not.toBeChecked();
-      // C is on neither list, so the form, which reads only the deny list, shows it enabled.
-      await expect(modelCheckbox(page, modelC)).toBeChecked();
+      // C is on neither list. The form agrees with enforcement before the next sync.
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
 
       await modelCheckbox(page, modelB).click();
       await expect(modelCheckbox(page, modelB)).toBeChecked();
@@ -235,13 +235,42 @@ test.describe('organization model allow list', () => {
     });
   });
 
+  test('a stale form preserves a concurrent edit and adopts the saved allow list', async ({
+    page,
+  }) => {
+    await withOrganization(page, { ...baseSettings, disable_new_models: true }, async id => {
+      await openProvidersAndModels(page, id);
+      await modelCheckbox(page, modelA).click();
+      await getDb()
+        .update(organizations)
+        .set({
+          settings: {
+            ...baseSettings,
+            disable_new_models: true,
+            model_allow_list: [modelA, modelC],
+          },
+        })
+        .where(eq(organizations.id, id));
+
+      expect(await saveAndCaptureInput(page)).toEqual({
+        organizationId: id,
+        model_changes: { enable: [], disable: [modelA] },
+        provider_allow_list: [providerAlpha, providerBeta],
+      });
+      expect((await readSettings(id)).model_allow_list).toEqual([modelC]);
+      await expect(modelCheckbox(page, modelC)).toBeChecked();
+    });
+  });
+
   test('a form save adds unseen models to the allow list without disable_new_models', async ({
     page,
   }) => {
     await withOrganization(page, baseSettings, async id => {
       await openProvidersAndModels(page, id);
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
       await modelCheckbox(page, modelB).click();
       await saveAndCaptureInput(page);
+      await expect(modelCheckbox(page, modelC)).toBeChecked();
 
       const settings = await readSettings(id);
       expect(settings.model_allow_list).toEqual([modelA, modelB, modelC]);

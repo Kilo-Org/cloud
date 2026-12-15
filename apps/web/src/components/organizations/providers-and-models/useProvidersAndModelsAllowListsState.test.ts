@@ -11,7 +11,7 @@ describe('providersAndModelsAllowListsReducer', () => {
       createProvidersAndModelsAllowListsInitialState(),
       {
         type: 'INIT_FROM_SERVER',
-        modelDenyList: ['vendor/a', 'vendor/hidden'],
+        modelAllowList: ['vendor/a', 'vendor/hidden'],
         providerAllowList: ['hidden', 'one'],
       }
     );
@@ -26,7 +26,7 @@ describe('providersAndModelsAllowListsReducer', () => {
       nextEnabled: true,
     });
     if (state.status !== 'ready') throw new Error('expected ready state');
-    expect(state.draftModelDenyList).toEqual(['vendor/hidden']);
+    expect(state.draftModelAllowList).toEqual(['vendor/a', 'vendor/b', 'vendor/hidden']);
     expect(state.draftProviderAllowList).toEqual(['hidden', 'one', 'two']);
 
     state = providersAndModelsAllowListsReducer(state, {
@@ -40,11 +40,11 @@ describe('providersAndModelsAllowListsReducer', () => {
       nextEnabled: false,
     });
     if (state.status !== 'ready') throw new Error('expected ready state');
-    expect(state.draftModelDenyList).toEqual(['vendor/a', 'vendor/b', 'vendor/hidden']);
+    expect(state.draftModelAllowList).toEqual(['vendor/hidden']);
     expect(state.draftProviderAllowList).toEqual(['hidden']);
     state = providersAndModelsAllowListsReducer(state, { type: 'RESET_TO_INITIAL' });
     if (state.status !== 'ready') throw new Error('expected ready state');
-    expect(state.draftModelDenyList).toEqual(['vendor/a', 'vendor/hidden']);
+    expect(state.draftModelAllowList).toEqual(['vendor/a', 'vendor/hidden']);
     expect(state.draftProviderAllowList).toEqual(['hidden', 'one']);
   });
 
@@ -53,7 +53,7 @@ describe('providersAndModelsAllowListsReducer', () => {
       createProvidersAndModelsAllowListsInitialState(),
       {
         type: 'INIT_FROM_SERVER',
-        modelDenyList: [],
+        modelAllowList: [],
         providerAllowList: ['openai'],
       }
     );
@@ -79,7 +79,7 @@ describe('providersAndModelsAllowListsReducer', () => {
 
     state = providersAndModelsAllowListsReducer(state, {
       type: 'INIT_FROM_SERVER',
-      modelDenyList: ['anthropic/claude-3-opus'],
+      modelAllowList: ['anthropic/claude-3-opus'],
       providerAllowList: ['openai'],
     });
 
@@ -88,9 +88,9 @@ describe('providersAndModelsAllowListsReducer', () => {
     }
 
     state = providersAndModelsAllowListsReducer(state, {
-      type: 'TOGGLE_MODEL',
-      modelId: 'anthropic/claude-3-opus',
-      nextAllowed: true,
+      type: 'SET_MODELS_ALLOWED',
+      modelIds: ['anthropic/claude-3-opus:free'],
+      nextAllowed: false,
     });
 
     state = providersAndModelsAllowListsReducer(state, { type: 'RESET_TO_INITIAL' });
@@ -99,16 +99,16 @@ describe('providersAndModelsAllowListsReducer', () => {
       throw new Error('expected ready state');
     }
 
-    expect(state.draftModelDenyList).toEqual(state.initialModelDenyList);
+    expect(state.draftModelAllowList).toEqual(state.initialModelAllowList);
     expect(state.draftProviderAllowList).toEqual(state.initialProviderAllowList);
   });
 
-  test('init -> toggle -> mark saved marks clean (draft becomes initial)', () => {
+  test('the saved server response becomes the baseline, including newly classified models', () => {
     let state: ProvidersAndModelsAllowListsState = createProvidersAndModelsAllowListsInitialState();
 
     state = providersAndModelsAllowListsReducer(state, {
       type: 'INIT_FROM_SERVER',
-      modelDenyList: [],
+      modelAllowList: [],
       providerAllowList: ['openai'],
     });
 
@@ -122,14 +122,19 @@ describe('providersAndModelsAllowListsReducer', () => {
       nextEnabled: false,
     });
 
-    state = providersAndModelsAllowListsReducer(state, { type: 'MARK_SAVED' });
+    state = providersAndModelsAllowListsReducer(state, {
+      type: 'INIT_FROM_SERVER',
+      modelAllowList: ['new/model'],
+      providerAllowList: [],
+    });
 
     if (state.status !== 'ready') {
       throw new Error('expected ready state');
     }
 
     expect(state.initialProviderAllowList).toEqual(state.draftProviderAllowList);
-    expect(state.initialModelDenyList).toEqual(state.draftModelDenyList);
+    expect(state.initialModelAllowList).toEqual(['new/model']);
+    expect(state.initialModelAllowList).toEqual(state.draftModelAllowList);
   });
 
   test('bulk model action updates the draft in one dispatch and reset restores it', () => {
@@ -137,30 +142,13 @@ describe('providersAndModelsAllowListsReducer', () => {
 
     state = providersAndModelsAllowListsReducer(state, {
       type: 'INIT_FROM_SERVER',
-      modelDenyList: ['anthropic/claude-3-opus'],
+      modelAllowList: ['anthropic/claude-3-opus'],
       providerAllowList: ['openai'],
     });
 
     state = providersAndModelsAllowListsReducer(state, {
       type: 'SET_MODELS_ALLOWED',
       modelIds: ['openai/gpt-4.1', 'openai/gpt-4o'],
-      nextAllowed: false,
-    });
-
-    if (state.status !== 'ready') {
-      throw new Error('expected ready state');
-    }
-
-    expect(state.draftModelDenyList).toEqual([
-      'anthropic/claude-3-opus',
-      'openai/gpt-4.1',
-      'openai/gpt-4o',
-    ]);
-    expect(state.initialModelDenyList).toEqual(['anthropic/claude-3-opus']);
-
-    state = providersAndModelsAllowListsReducer(state, {
-      type: 'SET_MODELS_ALLOWED',
-      modelIds: ['openai/gpt-4.1', 'openai/gpt-4o', 'anthropic/claude-3-opus'],
       nextAllowed: true,
     });
 
@@ -168,7 +156,24 @@ describe('providersAndModelsAllowListsReducer', () => {
       throw new Error('expected ready state');
     }
 
-    expect(state.draftModelDenyList).toEqual([]);
+    expect(state.draftModelAllowList).toEqual([
+      'anthropic/claude-3-opus',
+      'openai/gpt-4.1',
+      'openai/gpt-4o',
+    ]);
+    expect(state.initialModelAllowList).toEqual(['anthropic/claude-3-opus']);
+
+    state = providersAndModelsAllowListsReducer(state, {
+      type: 'SET_MODELS_ALLOWED',
+      modelIds: ['openai/gpt-4.1', 'openai/gpt-4o', 'anthropic/claude-3-opus'],
+      nextAllowed: false,
+    });
+
+    if (state.status !== 'ready') {
+      throw new Error('expected ready state');
+    }
+
+    expect(state.draftModelAllowList).toEqual([]);
 
     state = providersAndModelsAllowListsReducer(state, { type: 'RESET_TO_INITIAL' });
 
@@ -176,7 +181,7 @@ describe('providersAndModelsAllowListsReducer', () => {
       throw new Error('expected ready state');
     }
 
-    expect(state.draftModelDenyList).toEqual(['anthropic/claude-3-opus']);
+    expect(state.draftModelAllowList).toEqual(['anthropic/claude-3-opus']);
   });
 
   test('bulk model action is a no-op while loading', () => {

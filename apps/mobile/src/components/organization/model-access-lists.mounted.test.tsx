@@ -5,9 +5,9 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { i18n } from '@/i18n';
 import { TAB_SCREEN_TRAILING_GAP } from '@/components/tab-screen';
-import { type DenyListModel, denyListRowNote } from '@/lib/organization/model-access';
+import { type ModelRow, modelRowNote } from '@/lib/organization/model-access';
 
-import { ModelDenyList, ProviderAllowList } from './model-access-lists';
+import { ModelAllowList, ProviderAllowList } from './model-access-lists';
 
 // FlashList renders through callbacks, so a host-string mock would drop both the
 // rows and the empty state. This mock mirrors the real list: the header always,
@@ -94,7 +94,7 @@ vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 // surface carries; the host string keeps that prop readable in the tree.
 vi.mock('@/components/centered-state-surface', () => ({ StateSurface: 'StateSurface' }));
 
-const DRAFT = { providerAllowList: [], modelDenyList: [] };
+const DRAFT = { providerAllowList: [], modelAllowList: [] };
 
 /** The props every mount shares: an empty draft, enabled rows, a no-op save. */
 const LIST_PROPS = { draft: DRAFT, onChange: () => undefined, disabled: false };
@@ -109,11 +109,11 @@ async function mount(providers: readonly string[], names: Readonly<Record<string
   return view.renderer.root;
 }
 
-const DENY_MODELS = [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' }];
+const MODELS = [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' }];
 
-/** The deny list alone, over the rows a case names. */
-async function mountDenyList(models: readonly DenyListModel[]) {
-  const view = await renderWithProviders(createElement(ModelDenyList, { ...LIST_PROPS, models }));
+/** The model list alone, over the rows a case names. */
+async function mountModelList(models: readonly ModelRow[]) {
+  const view = await renderWithProviders(createElement(ModelAllowList, { ...LIST_PROPS, models }));
   renderer = view.renderer;
   return view.renderer.root;
 }
@@ -125,7 +125,7 @@ async function mountBothLists() {
       Fragment,
       null,
       createElement(ProviderAllowList, { ...LIST_PROPS, providers: ['anthropic'], names: {} }),
-      createElement(ModelDenyList, { ...LIST_PROPS, models: DENY_MODELS })
+      createElement(ModelAllowList, { ...LIST_PROPS, models: MODELS })
     )
   );
   renderer = view.renderer;
@@ -308,9 +308,25 @@ describe('ProviderAllowList rows', () => {
   });
 });
 
-describe('ModelDenyList rows', () => {
+describe('ModelAllowList rows', () => {
+  it('shows exempt models on and read-only, outside the disabled-only filter', async () => {
+    const root = await mountModelList([
+      ...MODELS,
+      { id: 'kilo-auto/free', name: 'Auto', exempt: true },
+    ]);
+    const [model, auto] = root.findAllByType('PreferenceRow' as never);
+    expect(model?.props).toMatchObject({ value: false, disabled: false });
+    expect(auto?.props).toMatchObject({ value: true, disabled: true });
+    act(() => {
+      (root.findByType('FilterChip' as never).props.onPress as () => void)();
+    });
+    expect(rows(root)).toEqual([
+      { title: 'Claude Sonnet 4', subtitle: 'anthropic/claude-sonnet-4' },
+    ]);
+  });
+
   it('titles a model whose name equals its id without repeating it', async () => {
-    const root = await mountDenyList([
+    const root = await mountModelList([
       { id: 'fixture-anthropic/model', name: 'fixture-anthropic/model' },
     ]);
 
@@ -318,7 +334,7 @@ describe('ModelDenyList rows', () => {
   });
 
   it('draws the id as the second line when the name says something else', async () => {
-    const root = await mountDenyList([{ id: 'fake-deterministic', name: 'Fake Deterministic' }]);
+    const root = await mountModelList([{ id: 'fake-deterministic', name: 'Fake Deterministic' }]);
 
     expect(rows(root)).toEqual([{ title: 'Fake Deterministic', subtitle: 'fake-deterministic' }]);
   });
@@ -329,12 +345,12 @@ describe('ModelDenyList rows', () => {
       name: 'fixture-anthropic/model',
       retiresOn: '2026-11-20',
     };
-    const root = await mountDenyList([model]);
+    const root = await mountModelList([model]);
 
     // The note is a fact of its own, so dropping the duplicate subtitle must
     // not cost the row its retirement date.
     expect(rows(root)).toEqual([{ title: 'fixture-anthropic/model', subtitle: undefined }]);
-    expect(rowNotes(root)).toEqual([denyListRowNote(model, i18n.t)]);
+    expect(rowNotes(root)).toEqual([modelRowNote(model, i18n.t)]);
   });
 });
 

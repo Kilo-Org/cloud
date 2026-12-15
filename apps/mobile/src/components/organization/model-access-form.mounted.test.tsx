@@ -24,7 +24,7 @@ import {
 } from '@/lib/organization/model-access';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
-const saved = vi.hoisted(() => ({ mutateAsync: vi.fn<(input: unknown) => Promise<void>>() }));
+const saved = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
 
 /**
  * What the durable draft answers. Both states carry `save`/`clear`: the real
@@ -84,7 +84,7 @@ vi.mock('@/components/ui/text', async () => {
   };
 });
 vi.mock('@/components/organization/model-access-lists', () => ({
-  ModelDenyList: 'ModelDenyList',
+  ModelAllowList: 'ModelAllowList',
   ProviderAllowList: 'ProviderAllowList',
 }));
 vi.mock('@/components/organization/providers-gateways-section', () => ({
@@ -134,6 +134,7 @@ function element(
     catalogUnavailable?: boolean;
     catalogIsFetching?: boolean;
     onRetryCatalog?: () => void;
+    modelAllowList?: readonly string[];
     modelDenyList?: readonly string[];
     catalog?: readonly CatalogModel[];
     models?: readonly AvailableModel[];
@@ -149,6 +150,7 @@ function element(
     catalogIsFetching: overrides.catalogIsFetching ?? false,
     onRetryCatalog: overrides.onRetryCatalog ?? (() => undefined),
     providerAllowList,
+    modelAllowList: overrides.modelAllowList,
     modelDenyList: overrides.modelDenyList ?? [],
     providerNames: {},
     gateway: undefined,
@@ -160,17 +162,9 @@ function element(
 
 function render(
   providerAllowList: readonly string[] | undefined,
-  overrides: {
-    canEdit?: boolean;
-    catalogUnavailable?: boolean;
-    catalogIsFetching?: boolean;
-    onRetryCatalog?: () => void;
-    modelDenyList?: readonly string[];
-    catalog?: readonly CatalogModel[];
-    models?: readonly AvailableModel[];
-  } = {}
+  overrides: Parameters<typeof element>[1] = {}
 ) {
-  saved.mutateAsync.mockResolvedValue(undefined);
+  saved.mutateAsync.mockImplementation(input => Promise.resolve({ settings: input }));
   act(() => {
     renderer = TestRenderer.create(element(providerAllowList, overrides));
   });
@@ -183,13 +177,7 @@ function render(
 /** Render the same form again with the catalog now loaded. */
 function renderWithCatalog(
   providerAllowList: readonly string[] | undefined,
-  overrides: {
-    canEdit?: boolean;
-    catalogUnavailable?: boolean;
-    modelDenyList?: readonly string[];
-    catalog?: readonly CatalogModel[];
-    models?: readonly AvailableModel[];
-  } = {}
+  overrides: Parameters<typeof element>[1] = {}
 ) {
   if (!renderer) {
     throw new Error('Missing form renderer');
@@ -214,8 +202,12 @@ function rerender(
   return renderer.root;
 }
 
-function list(root: ReactTestInstance, type: 'ModelDenyList' | 'ProviderAllowList') {
+function list(root: ReactTestInstance, type: 'ModelAllowList' | 'ProviderAllowList') {
   return root.findByType(type as never);
+}
+
+function modelDraft(root: ReactTestInstance) {
+  return list(root, 'ModelAllowList').props.draft as ModelAccessDraft;
 }
 
 function selectTab(root: ReactTestInstance, tab: 'models' | 'providers') {
@@ -226,9 +218,9 @@ function selectTab(root: ReactTestInstance, tab: 'models' | 'providers') {
 
 function changeDraft(root: ReactTestInstance, next: ModelAccessDraft) {
   act(() => {
-    (root.findByType('ModelDenyList' as never).props.onChange as (draft: ModelAccessDraft) => void)(
-      next
-    );
+    (
+      root.findByType('ModelAllowList' as never).props.onChange as (draft: ModelAccessDraft) => void
+    )(next);
   });
 }
 
@@ -296,9 +288,68 @@ afterEach(() => {
 });
 
 describe('ModelAccessForm save', () => {
+  it('rebases only explicit changes while another admin changes an unrelated model', async () => {
+    const root = render(undefined, {
+      catalog: WIDE_CATALOG,
+      modelAllowList: ['anthropic/claude', 'openai/gpt:free'],
+      modelDenyList: ['openai/gpt'],
+    });
+    changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt', false));
+    renderWithCatalog(undefined, {
+      catalog: WIDE_CATALOG,
+      modelAllowList: ['anthropic/claude', 'openai/gpt', 'google/gemini'],
+    });
+    expect(modelDraft(root).modelAllowList).toEqual(['anthropic/claude', 'google/gemini']);
+    await pressSave(root);
+    expect(saved.mutateAsync).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
+    });
+  });
+
+  it('adopts server-classified models after save and stays clean', async () => {
+    const root = render(undefined, { catalog: WIDE_CATALOG, modelAllowList: ['anthropic/claude'] });
+    changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt:free', true));
+    saved.mutateAsync.mockResolvedValueOnce({
+      settings: { model_allow_list: ['anthropic/claude', 'google/gemini', 'openai/gpt'] },
+    });
+    await pressSave(root);
+    expect(modelDraft(root).modelAllowList).toEqual([
+      'anthropic/claude',
+      'google/gemini',
+      'openai/gpt',
+    ]);
+    expect(buttonWithLabel(root, i18n.t('common.save')).props.disabled).toBe(true);
+  });
+
+  it('keeps a provider-only edit model-free across a policy and catalog refresh', async () => {
+    const root = render(undefined);
+    selectTab(root, 'providers');
+    const draft = list(root, 'ProviderAllowList').props.draft as ModelAccessDraft;
+    changeProviders(root, toggleProvider(draft, 'openai', false));
+    renderWithCatalog(undefined, { catalog: WIDE_CATALOG, modelAllowList: ['anthropic/claude'] });
+    await pressSave(root);
+    expect(saved.mutateAsync).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      provider_allow_list: ['anthropic'],
+    });
+  });
+
+  it('enables a model missing from an initialized empty allow list', async () => {
+    const root = render(undefined, { modelAllowList: [], modelDenyList: [] });
+    const draft = modelDraft(root);
+    changeDraft(root, toggleModel(draft, 'openai/gpt:free', true));
+    expect(buttonWithLabel(root, i18n.t('common.save')).props.disabled).toBe(false);
+    await pressSave(root);
+    expect(saved.mutateAsync).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      model_changes: { enable: ['openai/gpt'], disable: [] },
+    });
+  });
+
   it('omits provider_allow_list when an absent list was not edited', async () => {
     const root = render(undefined);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
     await pressSave(root);
@@ -326,7 +377,7 @@ describe('ModelAccessForm save', () => {
 
   it('writes the whole list once the Providers tab changed', async () => {
     const root = render(undefined);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
     selectTab(root, 'providers');
@@ -347,7 +398,7 @@ describe('ModelAccessForm save', () => {
 
   it('always writes a list the organization already saved', async () => {
     const root = render(['anthropic']);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
     await pressSave(root);
@@ -378,7 +429,7 @@ describe('ModelAccessForm save', () => {
 
   it('refuses two taps that would deny every model', async () => {
     const root = render(undefined);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
     changeDraft(root, setModelsAllowed(draft, ['anthropic/claude', 'openai/gpt'], false));
 
@@ -391,6 +442,37 @@ describe('ModelAccessForm save', () => {
 });
 
 describe('ModelAccessForm without the catalog', () => {
+  it('keeps a legacy model edit through a catalog gap and adds newly loaded rows without editing them', async () => {
+    const root = render(undefined);
+    changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt', false));
+    renderWithCatalog(undefined, { catalogUnavailable: true });
+    expect(buttonWithLabel(root, i18n.t('common.save')).props.disabled).toBe(false);
+    renderWithCatalog(undefined, { catalog: WIDE_CATALOG });
+    expect(modelDraft(root).modelAllowList).toEqual(['anthropic/claude', 'google/gemini']);
+    await pressSave(root);
+    expect(saved.mutateAsync).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
+    });
+  });
+
+  it('restores an edit made on partial data without narrowing either list', async () => {
+    draftStore.kind = 'ready';
+    draftStore.value = { modelChanges: { enable: ['openai/gpt:free'], disable: [] } };
+    const root = render(undefined, { catalogUnavailable: true, modelDenyList: ['openai/gpt'] });
+    renderWithCatalog(undefined, { catalog: WIDE_CATALOG, modelDenyList: ['openai/gpt'] });
+    expect(modelDraft(root).modelAllowList).toEqual([
+      'anthropic/claude',
+      'google/gemini',
+      'openai/gpt',
+    ]);
+    await pressSave(root);
+    expect(saved.mutateAsync).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      model_changes: { enable: ['openai/gpt'], disable: [] },
+    });
+  });
+
   it('keeps the saved lists editable and offers a retry instead of a full-screen error', async () => {
     const onRetryCatalog = vi.fn<() => void>();
     const root = render(['anthropic'], { catalogUnavailable: true, onRetryCatalog });
@@ -400,7 +482,7 @@ describe('ModelAccessForm without the catalog', () => {
       .map(node => node.props.children)
       .find(value => typeof value === 'string' && value.includes('full model catalog'));
     expect(copy).toBeDefined();
-    expect(list(root, 'ModelDenyList').props.draft).toBeDefined();
+    expect(modelDraft(root)).toBeDefined();
     selectTab(root, 'providers');
     expect(list(root, 'ProviderAllowList').props.providers).toEqual(['anthropic']);
 
@@ -420,7 +502,10 @@ describe('ModelAccessForm without the catalog', () => {
     // A saved slug is what gives the locked tab a row to hold: without the
     // catalog and without a saved list the tab has no rows at all, so it renders
     // no list at all.
-    const root = render(['anthropic'], { catalogUnavailable: true });
+    const root = render(['anthropic'], {
+      catalogUnavailable: true,
+      modelAllowList: ['anthropic/claude'],
+    });
 
     selectTab(root, 'providers');
     expect(list(root, 'ProviderAllowList').props.disabled).toBe(true);
@@ -431,7 +516,7 @@ describe('ModelAccessForm without the catalog', () => {
     expect(notice).toBeDefined();
 
     selectTab(root, 'models');
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
     changeDraft(root, toggleModel(draft, 'anthropic/claude', false));
     await pressSave(root);
 
@@ -442,8 +527,11 @@ describe('ModelAccessForm without the catalog', () => {
   });
 
   it('leaves a saved provider list alone while the catalog is unavailable', async () => {
-    const root = render(['anthropic'], { catalogUnavailable: true });
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const root = render(['anthropic'], {
+      catalogUnavailable: true,
+      modelAllowList: ['openai/gpt'],
+    });
+    const draft = modelDraft(root);
 
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
     await pressSave(root);
@@ -491,15 +579,14 @@ describe('ModelAccessForm with both rebases in one render', () => {
     const providerRowsShown = list(root, 'ProviderAllowList').props.providers;
     expect(providerRowsShown).toEqual(['anthropic', 'google', 'openai']);
     selectTab(root, 'models');
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
-    expect(draft.modelDenyList).toEqual(['openai/gpt']);
+    const draft = modelDraft(root);
+    expect(draft.modelAllowList).toEqual(['anthropic/claude', 'google/gemini']);
 
     // The form is clean on what the server answered, so save is off.
     const cleanSave = root.findAllByType('Button' as never).at(-1);
     expect(cleanSave?.props.disabled).toBe(true);
 
-    // An edit writes the deny list the refetch brought, not the empty one the
-    // form started from.
+    // The refetch is not part of this edit.
     changeDraft(root, toggleModel(draft, 'anthropic/claude', false));
     await pressSave(root);
 
@@ -518,9 +605,9 @@ describe('ModelAccessForm save copy', () => {
         data: { code: 'FORBIDDEN', message: ORGANIZATION_TRIAL_EXPIRED_MESSAGE },
       })
     );
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
-    changeDraft(root, setModelsAllowed(draft, ['anthropic/claude'], true));
+    changeDraft(root, setModelsAllowed(draft, ['anthropic/claude'], false));
     await pressSave(root);
 
     // The form renders no billing step beside the failure line, so even the
@@ -538,9 +625,9 @@ describe('ModelAccessForm save copy', () => {
         data: { code: 'PATCH_FAILED', message: 'Failed to update allow lists' },
       })
     );
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
-    changeDraft(root, setModelsAllowed(draft, ['anthropic/claude'], true));
+    changeDraft(root, setModelsAllowed(draft, ['anthropic/claude'], false));
     await pressSave(root);
 
     expect(String(statusMessage(root))).toBe(i18n.t('organizationGuardrails.statusFailed'));
@@ -585,7 +672,7 @@ describe('ModelAccessForm with no provider rows', () => {
     // to the empty rows while the draft keeps the providers the admin saw, so
     // the next save must leave the stored allow list alone.
     const root = render(undefined);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
 
     renderWithCatalog(undefined, {
@@ -607,7 +694,7 @@ describe('ModelAccessForm with no provider rows', () => {
     const root = render(undefined, {
       catalog: [model('openai/gpt', []), model('anthropic/claude', [])],
     });
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
 
     renderWithCatalog(undefined, { catalog: CATALOG });
@@ -734,7 +821,7 @@ describe('ModelAccessForm with a catalog that names no provider', () => {
     selectTab(root, 'providers');
     expect(list(root, 'ProviderAllowList').props.providers).toEqual(['anthropic']);
     selectTab(root, 'models');
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
     await pressSave(root);
 
@@ -842,13 +929,19 @@ describe('ModelAccessForm with a catalog that names every provider', () => {
 
 describe('ModelAccessForm durable draft', () => {
   it('seeds an untouched form from the stored draft', () => {
-    const stored = { providerAllowList: ['openai'], modelDenyList: ['anthropic/claude'] };
+    const stored = {
+      providerAllowList: ['openai'],
+      modelChanges: { enable: [], disable: ['anthropic/claude'] },
+    };
     draftStore.kind = 'ready';
     draftStore.value = stored;
 
     const root = render(['anthropic']);
 
-    expect(list(root, 'ModelDenyList').props.draft).toEqual(stored);
+    expect(modelDraft(root)).toEqual({
+      providerAllowList: ['openai'],
+      modelAllowList: ['openai/gpt'],
+    });
     // The restored lists differ from the saved ones, so the save is armed.
     expect(root.findAllByType('Button' as never).at(-1)?.props.disabled).toBe(false);
     // Nothing was typed, so nothing is written back over the restored draft.
@@ -857,25 +950,24 @@ describe('ModelAccessForm durable draft', () => {
 
   it('keeps an edit made before the stored draft lands', () => {
     const root = render(['anthropic']);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
 
     // The hook writes through while it still reports `loading`, so the edit
     // reached the store before the load settled.
     expect(draftStore.save).toHaveBeenCalledTimes(1);
     expect(draftStore.save.mock.calls[0]?.[0]).toEqual({
-      providerAllowList: ['anthropic'],
-      modelDenyList: ['openai/gpt'],
+      modelChanges: { enable: [], disable: ['openai/gpt'] },
     });
 
     // The load settles after the edit: the person's change wins.
     draftStore.kind = 'ready';
-    draftStore.value = { providerAllowList: ['anthropic'], modelDenyList: ['anthropic/claude'] };
+    draftStore.value = { modelChanges: { enable: [], disable: ['anthropic/claude'] } };
     const rerendered = rerender(['anthropic']);
 
-    expect(list(rerendered, 'ModelDenyList').props.draft).toEqual({
+    expect(modelDraft(rerendered)).toEqual({
       providerAllowList: ['anthropic'],
-      modelDenyList: ['openai/gpt'],
+      modelAllowList: ['anthropic/claude'],
     });
   });
 
@@ -884,13 +976,13 @@ describe('ModelAccessForm durable draft', () => {
     selectTab(root, 'providers');
 
     draftStore.kind = 'ready';
-    draftStore.value = { providerAllowList: ['openai'], modelDenyList: [] };
+    draftStore.value = { providerAllowList: ['openai'], modelChanges: { enable: [], disable: [] } };
     const rerendered = rerender(['anthropic']);
     selectTab(rerendered, 'models');
 
-    expect(list(rerendered, 'ModelDenyList').props.draft).toEqual({
+    expect(modelDraft(rerendered)).toEqual({
       providerAllowList: ['anthropic'],
-      modelDenyList: [],
+      modelAllowList: ['anthropic/claude', 'openai/gpt'],
     });
   });
 
@@ -899,7 +991,7 @@ describe('ModelAccessForm durable draft', () => {
     // provisional rows, and the catalog's arrival must not overwrite it with
     // the saved list.
     draftStore.kind = 'ready';
-    draftStore.value = { providerAllowList: ['openai'], modelDenyList: [] };
+    draftStore.value = { providerAllowList: ['openai'], modelChanges: { enable: [], disable: [] } };
     render(['anthropic'], { catalogUnavailable: true });
 
     const root = renderWithCatalog(['anthropic']);
@@ -910,18 +1002,17 @@ describe('ModelAccessForm durable draft', () => {
     expect((providers.props.draft as ModelAccessDraft).providerAllowList).toEqual(['openai']);
   });
 
-  it('saves the whole draft on every edit', () => {
+  it('persists only explicit changes on every edit', () => {
     draftStore.kind = 'ready';
     draftStore.value = null;
     const root = render(['anthropic']);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
 
     expect(draftStore.save).toHaveBeenCalledTimes(1);
     expect(draftStore.save.mock.calls[0]?.[0]).toEqual({
-      providerAllowList: ['anthropic'],
-      modelDenyList: ['openai/gpt'],
+      modelChanges: { enable: [], disable: ['openai/gpt'] },
     });
   });
 
@@ -929,7 +1020,7 @@ describe('ModelAccessForm durable draft', () => {
     draftStore.kind = 'ready';
     draftStore.value = null;
     const root = render(['anthropic']);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
     await pressSave(root);
@@ -942,7 +1033,7 @@ describe('ModelAccessForm durable draft', () => {
 
   it('clears the stored draft when a save settles before the draft answers', async () => {
     const root = render(['anthropic']);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
     await pressSave(root);
@@ -955,7 +1046,7 @@ describe('ModelAccessForm durable draft', () => {
 
   it('drops the stored draft on Cancel before the draft answers', () => {
     const root = render(['anthropic']);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
     pressCancel(root);
@@ -969,13 +1060,13 @@ describe('ModelAccessForm durable draft', () => {
     draftStore.kind = 'ready';
     draftStore.value = null;
     const root = render(['anthropic']);
-    const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+    const draft = modelDraft(root);
 
     changeDraft(root, toggleModel(draft, 'openai/gpt', false));
     expect(draftStore.save).toHaveBeenCalledTimes(1);
-    expect(list(root, 'ModelDenyList').props.draft).toEqual({
+    expect(modelDraft(root)).toEqual({
       providerAllowList: ['anthropic'],
-      modelDenyList: ['openai/gpt'],
+      modelAllowList: ['anthropic/claude'],
     });
 
     pressCancel(root);
@@ -983,9 +1074,9 @@ describe('ModelAccessForm durable draft', () => {
     // Cancel threw the edit away on purpose, so the durable copy goes with it:
     // a language-direction reload must not bring the edit back.
     expect(draftStore.clear).toHaveBeenCalledTimes(1);
-    expect(list(root, 'ModelDenyList').props.draft).toEqual({
+    expect(modelDraft(root)).toEqual({
       providerAllowList: ['anthropic'],
-      modelDenyList: [],
+      modelAllowList: ['anthropic/claude', 'openai/gpt'],
     });
   });
 
@@ -993,20 +1084,27 @@ describe('ModelAccessForm durable draft', () => {
     // The lists are disabled for this viewer, so a stored draft cannot be
     // theirs: the form shows the saved policy, Save stays off, and the draft
     // stays in the store for a later session that holds the role again.
-    const stored = { providerAllowList: ['openai'], modelDenyList: ['anthropic/claude'] };
+    const stored = {
+      providerAllowList: ['openai'],
+      modelChanges: { enable: [], disable: ['anthropic/claude'] },
+    };
 
     function renderAsViewer() {
       draftStore.kind = 'ready';
       draftStore.value = stored;
-      return render(['anthropic'], { canEdit: false });
+      return render(['anthropic'], {
+        canEdit: false,
+        modelAllowList: ['anthropic/claude:free'],
+        modelDenyList: ['anthropic/claude'],
+      });
     }
 
     it('shows the saved lists instead of the stored draft', () => {
       const root = renderAsViewer();
 
-      expect(list(root, 'ModelDenyList').props.draft).toEqual({
+      expect(modelDraft(root)).toEqual({
         providerAllowList: ['anthropic'],
-        modelDenyList: [],
+        modelAllowList: ['anthropic/claude'],
       });
     });
 
@@ -1032,7 +1130,7 @@ describe('ModelAccessForm durable draft', () => {
 
     it('turns Save off when the role resolves to viewer under a dirty draft', async () => {
       const root = render(['anthropic']);
-      const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+      const draft = modelDraft(root);
       changeDraft(root, toggleModel(draft, 'openai/gpt', false));
       expect(root.findAllByType('Button' as never).at(-1)?.props.disabled).toBe(false);
 
@@ -1044,9 +1142,9 @@ describe('ModelAccessForm durable draft', () => {
       expect(viewerRoot.findAllByType('Button' as never).at(-1)?.props.disabled).toBe(true);
       // The demoted session shows the organization's saved policy, not the edit
       // it made while it held the role.
-      expect(list(viewerRoot, 'ModelDenyList').props.draft).toEqual({
+      expect(modelDraft(viewerRoot)).toEqual({
         providerAllowList: ['anthropic'],
-        modelDenyList: [],
+        modelAllowList: ['anthropic/claude', 'openai/gpt'],
       });
       // A clean draft disables Cancel, so no viewer press can clear the account's
       // stored copy of the person's work.
@@ -1061,7 +1159,7 @@ describe('ModelAccessForm durable draft', () => {
 
     it('shows the person their edits again when the role returns to editor in the same mount', () => {
       const root = render(['anthropic']);
-      const draft = list(root, 'ModelDenyList').props.draft as ModelAccessDraft;
+      const draft = modelDraft(root);
       changeDraft(root, toggleModel(draft, 'openai/gpt', false));
 
       rerender(['anthropic'], { canEdit: false });
@@ -1069,9 +1167,9 @@ describe('ModelAccessForm durable draft', () => {
 
       // The demoted render only hid the edit: it never discarded it, so coming
       // back to the role restores what the person still had in the form.
-      expect(list(editorRoot, 'ModelDenyList').props.draft).toEqual({
+      expect(modelDraft(editorRoot)).toEqual({
         providerAllowList: ['anthropic'],
-        modelDenyList: ['openai/gpt'],
+        modelAllowList: ['anthropic/claude'],
       });
     });
 
@@ -1082,7 +1180,10 @@ describe('ModelAccessForm durable draft', () => {
       // arrives in the same mount and the person's next edit would overwrite
       // the account's unfinished work.
       draftStore.kind = 'ready';
-      draftStore.value = { providerAllowList: ['openai'], modelDenyList: [] };
+      draftStore.value = {
+        providerAllowList: ['openai'],
+        modelChanges: { enable: [], disable: [] },
+      };
       const root = render(['anthropic'], { canEdit: false });
 
       selectTab(root, 'providers');
@@ -1090,7 +1191,7 @@ describe('ModelAccessForm durable draft', () => {
 
       expect(list(editorRoot, 'ProviderAllowList').props.draft).toEqual({
         providerAllowList: ['openai'],
-        modelDenyList: [],
+        modelAllowList: ['anthropic/claude', 'openai/gpt'],
       });
     });
 
@@ -1103,15 +1204,15 @@ describe('ModelAccessForm durable draft', () => {
       selectTab(root, 'providers');
 
       draftStore.kind = 'ready';
-      draftStore.value = { providerAllowList: ['openai'], modelDenyList: ['anthropic/claude'] };
+      draftStore.value = stored;
       const viewerRoot = rerender(['anthropic'], { canEdit: false });
-      // The deny list renders only on its own tab, so this reads the pair the
+      // The model list renders only on its own tab, so this reads the pair the
       // form still shows the viewer.
       selectTab(viewerRoot, 'models');
 
-      expect(list(viewerRoot, 'ModelDenyList').props.draft).toEqual({
+      expect(modelDraft(viewerRoot)).toEqual({
         providerAllowList: ['anthropic'],
-        modelDenyList: [],
+        modelAllowList: ['anthropic/claude', 'openai/gpt'],
       });
       expect(draftStore.clear).not.toHaveBeenCalled();
     });

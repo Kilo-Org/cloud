@@ -156,6 +156,7 @@ export function OrganizationProvidersAndModelsScreen() {
     <View className="flex-1 bg-background">
       <ScreenHeader title={t(TITLE_KEY)} />
       <ModelAccessForm
+        key={organizationId}
         organizationId={organizationId}
         canEdit={canManageOrganization(role)}
         canManageBilling={isMoneyRole(role)}
@@ -165,6 +166,7 @@ export function OrganizationProvidersAndModelsScreen() {
         catalogIsFetching={catalog.isFetching}
         onRetryCatalog={() => void catalog.refetch()}
         providerAllowList={membership.data.settings.provider_allow_list}
+        modelAllowList={membership.data.settings.model_allow_list}
         modelDenyList={membership.data.settings.model_deny_list}
         providerNames={providerNames}
         gateway={gateway.data}

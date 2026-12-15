@@ -1,9 +1,9 @@
 /* eslint-disable max-lines -- one form owns the draft, both list policies and the leave guard; the Providers tab's display names add a prop to that whole, and splitting it would duplicate the shared state. */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { ModelDenyList, ProviderAllowList } from '@/components/organization/model-access-lists';
+import { ModelAllowList, ProviderAllowList } from '@/components/organization/model-access-lists';
 import { GatewaySettingsSection } from '@/components/organization/providers-gateways-section';
 import { useMetadataLeaveGuard } from '@/components/profiles/use-metadata-leave-guard';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -20,23 +20,23 @@ import { useSideInsetStyle } from '@/lib/screen-insets';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import {
   type AvailableModel,
-  canonicalDraft,
   type CatalogModel,
   catalogProviderSlugs,
-  denyListModels,
   draftsEqual,
   initialDraft,
-  isModelAccessFormDraft,
   type ModelAccessDraft,
   modelAccessSave,
+  modelRows,
   providerRows,
 } from '@/lib/organization/model-access';
 import { type SettingsSaveFailure, settingsSaveStatus } from '@/lib/organization/settings-save';
 import {
+  formEdits,
   type FormState,
+  isModelAccessFormDraft,
+  type ModelAccessEdits,
   providerDataNotice,
-  providerListEditedBy,
-  syncedFormState,
+  rebaseForm,
 } from '@/lib/organization/model-access-form-state';
 import { orgModelAccessFormDraftKey } from '@/lib/persist/drafts';
 import { useFormDraft } from '@/lib/persist/use-form-draft';
@@ -52,13 +52,10 @@ const BLOCKING_ISSUE_KEYS = {
 
 /**
  * The two lists the organization's routing policy is: which providers may
- * serve it, and which models it denies. Both save together, because the server
+ * serve it, and which models it enables. Both save together, because the server
  * stores them as one policy.
  *
- * The web page autosaves; the phone saves on request, so the draft can sit
- * unsaved while a person leaves. The keep-editing gate below therefore reads
- * the draft's own dirty derivation, and Back asks Keep editing / Discard while
- * the draft holds edits.
+ * Back asks Keep editing / Discard while the draft holds unsaved edits.
  */
 export function ModelAccessForm({
   organizationId,
@@ -70,6 +67,7 @@ export function ModelAccessForm({
   catalogIsFetching,
   onRetryCatalog,
   providerAllowList,
+  modelAllowList,
   modelDenyList,
   providerNames,
   gateway,
@@ -92,6 +90,7 @@ export function ModelAccessForm({
   catalogIsFetching: boolean;
   onRetryCatalog: () => void;
   providerAllowList: readonly string[] | undefined;
+  modelAllowList?: readonly string[];
   modelDenyList: readonly string[] | undefined;
   providerNames: Readonly<Record<string, string>>;
   gateway: OrgGatewaySettings | undefined;
@@ -117,17 +116,36 @@ export function ModelAccessForm({
   // gateway catalog, because the organization's own model list omits every model
   // of a provider it may not use: a provider turned off would otherwise lose its
   // row and could never be turned back on.
-  const providers = providerRows({ catalog, available: models, savedAllowList: providerAllowList });
+  const source = useMemo(() => {
+    const providers = providerRows({
+      catalog,
+      available: models,
+      savedAllowList: providerAllowList,
+    });
+    const settings = {
+      provider_allow_list: providerAllowList,
+      model_allow_list: modelAllowList,
+      model_deny_list: modelDenyList,
+    };
+    const rows = modelRows({
+      catalog,
+      available: models,
+      configuredIds: modelAllowList ?? modelDenyList ?? [],
+    });
+    const modelIds = rows.filter(row => !row.exempt).map(row => row.id);
+    const serverDraft = initialDraft(settings, providers, modelIds);
+    const syncedKey = JSON.stringify([
+      serverDraft,
+      modelAllowList === undefined ? (modelDenyList ?? []) : null,
+    ]);
+    return { syncedKey, settings, providers, modelIds, serverDraft, rows };
+  }, [catalog, models, providerAllowList, modelAllowList, modelDenyList]);
+  const { syncedKey: serverKey, providers, modelIds, serverDraft, rows } = source;
   // The providers the gateway catalog itself names: the phone's only provider
   // evidence, so a saved slug is a value to keep, never proof the rest arrived.
   const catalogProviders = catalogProviderSlugs(catalog);
   // Rows come from the catalog plus the saved list: an empty set is missing data.
   const providersEmpty = providers.length === 0;
-  const serverDraft = initialDraft(
-    { provider_allow_list: providerAllowList, model_deny_list: modelDenyList },
-    providers
-  );
-  const serverKey = `${serverDraft.providerAllowList.join(',')}|${serverDraft.modelDenyList.join(',')}`;
   // The rows stand for the whole provider universe only when the catalog names a
   // provider itself: a saved slug holds one row, not the ones a policy filter
   // dropped. So the draft's provider list stays provisional and rebases on
@@ -138,12 +156,9 @@ export function ModelAccessForm({
     syncedKey: serverKey,
     baseline: serverDraft,
     draft: serverDraft,
-    providerRowsProvisional: providerRowsIncomplete,
-    providerListEdited: false,
   }));
-  const synced = syncedFormState({ state: form, serverKey, serverDraft, providerRowsIncomplete });
-  if (synced !== form) {
-    setForm(synced);
+  if (serverKey !== form.syncedKey) {
+    setForm(rebaseForm(source, formEdits(form)));
   }
   // A role that fails the manage check mid-session — a refetch delivering a
   // demotion — turns the screen read-only without remounting it, and the screen
@@ -163,7 +178,7 @@ export function ModelAccessForm({
   // once and applies a restored draft once, only while the person has moved
   // nothing.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
-  const formDraft = useFormDraft<ModelAccessDraft>({
+  const formDraft = useFormDraft<ModelAccessEdits>({
     userId,
     isIdentityLoading,
     entityKey: orgModelAccessFormDraftKey(organizationId),
@@ -183,31 +198,20 @@ export function ModelAccessForm({
   // person may hold it again, and the durable draft exists to survive exactly
   // that reload. Nothing is lost for the viewer, who reads the saved policy, and
   // the next editor mount restores the draft as before.
-  const restoredDraft = restoredValue === null ? null : canonicalDraft(restoredValue);
   useEffect(() => {
-    if (!canEdit || restoredDraft === null || touchedRef.current || restoredRef.current) {
+    if (!canEdit || restoredValue === null || touchedRef.current || restoredRef.current) {
       return;
     }
     restoredRef.current = true;
-    // Both lists move together, so the restored draft replaces the pair;
-    // `dirty` recomputes against the baseline, which is what enables Save. A
-    // restored provider list is the person's own, so a catalog that arrives
-    // afterwards must not overwrite it with the saved list.
-    setForm(previous => ({
-      ...previous,
-      draft: restoredDraft,
-      providerListEdited: providerListEditedBy(previous, restoredDraft),
-    }));
-    // The role is a dependency too: a draft that lands while the role is still
-    // unknown restores once the role arrives and says this person may edit.
-  }, [canEdit, restoredDraft]);
+    setForm(rebaseForm(source, restoredValue));
+  }, [canEdit, restoredValue, source]);
 
   const dirty = !draftsEqual(draft, baseline);
   const saving = feedback.status === 'pending';
   // Back — the header arrow, Android Back and the back gesture — must not drop
   // the draft silently, so it asks Keep editing / Discard, the way the
   // guardrails, mode and group forms do. The dirty flag is a derivation of this
-  // form's own state, including the two rebases `syncedFormState` applies during
+  // form's own state, including a rebase onto a new policy or catalog during
   // render, so the guard recomputes it on every render instead of taking it from
   // a change event. A save in flight owns the route: the guard drops the removal
   // rather than offering a Discard for a request that still lands.
@@ -228,7 +232,6 @@ export function ModelAccessForm({
     draft,
     // A provider list the rows cannot stand for is not a policy of no providers.
     providerCatalogLoaded: !providerRowsIncomplete,
-    providerListEdited: form.providerListEdited,
     models: [...catalog, ...models],
   });
   const blockingIssue =
@@ -241,22 +244,19 @@ export function ModelAccessForm({
   const noticeKey = providerDataNotice(noticeFacts);
   const notice = noticeKey === null ? null : t(noticeKey);
   const onDraftChange = (next: ModelAccessDraft) => {
+    if (!canEdit || saving) {
+      return;
+    }
     clearWhere(() => true);
     touchedRef.current = true;
-    setForm(previous => ({
-      ...previous,
-      draft: next,
-      providerListEdited: providerListEditedBy(previous, next),
-    }));
-    // The whole draft, on every edit: a reload may follow any of them, and the
-    // hook writes through while it still reports `loading`.
-    formDraft.save(next);
+    setForm(previous => ({ ...previous, draft: next }));
+    formDraft.save(formEdits({ baseline, draft: next }));
   };
 
   const onSave = async () => {
     // The disabled control already refuses a viewer's press; this guard keeps a
     // stale one from reaching the mutation.
-    if (!canEdit || savePayload.kind !== 'ready') {
+    if (cannotSave) {
       return;
     }
     const attempt = begin();
@@ -264,7 +264,7 @@ export function ModelAccessForm({
       return;
     }
     try {
-      await save.mutateAsync({
+      const result = await save.mutateAsync({
         organizationId,
         ...(savePayload.providerAllowList === undefined
           ? {}
@@ -281,11 +281,10 @@ export function ModelAccessForm({
       if (!attempt.owns()) {
         return;
       }
-      setForm(previous => ({
-        ...previous,
-        syncedKey: serverKey,
-        baseline: previous.draft,
-      }));
+      // The server may classify unseen models while applying our changes. If
+      // the membership refetch has already landed, its newer key wins on render.
+      const saved = initialDraft(result.settings, providers, modelIds);
+      setForm({ syncedKey: serverKey, baseline: saved, draft: saved });
       // The draft became the saved policy; nothing is left to restore.
       restoredRef.current = true;
       formDraft.clear();
@@ -306,11 +305,6 @@ export function ModelAccessForm({
     draftIsDirty: dirty,
     blockingIssue,
   });
-
-  // The organization's own catalog omits the models it denies, so the rows come
-  // from the whole gateway catalog with its entries added: a denied model has
-  // to stay on screen, or the admin can never allow it again.
-  const denyRows = denyListModels({ catalog, available: models, denyList: draft.modelDenyList });
 
   return (
     <View className="flex-1">
@@ -390,8 +384,8 @@ export function ModelAccessForm({
       </View>
 
       {tab === 'models' ? (
-        <ModelDenyList
-          models={denyRows}
+        <ModelAllowList
+          models={rows}
           draft={draft}
           onChange={onDraftChange}
           disabled={!canEdit || saving}

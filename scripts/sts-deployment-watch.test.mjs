@@ -2017,6 +2017,56 @@ test('apex NS and SOA records stay quiet beside a proxied watched hostname', asy
   }
 });
 
+test('a non-apex NS record is a dns-record finding while apex NS and SOA stay clean', () => {
+  const base = {
+    routes: null,
+    domains: null,
+    scriptTag: PINNED_STS_SCRIPT_TAG,
+    expectedTag: PINNED_STS_SCRIPT_TAG,
+    tokens: null,
+    allowedTokenIds: [],
+    now: NOW,
+  };
+  const apex = integrityFindings({
+    ...base,
+    zone: {
+      dnsRecords: [
+        { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
+        { id: 'dns-soa', name: 'kilo-sts.dev', type: 'SOA', proxied: false },
+        { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
+      ],
+      wafRules: [],
+    },
+  });
+  assert.deepEqual(apex, []);
+  const delegated = integrityFindings({
+    ...base,
+    zone: {
+      dnsRecords: [
+        { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
+        { id: 'dns-sub-ns', name: 'sub.kilo-sts.dev', type: 'NS', proxied: false },
+        { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
+      ],
+      wafRules: [],
+    },
+  });
+  assert.equal(delegated.length, 1);
+  assert.equal(delegated[0].kind, 'dns-record');
+  assert.match(delegated[0].message, /sub\.kilo-sts\.dev/);
+});
+
+test('STS_WATCH_ZONE_ID pointing at the retired shared zone fails closed', async () => {
+  const stub = stubFetch();
+  await assert.rejects(
+    watch({
+      env: { ...ENV, STS_WATCH_ZONE_ID: '9f7103cbcadbe93a052c120f231e8507' },
+      fetch: stub.fetchImpl,
+      now: NOW,
+    }),
+    /STS_WATCH_ZONE_ID must not point to the retired shared zone/
+  );
+});
+
 test('an unproxied A, AAAA or CNAME record for the watched hostname pages through watch', async () => {
   for (const type of ['A', 'AAAA', 'CNAME']) {
     const stub = stubFetch({

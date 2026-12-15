@@ -275,8 +275,6 @@ export type ManagerConfig = {
 export type StsConfig = {
   environment: StsEnvironment;
   issuer: string;
-  /** Every accepted provider-token audience: `[issuer]`. */
-  acceptedIssuers: readonly string[];
   jurisdiction: 'eu' | 'none';
   /** The refresher identity's login: every folder read but `/ci/minting`. */
   manager: ManagerConfig;
@@ -494,7 +492,6 @@ export function readConfig(env: Env): StsConfig {
   const config: StsConfig = {
     environment: vars.STS_ENVIRONMENT,
     issuer: vars.STS_ISSUER,
-    acceptedIssuers: [vars.STS_ISSUER],
     jurisdiction: vars.DO_JURISDICTION,
     manager: managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher'),
     minting: managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),

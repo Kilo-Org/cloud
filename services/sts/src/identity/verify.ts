@@ -388,8 +388,8 @@ function isDependencyFailure(error: unknown): boolean {
 
 /**
  * Verifies provider workload tokens and maps them to a policy. Each policy's own fields decide the
- * issuer and the claim bindings, so an unlisted identity can never match. The audiences are the
- * ones the verifier is built with: this STS's issuer, plus its secondary during a zone cutover.
+ * issuer and the claim bindings, so an unlisted identity can never match. The audience is the
+ * single one the verifier is built with: this STS's issuer.
  * Only two things are cached for the isolate: a finished key set per issuer, and for 30 s the
  * refusal of a discovery document whose `jwks_uri`
  * leaves the issuer's HTTPS origin (a deterministic answer). Any other failed lookup is not cached
@@ -411,8 +411,8 @@ export class IdentityVerifier {
   constructor(
     private readonly options: {
       environment: StsEnvironment;
-      /** The `aud` values a token may carry: this STS's issuer, plus its secondary during a cutover. */
-      audiences: readonly string[];
+      /** The `aud` value a token may carry: this STS's issuer. */
+      audience: string;
       fetch: typeof fetch;
     } & (
       | { policies: Policy[] }
@@ -424,8 +424,8 @@ export class IdentityVerifier {
       | { policiesForIssuer: (issuer: string) => Policy[] }
     )
   ) {
-    if (options.audiences.length === 0) {
-      throw new Error('IdentityVerifier requires at least one audience');
+    if (options.audience.length === 0) {
+      throw new Error('IdentityVerifier requires an audience');
     }
     if ('policiesForIssuer' in options) {
       this.policiesForIssuer = options.policiesForIssuer;
@@ -645,7 +645,7 @@ export class IdentityVerifier {
       stage = 'jwks';
       const result = await jwtVerify(token, jwks, {
         issuer,
-        ...(provider === 'gcp' ? {} : { audience: [...this.options.audiences] }),
+        ...(provider === 'gcp' ? {} : { audience: this.options.audience }),
         algorithms: ALGORITHMS,
         clockTolerance: CLOCK_TOLERANCE_SECONDS,
       });
@@ -678,7 +678,7 @@ export class IdentityVerifier {
     // Both profiles bind to this STS issuer as a single string, not an audience list.
     if (
       (provider === 'vercel' || provider === 'gcp') &&
-      !(typeof payload.aud === 'string' && this.options.audiences.includes(payload.aud))
+      !(typeof payload.aud === 'string' && payload.aud === this.options.audience)
     ) {
       return { status: 'denied', reason: 'identity_rejected' };
     }

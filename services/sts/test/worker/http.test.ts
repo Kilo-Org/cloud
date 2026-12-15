@@ -480,9 +480,8 @@ describe('HTTP denials', () => {
 });
 
 describe('issuer configuration', () => {
-  it('accepts only the configured issuer and caches an unchanged env', () => {
+  it('caches an unchanged env', () => {
     const primary = readConfig(env);
-    expect(primary.acceptedIssuers).toEqual([primary.issuer]);
     expect(readConfig(env)).toBe(primary);
   });
 });

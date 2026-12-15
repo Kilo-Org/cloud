@@ -69,7 +69,7 @@ beforeAll(async () => {
   github = await createProvider(ISSUER, AUDIENCE);
   const options = {
     policies: policyIndex.all(),
-    audiences: [AUDIENCE],
+    audience: AUDIENCE,
     fetch: providerFetch([github]).fetch,
   };
   production = new IdentityVerifier({ ...options, environment: 'production' });

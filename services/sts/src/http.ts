@@ -145,7 +145,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
   const instance = new IdentityVerifier({
     policiesForIssuer: issuer => policies.byIssuer(issuer),
     environment: config.environment,
-    audiences: config.acceptedIssuers,
+    audience: config.issuer,
     fetch: (input, init) => fetch(input, init),
   });
   verifierCache = { key, policies, instance };

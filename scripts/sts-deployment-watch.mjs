@@ -33,6 +33,8 @@ export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
  */
 export const STS_HOSTNAME = 'sts.kilo-sts.dev';
 export const KILO_STS_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
+const RETIRED_SHARED_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+const DEDICATED_ZONE_APEX = 'kilo-sts.dev';
 export const PINNED_STS_SCRIPT_TAG = '1c85818c62ee49379f27b2592db9330a';
 /** Minted STS deploy tokens are named `sts-<environment>-<workload>-<run>-<slot>` and always expire. */
 const STS_TOKEN_NAME_PREFIXES = ['sts-production-', 'sts-staging-'];
@@ -421,8 +423,13 @@ export function integrityFindings({
     let hasRecord = false;
     for (const record of zone.dnsRecords ?? []) {
       // Cloudflare always lists the apex NS and SOA records; they can never be proxied and
-      // name the zone, not a stray hostname, so they are not findings.
-      if (record.type === 'NS' || record.type === 'SOA') continue;
+      // name the zone, not a stray hostname, so they are not findings. A non-apex NS record
+      // delegates a subdomain away, so only the apex is exempt.
+      if (
+        (record.type === 'NS' || record.type === 'SOA') &&
+        record.name.toLowerCase().replace(/\.$/, '') === DEDICATED_ZONE_APEX
+      )
+        continue;
       if (
         record.name.toLowerCase() === STS_HOSTNAME &&
         (record.type === 'A' || record.type === 'AAAA' || record.type === 'CNAME')
@@ -1025,6 +1032,8 @@ async function priorHealthReceipt(env, fetchImpl, gh, currentWatermarkId) {
  * custom rules entrypoint (a 404 entrypoint is an empty ruleset).
  */
 async function readIntegrityFindings(env, fetchImpl, now) {
+  if (env.STS_WATCH_ZONE_ID === RETIRED_SHARED_ZONE_ID)
+    throw new Error('STS_WATCH_ZONE_ID must not point to the retired shared zone');
   const headers = { authorization: `Bearer ${env.CLOUDFLARE_TOKEN}` };
   const account = `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}`;
   const zoneId = env.STS_WATCH_ZONE_ID || KILO_STS_ZONE_ID;

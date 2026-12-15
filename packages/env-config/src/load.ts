@@ -302,6 +302,7 @@ export function loadManifest(manifestPath: string): LoadedManifest {
           sourceFile: relPath,
           description: entry.description,
           manual: true,
+          allowPublicName: entry.allowPublicName,
           bindings: catalogBindings,
         });
         continue;

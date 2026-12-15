@@ -109,7 +109,7 @@ const SECRET_VALUE_PATTERNS: readonly ValuePattern[] = [
 ];
 
 const DB_CREDENTIAL_URI_CANDIDATE =
-  /\b(?:postgres|postgresql|mysql|redis|rediss|mongodb|mongodb\+srv|amqp|amqps):\/\/[^\s"'<>]+/gi;
+  /\b(?:postgres|postgresql|mysql|redis|rediss|mongodb|mongodb\+srv|amqp|amqps):\/\/[^\r\n]+/gi;
 
 const StsPolicySubsetSchema = z.object({
   secrets: z.array(z.string()).optional(),
@@ -194,16 +194,32 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
   DB_CREDENTIAL_URI_CANDIDATE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = DB_CREDENTIAL_URI_CANDIDATE.exec(value)) !== null) {
-    const candidate = match[0];
+    const restOfLine = match[0];
+    const schemeEnd = restOfLine.indexOf('://') + 3;
+    const afterScheme = restOfLine.slice(schemeEnd);
+    const firstSlash = afterScheme.search(/[/?#]/);
+    const rawAuthority = firstSlash === -1 ? afterScheme : afterScheme.slice(0, firstSlash);
+
+    // If the authority up to the first path/query delimiter contains `@`, credentials are present
+    // even if a quote or space inside the password would otherwise truncate a naive token regex.
+    const tokenEnd = restOfLine.search(/[\s"'<>]/);
+    const candidate = tokenEnd === -1 ? restOfLine : restOfLine.slice(0, tokenEnd);
+    const authorityHasAt = rawAuthority.includes('@');
+
     let parsed: URL;
     try {
       parsed = new URL(candidate);
     } catch {
-      // Fail closed on unparseable DB/cache URIs (e.g. passwords containing quotes or spaces
-      // that truncated the regex match before `@`).
       return true;
     }
-    if (parsed.username === '' && parsed.password === '') continue;
+
+    const hasCreds = authorityHasAt || parsed.username !== '' || parsed.password !== '';
+    if (!hasCreds) continue;
+
+    // If credentials existed in rawAuthority but got truncated out of `candidate`, fail closed.
+    if (authorityHasAt && parsed.username === '' && parsed.password === '') {
+      return true;
+    }
     const host = parsed.hostname.toLowerCase();
     if (allowDevLoopback && Object.hasOwn(ALLOWED_DEV_DB_HOSTS, host)) {
       continue;

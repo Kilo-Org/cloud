@@ -181,7 +181,7 @@ vars:
       '://',
       'app',
       ':',
-      "pa'ss",
+      "1234'ss",
       '@',
       'db.prod.example',
       ':5432/app',

@@ -7095,20 +7095,35 @@ describe('UserConnectionDO', () => {
       const first = connectCliSocket(doInstance, 'cli-1');
       await doInstance.webSocketMessage(
         first as never,
-        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'question')] })
+        JSON.stringify({
+          type: 'heartbeat',
+          protocolVersion: '1',
+          sessions: [makeSession('s1', 'question'), makeSession('ses_stale', 'busy')],
+        })
       );
       const replacement = connectCliSocket(doInstance, 'cli-1');
       await doInstance.webSocketMessage(
         replacement as never,
-        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'question')] })
+        JSON.stringify({
+          type: 'heartbeat',
+          protocolVersion: '2',
+          sessions: [makeSession('s1', 'question')],
+        })
       );
 
       // A heartbeat that was already in flight from the socket the reconnect
-      // replaced must not take the connection id back.
+      // replaced must not touch the maps the replacement now owns.
       await doInstance.webSocketMessage(
         first as never,
-        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'question')] })
+        JSON.stringify({
+          type: 'heartbeat',
+          protocolVersion: '0',
+          sessions: [makeSession('s1', 'idle'), makeSession('ses_stale', 'busy')],
+        })
       );
+      expect(doInstance.getActiveSessions()).toMatchObject([
+        { id: 's1', status: 'question', connectionId: 'cli-1', protocolVersion: '2' },
+      ]);
 
       await doInstance.notifySessionEvent({
         type: 'session.status.updated',
@@ -7129,7 +7144,52 @@ describe('UserConnectionDO', () => {
       // The closing socket's own close event must keep the replacement's ownership.
       await doInstance.webSocketClose(first as never, 1000, 'replaced by reconnect', true);
       expect(doInstance.hasActiveCliSession('s1')).toBe(true);
+      expect(doInstance.getActiveSessions()).toMatchObject([
+        { id: 's1', status: 'idle', connectionId: 'cli-1' },
+      ]);
+    });
+
+    it('does not let a close event delete a replacement that attached during its cleanup', async () => {
+      const { doInstance, mockCtx } = setup();
+      const oldCli = addCliSocket(mockCtx, 'cli-1', [makeSession('s1')]);
+      await doInstance.webSocketMessage(
+        oldCli as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+
+      const closing = doInstance.webSocketClose(oldCli as never, 0, '', false);
+      // The close handler is suspended on its terminal writes; a reconnect
+      // attaches and registers the replacement before it resumes.
+      connectCliSocket(doInstance, 'cli-1');
+      await closing;
+
+      expect(doInstance.hasActiveCliSession('s1')).toBe(true);
       expect(doInstance.getActiveSessions()).toMatchObject([{ id: 's1', connectionId: 'cli-1' }]);
+    });
+
+    it('retires every socket that shares a reconnecting connection id', async () => {
+      const { doInstance, mockCtx } = setup();
+      const closing = addCliSocket(mockCtx, 'cli-1', [makeSession('s1', 'busy')]);
+      closing.readyState = WebSocket.CLOSING;
+      const duplicate = addCliSocket(mockCtx, 'cli-1', [makeSession('s1', 'busy')]);
+      await doInstance.webSocketMessage(
+        duplicate as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'busy')] })
+      );
+
+      connectCliSocket(doInstance, 'cli-1');
+
+      expect(closing.close).toHaveBeenCalledWith(1000, 'replaced by reconnect');
+      expect(duplicate.close).toHaveBeenCalledWith(1000, 'replaced by reconnect');
+
+      // The retired duplicate cannot take the connection id back.
+      await doInstance.webSocketMessage(
+        duplicate as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'idle')] })
+      );
+      expect(doInstance.getActiveSessions()).toMatchObject([
+        { id: 's1', status: 'busy', connectionId: 'cli-1' },
+      ]);
     });
 
     it('drops a timed-out connection from the index when the alarm closes it', async () => {

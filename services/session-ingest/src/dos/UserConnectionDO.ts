@@ -1079,6 +1079,10 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     switch (msg.type) {
       case 'heartbeat': {
+        // A heartbeat that was in flight when this object closed the socket must
+        // not touch the connection's live state: a replacement, a timeout or a
+        // revocation already retired it.
+        if (this.retiredSockets.has(ws)) return;
         // Rows that cannot hold presence must not take retained slots: a
         // deleted session, or a row outside the connection's personal lineage.
         // Deleted ids are an in-memory lookup; the personal lineage read is
@@ -2868,7 +2872,11 @@ export class UserConnectionDO extends DurableObject<Env> {
     // to broadcast cli.disconnected. Failed first writes retry in waitUntil.
     await this.failPendingCommandsForSocket(disconnectedWs, !replaced);
 
-    if (replaced) {
+    // A reconnect can attach while the terminal writes are awaited and register
+    // a replacement under the same connection id. This close no longer owns it,
+    // so it must keep the entry and the replacement's live state.
+    const replacement = this.liveCliSockets.get(connectionId);
+    if (replaced || (replacement !== undefined && replacement.ws !== disconnectedWs)) {
       console.log('Stale CLI socket closed (already replaced)', {
         connectionId,
       });
@@ -3984,25 +3992,28 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   /** Close a stale CLI socket that has the same connectionId (from a previous connection). Returns true if one was found. */
   private closeStaleSocket(connectionId: string): boolean {
+    let found = false;
     for (const ws of this.ctx.getWebSockets('cli')) {
       const att = ws.deserializeAttachment() as WSAttachment | null;
-      if (att?.role === 'cli' && att.connectionId === connectionId) {
-        console.log('Closing stale CLI socket for reconnect', { connectionId });
-        this.ctx.waitUntil(
-          this.failPendingCommandsForSocket(ws, false).catch((error: unknown) => {
-            console.error('Failed to persist terminal commands for stale socket', {
-              connectionId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          })
-        );
-        // Preserve session ownership — the reconnecting CLI still owns these sessions
-        this.retiredSockets.add(ws);
-        ws.close(1000, 'replaced by reconnect');
-        return true;
-      }
+      if (att?.role !== 'cli' || att.connectionId !== connectionId) continue;
+      // A reconnect can leave more than one socket on the same id: a closing
+      // socket from the previous attempt and a still-open duplicate. Retire all
+      // of them, or the duplicate's next heartbeat can take the id back.
+      found = true;
+      console.log('Closing stale CLI socket for reconnect', { connectionId });
+      this.ctx.waitUntil(
+        this.failPendingCommandsForSocket(ws, false).catch((error: unknown) => {
+          console.error('Failed to persist terminal commands for stale socket', {
+            connectionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        })
+      );
+      // Preserve session ownership — the reconnecting CLI still owns these sessions
+      this.retiredSockets.add(ws);
+      ws.close(1000, 'replaced by reconnect');
     }
-    return false;
+    return found;
   }
 
   private replaceWebSocket(connectionId: string, subscriptionOnly: boolean): void {

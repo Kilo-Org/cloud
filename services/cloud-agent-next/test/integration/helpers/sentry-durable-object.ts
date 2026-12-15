@@ -1,11 +1,48 @@
 import { DurableObject } from 'cloudflare:workers';
 import { getClient } from '@sentry/cloudflare';
 import { TRPCError, type TRPC_ERROR_CODE_KEY } from '@trpc/server';
+import type { FeedReaderBinding } from '@kilocode/uts-contracts';
+import type { RecordCheckResult } from '@kilocode/verify';
+import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import { containerLimitError } from '../../../src/container-limit-test-helpers.js';
 import { SandboxContainers } from '../../../src/sandbox-containers/SandboxContainers.js';
 import { instrumentCloudAgentDurableObject } from '../../../src/sentry.js';
+import {
+  checkUtsSocketRevocation,
+  type UtsSocketRecord,
+  type UtsSocketRevocationOutcome,
+} from '../../../src/uts-socket-revocation.js';
 import { markRetryable } from '../../../src/utils/retryable-registry.js';
 import type { Env } from '../../../src/types.js';
+
+/** The outage probe feed the integration suite binds beside the production `UTS_FEED` name. */
+export type UtsFeedProbeEnv = {
+  UTS_FEED?: FeedReaderBinding;
+  UTS_FEED_DOWN?: FeedReaderBinding;
+};
+
+/** A user and session the fixture feed revokes nothing about. */
+export const UTS_FEED_PROBE_RECORD: UtsSocketRecord = {
+  sub: 'user-1',
+  sid: '11111111-1111-4111-8111-111111111111',
+  issuedAt: Math.floor(Date.now() / 1000),
+};
+
+// The gate the socket recheck's feed read runs through: the same audience and route shape the
+// production module builds, so a check here exercises the same verifier path.
+const probeGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: {
+    read: { scope: 'cloud-agent-next:sessions.read', requiresSession: true, org: 'forbidden' },
+  },
+});
+
+/** The probe's feed binding, read from the slot the Sentry wrapper keeps plain. */
+function probeFeed(env: Env): FeedReaderBinding {
+  const feed = (env as Env & UtsFeedProbeEnv).UTS_FEED;
+  if (feed === undefined) throw new Error('the UTS feed probe binding is missing');
+  return feed;
+}
 
 export class SentryDurableObjectProbe extends DurableObject<Env> {
   static {
@@ -35,6 +72,34 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
       hasSentryClient: getClient() !== undefined,
       sentryClientUnchanged: getClient() === this.#constructorClient,
     };
+  }
+
+  /** One feed RPC the way the verifier calls it, through this instrumented `env`. */
+  async feedBootstrap(): Promise<unknown> {
+    return await probeFeed(this.env).bootstrap({ incompleteSigners: true });
+  }
+
+  /** The production socket recheck against this probe's feed. */
+  async utsSocketRevocation(): Promise<UtsSocketRevocationOutcome> {
+    return await checkUtsSocketRevocation(
+      { ENVIRONMENT: 'development', UTS_FEED: probeFeed(this.env) },
+      promise => this.ctx.waitUntil(promise),
+      UTS_FEED_PROBE_RECORD
+    );
+  }
+
+  /** The widget-grant read the plain forwarder carries, through this instrumented `env`. */
+  async feedWidgetRevocations(sids: readonly string[]): Promise<unknown> {
+    return await probeFeed(this.env).widgetRevocations?.(sids);
+  }
+
+  /** One session record check, the read the socket recheck runs before its gate decides. */
+  async utsSessionCheck(refresh: boolean): Promise<RecordCheckResult> {
+    return await probeGate.checkSession(
+      UTS_FEED_PROBE_RECORD,
+      { environment: 'development', feed: probeFeed(this.env) },
+      { waitUntil: promise => this.ctx.waitUntil(promise), ...(refresh ? { feed: 'refresh' } : {}) }
+    );
   }
 
   roundTrip(value: number): number {
@@ -121,6 +186,12 @@ const telemetryEnv = {
   CF_VERSION_METADATA: { id: 'sentry-worker-test-version' },
 };
 
+/** The two Sentry vars a probe Durable Object needs to be instrumented, without a release id. */
+export const SENTRY_PROBE_CREDENTIALS = {
+  CLOUD_AGENT_SENTRY_DSN: telemetryEnv.CLOUD_AGENT_SENTRY_DSN,
+  CLOUD_AGENT_SENTRY_ENVIRONMENT: telemetryEnv.CLOUD_AGENT_SENTRY_ENVIRONMENT,
+};
+
 function telemetryProbe(component: string) {
   const InstrumentedProbe = instrumentCloudAgentDurableObject(SentryDurableObjectProbe, component);
   return class extends InstrumentedProbe {
@@ -134,6 +205,19 @@ export const SentrySessionProbe = telemetryProbe('session');
 export const SentryLegacySessionProbe = telemetryProbe('legacy-session');
 export const SentrySandboxControlProbe = telemetryProbe('sandbox-control');
 export const SentrySandboxContainerProbe = telemetryProbe('sandbox-container');
+
+/**
+ * The proving probe whose protected `UTS_FEED` is the outage reader. Swapping the binding into
+ * the slot the Sentry wrapper keeps plain is what makes an outage answer reachable: a wrapped
+ * outage binding would be refused as malformed auth instead, which also reads as unavailable.
+ */
+export class SentryDownFeedProbe extends telemetryProbe('session') {
+  constructor(ctx: DurableObjectState, env: Env) {
+    const feed = (env as Env & UtsFeedProbeEnv).UTS_FEED_DOWN;
+    if (feed === undefined) throw new Error('the UTS feed down probe binding is missing');
+    super(ctx, { ...env, UTS_FEED: feed });
+  }
+}
 
 export class SentryBillingAdmissionContainer extends instrumentCloudAgentDurableObject(
   SandboxContainers,

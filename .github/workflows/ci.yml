@@ -1737,7 +1737,8 @@ jobs:
       # workspace's own links: src/telemetry/report-consumer.glanceable.test.ts
       # reads services/notifications and apps/web, and
       # test/integration/scm-broker-parity.test.ts reads
-      # services/git-token-service. The PostgreSQL admission suite reads
+      # services/git-token-service; the UTS socket recheck suite binds
+      # services/uts-feed's FeedReader entrypoint. The PostgreSQL admission suite reads
       # services/session-ingest. The suites that read
       # packages/cloud-agent-sdk, src/websocket/stream.test.ts and
       # test/integration/control-plane-session-v2-history.test.ts, resolve
@@ -1752,6 +1753,7 @@ jobs:
           --filter 'cloudflare-git-token-service...'
           --filter 'web...'
           --filter 'cloudflare-session-ingest...'
+          --filter 'cloudflare-uts-feed...'
           --filter kilocode-monorepo
 
       - name: Typecheck the fake-LLM harness

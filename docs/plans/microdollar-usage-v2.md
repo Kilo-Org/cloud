@@ -233,9 +233,19 @@ retries.
 the roughly 0.7% of rows that have it, a few bytes averaged over all rows.
 Nothing in PostgreSQL reads it. It moves to R2, keyed by usage id:
 
-- It is known when the router decides, so the gateway captures it with the
-  routing decision for the per-request R2 object
-  (`lib/r2/kilo-routing-decision.ts`).
+- It is known when the router decides, before provider selection. The
+  per-request R2 object (`lib/r2/kilo-routing-decision.ts`) has no slot for it:
+  `captureRoutingDecision` takes the provider routing decision and ignores later
+  calls, and `KiloRoutingDecisionRecordSchema` has no candidates field. The
+  change therefore needs:
+  - an optional `auto_routing_candidates` field on the record schema, with the
+    same projection and bounds as the usage contract (up to 10 entries);
+  - a separate capture method, like `captureEnkryptReport`, called by the
+    `llm-proxy` handler with the projected list from the auto-routing decision
+    and read at upload time;
+  - the same optional field in the request-log record parser
+    (`apps/web/src/lib/request-logs/routing-details.ts`), which otherwise strips
+    unknown keys.
 - The existing AI provider metadata bucket deletes objects after 30 days. If
   the auto-routing visibility work needs candidates for no longer than that,
   they go in that object. Otherwise they go to a new bucket whose lifecycle

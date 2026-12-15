@@ -415,6 +415,19 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     const stsAuth = `Bearer ${await stsMintToken(production)}`;
     const pubAssertion = stsAppAssertion({ iss: pub.clientId });
 
+    const lookup = await relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: stsAuth,
+        authorization: pubAssertion,
+      })
+    );
+    expect(lookup.status).toBe(200);
+    expect(await lookup.json()).toEqual({
+      id: pub.installationId,
+      app_slug: pub.appSlug,
+      account: { login: pub.owner },
+    });
+
     const mint = await relay(
       request(
         pubPath,
@@ -427,6 +440,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
     expect(mint.status).toBe(201);
     expect(upstream.map(call => call.url)).toEqual([
+      'https://api.github.com/orgs/Kilo-Org/installation',
       `https://api.github.com/app/installations/${pub.installationId}/access_tokens`,
     ]);
 
@@ -443,7 +457,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
     expect(refused.status).toBe(400);
     expect(refused.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('github_authorization_invalid');
-    expect(upstream).toHaveLength(1);
+    expect(upstream).toHaveLength(2);
   });
 
   it('relays kwf-readonly installation lookup and mint, and refuses cross-App assertions', async () => {

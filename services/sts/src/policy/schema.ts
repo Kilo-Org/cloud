@@ -644,6 +644,9 @@ export const GITHUB_APP_INSTALLATION_NAMES = Object.keys(GITHUB_APP_INSTALLATION
  * refused). `metadata: read` is implicit on every GitHub installation token and never listed.
  */
 export const KWF_PUBLISHER_WORKLOAD = 'kwf-publisher';
+/** The exact GCP identity the one write grant is pinned to: a workload merely named `kwf-publisher` never qualifies. */
+export const KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL = 'kwf-publisher@kilocode.iam.gserviceaccount.com';
+export const KWF_PUBLISHER_GCP_SUBJECT = '105242345012212103847';
 export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'write'>> = {
   contents: 'write',
   pull_requests: 'write',
@@ -1065,7 +1068,9 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   const isKwfPublisherGrant =
     entry.installation === 'kwf-publisher' &&
     identity.kind === 'gcp-oidc' &&
-    policy.workload === KWF_PUBLISHER_WORKLOAD;
+    policy.workload === KWF_PUBLISHER_WORKLOAD &&
+    identity.serviceAccountEmail === KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL &&
+    identity.subject === KWF_PUBLISHER_GCP_SUBJECT;
   if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
     problems.push(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc workload`

@@ -2024,6 +2024,97 @@ dynamic:
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
+  it('refuses a synthetic kwf-publisher grant over the runtime cap and a non-publisher GCP caller, even if the loader were bypassed', async () => {
+    const pubIndex = loadPolicies({
+      'kwf-publisher.yaml': `
+workload: kwf-publisher
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
+  subject: '105242345012212103847'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      checks: read
+      statuses: read
+    maxPerHour: 30
+`,
+      'kwf-fixer.yaml': `
+workload: kwf-fixer
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-fixer@kilocode.iam.gserviceaccount.com
+  subject: '102614159542622075779'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-readonly
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: read
+    maxPerHour: 30
+`,
+    });
+    const pubPolicy = pubIndex.get('production', 'kwf-publisher');
+    const pubGrant = pubPolicy === null ? undefined : githubAppTokenGrant(pubPolicy);
+    if (pubGrant === undefined) throw new Error('no kwf-publisher grant');
+    // Compiled grants come from policyIndexOverride, not the loader: swapping the grant a
+    // workload's compiled policy carries is exactly a loader bypass, and the DO cap must hold.
+    const syntheticOverride = (workload: string, grant: GithubAppTokenGrant): PolicyIndex => ({
+      ...pubIndex,
+      get: (_environment, name) => {
+        const policy = pubIndex.get('production', name);
+        return policy !== null && name === workload ? { ...policy, dynamic: [grant] } : policy;
+      },
+    });
+    fake();
+    const mintAs = async (
+      workload: string,
+      grant: GithubAppTokenGrant,
+      permissions: Record<string, 'read' | 'write'>
+    ) =>
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(pubIndex, 'production', workload),
+        caller: { workload, identity: 'gcp', channel: 'http', run: null },
+        grant,
+        repositories: ['Kilo-Org/bouncer'],
+        permissions,
+        requestedAt: Date.now(),
+      });
+
+    // A bypassed grant carrying workflows: write is denied at the runtime cap, both when the
+    // request asks for it and when a narrower request would hide it in the grant alone.
+    const overCapGrant: GithubAppTokenGrant = {
+      ...pubGrant,
+      permissions: { ...pubGrant.permissions, workflows: 'write' },
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('kwf-publisher', overCapGrant);
+    expect(await mintAs('kwf-publisher', overCapGrant, { workflows: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+    expect(await mintAs('kwf-publisher', overCapGrant, { contents: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+
+    // A non-kwf-publisher GCP caller holding a bypassed kwf-publisher grant is denied too.
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('kwf-fixer', pubGrant);
+    expect(await mintAs('kwf-fixer', pubGrant, { contents: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+  });
+
   it('counts a runless caller against maxPerHour alone', async () => {
     fake();
     const limited = { ...grant(), maxPerHour: 1 };

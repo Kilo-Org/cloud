@@ -607,14 +607,16 @@ secrets: []
       workload: string,
       installation: string,
       permissions: string,
-      secrets: string
+      secrets: string,
+      serviceAccountEmail = `${workload}@kilocode.iam.gserviceaccount.com`,
+      subject = '105242345012212103847'
     ) => `
 workload: ${workload}
 environments: [production]
 identity:
   kind: gcp-oidc
-  serviceAccountEmail: ${workload}@kilocode.iam.gserviceaccount.com
-  subject: '105242345012212103847'
+  serviceAccountEmail: ${serviceAccountEmail}
+  subject: '${subject}'
 secrets: ${secrets}
 dynamic:
   - grant: github-app-token
@@ -641,6 +643,28 @@ ${permissions}
     ).toContain(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc workload`
     );
+    // A workload merely named kwf-publisher under another GCP identity is refused too: the
+    // exact service account and subject are pinned.
+    for (const [serviceAccountEmail, subject] of [
+      ['other-publisher@kilocode.iam.gserviceaccount.com', '105242345012212103847'],
+      ['kwf-publisher@kilocode.iam.gserviceaccount.com', '102614159542622075779'],
+    ] as const) {
+      expect(
+        problems(
+          publisherPolicy(
+            'kwf-publisher',
+            'kwf-publisher',
+            publisherPermissions,
+            '[]',
+            serviceAccountEmail,
+            subject
+          )
+        ),
+        `${serviceAccountEmail}/${subject}`
+      ).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc workload`
+      );
+    }
     for (const [name, cap] of [
       ['workflows', 'no access'],
       ['administration', 'no access'],

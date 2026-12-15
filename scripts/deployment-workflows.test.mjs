@@ -786,7 +786,7 @@ test('production EU preparation, rollback and historical source use the selected
   }
 });
 
-test('the deploy admits only canonical main push CI completions and keeps the hourly poll', () => {
+test('the deploy admits only canonical main push CI completions and keeps the 15-minute reconciler', () => {
   for (const [name, deployment] of [['production', production]]) {
     assert.equal(deployment.on.push, undefined, `${name} must not deploy on every merge`);
     assert.deepEqual(deployment.on.workflow_run, {
@@ -794,7 +794,7 @@ test('the deploy admits only canonical main push CI completions and keeps the ho
       types: ['completed'],
       branches: ['main'],
     });
-    assert.deepEqual(deployment.on.schedule, [{ cron: '7 * * * *' }]);
+    assert.deepEqual(deployment.on.schedule, [{ cron: '*/15 * * * *' }]);
     assert.ok(Object.hasOwn(deployment.on, 'workflow_dispatch'));
     assert.equal(deployment.concurrency['cancel-in-progress'], false);
     assert.equal(deployment.jobs['check-changes'].with.workflow_file, `deploy-${name}.yml`);
@@ -812,13 +812,14 @@ test('the deploy admits only canonical main push CI completions and keeps the ho
       head_branch: 'main',
       head_repository: { full_name: 'Kilo-Org/cloud' },
     };
-    const admitted = (eventName, workflowRun, repository = 'Kilo-Org/cloud') =>
+    const admitted = (eventName, workflowRun, repository = 'Kilo-Org/cloud', vars = {}) =>
       runInNewContext(deployment.jobs['check-changes'].if, {
         github: {
           repository,
           event_name: eventName,
           event: { workflow_run: workflowRun },
         },
+        vars,
       });
     assert.equal(admitted('workflow_run', mainPush), true);
     for (const conclusion of ['failure', 'cancelled', 'skipped', 'neutral', 'timed_out', null]) {
@@ -835,7 +836,15 @@ test('the deploy admits only canonical main push CI completions and keeps the ho
       false
     );
     assert.equal(admitted('schedule', null), true);
+    assert.equal(
+      admitted('schedule', null, 'Kilo-Org/cloud', { DEPLOY_RECONCILER_PAUSED: 'true' }),
+      false
+    );
     assert.equal(admitted('workflow_dispatch', null), true);
+    assert.equal(
+      admitted('workflow_dispatch', null, 'Kilo-Org/cloud', { DEPLOY_RECONCILER_PAUSED: 'true' }),
+      true
+    );
     for (const eventName of ['workflow_run', 'schedule', 'workflow_dispatch']) {
       assert.equal(
         admitted(eventName, mainPush, 'fork/cloud'),

@@ -134,8 +134,17 @@ if [ -n "$group" ]; then
       if affects web; then
         # A full check: from main's build info, an edit to a shared module
         # rechecks more than a full check costs.
-        tsgo --noEmit -p apps/web/tsconfig.json --incremental false
-        tsgo --noEmit -p dev/tsconfig.json
+        tsgo --noEmit -p apps/web/tsconfig.json --incremental false &
+        pid1=$!
+        tsgo --noEmit -p dev/tsconfig.json &
+        pid2=$!
+        rc1=0
+        wait "$pid1" || rc1=$?
+        rc2=0
+        wait "$pid2" || rc2=$?
+        if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+          exit 1
+        fi
       fi
       if affects @kilocode/storybook; then
         pnpm --filter @kilocode/storybook run typecheck

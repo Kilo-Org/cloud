@@ -19,7 +19,8 @@ set -euo pipefail
 # the same selection.
 #   trpc  apps/extension, which lints against the built tRPC types, and
 #         apps/mobile when every workspace is linted
-#   rest  every other workspace except apps/mobile
+#   web   apps/web
+#   rest  every other workspace except apps/web, apps/extension and apps/mobile
 # Otherwise the groups leave out apps/mobile: the kilo-app CI lint job runs
 # the same oxlint command whenever the app is affected. A full lint still
 # covers it here, because the kilo-app CI job does not run this script.
@@ -29,7 +30,7 @@ PATH="node_modules/.bin:$PATH"
 
 group=""
 case "${1:-}" in
-  --group) group="${2:?--group needs trpc or rest}" ;;
+  --group) group="${2:?--group needs trpc, web or rest}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
@@ -47,7 +48,8 @@ in_group() {
   case "$group" in
     "") return 0 ;;
     trpc) [[ "$1" == apps/extension ]] || { [ "$full" = true ] && [[ "$1" == apps/mobile ]]; } ;;
-    rest) [[ "$1" != apps/mobile && "$1" != apps/extension ]] ;;
+    web) [[ "$1" == apps/web ]] ;;
+    rest) [[ "$1" != apps/web && "$1" != apps/mobile && "$1" != apps/extension ]] ;;
     *) echo "Unknown group: $group" >&2; exit 1 ;;
   esac
 }

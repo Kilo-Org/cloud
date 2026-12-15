@@ -39,6 +39,7 @@ const pinnedWorker = workflow('worker-version-deploy');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
+const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 const blacksmithRunner =
   /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
 
@@ -923,26 +924,33 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
   assert.equal(preflight[0].with.lfs, true, 'mobile preflight still needs Git LFS objects');
 });
 
-test('change-detection gates keep full history on a checkout without a mirror refresh', () => {
-  // These jobs diff the candidate against a base the run does not own, so they
-  // need every commit: a shallow clone makes `git merge-base --is-ancestor`
-  // unresolvable there, which for the deploy gate leaves target_sha empty and
-  // silently stops every deployment. The direct checkout leaves blobs lazy
-  // because the diffs compare trees only. The mirror's background refresh
-  // can hold the job open long enough to exceed the gate's budget.
-  for (const [workflow, job, expectedDepth] of [
-    [gate, 'check', 0],
-    [workers, 'detect-changes', 0],
-    [ci, 'changes', 2],
-    [extensionCi, 'changes', 0],
+test('change-detection gates keep full history and blobs lazy', () => {
+  // The deployment gates diff a candidate against a base the run does not own,
+  // so they need every commit and keep the mirror off to stay within budget: a
+  // shallow clone makes `git merge-base --is-ancestor` unresolvable there, which
+  // for the deploy gate leaves target_sha empty and silently stops every
+  // deployment. The CI change detectors are read-only and use the mirror, which
+  // serves their history locally. Every gate leaves blobs lazy because its diffs
+  // compare trees only.
+  const kiloAppCi = workflow('kilo-app-ci');
+  for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree] of [
+    [gate, 'check', 0, blacksmithCheckout, true],
+    [workers, 'detect-changes', 0, blacksmithCheckout, true],
+    [ci, 'changes', 2, mirrorCheckout, false],
+    [extensionCi, 'changes', 0, mirrorCheckout, false],
+    [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false],
   ]) {
     const name = `${workflow.name} ${job}`;
     const steps = workflow.jobs[job].steps;
     const checkouts = steps.filter(step => step.uses?.includes('checkout@'));
     assert.equal(checkouts.length, 1, `${name} must check out once`);
     const [checkout] = checkouts;
-    assert.equal(checkout.uses, blacksmithCheckout, `${name} must use the pinned checkout`);
-    assert.equal(checkout.env?.BLACKSMITH_VM_ID, '', `${name} must not refresh the mirror`);
+    assert.equal(checkout.uses, expectedCheckout, `${name} must use the pinned checkout`);
+    if (mirrorFree) {
+      assert.equal(checkout.env?.BLACKSMITH_VM_ID, '', `${name} must not refresh the mirror`);
+    } else {
+      assert.equal(checkout.env?.BLACKSMITH_VM_ID, undefined, `${name} uses the git mirror`);
+    }
     assert.equal(checkout.with['fetch-depth'], expectedDepth, `${name} fetch-depth`);
     assert.equal(checkout.with.filter, 'blob:none', `${name} must not download blobs up front`);
     assert.equal(checkout.with['persist-credentials'], false, `${name} never pushes`);

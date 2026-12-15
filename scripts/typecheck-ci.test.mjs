@@ -1524,7 +1524,7 @@ test('the extension changes job carries the dependency-input install gate', () =
   );
 });
 
-// The four shards run one Jest suite, and its roots are apps/web, the
+// The web-test shards run one Jest suite, and its roots are apps/web, the
 // web-shared and db sources its config maps in, and apps/ai-gateway. A
 // recursive workspace install links every other project for a step that reads
 // none of them, so the install names those closures. A suite that starts
@@ -1544,7 +1544,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
   );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/8"/);
+  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/16"/);
 });
 
 // The four cloud-agent-next parts run one service suite, and the suite reaches
@@ -1709,9 +1709,9 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
   assert.deepEqual(scriptJob.strategy, {
     'fail-fast': false,
-    matrix: { shard: [1, 2] },
+    matrix: { shard: [1, 2, 3, 4] },
   });
-  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/2)');
+  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/4)');
   assert.match(dbJob.if, /needs\.changes\.outputs\.test_scripts_db == 'true'/);
   assert.match(dbJob.if, /needs\.changes\.outputs\.data_meter == 'true'/);
   assert.match(dbJob.if, /needs\.changes\.outputs\.data_session_ingest == 'true'/);
@@ -1740,7 +1740,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   const scriptRun = scriptJob.steps.find(candidate => candidate.name === 'Run script tests');
   assert.ok(scriptRun, 'test-scripts runs script tests');
   assert.equal(scriptRun.env.SHARD, '${{ matrix.shard }}');
-  assert.equal(scriptRun.run, 'pnpm run test:scripts --shard="$SHARD/2"');
+  assert.equal(scriptRun.run, 'pnpm run test:scripts --shard="$SHARD/4"');
   assert.equal(
     dbStep('Run container usage Postgres tests').if,
     "needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true'",
@@ -2296,9 +2296,14 @@ test('the local checks restore and save a content-addressed check cache', () => 
       `${name} computes and restores the cache before install`
     );
     const checkRuns = steps.filter(step =>
-      ['Typecheck', 'Lint', 'Run tests', 'Test AWS templates', 'Run STS mint tests'].includes(
-        step.name
-      )
+      [
+        'Typecheck',
+        'Lint',
+        'Run tests',
+        'Run web tests',
+        'Test AWS templates',
+        'Run STS mint tests',
+      ].includes(step.name)
     );
     assert.ok(checkRuns.length > 0, `${name} has check steps`);
     for (const step of checkRuns) {
@@ -2726,11 +2731,11 @@ test('the web group checks its programs when the selection names them', t => {
     affected: selection({ packages: ['@kilocode/storybook', 'web'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, [
+  assert.deepEqual(result.commands.slice(0, 2).sort(), [
     'tsgo --noEmit -p apps/web/tsconfig.json --incremental false',
     'tsgo --noEmit -p dev/tsconfig.json',
-    'pnpm --filter @kilocode/storybook run typecheck',
   ]);
+  assert.deepEqual(result.commands.slice(2), ['pnpm --filter @kilocode/storybook run typecheck']);
 });
 
 test('the web group stays out of a selection that names neither program', t => {

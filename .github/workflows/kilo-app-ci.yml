@@ -76,13 +76,10 @@ jobs:
       # tree-only (`git diff --name-only --no-renames`), while the objects
       # `scripts/affected-workspaces.mjs` reads (rename-detected paths, the base
       # lockfile) come from the public repository on demand.
-      # Direct checkout leaves out the Blacksmith mirror's post step.
       # Shallow blobless checkout (fetch-depth: 2) already carries HEAD^1 and
       # HEAD^2 for pull_request merge commits; non-PR bases are fetched lazily
       # below instead of cloning full history on every run.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 2
           filter: blob:none

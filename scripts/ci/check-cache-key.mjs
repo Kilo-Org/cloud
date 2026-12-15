@@ -241,9 +241,14 @@ function groupTarget(kind, target, workspaces) {
     }
   }
   if (kind === 'lint') {
+    if (target === 'web') {
+      const roots = dirsWhere(info => info.dir === 'apps/web');
+      return roots.length > 0 ? { roots, extras: [] } : null;
+    }
     if (target === 'rest') {
       const roots = dirsWhere(
         info =>
+          info.dir !== 'apps/web' &&
           info.dir !== 'apps/mobile' &&
           info.dir !== 'apps/extension' &&
           info.dir !== 'services/kiloclaw/controller' &&

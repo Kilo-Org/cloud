@@ -25,8 +25,9 @@ second step:
    that is cheaper than reading raw rows.
 4. Freeze the old tables once nothing can still write to them, at `C` plus the
    deduplication window.
-5. Copy the entire history from the frozen old tables into v2, one month at a
-   time, each month loaded as a standalone table and attached as a partition.
+5. Copy the entire history from the frozen old tables into v2 with a scheduled
+   job, one month at a time, each month loaded as a standalone table and
+   attached as a partition.
    A history boundary `B` in code tells readers which table to read for each
    time range, so no row is counted twice. Once `B` reaches the oldest month,
    readers read only v2.
@@ -44,8 +45,9 @@ source of the copy and as the fallback if the copy has to be rolled back.
   tables, so it never races live writes or redeliveries, and it can pause or
   stop at any month without affecting billing.
 - **Load is controlled.** Rewriting the ledger costs about as much WAL and
-  replica lag as the table is large. Throttled batches into unattached tables,
-  with replica-lag checks, spread that over days (see
+  replica lag as the table is large. A scheduled job loads throttled batches
+  into unattached tables, with replica-lag checks, and spreads that over days or
+  weeks (see
   [History copy](#history-copy)).
 - **Nothing is lost.** The old tables keep every row, so the copy can be
   verified against them and redone.
@@ -728,40 +730,60 @@ first and waiting until no release with `B` alone is serving.
 ### Loading a month
 
 Months are copied newest first, from `month(C) - 1` down to the oldest month in
-the old table. Each month is loaded by a resumable script, not a migration, run
-by the same role that owns the v2 parent:
+the old table, by a scheduled job, not a migration or a manual script.
+
+**The job.** A `microdollar-usage-v2-history-copy` cron in `apps/web`, like
+`usage-hourly-rollup`:
+
+- It runs every few minutes, under `withCronRunLock`, and stops starting work
+  when its time budget, below `maxDuration`, runs out. The next run continues.
+- A flag, off by default, enables it, so it can be paused at any time without a
+  deploy.
+- Its state lives in a small progress table added by a Phase 5 migration: the
+  month in progress, its step, the last loaded `created_at` range, and the
+  verification results. Every step commits its progress in the same
+  transaction as its work, so a killed run loses nothing.
+- Every statement is bounded so it finishes well inside one run. A run skips
+  its work while replica replay lag is above a threshold.
+- It stops at the attach. Lowering `B` stays a deploy, after the post-attach
+  checks.
+
+**Steps for one month:**
 
 1. **Standalone table.** Create `microdollar_usage_v2_YYYY_MM` with v2's
-   columns and the partition storage parameters, without indexes. It is not
-   attached, so no reader or writer sees it.
+   columns, the partition storage parameters, the primary key, the other v2
+   indexes with identical definitions and predicates, and
+   `CHECK (created_at >= '<month> +00' AND created_at < '<next month> +00')`,
+   matching the partition bound exactly. The table is empty, so all of this is
+   instant, and it is not attached, so no reader or writer sees it.
 2. **Throttled batches.** Insert the month in small `created_at` ranges, oldest
    first, each range in its own transaction:
    - Read old usage rows through the old table's created_at-leading rollup
      index, and `LEFT JOIN` metadata on `id` alone.
-   - Sleep between batches, and pause while `pg_stat_replication` replay lag is
-     above a threshold.
-   - Record the last committed range in the same transaction, so the script
-     resumes there after a stop.
    - The old tables are frozen, so the reads can also go to a caught-up
      replica.
-   - The script records the old tables' `pg_stat_user_tables` write counters
-     on the primary (a replica counts only its local activity) before and after
-     each month, and stops if they changed.
-3. **Indexes after loading.** Build a unique index on `(id, created_at)` and
-   turn it into the primary key with `ADD PRIMARY KEY USING INDEX`. Then build
-   the other v2 indexes, one at a time, with identical definitions and
-   predicates. `ATTACH` adopts matching indexes and constraints instead of
-   building them under its lock.
-   Wait for replica replay to catch up between builds. Then
-   `VACUUM (FREEZE, ANALYZE)` the table. Its pages are then all-frozen, so
-   later anti-wraparound vacuums skip them and stay cheap.
-4. **Matching `CHECK`.** Add `CHECK (created_at >= '<month> +00' AND
-   created_at < '<next month> +00')`, matching the partition bound exactly, and
-   validate it. The table is unread, so the validation scan blocks nobody.
+   - The job records the old tables' `pg_stat_user_tables` write counters on
+     the primary (a replica counts only its local activity) when it starts a
+     month and before it attaches, and stops if they changed.
+3. **Statistics.** `ANALYZE` the loaded table, which samples a bounded number
+   of pages. Autovacuum freezes its pages as it goes, with
+   `autovacuum_freeze_min_age = 0` from the storage parameters.
+4. **Verification.** Run the [pre-attach checks](#verification-per-month), one
+   day per statement.
 5. **Attach.** `ALTER TABLE microdollar_usage_v2 ATTACH PARTITION ... FOR
    VALUES FROM ... TO ...` in its own transaction with `SET LOCAL lock_timeout`
-   and bounded retries. It takes `SHARE UPDATE EXCLUSIVE` on the parent, and the
-   `CHECK` lets it skip the validation scan. Then drop the `CHECK`.
+   and bounded retries. It takes `SHARE UPDATE EXCLUSIVE` on the parent, the
+   `CHECK` lets it skip the validation scan, and it adopts the matching primary
+   key and indexes instead of building them under its lock. Then drop the
+   `CHECK`.
+
+**Indexes before loading.** A sorted index build after loading writes less WAL,
+but a single `CREATE INDEX` or `CHECK` validation over a whole month cannot be
+split, and would not fit in one run of the job. With the indexes and `CHECK` in
+place from the start, every step is a bounded batch. The cost is index
+maintenance on every inserted row, which the throttling and lag checks absorb.
+The job also loads [split months](#split-months), with the same batches,
+`INSERT ... ON CONFLICT DO NOTHING` into the live partitions.
 
 ### Mapping old rows
 
@@ -894,13 +916,13 @@ copy of them until the copy finishes.
   - `autovacuum_vacuum_cost_delay = 20`
 
   Extend `schema.test.ts` to assert them on every partition. Historic
-  partitions get the same parameters, so the assertion has no exception; they
-  are frozen once at load and then barely change.
+  partitions get the same parameters, so the assertion has no exception;
+  autovacuum freezes them as they load, and they then barely change.
 - **Ownership.** `harden-runtime-db-roles.sql` grants by relation kind, and the
   default privileges cover the migration-created parent. Partitions the runtime
-  login creates have the same ownership caveat that `usage_hourly` has today, and
-  that STS Stage 2 already tracks. v2 adds no new kind of problem but doubles
-  the exposure.
+  login creates, by the cron or the history copy job, have the same ownership
+  caveat that `usage_hourly` has today, and that STS Stage 2 already tracks. v2
+  adds no new kind of problem but doubles the exposure.
 - **`ANALYZE`.**
   - On PostgreSQL 15, `ANALYZE` on a parent re-samples every partition, up
     to `300 × default_statistics_target` pages each, within one shared weekly
@@ -930,9 +952,8 @@ Every step follows `packages/db/AGENTS.md`.
 | Create the v2 parent, partitions and indexes | Only new objects | Negligible (empty tables) | One transaction, so it applies atomically. Plain `CREATE INDEX` on the empty parent (a partitioned parent cannot build indexes concurrently). Partition DDL is hand-written as in `0437`. |
 | Monthly partition creation | `ACCESS EXCLUSIVE` on the parent, briefly | Negligible | `SET LOCAL lock_timeout` in a transaction with retry, or standalone table plus `ATTACH`. |
 | `has_usage` backfill | Row locks on `kilocode_users` | Proportional to the number of users | Batches keyed by user id, sleeps between batches, watch `pg_stat_replication` replay lag, resumable. |
-| History copy: load a month into a standalone table | Only the new, unattached table; `ACCESS SHARE` on the old tables | Proportional to the month's rows: WAL for the heap now and for each index later | Small `created_at`-range batches in their own transactions, sleeps between them, pause on `pg_stat_replication` replay lag, resumable. Reads can go to a replica. |
-| History copy: build indexes on the loaded table | `SHARE` on the unattached table only | One burst of WAL per index | Plain `CREATE INDEX`, one index at a time, wait for replay to catch up between builds. |
-| History copy: `CHECK` and `ATTACH PARTITION` | `ACCESS EXCLUSIVE` on the loaded table, `SHARE UPDATE EXCLUSIVE` on the parent | Negligible: the matching `CHECK` skips the validation scan, and the matching indexes are adopted | Own transaction with `SET LOCAL lock_timeout` and bounded retry. |
+| History copy: load a month into a standalone table | Only the new, unattached table; `ACCESS SHARE` on the old tables | Proportional to the month's rows, for the heap and every index, since indexes are maintained during the load | The scheduled job: small `created_at`-range batches in their own transactions, a few per run, skipped while `pg_stat_replication` replay lag is high, resumable from the progress table. Reads can go to a replica. |
+| History copy: `ATTACH PARTITION` | `ACCESS EXCLUSIVE` on the loaded table, `SHARE UPDATE EXCLUSIVE` on the parent | Negligible: the matching `CHECK` skips the validation scan, and the matching indexes are adopted | Own transaction with `SET LOCAL lock_timeout` and bounded retry. |
 | History copy: split months after a rollback | Row locks on new rows in live partitions | Proportional to the copied rows | `INSERT ... ON CONFLICT DO NOTHING` in throttled batches with the same lag checks. |
 | History copy rollback | `DETACH PARTITION CONCURRENTLY`: `SHARE UPDATE EXCLUSIVE` on the parent while it waits, then a brief `ACCESS EXCLUSIVE` in its final phase, which waits for open readers of the parent and blocks v2 writes meanwhile | Negligible | Run outside a transaction block, at low traffic, with a bounded wait; retry after an interrupted detach with `DETACH ... FINALIZE`. |
 
@@ -1038,7 +1059,7 @@ See [History copy](#history-copy).
 | PR | Content |
 |---|---|
 | 5a: boundary | Add `B = month(C)` to the shared source module, so every reader splits at it and skips the old branch for windows entirely at or after `B`. After a rollback, first ship the [split months](#split-months) `NOT EXISTS` branch and copy those months. Nothing is attached until no release without `B` is serving (see [Deploy barriers](#deploy-barriers)). |
-| 5b: copy script | The resumable month loader: standalone table, throttled batches with replica-lag checks, indexes after loading, matching `CHECK`, `ATTACH`, and the per-month verification queries. Re-estimate the `ANALYZE` cost and apply a mitigation if needed. |
+| 5b: copy job | The progress table migration and the `microdollar-usage-v2-history-copy` cron, behind a flag: standalone table with indexes and matching `CHECK`, throttled batches with replica-lag checks, the pre-attach verification queries, and `ATTACH`. Re-estimate the `ANALYZE` cost and apply a mitigation if needed. |
 | 5c: lower `B` | One deploy per verified month or group of months, newest first, each after every serving replica has replayed the attach. |
 | 5d: v2 only | Once `B` reaches the oldest month, remove the old branch and `B` from the module, and remove the remaining two-table code (balance recomputation merge, admin raw usage, `hasGatewayUsage`). Update `packages/db/AGENTS.md`: v2 holds the full history and the old tables are a read-only archive. |
 

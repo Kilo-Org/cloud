@@ -28,19 +28,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
     return mockConfig.APPLE_APP_BUNDLE_ID;
   },
 }));
-jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: (name: string) => process.env[name],
-}));
-jest.mock('@sentry/nextjs', () => ({
-  captureMessage: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const redisClient = { set: jest.fn(), multi: jest.fn() };
   return { redisClient, getRedisClient: async () => redisClient };
 });
-jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
-  isReleaseToggleEnabled: jest.fn(async () => true),
-}));
 
 import {
   verifyNativeAppleIdToken,
@@ -54,11 +45,6 @@ import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
   '@kilocode/web-shared/lib/redis'
 );
-import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
-import { captureMessage } from '@sentry/nextjs';
-
-const mockIsReleaseToggleEnabled = jest.mocked(isReleaseToggleEnabled);
-const mockCaptureMessage = jest.mocked(captureMessage);
 const mockRedisMulti = jest.mocked(redisClient.multi);
 
 type RedisSetCommand = [key: string, value: string, options: { nx: boolean; ex: number }];
@@ -101,8 +87,6 @@ describe('verifyNativeAppleIdToken', () => {
     mockConfig.APPLE_APP_BUNDLE_ID = 'com.kilocode.kiloapp';
     jest.mocked(redisClient.set).mockResolvedValue('OK');
     mockAcceptanceTransaction(async () => ['OK', 'OK']);
-    mockIsReleaseToggleEnabled.mockResolvedValue(true);
-    delete process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE;
   });
 
   it('verifies against the configured Apple bundle ID and returns sub/email', async () => {
@@ -374,17 +358,15 @@ describe('verifyNativeAppleIdToken', () => {
     );
   });
 
-  it('requires the nonce field after the transition closes', async () => {
+  it.each([undefined, ''])('rejects a missing nonce (%p) even without a nonce claim', async nonce => {
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
       applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
     );
 
-    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
-    expect(mockCaptureMessage).not.toHaveBeenCalled();
+    await expect(verifyNativeAppleIdToken('a-token', nonce)).rejects.toThrow('Apple nonce missing');
   });
 
-  it('refuses a nonce-bearing assertion presented without the nonce even during the transition', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
+  it('rejects a nonce-bearing assertion without proof of its nonce', async () => {
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
       applePayload({
         sub: 'apple-sub-1',
@@ -394,259 +376,6 @@ describe('verifyNativeAppleIdToken', () => {
       })
     );
 
-    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
-    expect(mockCaptureMessage).not.toHaveBeenCalled();
-    expect(redisClient.set).not.toHaveBeenCalled();
-  });
-
-  it('allows requests before the transition closes', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-    );
-
-    const result = await verifyNativeAppleIdToken('a-token');
-    expect(result).toEqual({ sub: 'apple-sub-1', email: 'user@example.com' });
-    expect(mockCaptureMessage).toHaveBeenCalledWith('native_apple_nonce_legacy_count: 1');
-  });
-
-  it('keeps the transition off when the toggle is off', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    const previousNodeEnv = process.env.NODE_ENV;
-    Object.assign(process.env, { NODE_ENV: 'production' });
-    try {
-      mockVerifyAppleJwtWithJwks.mockResolvedValue(
-        applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-      );
-      mockIsReleaseToggleEnabled.mockResolvedValue(false);
-
-      await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
-    } finally {
-      Object.assign(process.env, { NODE_ENV: previousNodeEnv });
-    }
-  });
-
-  it('honors the toggle in production mode', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    const previousNodeEnv = process.env.NODE_ENV;
-    Object.assign(process.env, { NODE_ENV: 'production' });
-    try {
-      mockVerifyAppleJwtWithJwks.mockResolvedValue(
-        applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-      );
-      mockIsReleaseToggleEnabled.mockResolvedValue(true);
-
-      const result = await verifyNativeAppleIdToken('a-token');
-      expect(result).toEqual({ sub: 'apple-sub-1', email: 'user@example.com' });
-      expect(mockIsReleaseToggleEnabled).toHaveBeenCalled();
-    } finally {
-      Object.assign(process.env, { NODE_ENV: previousNodeEnv });
-    }
-  });
-
-  it('keeps the requirement after the transition closes', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() - 60_000).toISOString();
-    mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-    );
-
-    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
-    expect(mockCaptureMessage).not.toHaveBeenCalled();
-  });
-
-  it('applies the transition deadline', async () => {
-    const now = new Date('2026-10-22T12:00:00.000Z');
-    jest.useFakeTimers({ now });
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = now.toISOString();
-    mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-    );
-
-    try {
-      await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
-      expect(mockCaptureMessage).not.toHaveBeenCalled();
-    } finally {
-      delete process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE;
-      jest.useRealTimers();
-    }
-  });
-
-  it('keeps the requirement when the toggle check cannot complete', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    mockIsReleaseToggleEnabled.mockRejectedValue(new Error('posthog down'));
-    const previousNodeEnv = process.env.NODE_ENV;
-    Object.assign(process.env, { NODE_ENV: 'production' });
-    try {
-      mockVerifyAppleJwtWithJwks.mockResolvedValue(
-        applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-      );
-
-      await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
-      expect(mockCaptureMessage).not.toHaveBeenCalled();
-    } finally {
-      Object.assign(process.env, { NODE_ENV: previousNodeEnv });
-    }
-  });
-
-  it('opens the transition in development with the explicit local opt-in', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    const previousNodeEnv = process.env.NODE_ENV;
-    const previousVercelEnv = process.env.VERCEL_ENV;
-    delete process.env.VERCEL_ENV;
-    Object.assign(process.env, { NODE_ENV: 'development' });
-    process.env.NATIVE_APPLE_NONCE_TRANSITION_LOCAL = 'true';
-    try {
-      mockVerifyAppleJwtWithJwks.mockResolvedValue(
-        applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-      );
-
-      const result = await verifyNativeAppleIdToken('a-token');
-      expect(result).toEqual({ sub: 'apple-sub-1', email: 'user@example.com' });
-      expect(mockIsReleaseToggleEnabled).not.toHaveBeenCalled();
-    } finally {
-      Object.assign(process.env, { NODE_ENV: previousNodeEnv });
-      if (previousVercelEnv === undefined) {
-        delete process.env.VERCEL_ENV;
-      } else {
-        process.env.VERCEL_ENV = previousVercelEnv;
-      }
-      delete process.env.NATIVE_APPLE_NONCE_TRANSITION_LOCAL;
-    }
-  });
-
-  it('keeps the transition closed under Vercel even with the local opt-in', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    const previousNodeEnv = process.env.NODE_ENV;
-    const previousVercelEnv = process.env.VERCEL_ENV;
-    Object.assign(process.env, { NODE_ENV: 'development', VERCEL_ENV: 'production' });
-    process.env.NATIVE_APPLE_NONCE_TRANSITION_LOCAL = 'true';
-    try {
-      mockIsReleaseToggleEnabled.mockResolvedValue(false);
-      mockVerifyAppleJwtWithJwks.mockResolvedValue(
-        applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-      );
-
-      await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
-    } finally {
-      Object.assign(process.env, { NODE_ENV: previousNodeEnv });
-      if (previousVercelEnv === undefined) {
-        delete process.env.VERCEL_ENV;
-      } else {
-        process.env.VERCEL_ENV = previousVercelEnv;
-      }
-      delete process.env.NATIVE_APPLE_NONCE_TRANSITION_LOCAL;
-    }
-  });
-
-  it('keeps the transition closed in development without the local opt-in', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    const previousNodeEnv = process.env.NODE_ENV;
-    Object.assign(process.env, { NODE_ENV: 'development' });
-    delete process.env.NATIVE_APPLE_NONCE_TRANSITION_LOCAL;
-    try {
-      mockIsReleaseToggleEnabled.mockResolvedValue(false);
-      mockVerifyAppleJwtWithJwks.mockResolvedValue(
-        applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-      );
-
-      await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
-    } finally {
-      Object.assign(process.env, { NODE_ENV: previousNodeEnv });
-    }
-  });
-
-  // Single-use identity token record
-  it('records the identity token once when a transition request is accepted', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({
-        sub: 'apple-sub-1',
-        email: 'user@example.com',
-        email_verified: true,
-        exp: Math.floor(Date.now() / 1000) + 3600,
-      })
-    );
-
-    const result = await verifyNativeAppleIdToken('a-token');
-
-    expect(result).toEqual({ sub: 'apple-sub-1', email: 'user@example.com' });
-    expect(mockRedisMulti).not.toHaveBeenCalled();
-    expect(redisClient.set).toHaveBeenCalledTimes(1);
-    expect(redisClient.set).toHaveBeenCalledWith(
-      `auth:apple-signin-token:${identityTokenDigest('a-token')}`,
-      '1',
-      { nx: true, ex: 900 }
-    );
-  });
-
-  it('derives the identity token record expiry from the token expiry', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({
-        sub: 'apple-sub-1',
-        email: 'user@example.com',
-        email_verified: true,
-        exp: Math.floor(Date.now() / 1000) + 300,
-      })
-    );
-
-    await verifyNativeAppleIdToken('a-token');
-    const options = jest.mocked(redisClient.set).mock.calls[0][2] as { nx: boolean; ex: number };
-    expect(options.nx).toBe(true);
-    expect(options.ex).toBeLessThanOrEqual(600);
-    expect(options.ex).toBeGreaterThan(590);
-  });
-
-  it('refuses a second acceptance of the same identity token', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({
-        sub: 'apple-sub-1',
-        email: 'user@example.com',
-        email_verified: true,
-        exp: Math.floor(Date.now() / 1000) + 300,
-      })
-    );
-    // First exchange stores the record; the repeat finds it already present.
-    jest.mocked(redisClient.set).mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
-
-    await verifyNativeAppleIdToken('a-token');
-
-    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(
-      'Apple ID token already used'
-    );
-  });
-
-  it('refuses the sign-in when the identity token record cannot be written', async () => {
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({ sub: 'apple-sub-1', email: 'user@example.com', email_verified: true })
-    );
-    jest.mocked(redisClient.set).mockRejectedValue(new Error('upstash unreachable'));
-
-    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NonceStoreUnavailableError);
-  });
-
-  it('refuses an identity token the nonce path already accepted when it arrives without a nonce', async () => {
-    const rawNonce = 'cross-path-raw-nonce';
-    mockVerifyAppleJwtWithJwks.mockResolvedValue(
-      applePayload({
-        sub: 'apple-sub-1',
-        email: 'user@example.com',
-        email_verified: true,
-        nonce: createHash('sha256').update(rawNonce).digest('hex'),
-        exp: Math.floor(Date.now() / 1000) + 300,
-      })
-    );
-    // The nonce acceptance commits, then the repeat finds the token record present.
-    mockAcceptanceTransaction(async () => ['OK', 'OK']);
-    jest.mocked(redisClient.set).mockResolvedValue(null);
-
-    await verifyNativeAppleIdToken('a-token', rawNonce);
-
-    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    // Every nonce-bearing Apple assertion now requires the caller's raw nonce even before the
-    // rollout deadline, so replaying it without a nonce fails closed immediately.
     await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow('Apple nonce missing');
   });
 });

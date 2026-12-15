@@ -4,6 +4,7 @@ import {
   ChatGptSharingLimitCodeSchema,
   type ChatGptSharingLimitCode,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import type { UpstreamStreamError } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type { OpenRouterUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -29,8 +30,8 @@ import type OpenAI from 'openai';
 type ResponsesApiEvent = {
   type: string;
   sequence_number?: number;
-  code?: unknown;
-  error?: { code?: unknown } | null;
+  code?: OpenAI.Responses.ResponseErrorEvent['code'];
+  error?: UpstreamStreamError | null;
   response?: OpenAI.Responses.Response & ResponseMetadata & { usage?: OpenRouterUsage | null };
   item?: unknown;
 } & ResponseMetadata;
@@ -54,7 +55,7 @@ export async function rewriteModelResponse_Responses({
   onUpstreamErrorCode,
 }: RewriteResponseParams & { onUpstreamErrorCode?: (code: ChatGptSharingLimitCode) => void }) {
   const headers = getOutputHeaders(response);
-  function captureErrorCode(value: unknown) {
+  function captureErrorCode(value: UpstreamStreamError['code']) {
     if (usageContext.provider !== OPENAI_CHATGPT_PROVIDER_ID) return;
     const code = ChatGptSharingLimitCodeSchema.safeParse(value);
     if (code.success) onUpstreamErrorCode?.(code.data);

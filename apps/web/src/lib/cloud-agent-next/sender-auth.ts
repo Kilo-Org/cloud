@@ -49,14 +49,14 @@ function resolveSender(url: string, route: 'trpc' | 'internal'): ResolvedSender 
   if (
     route === 'trpc' &&
     isOutsideVercel(process.env) &&
-    localWorkerOrigin !== null &&
-    url === localWorkerOrigin &&
     // Exactly the receiver's local issuer: the isolated dev-stack STS whose local `web` workload
     // identity holds the prepare grant. Any other loopback STS URL is a different issuer the
     // receiver does not recognize.
     isLocalStsIssuer(getEnvVariable('STS_URL'))
   ) {
-    if (!isWebStsWorkload()) throw new Error('Cloud Agent Next STS requires the Web workload');
+    if (!isWebStsWorkload() || url !== localWorkerOrigin) {
+      throw new Error('Cloud Agent Next STS requires the Web workload and canonical local URL');
+    }
     return 'local-sts';
   }
   return 'legacy';

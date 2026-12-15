@@ -193,6 +193,23 @@ describe('Cloud Agent Next Web sender', () => {
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
+  it.each(['https://cloud-agent-next.example.test', 'http://localhost:9999'])(
+    'refuses a noncanonical local tRPC destination %s before reading credentials',
+    async url => {
+      const { mint, legacyRead, fetch, CloudAgentNextClient } = harness({
+        VERCEL: undefined,
+        VERCEL_ENV: undefined,
+        VERCEL_TARGET_ENV: undefined,
+        STS_URL: 'http://localhost:8825',
+        CLOUD_AGENT_NEXT_API_URL: url,
+      });
+      await expect(prepare(new CloudAgentNextClient(userBearer))).rejects.toThrow();
+      expect(mint).not.toHaveBeenCalled();
+      expect(legacyRead).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
   it('answers an unavailable local prepare mint as retryable without contacting the Worker', async () => {
     const { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient } = harness({
       VERCEL: undefined,

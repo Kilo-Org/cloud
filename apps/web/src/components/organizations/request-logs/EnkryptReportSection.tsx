@@ -20,16 +20,6 @@ type Scan = EnkryptInputScanReport | EnkryptOutputScanReport;
 type Settings = NonNullable<EnkryptGuardrailReport['settings']>;
 type DetectorSetting = Settings['detectors'][number];
 
-const ARCHIVED_PII_ENTITY_LABELS: Record<
-  NonNullable<DetectorSetting['pii_entities']>[number],
-  string
-> = {
-  pii: 'Personal data',
-  secrets: 'Credentials and secrets',
-  ip_address: 'IP addresses',
-  url: 'URLs',
-};
-
 const VERDICTS: Record<Verdict, { label: string; tone: StepTone }> = {
   skip: { label: 'Not gated', tone: 'skipped' },
   allow: { label: 'Allowed', tone: 'selected' },
@@ -92,9 +82,6 @@ const NOT_SCANNED_REASON_LABELS: Record<
 function detectorNote(setting: DetectorSetting): string | null {
   if (setting.pii_groups) {
     return setting.pii_groups.map(group => PII_GROUP_DETAILS[group].label).join(', ');
-  }
-  if (setting.pii_entities) {
-    return setting.pii_entities.map(entity => ARCHIVED_PII_ENTITY_LABELS[entity]).join(', ');
   }
   if (setting.banned_keyword_count !== undefined) {
     return `${setting.banned_keyword_count} keywords`;

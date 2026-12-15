@@ -103,22 +103,6 @@ describe('EnkryptReportSection configured PII detector', () => {
       'API keys, Credentials, Personal information, Contact information'
     );
   });
-
-  it('preserves the labels of archived PII entities', () => {
-    const document = renderReport({
-      ...report(timedOutScan),
-      settings: {
-        status: 'ready',
-        detectors: [
-          { detector: 'pii', action: 'log', pii_entities: ['pii', 'secrets', 'ip_address', 'url'] },
-        ],
-      },
-    });
-
-    expect(document.body.textContent).toContain(
-      'Personal data, Credentials and secrets, IP addresses, URLs'
-    );
-  });
 });
 
 describe('EnkryptReportSection scan card', () => {

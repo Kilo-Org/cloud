@@ -126,26 +126,6 @@ describe('resolveEnkryptInputGuardrail', () => {
     });
   });
 
-  it('uses the recommended groups when none were configured and keeps the blocking action', () => {
-    const detectors = {
-      ...createDefaultEnkryptInputDetectors(),
-      pii: { enabled: true, action: 'block', entities: ['secrets'] },
-    };
-    expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toEqual({
-      status: 'ready',
-      detectors: {
-        injection_attack: { enabled: true, need_explanation: false },
-        pii: {
-          enabled: true,
-          entities: [],
-          groups: ['api_key', 'credentials'],
-          exclude: ['password'],
-        },
-      },
-      blockingDetectors: ['pii'],
-    });
-  });
-
   it('keeps blocking prompt injection saved before it had an action', () => {
     const { injection_attack, ...others } = createDefaultEnkryptInputDetectors();
     const detectors = { ...others, injection_attack: { enabled: injection_attack.enabled } };

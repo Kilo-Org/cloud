@@ -945,7 +945,7 @@ const enkryptPiiBlockedDetails: RequestLogDetails = {
           status: 'ready',
           detectors: [
             { detector: 'injection_attack', action: 'log' },
-            { detector: 'pii', action: 'block', pii_entities: ['pii', 'secrets'] },
+            { detector: 'pii', action: 'block', pii_groups: ['api_key', 'credentials'] },
           ],
         },
         verdict: 'block',

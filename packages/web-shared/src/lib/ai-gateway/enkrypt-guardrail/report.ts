@@ -27,8 +27,6 @@ const DetectorSettingsSchema = z.object({
   detector: DetectorIdSchema,
   action: z.enum(['block', 'log']),
   pii_groups: z.array(EnkryptPiiGroupSchema).optional(),
-  /** Archived reports from before group selection. */
-  pii_entities: z.array(z.enum(['pii', 'secrets', 'ip_address', 'url'])).optional(),
   banned_keyword_count: z.number().optional(),
   topic_count: z.number().optional(),
   policy_format: z.enum(['rules', 'text']).optional(),

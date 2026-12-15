@@ -218,8 +218,8 @@ import {
   ALL_REPO_IDS,
 } from '@/lib/github/open-pull-request-counts';
 import { GitHubOrganizationInstallationLookupInputSchema } from '@/lib/admin/github-installation-lookup-input';
-import { anonymousSafetyIdentifierInput } from '@/lib/admin/anonymous-safety-identifier-input';
-import { lookupAnonymousSafetyIdentifier } from '@/lib/admin/anonymous-safety-identifier-lookup';
+import { safetyIdentifierInput } from '@/lib/admin/safety-identifier-input';
+import { lookupSafetyIdentifier } from '@/lib/admin/safety-identifier-lookup';
 import { lookupGitHubOrganizationInstallation } from '@/lib/admin/github-installation-lookup';
 import { GitHubInstallationUninstallInputSchema } from '@/lib/admin/github-installation-uninstall-input';
 import { uninstallGitHubOrganizationInstallation } from '@/lib/admin/github-installation-uninstall';
@@ -715,21 +715,21 @@ export const adminRouter = createTRPCRouter({
       canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
     };
   }),
-  lookupAnonymousSafetyIdentifier: adminProcedure
+  lookupSafetyIdentifier: adminProcedure
     .meta({
       adminAudit: {
         kind: 'exempt',
         reason: 'Mutation-typed read to keep IPs and safety identifiers out of request URLs',
       },
     })
-    .input(anonymousSafetyIdentifierInput)
+    .input(safetyIdentifierInput)
     .mutation(async ({ input }) => {
       try {
-        return await lookupAnonymousSafetyIdentifier(input);
+        return await lookupSafetyIdentifier(input);
       } catch {
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
-          message: 'Anonymous safety identifier lookup failed',
+          message: 'Safety identifier lookup failed',
         });
       }
     }),

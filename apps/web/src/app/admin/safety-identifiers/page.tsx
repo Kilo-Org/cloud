@@ -2,17 +2,19 @@
 
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { ArrowUpRight, Globe, UserRound } from 'lucide-react';
+import Link from 'next/link';
 import { CopyTextButton } from '@/components/admin/CopyEmailButton';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { anonymousSafetyIdentifierInput } from '@/lib/admin/anonymous-safety-identifier-input';
+import { safetyIdentifierInput } from '@/lib/admin/safety-identifier-input';
 import { useTRPC } from '@/lib/trpc/utils';
 import AdminPage from '../components/AdminPage';
 
 const fields = [
-  ['ip', 'IP address'],
   ['openRouterUpstream', 'OpenRouter upstream'],
   ['openRouterDownstream', 'OpenRouter downstream'],
   ['vercelDownstream', 'Vercel downstream'],
@@ -23,25 +25,23 @@ export default function SafetyIdentifiersPage() {
   const [value, setValue] = useState('');
   const [invalid, setInvalid] = useState(false);
   const lookup = useMutation(
-    trpc.admin.lookupAnonymousSafetyIdentifier.mutationOptions({ gcTime: 0, retry: false })
+    trpc.admin.lookupSafetyIdentifier.mutationOptions({ gcTime: 0, retry: false })
   );
-  const result = lookup.data;
 
   return (
     <AdminPage
       breadcrumbs={
         <BreadcrumbItem>
-          <BreadcrumbPage>Anonymous Safety IDs</BreadcrumbPage>
+          <BreadcrumbPage>Safety Identifiers</BreadcrumbPage>
         </BreadcrumbItem>
       }
     >
       <div className="flex w-full min-w-0 max-w-3xl flex-col gap-6">
         <div className="space-y-2">
-          <h1 className="text-2xl font-bold">Anonymous safety identifiers</h1>
+          <h1 className="text-2xl font-bold">Safety identifiers</h1>
           <p id="lookup-help" className="text-muted-foreground text-sm">
-            Look up an OpenRouter upstream, OpenRouter downstream, or Vercel downstream ID. Enter an
-            exact IP address to see all three. A match shows the IDs derived from that address, not
-            whether it made an anonymous request.
+            Search users and anonymous IPs by OpenRouter or Vercel safety ID. Enter an exact IP
+            address to see its anonymous identifiers.
           </p>
         </div>
         <form
@@ -49,7 +49,7 @@ export default function SafetyIdentifiersPage() {
           onSubmit={event => {
             event.preventDefault();
             if (lookup.isPending) return;
-            const input = anonymousSafetyIdentifierInput.safeParse(value);
+            const input = safetyIdentifierInput.safeParse(value);
             setInvalid(!input.success);
             if (input.success) lookup.mutate(input.data);
           }}
@@ -82,29 +82,80 @@ export default function SafetyIdentifiersPage() {
             </p>
           )}
         </form>
-        <div aria-live="polite" className="text-sm">
+        <div aria-live="polite" className="space-y-4 text-sm">
           {lookup.isError && <p className="text-destructive">Lookup failed. Try again.</p>}
-          {result === null && (
+          {lookup.data?.length === 0 && (
             <p>
               No match in the index. Recent IPs may still be waiting for the scheduled backfill.
             </p>
           )}
-          {result && (
-            <dl className="divide-border divide-y rounded-md border px-4">
-              {fields.map(([key, label]) => (
-                <div key={key} className="flex flex-col gap-1 py-3">
-                  <dt className="text-muted-foreground">
-                    {label}
-                    {result[key] === lookup.variables && ' (matched)'}
-                  </dt>
-                  <dd className="flex items-center gap-2">
-                    <code className="break-all">{result[key]}</code>
-                    <CopyTextButton text={result[key]} description={`Copy ${label}`} />
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          )}
+          {lookup.data?.map(result => (
+            <Card key={result.kind === 'user' ? `user:${result.id}` : `ip:${result.ip}`}>
+              <CardHeader>
+                {result.kind === 'user' ? (
+                  <>
+                    <CardTitle className="flex items-center gap-2">
+                      <UserRound className="size-4" />
+                      User account
+                    </CardTitle>
+                    <Link
+                      href={`/admin/users/${encodeURIComponent(result.id)}`}
+                      className="text-link inline-flex w-fit items-center gap-1 break-all hover:underline"
+                    >
+                      {result.email}
+                      <ArrowUpRight className="size-4 shrink-0" />
+                    </Link>
+                    <div className="text-muted-foreground flex items-center gap-2">
+                      <code className="break-all">{result.id}</code>
+                      <CopyTextButton text={result.id} description="Copy user ID" />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <CardTitle className="flex items-center gap-2">
+                      <Globe className="size-4" />
+                      Anonymous IP
+                    </CardTitle>
+                    <div className="flex items-center gap-2">
+                      <code className="break-all">{result.ip}</code>
+                      <CopyTextButton text={result.ip} description="Copy IP address" />
+                    </div>
+                    <p className="text-muted-foreground">
+                      These IDs are derived from the IP address. A match doesn’t confirm anonymous
+                      activity.
+                    </p>
+                  </>
+                )}
+              </CardHeader>
+              <CardContent>
+                <dl className="divide-border divide-y border-t">
+                  {fields.map(([key, label]) => {
+                    const id = result[key];
+                    return (
+                      <div key={key} className="flex flex-col gap-1 py-3 last:pb-0">
+                        <dt className="text-muted-foreground">
+                          {label}
+                          {id === lookup.variables && (
+                            <span className="text-foreground ml-2 font-medium">Matched</span>
+                          )}
+                        </dt>
+                        <dd className="flex items-center gap-2">
+                          {id ? (
+                            <>
+                              <code className="break-all">{id}</code>
+                              <CopyTextButton text={id} description={`Copy ${label}`} />
+                            </>
+                          ) : (
+                            <span className="text-muted-foreground">Not available</span>
+                          )}
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              </CardContent>
+            </Card>
+          ))}
         </div>
       </div>
     </AdminPage>

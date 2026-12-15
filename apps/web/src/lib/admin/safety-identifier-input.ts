@@ -1,6 +1,6 @@
 import * as z from 'zod';
 
-export const anonymousSafetyIdentifierInput = z
+export const safetyIdentifierInput = z
   .string()
   .trim()
   .pipe(

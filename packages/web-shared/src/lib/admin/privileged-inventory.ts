@@ -143,7 +143,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
 
 const adminRootPolicies: Record<string, AdminAreaPolicy> = {
   getPermissions: { read: 'platform_read', write: 'platform_write', target: 'none' },
-  lookupAnonymousSafetyIdentifier: {
+  lookupSafetyIdentifier: {
     read: 'platform_read',
     write: 'platform_read',
     target: 'none',

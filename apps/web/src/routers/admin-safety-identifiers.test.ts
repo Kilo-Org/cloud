@@ -43,10 +43,10 @@ it('indexes IPs only on authorized runs and resolves every gateway format for ad
   await db.insert(http_ip).values(ips.map(ip => ({ http_ip: ip })));
   const admin = await insertTestUser({ is_admin: true });
   const caller = await createSessionCallerForUser(admin.id);
-  const lookup = caller.admin.lookupAnonymousSafetyIdentifier;
+  const lookup = caller.admin.lookupSafetyIdentifier;
   const url = 'http://localhost/api/cron/backfill-anonymous-safety-identifiers';
   expect((await GET(new Request(url))).status).toBe(401);
-  expect(await lookup(ips[0])).toBeNull();
+  expect(await lookup(ips[0])).toEqual([]);
   const response = await GET(
     new Request(url, { headers: { authorization: 'Bearer synthetic-cron-secret' } })
   );
@@ -58,22 +58,64 @@ it('indexes IPs only on authorized runs and resolves every gateway format for ad
     const openRouterUpstream = createHash('sha256')
       .update(`synthetic-org-${openRouterDownstream}-${openRouterDownstream}`)
       .digest('hex');
-    const expected = { ip, openRouterUpstream, openRouterDownstream, vercelDownstream };
-    for (const value of Object.values(expected))
+    const expected = [
+      { kind: 'anonymous', ip, openRouterUpstream, openRouterDownstream, vercelDownstream },
+    ];
+    for (const value of [ip, openRouterUpstream, openRouterDownstream, vercelDownstream]) {
       expect(await lookup(` ${value} `)).toEqual(expected);
+    }
     expect(await lookup(openRouterUpstream.toUpperCase())).toEqual(expected);
     expect(await lookup(Buffer.from(vercelDownstream, 'base64').toString('base64url'))).toEqual(
       expected
     );
   }
-  expect(await lookup('0'.repeat(64))).toBeNull();
+  expect(await lookup('0'.repeat(64))).toEqual([]);
   await expect(lookup('partial')).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+  // The two sources are independently indexed. A match in one must not hide the other.
+  const ip = ips[0];
+  const sharedId = gatewayId(ip, OPENROUTER);
+  const user = await insertTestUser({
+    signup_ip: ip,
+    openrouter_downstream_safety_identifier: sharedId,
+  });
+  expect(await lookup(sharedId)).toMatchObject([
+    { kind: 'user', id: user.id, openRouterUpstream: null, vercelDownstream: null },
+    { kind: 'anonymous', ip },
+  ]);
+  expect(await lookup(ip)).toMatchObject([{ kind: 'anonymous', ip }]);
+});
+
+it('finds a registered account by any stored identifier without an IP record', async () => {
+  const admin = await insertTestUser({ is_admin: true });
+  const caller = await createSessionCallerForUser(admin.id);
+  const openRouterUpstream = 'f'.repeat(64);
+  const openRouterDownstream = createHash('sha256').update('account-openrouter').digest('base64');
+  const vercelDownstream = createHash('sha256').update('account-vercel').digest('base64');
+  const user = await insertTestUser({
+    id: 'oauth/test-lookup',
+    openrouter_upstream_safety_identifier: openRouterUpstream,
+    openrouter_downstream_safety_identifier: openRouterDownstream,
+    vercel_downstream_safety_identifier: vercelDownstream,
+  });
+  for (const id of [openRouterUpstream, openRouterDownstream, vercelDownstream]) {
+    expect(await caller.admin.lookupSafetyIdentifier(id)).toEqual([
+      {
+        kind: 'user',
+        id: user.id,
+        email: user.google_user_email,
+        openRouterUpstream,
+        openRouterDownstream,
+        vercelDownstream,
+      },
+    ]);
+  }
 });
 
 it('denies non-admin lookups', async () => {
   const user = await insertTestUser({ is_admin: false });
   const caller = await createSessionCallerForUser(user.id);
-  await expect(caller.admin.lookupAnonymousSafetyIdentifier('192.0.2.1')).rejects.toThrow(
+  await expect(caller.admin.lookupSafetyIdentifier('192.0.2.1')).rejects.toThrow(
     'Admin access required'
   );
 });

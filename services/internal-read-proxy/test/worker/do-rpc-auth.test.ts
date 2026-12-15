@@ -320,6 +320,15 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
     expect(await verifyDoRpcAuth(keyedEnv, input)).toEqual({ mode: 'refused' });
   });
 
+  it.each(['production', 'staging', ''])(
+    'reports unavailable when there is no key in %j',
+    async ENVIRONMENT => {
+      expect(await verifyDoRpcAuth({ ...keylessEnv, ENVIRONMENT }, input)).toEqual({
+        mode: 'unavailable',
+      });
+    }
+  );
+
   it('fails closed as unavailable on a present-but-malformed key (incl. the old 16-char floor)', async () => {
     for (const bad of ['short', '0123456789abcdef', ' '.repeat(40)]) {
       const badEnv: Env = { ...keylessEnv, IRP_DO_RPC_HMAC_KEY: bad };

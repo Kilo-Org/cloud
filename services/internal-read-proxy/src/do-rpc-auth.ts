@@ -8,7 +8,7 @@ import { readDoRpcHmacSecrets, type DoRpcHmacSecrets } from './upstream';
  * Token: `base64url(HMAC-SHA256(keyBytes, "v1\n<Class>\n<method>\n<objectIdentity>\n<bucket>"))`
  * where `bucket = floor(nowMs / 30000)`. The previous and next buckets are accepted (±30s skew).
  *
- * An absent token is refused whenever a key is provisioned.
+ * Only development can call without a token when no key is provisioned.
  * - A presented token is NEVER accepted unverified: while no key resolves it is `unavailable`,
  *   and a malformed token or a token that fails verification is `refused` before any mutation.
  * - A present-but-malformed key, a secret-bundle transport failure, or a bundle read slower
@@ -153,7 +153,7 @@ function logAuth(
 /**
  * Signs one DO RPC call from this Worker's provisioned key (previous-only provisioning signs
  * with the previous key, which the verifier accepts during rotation). Returns `undefined`
- * when no usable key resolves. The DO refuses unsigned calls whenever a key is provisioned.
+ * when no usable key resolves. Only a keyless development DO accepts unsigned calls.
  */
 export async function signDoRpcCall(
   env: Env,
@@ -218,8 +218,12 @@ export async function verifyDoRpcAuth(
   );
   if (auth === undefined) {
     if (keys.length === 0) {
-      logAuth('legacy', className, method, 'secret_missing');
-      return { mode: 'legacy', reason: 'secret_missing' };
+      if (env.ENVIRONMENT === 'development') {
+        logAuth('legacy', className, method, 'secret_missing');
+        return { mode: 'legacy', reason: 'secret_missing' };
+      }
+      logAuth('unavailable', className, method, 'secret_missing');
+      return { mode: 'unavailable' };
     }
     logAuth('refused', className, method, 'absent_enforced');
     return { mode: 'refused' };

@@ -2141,8 +2141,8 @@ export const organizationAdminRouter = createTRPCRouter({
       const catalogIds = organizationsWithKiloPassTiers.some(
         org => org.settings.model_allow_list?.length
       )
-        ? [...(await getModelIdToProviderSlugsIndex()).keys()]
-        : [];
+        ? new Set((await getModelIdToProviderSlugsIndex()).keys())
+        : new Set<string>();
 
       return {
         organizations: organizationsWithKiloPassTiers.map(organization => ({

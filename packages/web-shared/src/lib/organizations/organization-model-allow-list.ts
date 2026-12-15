@@ -5,9 +5,9 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 /*
  * An enterprise organization's model access is enforced from `model_allow_list`: a model that
  * model policy covers is admitted at the organization level only when its normalized id is on the
- * list. The list is authoritative whatever `disable_new_models` says; `model_deny_list` is derived
- * from it for display, older clients and writers, which read it to tell disabled models from ones
- * the organization has not seen yet, and is not consulted for access while the list applies. The provider
+ * list. The list is authoritative whatever `disable_new_models` says. The legacy deny list also
+ * records previously seen IDs so a pending catalog addition is distinguishable from a deliberate
+ * restriction. It does not override an initialized allow list for a model decision. The provider
  * sync and the settings router maintain the list; see
  * `apps/web/src/lib/organizations/model-allow-list.ts`.
  * Public custom LLMs are covered like any other catalog model, so one is admitted only once the
@@ -17,6 +17,31 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 /** An empty array is initialized and admits no models on the organization baseline. */
 export function readModelAllowList(settings: OrganizationSettings): readonly string[] | undefined {
   return Array.isArray(settings.model_allow_list) ? settings.model_allow_list : undefined;
+}
+
+/**
+ * Whether the organization has restricted models or providers, not whether a particular model
+ * can run. A new model on neither list is unavailable until sync but isn't an admin restriction.
+ * Use the recorded history to identify known exclusions, with the allow list winning conflicts.
+ * Reports can scope exclusions to the current catalog; Auto and the pickers use saved policy
+ * without fetching a snapshot or mistaking a member-filtered picker for the full catalog.
+ */
+export function hasActiveOrganizationModelPolicy(
+  settings: OrganizationSettings | undefined,
+  catalogIds?: ReadonlySet<string>
+): boolean {
+  if (!settings) return false;
+  if (settings.provider_allow_list !== undefined) return true;
+  const stored = readModelAllowList(settings);
+  if (stored?.length === 0) return true;
+  const history = settings.model_deny_list ?? [];
+  if (!stored) return history.length > 0;
+  if (history.length === 0) return false;
+  const allowed = new Set(stored.map(normalizeModelId));
+  return history.some(entry => {
+    const id = normalizeModelId(entry);
+    return !allowed.has(id) && (!catalogIds || catalogIds.has(id));
+  });
 }
 
 /**

@@ -477,6 +477,7 @@ describe('organization sub-organizations router', () => {
     expect(alpha?.organizationRestrictions).toEqual({
       enforcement: 'inactive_plan',
       modelDenyListSource: 'legacy',
+      pendingAutoEnableCount: null,
       configured: {
         providerAllowList: ['openai'],
         modelAllowList: null,

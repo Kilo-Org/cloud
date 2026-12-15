@@ -1302,7 +1302,18 @@ describe('organization admin router', () => {
         settings: { model_allow_list: ['a/x:free', 'b/y'], model_deny_list: ['a/x'] },
         active: false,
       },
-      { name: 'partial', settings: { model_allow_list: ['a/x', 'gone/id'] }, active: true },
+      { name: 'pending', settings: { model_allow_list: ['a/x', 'gone/id'] }, active: false },
+      { name: 'downgraded', settings: { model_allow_list: ['a/x'] }, teams: true, active: false },
+      {
+        name: 'partial',
+        settings: { model_allow_list: ['a/x'], model_deny_list: ['b/y:free'] },
+        active: true,
+      },
+      {
+        name: 'retired only',
+        settings: { model_allow_list: ['a/x', 'b/y'], model_deny_list: ['retired/id'] },
+        active: false,
+      },
       { name: 'empty', settings: { model_allow_list: [] }, active: true },
       { name: 'uninitialized', settings: { model_deny_list: [] }, active: false },
       { name: 'legacy', settings: { model_deny_list: ['b/y'] }, active: true },
@@ -1323,8 +1334,14 @@ describe('organization admin router', () => {
       ])
     );
     try {
-      for (const { name, settings } of cases) {
-        const org = await createTestOrganization(`${prefix} ${name}`, adminUser.id, 0, settings);
+      for (const { name, settings, teams } of cases) {
+        const org = await createTestOrganization(
+          `${prefix} ${name}`,
+          adminUser.id,
+          0,
+          settings,
+          teams ?? false
+        );
         ids.push(org.id);
       }
       const list = () =>

@@ -161,7 +161,6 @@ beforeEach(() => {
     ...process.env,
     EXA_API_KEY: 'synthetic-exa-key',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
-    USAGE_PUBLISHER_AUTH: 'legacy',
   });
   afterCallbacks = [];
   queued.length = 0;

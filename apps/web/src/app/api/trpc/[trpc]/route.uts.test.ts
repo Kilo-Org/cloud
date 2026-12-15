@@ -606,7 +606,6 @@ describe('/api/trpc managed personal history', () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       CLOUD_AGENT_NEXT_API_URL: origin,
-      CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH: 'legacy',
     });
     upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const { pathname } = new URL(String(input));

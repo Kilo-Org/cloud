@@ -35,6 +35,7 @@ function parseShard(argv) {
     if (arg === '--') {
       continue;
     } else if (arg === '--shard') {
+      if (index + 1 >= argv.length) throw new Error('missing value for --shard');
       value = argv[++index];
     } else if (arg.startsWith('--shard=')) {
       value = arg.slice('--shard='.length);

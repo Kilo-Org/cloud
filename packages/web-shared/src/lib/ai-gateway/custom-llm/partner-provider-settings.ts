@@ -13,9 +13,9 @@ export function providerSettingsAllowPartner(
     [...providerIds].some(providerId => providerId.toLowerCase() === slug);
   if (allowedProviders && !names(allowedProviders)) return false;
   if (!provider) return true;
-  if (provider.only && !names(provider.only)) return false;
+  if (provider.only?.length && !names(provider.only)) return false;
   if (provider.ignore && names(provider.ignore)) return false;
-  if (provider.allow_fallbacks === false && provider.order && !names(provider.order)) {
+  if (provider.allow_fallbacks === false && provider.order?.length && !names(provider.order)) {
     return false;
   }
   // The partner bills its own pricing, which a price ceiling does not cover.

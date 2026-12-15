@@ -8,11 +8,8 @@ import {
   GOOGLE_CLIENT_ID,
   GOOGLE_IOS_CLIENT_ID,
 } from '@kilocode/web-shared/lib/config.server';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
-import { captureMessage } from '@sentry/nextjs';
 
 /** Thrown when a native (mobile) ID token fails verification — maps to 401 INVALID_TOKEN. */
 export class NativeIdTokenError extends Error {}
@@ -31,46 +28,6 @@ const TOKEN_CLOCK_SKEW_SECONDS = 300;
 // plus the acceptance skew after it.
 const NONCE_TTL_CAP_SECONDS = 10 * 60 + TOKEN_CLOCK_SKEW_SECONDS;
 const APPLE_TOKEN_LIFETIME_SECONDS = 10 * 60;
-
-/**
- * End instant for the transition window: the nonce requirement applies from
- * this instant onward. Before it, the deployment can enable a runtime toggle
- * (below) to keep accepting earlier request shapes. Unset (or passed) ⇒ the
- * requirement applies unconditionally. Read per call so a deployment can
- * change it without a redeploy.
- */
-function relaxedPathEnd(): Date | null {
-  const raw = getEnvVariable('NATIVE_APPLE_NONCE_REQUIRED_SINCE');
-  if (!raw) return null;
-  const parsed = new Date(raw);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
-/**
- * Deployment switch for the transition window: while enabled and before the
- * end instant, the nonce requirement is deferred. It reads as false whenever
- * the check cannot complete, so the requirement stays active by default.
- */
-const RELAXED_NONCE_PATH_TOGGLE = 'native-apple-signin-nonce-relaxed-path';
-
-async function relaxedNoncePathAllowed(): Promise<boolean> {
-  const end = relaxedPathEnd();
-  if (!end || end <= new Date()) return false;
-  // Local verification runs without PostHog credentials opt in explicitly;
-  // the toggle still governs every other environment.
-  if (
-    process.env.NODE_ENV === 'development' &&
-    process.env.VERCEL_ENV === undefined &&
-    getEnvVariable('NATIVE_APPLE_NONCE_TRANSITION_LOCAL') === 'true'
-  ) {
-    return true;
-  }
-  try {
-    return await isReleaseToggleEnabled(RELAXED_NONCE_PATH_TOGGLE);
-  } catch {
-    return false;
-  }
-}
 
 /** Returns true when the error carries an HTTP response from Google's servers,
  *  as opposed to a network or infrastructure failure. */
@@ -194,19 +151,6 @@ function legacyAppleTokenRecordKey(idToken: string): string {
   return `auth:apple-signin-token:${tokenRecordDigest(idToken)}`;
 }
 
-async function recordSingleUseAppleToken(idToken: string, exp: number | undefined): Promise<void> {
-  // During the transition both keys are written: a token accepted just
-  // before the key changed is still refused on replay, and a re-encoded
-  // signature finds the signing-input record either way. A token string
-  // without segments keys identically under both, so it writes once.
-  await recordSingleUseKeys({
-    recordKeys: [...new Set([legacyAppleTokenRecordKey(idToken), appleTokenRecordKey(idToken)])],
-    ttlSeconds: recordTtlSeconds(exp, NONCE_TTL_CAP_SECONDS),
-    storeUnavailableMessage: 'Apple token record unavailable',
-    alreadyUsedMessage: 'Apple ID token already used',
-  });
-}
-
 /**
  * Consume both acceptance records of one nonce-bound sign-in in a single
  * transaction, so a store fault commits neither of them: the caller can retry
@@ -271,19 +215,7 @@ export async function verifyNativeAppleIdToken(
   // Each digest is accepted once: the record below exists only for a digest that
   // is not yet present, and it expires with the token.
   if (nonce === undefined || nonce === '') {
-    // Compatibility never discards a nonce the signed token actually
-    // carries: only a genuinely nonce-less assertion may use the relaxed
-    // path, and every nonce-bearing assertion requires proof of it.
-    if (typeof payload.nonce === 'string' && payload.nonce !== '') {
-      throw new NativeIdTokenError('Apple nonce missing');
-    }
-    if (!(await relaxedNoncePathAllowed())) {
-      throw new NativeIdTokenError('Apple nonce missing');
-    }
-    captureMessage('native_apple_nonce_legacy_count: 1');
-    const identity = appleIdentityFromPayload(payload);
-    await recordSingleUseAppleToken(idToken, payload.exp);
-    return identity;
+    throw new NativeIdTokenError('Apple nonce missing');
   }
 
   const expectedNonce = createHash('sha256').update(nonce).digest('hex');
@@ -292,10 +224,6 @@ export async function verifyNativeAppleIdToken(
   }
 
   const identity = appleIdentityFromPayload(payload);
-  // Both acceptance records commit together, so a store fault leaves neither
-  // of them spent and the caller can retry the same request. The identity
-  // token record is shared with the path that accepts a token without a nonce,
-  // so one token signs in once whichever path accepted it first.
   await recordSingleUseAppleNonceAcceptance(expectedNonce, idToken, payload.exp);
   return identity;
 }
@@ -320,7 +248,7 @@ async function recordSingleUseGoogleToken(
   expiresAt: number | undefined
 ): Promise<void> {
   // Both the legacy whole-token key and the signing-input key, atomically:
-  // see recordSingleUseAppleToken.
+  // keep replay protection across deployments that still use the whole-token key.
   await recordSingleUseKeys({
     recordKeys: [
       ...new Set([

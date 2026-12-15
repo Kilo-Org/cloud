@@ -124,7 +124,6 @@ describe('a dual-phase edge keeps its legacy credential in production', () => {
   const edges = [
     ['uptime_probe', 'UPTIME_PROBE_RECEIVER_AUTH'],
     ['code_review_health', 'CODE_REVIEW_HEALTH_RECEIVER_AUTH'],
-    ['dispatch_health', 'DISPATCH_HEALTH_RECEIVER_AUTH'],
   ] as const;
 
   beforeEach(() => {

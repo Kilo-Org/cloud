@@ -41,8 +41,6 @@ What counts as a local Web deployment differs by subsystem, and no single local-
 
 ### Personal Session Ingest
 
-- `SESSION_INGEST_UTS_RENAME_NOTIFY` - On the Session Ingest worker, set to `legacy-and-uts` before enabling the matching Web issuer. Unset or any other value leaves the route on its existing credential and keeps the scope out of the resource metadata. [WORKER]
-
 In confirmed production Web sends the `session-ingest:session-rename.notify` service bearer beside the UTS browser bearer. The receiver requires both proofs and advertises the scoped arm only when its STS verifier is configured. Verify the current scoped UTS browser session, the issuer’s Session Ingest resource, and the receiver’s UTS feed and acceptance. `SESSION_INGEST_WORKER_URL` must equal the registered Session Ingest origin. An eligible request fails rather than falling back if the selected session, issuer, or receiver cannot serve it. Organization sessions, bearer clients, and in-process callers keep their existing credentials. The receiver relays a personal rename only while the notification title equals the title committed in SQL and the session is the caller’s own personal row.
 
 ### UTS account import
@@ -83,25 +81,13 @@ or `legacy` keeps the bearer, `dual` also accepts the token, `sts` accepts only 
 
 ### Cloud agent dispatch health monitor
 
-`CLOUD_AGENT_DISPATCH_HEALTH_SECRET` is a dedicated server-only monitor credential for
-`GET /api/cloud-agent/dispatch-health`. `[SECRET]` The monitor must send
-`Authorization: Bearer <configured value>`. An unset or empty value disables access, and the
-endpoint accepts no other credential, including request parameters.
+Vercel production requires a `web:dispatch-health.read` STS token from the `web-health-check`
+Worker. The endpoint never reads the shared secret in production.
 
-For initial deployment or rotation, the owner adds a newly generated
-`CLOUD_AGENT_DISPATCH_HEALTH_SECRET` in Infisical under `/workloads/web` (else `/shared`), grants the `web` STS workload read, and
-coordinates the application deployment with the external monitor's header update.
-Verify the monitor after the deployment and header update. Only one configured
-secret is accepted; deployment and monitor configuration must agree.
-Keep credentials out of tracked defaults. For local monitor development, generate
-a separate value with `openssl rand -base64 32` and set it in the local environment;
-ordinary local startup does not require this credential.
-
-Production also accepts a scoped `web:dispatch-health.read` token from the `web-health-check`
-Worker, which probes this endpoint every minute. The legacy bearer stays accepted in production
-until that Worker's alerts are verified and the external monitor is disabled;
-`DISPATCH_HEALTH_RECEIVER_AUTH` selects the arm outside production only (unset, empty or `legacy`
-keeps the bearer, `dual` also accepts the token, `sts` accepts only the token).
+Outside production, `CLOUD_AGENT_DISPATCH_HEALTH_SECRET` is the server-only credential for
+`GET /api/cloud-agent/dispatch-health`. [SECRET] Send it as `Authorization: Bearer <configured value>`.
+An unset or empty value disables access. For local monitor development, generate a separate value
+with `openssl rand -base64 32`; ordinary local startup does not require this credential.
 
 ### Model health monitor
 
@@ -240,7 +226,7 @@ Confirmed Vercel production publishes LLM, Enkrypt, and Exa usage only with an S
 - `USAGE_WRITER_URL` - Complete LLM usage-writer endpoint (`/api/internal/usage/record`) used by the Cloudflare `usage-ingest` consumer. Production pins the Frankfurt-only `kilocode-app` writer. Development uses a loopback writer. The consumer derives the sibling Exa and Enkrypt writer endpoints by replacing the path suffix. No default. [SERVER]
 - `USAGE_WRITER_SECRET` - Removed. The Cloudflare `usage-ingest` consumer authenticates to the writer with STS in production and development. `[SECRET]`
 - Web usage record routes require each writer's scoped STS token in production. The token must match the writer's workload, route, and exact `x-usage-write-source`. Local and preview writers can still use the internal API secret instead. Do not send both credentials. [SERVER]
-- `*_RECEIVER_AUTH` - The six dual-phase switches apply only outside production: `UPTIME_PROBE_RECEIVER_AUTH`, `CODE_REVIEW_HEALTH_RECEIVER_AUTH`, `DISPATCH_HEALTH_RECEIVER_AUTH`, `KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH`, `KILOCLAW_INSTANCE_READY_RECEIVER_AUTH`, and `KILOCLAW_SCHEDULED_ACTIONS_RECEIVER_AUTH`. Unset, empty or `legacy` accepts the legacy credential; `dual` also accepts the scoped STS token; `sts` requires the token. Production accepts either credential on these six routes. Graduated receivers require STS in production; local and preview callers can still use legacy credentials on edges that support them. [SERVER]
+- `*_RECEIVER_AUTH` - The five dual-phase switches apply only outside production: `UPTIME_PROBE_RECEIVER_AUTH`, `CODE_REVIEW_HEALTH_RECEIVER_AUTH`, `KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH`, `KILOCLAW_INSTANCE_READY_RECEIVER_AUTH`, and `KILOCLAW_SCHEDULED_ACTIONS_RECEIVER_AUTH`. Unset, empty or `legacy` accepts the legacy credential; `dual` also accepts the scoped STS token; `sts` requires the token. Production accepts either credential on these five routes. Graduated receivers require STS in production; local and preview callers can still use legacy credentials on edges that support them. [SERVER]
 - `USAGE_WRITER_PROTECTION_BYPASS` - Optional target-writer deployment-protection automation bypass read by the Cloudflare `usage-ingest` consumer. When configured, it sends `x-vercel-protection-bypass`. Set it only when the target writer requires deployment protection. `[SECRET]`
 - `USAGE_INGEST_PUBLISH_SECRET` - Optional dedicated Bearer secret for the gateway usage publisher helper outside confirmed production; not used for STS requests. Must match the usage-ingest Worker's setting of the same name. Separate from `INTERNAL_API_SECRET` and user credentials. Use only a synthetic matching value in local fixtures. `[SECRET]`
 - `ENKRYPT_USAGE_QUEUE_ENABLED` - Removed. Enkrypt guardrail usage now always goes through the usage queue in every region, like queued LLM accounting; there is no rollout selector to turn it off at runtime. Every Enkrypt usage write is published once, in every region, as the bare Enkrypt usage record to the `/enkrypt-usage` path that replaces the documented `/usage` path of `USAGE_INGEST_URL`. It uses STS in confirmed production and `USAGE_INGEST_PUBLISH_SECRET` elsewhere, with the same retries and budget as queued LLM accounting. HTTP 202 writes nothing directly. A missing publisher configuration (an unpinned URL in confirmed production, or a missing secret or invalid URL elsewhere), a `not_sent` outcome before any request launches, or a missing request lifetime publishes nothing, and the write takes today's direct path (SFO handoff, then a local write; a local write in Frankfurt). Any failure after a send attempt logs `[enkrypt-guardrail] usage queue publication failed; record dropped` with the usage ID and reason, with no direct write, because the queue may already hold it. To stop new production queue selection, revert this source change and redeploy the gateway; already accepted work continues draining. Do not remove the `USAGE_INGEST_URL`/`USAGE_INGEST_PUBLISH_SECRET` variables or the Worker-side publisher secret while old code that still reads this selector could be running, and reinstate the selector only if rolling back to source that still reads it. [SERVER]
@@ -399,8 +385,6 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 - `GOOGLE_PLAY_RTDN_PUSH_SERVICE_ACCOUNT_EMAIL` - Expected service-account email for the Play RTDN Pub/Sub push OIDC token; the token `email` claim must match it. [SERVER]
 - `APPLE_APP_BUNDLE_ID` - iOS app bundle ID for Apple App Attest and Sign In verification. [SERVER]
 - `APPLE_JWKS_URL_OVERRIDE` - Apple JWKS endpoint override for local verification runs; applies only outside production deployments. [SERVER]
-- `NATIVE_APPLE_NONCE_REQUIRED_SINCE` - ISO 8601 instant; the native Apple sign-in nonce requirement applies from this instant onward. Before it, requests are accepted without the field while the `native-apple-signin-nonce-relaxed-path` release toggle is enabled. Unset, invalid, or past ⇒ the requirement applies unconditionally. [SERVER]
-- `NATIVE_APPLE_NONCE_TRANSITION_LOCAL` - When `true` in a development environment outside Vercel, the transition window opens without the release toggle, for local verification runs without PostHog credentials. [SERVER]
 - `NATIVE_ADMISSION_DEV_SENTINEL` - When `true`, non-production accepts the fixed device-attestation sentinel from devices that cannot attest (simulator, emulator without Play Services). Ignored when `NODE_ENV=production`. The mobile build reads the same name. [SERVER]
 - `GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` - Service account JSON key for Play Integrity API. `[SECRET]`
 - `GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME` - Android package name (`com.kilocode.kiloapp`), verified against the Play Integrity verdict. [SERVER]
@@ -727,9 +711,8 @@ Abrupt OOM/SIGKILL failures and synthetic session failure events are not capture
 - `PREVIEW_HOST_SUFFIX` - Hostname suffix the Cloud Agent Next Worker dispatches preview hosts under; a preview host is `p<port>-<workspace-uuid-hex>.<suffix>`. Unset or empty disables preview dispatch and the `/preview/open` hop, and the web app hides the preview button (it reads availability from the Worker's `getPreviewOptions`). The web app needs no preview setting. Production `wrangler.jsonc` sets `cloud-agent.kiloapps.ai`. `services/cloud-agent-next/.dev.vars.example` sets `localhost`. [SERVER]
 - `E2E_MODEL_VALIDATION_BASE_URL` - E2E-only base URL for Cloud Agent Next model validation. Only the deployed e2e Worker config sets it (`test/e2e/deploy/render-e2e-worker-config.mjs`), to point validation at the fake-LLM catalogue. It is honoured only when its origin equals the origin of `KILO_OPENROUTER_BASE`; otherwise validation uses `KILOCODE_BACKEND_BASE_URL`. Unset in production. [SERVER]
 - `BYOC_VERCEL_IDS` - Comma-separated user or organization IDs enrolled in customer-paid Vercel compute. Empty is off; `*` enrolls both personal accounts and organizations. An enrolled owner fails closed when its ready credential is absent. [SERVER]
-- `SESSION_INGEST_CALLER_AUTH` - The credential of Cloud Agent Next's scoped session proxy and history export calls to Session Ingest over the `SESSION_INGEST` binding (`src/session-ingest-caller-auth.ts`). Unset, empty or `legacy` sends `INTERNAL_API_SECRET` in `X-Internal-Secret`, as before. `binding` sends no credential header and never reads the secret, because Session Ingest authorizes the binding's `props.caller`. Production requires `binding`. Local development can still use the shared key. [SERVER]
 
-The separate Session Ingest runtime-token mint is not covered by this switch. Cloud Agent Next requests an STS token for audience `uts` and scope `uts:session-ingest.runtime-mint` (`services/cloud-agent-next/src/session-ingest-runtime-token.ts`), and UTS lists that scope among its STS callers and admits it at `POST /internal/session-ingest/runtime-tokens`. The STS scope registry and the STS policy files do not list that scope, so no policy grants it today: the caller, the registry and the grants differ. The Cloud Agent path skips the mint branch when a session records no parent lease, so no live failure is established for that case. Do not register the scope, grant it, or change branch activation as part of documenting this difference.
+Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and history export calls. The separate Session Ingest runtime-token mint requests an STS token for audience `uts` and scope `uts:session-ingest.runtime-mint` (`services/cloud-agent-next/src/session-ingest-runtime-token.ts`). UTS admits that scope at `POST /internal/session-ingest/runtime-tokens`, but the STS scope registry and policy files do not grant it. Sessions with no parent lease skip the mint.
 - Production Cloud Agent Next requires route-scoped STS for internal HTTP and tRPC requests. Balance bypass requires its own scoped token, and mixed credentials are refused. Local development still accepts the shared key.
 - Production Cloud Agent Next sends scoped STS to the canonical Web origins for BYOC credential lookup and pull request refresh, and for registered Web and Webhook Agent Ingest callback routes. Typed Security Auto Analysis callbacks use its service binding. Local HTTP callbacks keep their stored headers.
 - `BYOC_AWS_IDS` - User or organization IDs enrolled in AWS EC2 compute. An empty value disables enrollment. `*` enrolls all owners. [SERVER]

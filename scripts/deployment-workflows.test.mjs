@@ -6839,7 +6839,16 @@ if (!isMainThread) {
       let state = workers.find(candidate => candidate.job === null && !candidate.exited);
       if (!state) {
         if (workers.length >= workerConcurrency) return;
-        state = spawnWorker();
+        const job = queue.shift();
+        try {
+          state = spawnWorker();
+        } catch (error) {
+          job.reject(error instanceof Error ? error : new Error(String(error)));
+          continue;
+        }
+        state.job = job;
+        state.worker.postMessage(job.index);
+        continue;
       }
       const job = queue.shift();
       state.job = job;

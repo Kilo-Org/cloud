@@ -1745,6 +1745,82 @@ describe('createPreparationManager', () => {
       }
     );
 
+    it('checks out the stored expected head commit when a review pull ref is missing', async () => {
+      const harness = createHarness();
+      const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+      harness.setGit(args => {
+        if (args[0] === 'fetch') {
+          return result(128, "fatal: couldn't find remote ref refs/pull/12/head");
+        }
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'cat-file' && args[2] === '-t') {
+          return { stdout: 'commit\n', stderr: '', exitCode: 0 };
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+          expectedHeadSha,
+        })
+      );
+
+      expect(harness.gitCalls).toContainEqual([
+        'fetch',
+        '--progress',
+        'origin',
+        'refs/pull/12/head',
+      ]);
+      expect(harness.gitCalls).toContainEqual([
+        '--no-lazy-fetch',
+        'cat-file',
+        '-t',
+        expectedHeadSha,
+      ]);
+      expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
+        ['checkout', '--progress', '-B', 'refs/pull/12/head', expectedHeadSha],
+      ]);
+      expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+    });
+
+    it('keeps git_branch_missing when a missing review pull ref has no local expected commit', async () => {
+      const harness = createHarness();
+      const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+      harness.setGit(args => {
+        if (args[0] === 'fetch') {
+          return result(128, "fatal: couldn't find remote ref refs/pull/12/head");
+        }
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'cat-file') {
+          return result(128, 'fatal: Not a valid object name');
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+          expectedHeadSha,
+        })
+      );
+
+      expect(harness.gitCalls).toContainEqual([
+        '--no-lazy-fetch',
+        'cat-file',
+        '-t',
+        expectedHeadSha,
+      ]);
+      expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([]);
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'checkout',
+        subtype: 'git_branch_missing',
+      });
+    });
+
     it('retries a remote 5xx review-ref fetch before checkout', async () => {
       const harness = createHarness();
       let fetches = 0;

@@ -1466,6 +1466,25 @@ describe('session metadata boundary', () => {
     });
   });
 
+  it('parses and serializes the GitHub expected head commit', () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const current = {
+      metadataSchemaVersion: 2 as const,
+      identity: { sessionId: 'agent_review_head', userId: 'user_123' },
+      auth: {},
+      repository: {
+        type: 'github' as const,
+        repo: 'acme/repo',
+        upstreamBranch: 'refs/pull/42/head',
+        expectedHeadSha,
+      },
+      lifecycle: { version: 1, timestamp: 1 },
+    };
+
+    expect(parseSessionMetadata(current)).toEqual(current);
+    expect(serializeSessionMetadata(current)).toEqual(current);
+  });
+
   it('normalizes current git URL repository metadata written without a type', () => {
     expect(
       parseSessionMetadata({

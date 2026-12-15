@@ -1589,6 +1589,37 @@ describe('prepareReviewPayload', () => {
     expect(payload.sessionInput).not.toHaveProperty('gitlabMergeRequestIid');
   });
 
+  it('carries a valid GitHub head SHA and omits an invalid one', async () => {
+    const headSha = '0123456789abcdef0123456789abcdef01234567';
+    const [validReview] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id, { pr_number: 1236, head_sha: headSha }))
+      .returning({ id: cloud_agent_code_reviews.id });
+    if (!validReview) throw new Error('Expected inserted review');
+
+    const validPayload = await prepareReviewPayload({
+      reviewId: validReview.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+    expect(validPayload.sessionInput.githubExpectedHeadSha).toBe(headSha);
+
+    const [invalidReview] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id, { pr_number: 1237, head_sha: 'not-a-sha' }))
+      .returning({ id: cloud_agent_code_reviews.id });
+    if (!invalidReview) throw new Error('Expected inserted review');
+
+    const invalidPayload = await prepareReviewPayload({
+      reviewId: invalidReview.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+    expect(invalidPayload.sessionInput).not.toHaveProperty('githubExpectedHeadSha');
+  });
+
   it('does not continue previous cloud-agent sessions for GitHub pull-ref reviews', async () => {
     const prNumber = 1235;
     mockFindPreviousCompletedReview.mockResolvedValueOnce({

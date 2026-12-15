@@ -135,6 +135,130 @@ describe('git review refs', () => {
     expect(detail).not.toContain('\u001b[');
   });
 
+  it('checks out the stored expected head commit when the pull ref is missing', async () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const calls: string[][] = [];
+    await checkoutSyntheticReviewRef({
+      runGit: async args => {
+        calls.push(args);
+        if (args[0] === 'fetch') {
+          return result(128, '', "fatal: couldn't find remote ref refs/pull/404/head");
+        }
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'cat-file') {
+          return result(0, 'commit\n');
+        }
+        return result();
+      },
+      workspacePath: '/workspace',
+      branchName: 'refs/pull/404/head',
+      expectedHeadSha,
+    });
+
+    expect(calls).toEqual([
+      ['fetch', '--progress', 'origin', 'refs/pull/404/head'],
+      ['--no-lazy-fetch', 'cat-file', '-t', expectedHeadSha],
+      ['checkout', '--progress', '-B', 'refs/pull/404/head', expectedHeadSha],
+    ]);
+  });
+
+  it('keeps the primary FETCH_HEAD checkout when the pull ref fetch succeeds', async () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const calls: string[][] = [];
+    await checkoutSyntheticReviewRef({
+      runGit: async args => {
+        calls.push(args);
+        return result();
+      },
+      workspacePath: '/workspace',
+      branchName: 'refs/pull/404/head',
+      expectedHeadSha,
+    });
+
+    expect(calls).toEqual([
+      ['fetch', '--progress', 'origin', 'refs/pull/404/head'],
+      ['checkout', '--progress', '-B', 'refs/pull/404/head', 'FETCH_HEAD'],
+    ]);
+  });
+
+  it.each([
+    ['an invalid SHA', 'abc123'],
+    ['an uppercase SHA', 'A'.repeat(40)],
+    ['a short SHA', 'a'.repeat(39)],
+  ])(
+    'keeps git_branch_missing for %s without local verification',
+    async (_label, expectedHeadSha) => {
+      const calls: string[][] = [];
+      let failure: unknown;
+      try {
+        await checkoutSyntheticReviewRef({
+          runGit: async args => {
+            calls.push(args);
+            return result(128, '', "fatal: couldn't find remote ref refs/pull/404/head");
+          },
+          workspacePath: '/workspace',
+          branchName: 'refs/pull/404/head',
+          expectedHeadSha,
+        });
+      } catch (error) {
+        failure = error;
+      }
+
+      expect(failure).toMatchObject({
+        subtype: 'git_branch_missing',
+        retryable: false,
+        detail: expect.stringContaining("couldn't find remote ref"),
+      });
+      expect(calls).toEqual([['fetch', '--progress', 'origin', 'refs/pull/404/head']]);
+    }
+  );
+
+  it.each([
+    ['an absent commit', (): ExecResult => result(128, '', 'fatal: Not a valid object name')],
+    ['a non-commit object', (): ExecResult => result(0, 'tree\n')],
+    [
+      'a failed verification',
+      (): ExecResult => ({
+        stdout: '',
+        stderr: 'fatal: verification failed',
+        exitCode: 124,
+        terminationReason: 'hard_timeout',
+      }),
+    ],
+  ])(
+    'keeps git_branch_missing when local verification finds %s',
+    async (_label, verificationResult) => {
+      const expectedHeadSha = 'a'.repeat(40);
+      const calls: string[][] = [];
+      let failure: unknown;
+      try {
+        await checkoutSyntheticReviewRef({
+          runGit: async args => {
+            calls.push(args);
+            if (args[0] === 'fetch') {
+              return result(128, '', "fatal: couldn't find remote ref refs/pull/404/head");
+            }
+            return verificationResult();
+          },
+          workspacePath: '/workspace',
+          branchName: 'refs/pull/404/head',
+          expectedHeadSha,
+        });
+      } catch (error) {
+        failure = error;
+      }
+
+      expect(failure).toMatchObject({
+        subtype: 'git_branch_missing',
+        retryable: false,
+        detail: expect.stringContaining("couldn't find remote ref"),
+      });
+      expect(calls).toEqual([
+        ['fetch', '--progress', 'origin', 'refs/pull/404/head'],
+        ['--no-lazy-fetch', 'cat-file', '-t', expectedHeadSha],
+      ]);
+    }
+  );
+
   it('carries the diagnostic route class into a classified fetch failure', async () => {
     let failure: unknown;
     try {

@@ -6,6 +6,8 @@ import {
   RUNTIME_WEB_SEARCH_VERSION,
   REVIEW_PUBLICATION_HEADER,
   REVIEW_PUBLICATION_VERSION,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
   WORKTREE_RUNTIME_HEADER,
@@ -33,6 +35,8 @@ export type FakeWrapperConnectInput = {
   runtimeWebSearch?: boolean;
   /** Advertise review-publication target support on the upgrade. */
   reviewPublication?: boolean;
+  /** Advertise review expected-head commit support on the upgrade. */
+  reviewExpectedHead?: boolean;
   cloudWakeups?: boolean;
   /** Raw `x-kilo-runtime-harness` value, so a test can also send an unknown one. */
   runtimeHarness?: string;
@@ -134,6 +138,9 @@ export class FakeWrapper {
           : {}),
         ...(input.reviewPublication
           ? { [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION }
+          : {}),
+        ...(input.reviewExpectedHead
+          ? { [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION }
           : {}),
         ...(input.cloudWakeups ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY } : {}),
         ...(input.runtimeHarness === undefined

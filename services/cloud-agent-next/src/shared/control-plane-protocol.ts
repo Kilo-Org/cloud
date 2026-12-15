@@ -584,6 +584,11 @@ const routeSpecObjectSchema = z
       )
       .optional(),
     ...branchSelectionFields,
+    /** Exact head commit recorded for a synthetic review checkout. */
+    expectedHeadSha: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+      .optional(),
     worktreeRecovery: worktreeRecoverySchema.optional(),
     cloudWakeup: z.enum(['stay-awake', 'snapshot']).optional(),
     workspaceSnapshot: z

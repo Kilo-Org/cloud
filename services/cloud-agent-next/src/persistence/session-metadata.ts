@@ -176,6 +176,11 @@ const MetadataRepositorySchema = z.preprocess(
           githubInstallationId: z.string().optional(),
           githubAppType: z.enum(['standard', 'lite']).optional(),
           pullRequestNumber: z.number().int().positive().optional(),
+          /** Exact pull-request head commit recorded for a synthetic review checkout. */
+          expectedHeadSha: z
+            .string()
+            .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+            .optional(),
           ...RepositoryCommonSchema,
         })
         .strip(),

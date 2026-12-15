@@ -288,7 +288,7 @@
       "requestMethod": "GET"
     },
     "backfill-anonymous-safety-identifiers": {
-      "schedule": "*/5 * * * *",
+      "schedule": "*/10 * * * *",
       "path": "/api/cron/backfill-anonymous-safety-identifiers",
       "requestMethod": "GET"
     },

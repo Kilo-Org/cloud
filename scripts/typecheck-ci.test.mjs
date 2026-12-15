@@ -2036,8 +2036,9 @@ test('the STS db-lease job runs psql through the already-pulled Postgres image',
     'the wrapper uses the image the pg17 service already pulled'
   );
   assert.match(wrapper.run, /--network host/);
-  assert.match(wrapper.run, /--env-file/);
-  assert.match(wrapper.run, /env \| grep -E '\^\(PG\|KILO_\)'/);
+  assert.match(wrapper.run, /compgen -e/);
+  assert.match(wrapper.run, /-e "\$name"/);
+  assert.match(wrapper.run, /PG\*\|KILO_\*/);
   assert.match(wrapper.run, /-v "\$GITHUB_WORKSPACE:\$GITHUB_WORKSPACE"/);
   assert.match(wrapper.run, /-v \/tmp:\/tmp/);
   assert.match(wrapper.run, /-w "\$PWD"/);

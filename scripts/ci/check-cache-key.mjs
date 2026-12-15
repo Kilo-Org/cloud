@@ -31,6 +31,8 @@ const ROOT_FILES = [
   'tsconfig.json',
   'tsconfig.base.json',
   '.oxlintrc.json',
+  'oxlint-plugin-drizzle.js',
+  'tools/oxlint',
   'apps/mobile/.oxlintrc.json',
   'scripts/typecheck-all.sh',
   'scripts/lint-all.sh',
@@ -117,8 +119,9 @@ function expandWorkspacePattern(root, pattern) {
         let entries;
         try {
           entries = readdirSync(join(root, base), { withFileTypes: true });
-        } catch {
-          continue;
+        } catch (error) {
+          if (error?.code === 'ENOENT') continue;
+          throw error;
         }
         for (const entry of entries) {
           if (!entry.isDirectory() || entry.name === 'node_modules' || entry.name.startsWith('.'))
@@ -259,7 +262,10 @@ function resolveTarget(kind, target, workspaces, explicitDirs) {
       if (!dir) return null;
       roots.push(dir);
     }
-    return roots.length > 0 ? { roots: [...new Set(roots)], extras: [] } : null;
+    if (roots.length === 0) return null;
+    const uniqueRoots = [...new Set(roots)];
+    const extras = kind === 'typecheck' && uniqueRoots.includes('apps/web') ? ['dev'] : [];
+    return { roots: uniqueRoots, extras };
   }
   const group = groupTarget(kind, target, workspaces);
   if (group) return group;
@@ -298,6 +304,30 @@ function resolveRootRead(root, target) {
     if (existsSync(join(root, candidate))) resolved.push(candidate);
   }
   return resolved;
+}
+
+function repoWranglerConfigs(cwd) {
+  const out = execFileSync(
+    'git',
+    [
+      'ls-files',
+      '-z',
+      '--',
+      'wrangler*.json',
+      'wrangler*.jsonc',
+      'wrangler*.toml',
+      '**/wrangler*.json',
+      '**/wrangler*.jsonc',
+      '**/wrangler*.toml',
+    ],
+    {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+    }
+  );
+  return out.split('\0').filter(Boolean).sort();
 }
 
 function revParseHead(paths, cwd) {
@@ -425,8 +455,24 @@ export function computeCheckCacheKey({
     for (const dir of workspacePaths) paths.add(dir);
 
     const readPaths = new Set();
+    const absentReads = new Set();
     for (const targetPath of rootReadTargets) {
-      for (const resolvedPath of resolveRootRead(cwd, targetPath)) readPaths.add(resolvedPath);
+      const clean = targetPath.replace(/\/+$/, '');
+      if (
+        !clean ||
+        clean === '.' ||
+        clean.startsWith('..') ||
+        clean === 'node_modules' ||
+        clean.startsWith('node_modules/')
+      ) {
+        continue;
+      }
+      const resolvedPaths = resolveRootRead(cwd, clean);
+      if (resolvedPaths.length === 0) absentReads.add(clean);
+      else for (const resolvedPath of resolvedPaths) readPaths.add(resolvedPath);
+    }
+    if (kind === 'test' && (target === 'cloudflare-sts' || target === 'cloudflare-uts')) {
+      for (const configPath of repoWranglerConfigs(cwd)) readPaths.add(configPath);
     }
     const sortedReadPaths = [...readPaths].sort();
     for (const path of sortedReadPaths) paths.add(path);
@@ -434,6 +480,7 @@ export function computeCheckCacheKey({
     const hashes = revParseHead([...paths].sort(), cwd);
     if (!hashes) return uncacheable;
 
+    const selectedRoots = [...resolved.roots].sort();
     const workspaceEntries = workspacePaths.map(dir => [dir, hashes.get(dir)]);
     const readEntries = sortedReadPaths.map(path => [path, hashes.get(path)]);
     const extraHashes = extraEntries.map(([dir]) => [dir, hashes.get(dir)]);
@@ -446,12 +493,14 @@ export function computeCheckCacheKey({
       `os:${os}`,
       `arch:${arch}`,
     ];
+    for (const dir of selectedRoots) lines.push(`selected:${dir}`);
     for (const [path, state] of rootEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       lines.push(`root:${path}:${state === 'present' ? hashes.get(path) : 'absent'}`);
     }
     for (const [dir, sha] of workspaceEntries) lines.push(`workspace:${dir}:${sha}`);
     for (const [dir, sha] of extraHashes) lines.push(`extra:${dir}:${sha}`);
     for (const [path, sha] of readEntries) lines.push(`read:${path}:${sha}`);
+    for (const path of [...absentReads].sort()) lines.push(`read-absent:${path}`);
 
     const digest = hashKey(lines);
     const key = `${KEY_PREFIX}-${kind}-${keySegment(target)}-${digest.slice(0, 32)}`;

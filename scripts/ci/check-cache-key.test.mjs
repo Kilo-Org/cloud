@@ -237,3 +237,48 @@ test('an unresolved target or missing git object fails open', t => {
   assert.equal(untracked.cacheable, 'false');
   assert.equal(untracked.key, '');
 });
+
+test('partial selections distinguish direct roots, include dev for web, and hash lint plugins and repo wrangler configs', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write('oxlint-plugin-drizzle.js', 'export default {};\n');
+  repo.write('tools/oxlint/anti-slop/rules/r.ts', 'export const r = 1;\n');
+  repo.write('dev/helper.ts', 'export const h = 1;\n');
+  repo.write('services/sts/package.json', JSON.stringify({ name: 'cloudflare-sts' }) + '\n');
+  repo.write('services/sts/src/index.ts', 'export const s = 1;\n');
+  repo.commit('initial');
+
+  // Direct roots vs transitive closure: selecting only b vs both a and b.
+  const onlyB = run(repo.root, argsFor('packages', 'typecheck', ['--dirs', '["packages/b"]'])).key;
+  const bothAB = run(
+    repo.root,
+    argsFor('packages', 'typecheck', ['--dirs', '["packages/a","packages/b"]'])
+  ).key;
+  assert.notEqual(onlyB, bothAB, 'direct root selection changes key even within same closure');
+
+  // Partial web typecheck includes dev/.
+  const webPartialBefore = run(repo.root, argsFor('web', 'typecheck', ['--dirs', '["apps/web"]'])).key;
+  repo.write('dev/helper.ts', 'export const h = 2;\n');
+  repo.commit('dev change');
+  const webPartialAfter = run(repo.root, argsFor('web', 'typecheck', ['--dirs', '["apps/web"]'])).key;
+  assert.notEqual(webPartialBefore, webPartialAfter, 'partial web typecheck hashes dev/');
+
+  // Root drizzle plugin and tools/oxlint rules invalidate lint keys.
+  const lintBefore = run(repo.root, argsFor('trpc', 'lint')).key;
+  repo.write('tools/oxlint/anti-slop/rules/r.ts', 'export const r = 2;\n');
+  repo.commit('oxlint rule change');
+  const lintAfterRule = run(repo.root, argsFor('trpc', 'lint')).key;
+  assert.notEqual(lintBefore, lintAfterRule, 'tools/oxlint rule edits change lint key');
+
+  repo.write('oxlint-plugin-drizzle.js', 'export default { v: 2 };\n');
+  repo.commit('drizzle plugin change');
+  const lintAfterPlugin = run(repo.root, argsFor('trpc', 'lint')).key;
+  assert.notEqual(lintAfterRule, lintAfterPlugin, 'oxlint-plugin-drizzle.js edits change lint key');
+
+  // Adding a root wrangler.json invalidates cloudflare-sts test key.
+  const stsBefore = run(repo.root, argsFor('cloudflare-sts', 'test')).key;
+  repo.write('wrangler.json', '{}\n');
+  repo.commit('root wrangler');
+  const stsAfter = run(repo.root, argsFor('cloudflare-sts', 'test')).key;
+  assert.notEqual(stsBefore, stsAfter, 'repo-wide wrangler configs invalidate STS test key');
+});

@@ -606,14 +606,20 @@ jobs:
           CHECK_TARGET: trpc
           CHECK_OS: ${{ runner.os }}
           CHECK_ARCH: ${{ runner.arch }}
-          CHECK_MODE: ${{ github.event_name == 'merge_group' && 'merge-group' || 'pr' }}
+          EVENT_NAME: ${{ github.event_name }}
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
         run: |
           args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
-          if jq -e '(.full_checks // []) | index("typecheck") != null' <<< "$KILO_AFFECTED" > /dev/null; then
-            args+=(--shard "${CHECK_MODE}-full")
+          if { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; } && \
+             jq -e '(.base_valid == true) and (((.dirs // []) | index("apps/extension")) != null)' <<< "$KILO_AFFECTED" > /dev/null; then
+            mode="delegated"
           else
-            args+=(--shard "${CHECK_MODE}-partial" --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
+            mode="direct"
+          fi
+          if jq -e '(.full_checks // []) | index("typecheck") != null' <<< "$KILO_AFFECTED" > /dev/null; then
+            args+=(--shard "${mode}-full")
+          else
+            args+=(--shard "${mode}-partial" --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
           fi
           node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
@@ -1907,14 +1913,17 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           image='postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9'
-          env_file=$(mktemp)
-          trap 'rm -f "$env_file"' EXIT
-          env | grep -E '^(PG|KILO_)' > "$env_file" || true
-          docker run --rm -i --network host \
+          env_args=()
+          while IFS= read -r name; do
+            case "$name" in
+              PG*|KILO_*) env_args+=(-e "$name") ;;
+            esac
+          done < <(compgen -e)
+          exec docker run --rm -i --network host \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -v /tmp:/tmp \
             -w "$PWD" \
-            --env-file "$env_file" \
+            "${env_args[@]}" \
             --entrypoint psql \
             "$image" "$@"
           PSQL

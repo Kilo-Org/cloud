@@ -1998,7 +1998,7 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     'the service publishes the admin URL port on loopback only'
   );
   const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
-  assert.equal(run.run, 'pnpm --filter cloudflare-uts run test:postgres -- --shard="$SHARD/2"');
+  assert.equal(run.run, 'pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/2"');
   assert.equal(run.if, "matrix.suite == 'identity-store-1' || matrix.suite == 'identity-store-2'");
   assert.equal(run.env.SHARD, "${{ matrix.suite == 'identity-store-1' && '1' || '2' }}");
   const migrationGate = job.steps.find(

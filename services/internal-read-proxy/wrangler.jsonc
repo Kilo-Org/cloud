@@ -33,13 +33,10 @@
   "triggers": {
     "crons": ["*/5 * * * *"],
   },
-  "routes": [
-    {
-      "pattern": "internal-read-proxy.kiloapps.io",
-      "zone_name": "kiloapps.io",
-      "custom_domain": true,
-    },
-  ],
+  // Empty routes skips Wrangler's fetchCustomDomains/publishCustomDomains (which fail under
+  // Cloudflare's Individual Workers Editor token scope) while leaving the live
+  // internal-read-proxy.kiloapps.io custom domain attached and workers_dev: false preserved.
+  "routes": [],
   "vars": {
     "ENVIRONMENT": "production",
     "DO_JURISDICTION": "eu",

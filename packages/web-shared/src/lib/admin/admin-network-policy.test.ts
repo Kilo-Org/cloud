@@ -277,6 +277,14 @@ describe('canonicalAdminPath', () => {
     });
   });
 
+  test.each([
+    '/admin/users/oauth%2Fgoogle%3A123',
+    '/admin/users/oauth%2fgithub%3a456/webhooks/trigger-1',
+    '/admin/api/users/oauth%2Fgitlab%3Aabc123/kill-balance-cache',
+  ])('keeps the legacy OAuth ID in a single route segment for %s', pathname => {
+    expect(canonicalAdminPath(pathname)).toMatchObject({ kind: 'canonical', pathname });
+  });
+
   test.each(['/%ZZadmin', '/admin/%4', '/admin/%'])('refuses the malformed path %s', raw => {
     expect(canonicalAdminPath(raw)).toEqual({ kind: 'malformed' });
   });
@@ -377,6 +385,11 @@ describe('classifyAdminEdgePath', () => {
     '/admin//api/users',
     '/admin/api/%2e%2e/users',
     '/admin/api/..%2fusers',
+    '/admin/users/other%2Fgoogle%3A123',
+    '/admin/users/oauth%2Fgoogle%3A123%2Fusage',
+    '/admin/users/oauth%2Fgoogle%3A123/%2e%2e',
+    '/admin/api/users/oauth%2Fgithub%3A456/dev%2Finsert-usage-record',
+    '/admin/organizations/oauth%2Fgoogle%3A123',
     '/admin\\api\\users',
     '/api/trpc/admin.users.list%2fextra',
   ])('refuses the separator-altering spelling %s under a plain admin prefix', raw => {

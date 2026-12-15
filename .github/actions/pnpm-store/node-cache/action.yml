@@ -1,17 +1,16 @@
 name: Cache Node toolcache
 description: >-
-  Restore the .nvmrc Node version from the pnpm-store sticky disk into
-  RUNNER_TOOL_CACHE before setup-node so setup-node skips its download, and
-  save the toolcache back to the sticky disk on main.
+  Restore the .nvmrc Node version from a verified archive on the pnpm-store
+  sticky disk before setup-node, and cache the official archive on main.
 
 inputs:
   force_save:
-    description: Save the toolcache on non-main refs too
+    description: Cache the archive on non-main refs too
     required: false
     default: '0'
 
 runs:
   using: node24
-  main: node-cache.cjs
-  post: node-cache.cjs
+  main: restore.cjs
+  post: save.cjs
   post-if: always()

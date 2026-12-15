@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -13,199 +25,258 @@ const {
   restoreNodeToolcache,
   saveNodeToolcache,
 } = require('../.github/actions/pnpm-store/node-cache/node-cache.cjs');
+const officialChecksums = require('../.github/actions/pnpm-store/node-cache/checksums.json');
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const cleanupScript = join(repoRoot, '.github/actions/pnpm-store/cleanup/cleanup.cjs');
 
-const VERSION = '24.24.0';
+const VERSION = readFileSync(join(repoRoot, '.nvmrc'), 'utf8').trim();
 const ARCH = 'x64';
+const FILENAME = `node-v${VERSION}-linux-${ARCH}.tar.xz`;
+const NODE_SCRIPT = '#!/bin/sh\nprintf "verified fixture\\n"\n';
+const TARGET = { platform: 'linux', arch: ARCH };
+const MAIN = { ref: 'refs/heads/main', repository: 'Kilo-Org/cloud' };
 
-const makeWorkspace = nvmrc => {
-  const dir = mkdtempSync(join(tmpdir(), 'node-cache-test-'));
-  if (nvmrc !== null) writeFileSync(join(dir, '.nvmrc'), `${nvmrc}\n`);
-  return dir;
+const fixture = t => {
+  const root = mkdtempSync(join(tmpdir(), 'node-cache-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, 'workspace');
+  const toolCache = join(root, 'toolcache');
+  mkdirSync(workspace);
+  mkdirSync(toolCache);
+  writeFileSync(join(workspace, '.nvmrc'), `${VERSION}\n`);
+
+  const cacheRoot = join(workspace, 'node_modules', '.pnpm-store', '.node-toolcache');
+  const tarballPath = join(cacheRoot, FILENAME);
+  const destDir = join(toolCache, 'node', VERSION, ARCH);
+  const nodeBin = join(destDir, 'bin', 'node');
+  const marker = `${destDir}.complete`;
+  return { root, workspace, toolCache, cacheRoot, tarballPath, destDir, nodeBin, marker };
 };
 
-const makeToolCache = version => {
-  const dir = mkdtempSync(join(tmpdir(), 'node-toolcache-test-'));
-  const nodeBin = join(dir, 'node', version, ARCH, 'bin', 'node');
-  mkdirSync(join(nodeBin, '..'), { recursive: true });
-  writeFileSync(nodeBin, '#!/bin/sh\n');
-  writeFileSync(`${join(dir, 'node', version, ARCH)}.complete`, '');
-  return dir;
+const makeArchive = (root, { executable = true } = {}) => {
+  const source = 'node-fixture';
+  const nodeBin = join(root, source, 'bin', 'node');
+  mkdirSync(dirname(nodeBin), { recursive: true });
+  writeFileSync(nodeBin, NODE_SCRIPT);
+  if (executable) chmodSync(nodeBin, 0o755);
+  const archivePath = join(root, 'fixture.tar.xz');
+  execFileSync('tar', ['-cJf', archivePath, '-C', root, source]);
+  const archive = readFileSync(archivePath);
+  const checksums = { [FILENAME]: createHash('sha256').update(archive).digest('hex') };
+  return { archivePath, archive, checksums };
 };
 
-const staleCacheDir = workspace =>
-  join(workspace, 'node_modules', '.pnpm-store', '.node-toolcache');
+test('the pinned .nvmrc release has official-digest entries for Linux x64 and arm64', () => {
+  for (const arch of ['x64', 'arm64']) {
+    assert.match(officialChecksums[`node-v${VERSION}-linux-${arch}.tar.xz`], /^[0-9a-f]{64}$/);
+  }
+});
 
-test('readNodeVersion validates .nvmrc', () => {
-  const valid = makeWorkspace(VERSION);
-  assert.equal(readNodeVersion(valid), VERSION);
-  rmSync(valid, { recursive: true, force: true });
+test('readNodeVersion validates .nvmrc', t => {
+  const { workspace } = fixture(t);
+  const nvmrc = join(workspace, '.nvmrc');
+  assert.equal(readNodeVersion(workspace), VERSION);
 
-  for (const bad of ['v24.24.0', '24.24', 'node', '']) {
-    const dir = makeWorkspace(bad);
-    assert.equal(readNodeVersion(dir), null);
-    rmSync(dir, { recursive: true, force: true });
+  for (const bad of [`v${VERSION}`, '24.24', 'node', '']) {
+    writeFileSync(nvmrc, bad);
+    assert.equal(readNodeVersion(workspace), null);
   }
 
-  const missing = makeWorkspace(null);
-  assert.equal(readNodeVersion(missing), null);
-  rmSync(missing, { recursive: true, force: true });
+  rmSync(nvmrc);
+  assert.equal(readNodeVersion(workspace), null);
 });
 
-test('cold restore returns miss without creating toolcache', () => {
-  const workspace = makeWorkspace(VERSION);
-  const toolCache = mkdtempSync(join(tmpdir(), 'node-toolcache-test-'));
-  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache, arch: ARCH }), { status: 'miss' });
-  assert.equal(existsSync(join(toolCache, 'node', VERSION, ARCH)), false);
-  rmSync(workspace, { recursive: true, force: true });
-  rmSync(toolCache, { recursive: true, force: true });
+test('cold restore leaves the toolcache empty for setup-node', t => {
+  const { workspace, toolCache } = fixture(t);
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache, ...TARGET }), { status: 'miss' });
+  assert.deepEqual(readdirSync(toolCache), []);
 });
 
-test('restore fails open on missing env and invalid .nvmrc', () => {
-  const valid = makeWorkspace(VERSION);
-  assert.deepEqual(restoreNodeToolcache({ workspace: valid, toolCache: undefined, arch: ARCH }), {
-    status: 'skip',
+test('restore skips unsupported versions, platforms and architectures', t => {
+  const { workspace, toolCache } = fixture(t);
+  const options = { workspace, toolCache, ...TARGET };
+  for (const override of [{ checksums: {} }, { platform: 'darwin' }, { arch: 's390x' }, { toolCache: '' }]) {
+    assert.deepEqual(restoreNodeToolcache({ ...options, ...override }), { status: 'skip' });
+  }
+  assert.deepEqual(readdirSync(toolCache), []);
+});
+
+test('a verified archive installs an executable Node and a completion marker', t => {
+  const { root, workspace, toolCache, cacheRoot, tarballPath, nodeBin, marker } = fixture(t);
+  const { archive, checksums } = makeArchive(root);
+  mkdirSync(cacheRoot, { recursive: true });
+  writeFileSync(tarballPath, archive);
+
+  const options = { workspace, toolCache, checksums, ...TARGET };
+  assert.deepEqual(restoreNodeToolcache(options), { status: 'restored' });
+  assert.equal(execFileSync(nodeBin, { encoding: 'utf8' }), 'verified fixture\n');
+  assert.equal(lstatSync(marker).isFile(), true);
+
+  rmSync(tarballPath);
+  assert.deepEqual(restoreNodeToolcache(options), { status: 'already-present' });
+});
+
+test('a one-bit change rejects and removes the archive without touching the toolcache', t => {
+  const { root, workspace, toolCache, cacheRoot, tarballPath } = fixture(t);
+  const { archive, checksums } = makeArchive(root);
+  archive[archive.length - 1] ^= 1;
+  mkdirSync(cacheRoot, { recursive: true });
+  writeFileSync(tarballPath, archive);
+
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache, checksums, ...TARGET }), {
+    status: 'tampered',
   });
-  assert.deepEqual(restoreNodeToolcache({ workspace: valid, toolCache: '', arch: ARCH }), {
-    status: 'skip',
+  assert.deepEqual(readdirSync(cacheRoot), []);
+  assert.deepEqual(readdirSync(toolCache), []);
+});
+
+test('a symlink is rejected even when its target has the correct digest', t => {
+  const { root, workspace, toolCache, cacheRoot, tarballPath } = fixture(t);
+  const { archivePath, archive, checksums } = makeArchive(root);
+  mkdirSync(cacheRoot, { recursive: true });
+  symlinkSync(archivePath, tarballPath);
+
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache, checksums, ...TARGET }), {
+    status: 'tampered',
   });
-  rmSync(valid, { recursive: true, force: true });
-
-  const invalid = makeWorkspace('not-a-version');
-  assert.deepEqual(restoreNodeToolcache({ workspace: invalid, toolCache: tmpdir(), arch: ARCH }), {
-    status: 'skip',
-  });
-  rmSync(invalid, { recursive: true, force: true });
+  assert.deepEqual(readdirSync(cacheRoot), []);
+  assert.deepEqual(readdirSync(toolCache), []);
+  assert.deepEqual(readFileSync(archivePath), archive);
 });
 
-test('save on main stores toolcache and prunes stale versions', () => {
-  const workspace = makeWorkspace(VERSION);
-  const toolCache = makeToolCache(VERSION);
-  const cacheRoot = staleCacheDir(workspace);
-  const stale = join(cacheRoot, '22.11.0', ARCH);
-  mkdirSync(join(stale, 'bin'), { recursive: true });
-  writeFileSync(join(stale, 'bin', 'node'), 'old');
+test('restore replaces a completed toolcache entry whose Node is not executable', t => {
+  const { root, workspace, toolCache, cacheRoot, tarballPath, nodeBin, marker } = fixture(t);
+  const { archive, checksums } = makeArchive(root);
+  mkdirSync(cacheRoot, { recursive: true });
+  writeFileSync(tarballPath, archive);
+  mkdirSync(dirname(nodeBin), { recursive: true });
+  writeFileSync(nodeBin, 'not executable');
+  writeFileSync(marker, '');
 
-  assert.deepEqual(
-    saveNodeToolcache({
-      workspace,
-      toolCache,
-      arch: ARCH,
-      ref: 'refs/heads/main',
-      repository: 'Kilo-Org/cloud',
-      forceSave: '0',
-    }),
-    { status: 'saved' }
-  );
-  assert.equal(existsSync(join(cacheRoot, VERSION, ARCH, 'bin', 'node')), true);
-  assert.equal(existsSync(join(cacheRoot, '22.11.0')), false);
-
-  rmSync(workspace, { recursive: true, force: true });
-  rmSync(toolCache, { recursive: true, force: true });
-});
-
-test('save is skipped on pull request refs', () => {
-  const workspace = makeWorkspace(VERSION);
-  const toolCache = makeToolCache(VERSION);
-  assert.deepEqual(
-    saveNodeToolcache({
-      workspace,
-      toolCache,
-      arch: ARCH,
-      ref: 'refs/pull/1/merge',
-      forceSave: '0',
-    }),
-    { status: 'skip' }
-  );
-  assert.equal(existsSync(staleCacheDir(workspace)), false);
-  rmSync(workspace, { recursive: true, force: true });
-  rmSync(toolCache, { recursive: true, force: true });
-});
-
-test('save skipped on PR ref can be forced', () => {
-  const workspace = makeWorkspace(VERSION);
-  const toolCache = makeToolCache(VERSION);
-  assert.deepEqual(
-    saveNodeToolcache({
-      workspace,
-      toolCache,
-      arch: ARCH,
-      ref: 'refs/pull/1/merge',
-      forceSave: '1',
-    }),
-    { status: 'saved' }
-  );
-  assert.equal(existsSync(join(staleCacheDir(workspace), VERSION, ARCH, 'bin', 'node')), true);
-  rmSync(workspace, { recursive: true, force: true });
-  rmSync(toolCache, { recursive: true, force: true });
-});
-
-test('save reports no-source when toolcache marker is missing', () => {
-  const workspace = makeWorkspace(VERSION);
-  const toolCache = mkdtempSync(join(tmpdir(), 'node-toolcache-test-'));
-  const binDir = join(toolCache, 'node', VERSION, ARCH, 'bin');
-  mkdirSync(binDir, { recursive: true });
-  writeFileSync(join(binDir, 'node'), 'node');
-  assert.deepEqual(
-    saveNodeToolcache({
-      workspace,
-      toolCache,
-      arch: ARCH,
-      ref: 'refs/heads/main',
-      repository: 'Kilo-Org/cloud',
-      forceSave: '0',
-    }),
-    { status: 'no-source' }
-  );
-  rmSync(workspace, { recursive: true, force: true });
-  rmSync(toolCache, { recursive: true, force: true });
-});
-
-test('warm restore creates node binary and .complete marker and is idempotent', () => {
-  const workspace = makeWorkspace(VERSION);
-  const savedToolCache = makeToolCache(VERSION);
-  assert.deepEqual(
-    saveNodeToolcache({
-      workspace,
-      toolCache: savedToolCache,
-      arch: ARCH,
-      ref: 'refs/heads/main',
-      repository: 'Kilo-Org/cloud',
-      forceSave: '0',
-    }),
-    { status: 'saved' }
-  );
-
-  const destToolCache = mkdtempSync(join(tmpdir(), 'node-toolcache-test-'));
-  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache: destToolCache, arch: ARCH }), {
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache, checksums, ...TARGET }), {
     status: 'restored',
   });
-  const dest = join(destToolCache, 'node', VERSION, ARCH);
-  assert.equal(existsSync(join(dest, 'bin', 'node')), true);
-  assert.equal(existsSync(`${dest}.complete`), true);
-  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache: destToolCache, arch: ARCH }), {
-    status: 'already-present',
-  });
-
-  rmSync(workspace, { recursive: true, force: true });
-  rmSync(savedToolCache, { recursive: true, force: true });
-  rmSync(destToolCache, { recursive: true, force: true });
+  assert.equal(execFileSync(nodeBin, { encoding: 'utf8' }), 'verified fixture\n');
+  assert.equal(lstatSync(marker).isFile(), true);
 });
 
-test('cleanup preserves .pnpm-store/.node-toolcache', () => {
-  const workspace = makeWorkspace(VERSION);
-  const keep = join(staleCacheDir(workspace), VERSION, ARCH);
-  mkdirSync(join(keep, 'bin'), { recursive: true });
-  writeFileSync(join(keep, 'bin', 'node'), 'node');
-  mkdirSync(join(workspace, 'node_modules', 'some-package'), { recursive: true });
-  writeFileSync(join(workspace, 'node_modules', 'some-package', 'index.js'), '');
+test('restore does not publish an archive with a non-executable Node', t => {
+  const { root, workspace, toolCache, cacheRoot, tarballPath, destDir, marker } = fixture(t);
+  const { archive, checksums } = makeArchive(root, { executable: false });
+  mkdirSync(cacheRoot, { recursive: true });
+  writeFileSync(tarballPath, archive);
+
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache, checksums, ...TARGET }), {
+    status: 'error',
+  });
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(readdirSync(dirname(destDir)), []);
+});
+
+test('save publishes only a verified download and prunes old entries on save and cache hits', async t => {
+  const { root, workspace, cacheRoot, tarballPath } = fixture(t);
+  const { archive, checksums } = makeArchive(root);
+  const staleVersion = join(cacheRoot, '22.11.0', 'x64');
+  mkdirSync(staleVersion, { recursive: true });
+  writeFileSync(join(staleVersion, 'old'), 'old unpacked cache');
+
+  const urls = [];
+  const options = {
+    workspace,
+    checksums,
+    ...TARGET,
+    ...MAIN,
+    fetchTarball: async url => {
+      urls.push(url);
+      return archive;
+    },
+  };
+  assert.deepEqual(await saveNodeToolcache(options), { status: 'saved' });
+  assert.deepEqual(readFileSync(tarballPath), archive);
+  assert.deepEqual(readdirSync(cacheRoot), [FILENAME]);
+
+  writeFileSync(join(cacheRoot, 'node-v22.11.0-linux-x64.tar.xz'), 'old archive');
+  assert.deepEqual(await saveNodeToolcache(options), { status: 'already-cached' });
+  assert.deepEqual(readdirSync(cacheRoot), [FILENAME]);
+  assert.deepEqual(urls, [`https://nodejs.org/dist/v${VERSION}/${FILENAME}`]);
+});
+
+test('save leaves the previous entry untouched and removes the rejected download', async t => {
+  const { root, workspace, cacheRoot, tarballPath } = fixture(t);
+  const { checksums } = makeArchive(root);
+  mkdirSync(cacheRoot, { recursive: true });
+  writeFileSync(tarballPath, 'previous entry');
+
+  const options = {
+    workspace,
+    checksums,
+    ...TARGET,
+    ...MAIN,
+    fetchTarball: async () => Buffer.from('not the expected archive'),
+  };
+  assert.deepEqual(await saveNodeToolcache(options), { status: 'checksum-mismatch' });
+  assert.equal(readFileSync(tarballPath, 'utf8'), 'previous entry');
+  assert.deepEqual(readdirSync(cacheRoot), [FILENAME]);
+});
+
+test('save skips ordinary PR and fork refs, and allows an explicit override', async t => {
+  const { root, workspace, cacheRoot, tarballPath } = fixture(t);
+  const { archive, checksums } = makeArchive(root);
+  let downloads = 0;
+  const options = {
+    workspace,
+    checksums,
+    ...TARGET,
+    ...MAIN,
+    fetchTarball: async () => {
+      downloads++;
+      return archive;
+    },
+  };
+  const pr = { ...options, ref: 'refs/pull/1/merge' };
+  const fork = { ...options, repository: 'fork/cloud' };
+
+  assert.deepEqual(await saveNodeToolcache(pr), { status: 'skip' });
+  assert.deepEqual(await saveNodeToolcache(fork), { status: 'skip' });
+  assert.equal(downloads, 0);
+  assert.equal(existsSync(cacheRoot), false);
+
+  assert.deepEqual(await saveNodeToolcache({ ...pr, forceSave: '1' }), { status: 'saved' });
+  assert.deepEqual(readFileSync(tarballPath), archive);
+});
+
+test('save and restore leave symlinked cache directories untouched', async t => {
+  const { root, workspace, toolCache, cacheRoot } = fixture(t);
+  const { archive, checksums } = makeArchive(root);
+  const target = join(root, 'outside');
+  mkdirSync(target);
+  mkdirSync(dirname(cacheRoot), { recursive: true });
+  symlinkSync(target, cacheRoot);
+  writeFileSync(join(target, FILENAME), archive);
+  writeFileSync(join(target, 'keep'), 'do not prune');
+
+  assert.deepEqual(restoreNodeToolcache({ workspace, toolCache, checksums, ...TARGET }), {
+    status: 'error',
+  });
+  assert.deepEqual(await saveNodeToolcache({ workspace, checksums, ...TARGET, ...MAIN }), {
+    status: 'error',
+  });
+  assert.deepEqual(readdirSync(toolCache), []);
+  assert.equal(readFileSync(join(target, 'keep'), 'utf8'), 'do not prune');
+});
+
+test('cleanup preserves the cached Node archive while removing installed packages', t => {
+  const { workspace, cacheRoot, tarballPath } = fixture(t);
+  mkdirSync(cacheRoot, { recursive: true });
+  writeFileSync(tarballPath, 'archive bytes');
+  const installedPackage = join(workspace, 'node_modules', 'some-package');
+  mkdirSync(installedPackage);
+  writeFileSync(join(installedPackage, 'index.js'), '');
 
   const result = spawnSync(process.execPath, [cleanupScript], {
     env: { ...process.env, GITHUB_WORKSPACE: workspace },
   });
-  assert.equal(result.status, 0, result.stderr.toString());
-  assert.equal(existsSync(join(workspace, 'node_modules', 'some-package')), false);
-  assert.equal(readFileSync(join(keep, 'bin', 'node'), 'utf8'), 'node');
-  rmSync(workspace, { recursive: true, force: true });
+  assert.equal(result.status, 0, result.stderr?.toString());
+  assert.equal(existsSync(installedPackage), false);
+  assert.equal(readFileSync(tarballPath, 'utf8'), 'archive bytes');
 });

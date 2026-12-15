@@ -1,17 +1,23 @@
+const { execFileSync } = require('node:child_process');
+const { createHash, timingSafeEqual } = require('node:crypto');
 const {
-  appendFileSync,
-  cpSync,
-  existsSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
+  readSync,
   renameSync,
   rmSync,
   writeFileSync,
 } = require('node:fs');
 const { dirname, join } = require('node:path');
+const defaultChecksums = require('./checksums.json');
 
-const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 
 const warn = message => console.error(`node-cache: ${message}`);
 
@@ -19,120 +25,210 @@ const readNodeVersion = workspace => {
   if (!workspace) return null;
   try {
     const version = readFileSync(join(workspace, '.nvmrc'), 'utf8').trim();
-    return VERSION_PATTERN.test(version) ? version : null;
+    return /^\d+\.\d+\.\d+$/.test(version) ? version : null;
   } catch {
     return null;
   }
 };
 
-const normalizeArch = arch => {
-  if (!arch) return null;
-  return arch.toLowerCase();
-};
-
-const removeDir = target => {
-  try {
-    rmSync(target, { recursive: true, force: true });
-  } catch {
-    // Best effort cleanup of a temp or partial directory.
-  }
-};
-
-const pruneStaleVersions = (cacheRoot, version) => {
-  for (const entry of readdirSync(cacheRoot)) {
-    if (entry === version) continue;
-    removeDir(join(cacheRoot, entry));
-  }
-};
-
-const restoreNodeToolcache = ({ workspace, toolCache, arch }) => {
+const nodeRelease = (workspace, arch, checksums) => {
   const version = readNodeVersion(workspace);
-  if (!workspace || !toolCache || !arch || !version) return { status: 'skip' };
+  if (!version || !arch) return null;
+  const filename = `node-v${version}-linux-${arch}.tar.xz`;
+  const expectedSha256 = checksums[filename];
+  if (!Object.hasOwn(checksums, filename) || !/^[0-9a-f]{64}$/.test(expectedSha256)) return null;
+  return { version, filename, expectedSha256 };
+};
 
-  const src = join(workspace, 'node_modules', '.pnpm-store', '.node-toolcache', version, arch);
-  const destDir = join(toolCache, 'node', version, arch);
-  const marker = `${destDir}.complete`;
-  const tmpDir = `${destDir}.tmp-${process.pid}`;
+const cacheDirectory = (workspace, create = false) => {
+  let path = workspace;
+  for (const component of ['node_modules', '.pnpm-store', '.node-toolcache']) {
+    path = join(path, component);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) continue;
+    if (stat) throw new Error(`Not a real cache directory: ${path}`);
+    if (!create) return null;
+    mkdirSync(path);
+  }
+  return path;
+};
 
+const readRegularFile = (filePath, stat = lstatSync(filePath, { throwIfNoEntry: false })) => {
+  if (!stat?.isFile()) return null;
+
+  const fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    if (existsSync(marker) && existsSync(join(destDir, 'bin', 'node'))) {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size > MAX_ARCHIVE_BYTES) return null;
+
+    const bytes = Buffer.allocUnsafe(opened.size);
+    for (let offset = 0; offset < bytes.length; ) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (count === 0) return null;
+      offset += count;
+    }
+    return fstatSync(fd).size === bytes.length ? bytes : null;
+  } finally {
+    closeSync(fd);
+  }
+};
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+const sha256File = filePath => {
+  const bytes = readRegularFile(filePath);
+  return bytes && sha256(bytes);
+};
+
+const matchesChecksum = (actual, expected) =>
+  actual !== null && timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'));
+
+const isExecutableFile = filePath => {
+  const stat = lstatSync(filePath, { throwIfNoEntry: false });
+  return stat?.isFile() && (stat.mode & 0o111) !== 0;
+};
+
+const removeTemp = path => {
+  if (!path) return;
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch (error) {
+    warn(`failed to remove temporary path: ${error.message}`);
+  }
+};
+
+const unpackTarball = (archive, directory) =>
+  // Feed tar the verified bytes, not a second read from the writable disk.
+  execFileSync('tar', ['--no-same-owner', '--strip-components=1', '-xJf', '-', '-C', directory], {
+    input: archive,
+  });
+
+const restoreNodeToolcache = ({
+  workspace,
+  toolCache,
+  arch,
+  platform = process.platform,
+  checksums = defaultChecksums,
+  extractTarball = unpackTarball,
+} = {}) => {
+  let tmpDir;
+  try {
+    if (platform !== 'linux' || !toolCache) return { status: 'skip' };
+    const release = nodeRelease(workspace, arch, checksums);
+    if (!release) return { status: 'skip' };
+    const { version, filename, expectedSha256 } = release;
+
+    const destDir = join(toolCache, 'node', version, arch);
+    const marker = `${destDir}.complete`;
+    if (
+      lstatSync(marker, { throwIfNoEntry: false })?.isFile() &&
+      isExecutableFile(join(destDir, 'bin', 'node'))
+    ) {
       return { status: 'already-present' };
     }
-    if (!existsSync(join(src, 'bin', 'node'))) return { status: 'miss' };
+
+    const cacheRoot = cacheDirectory(workspace);
+    if (!cacheRoot) return { status: 'miss' };
+    const tarballPath = join(cacheRoot, filename);
+    const stat = lstatSync(tarballPath, { throwIfNoEntry: false });
+    if (!stat) return { status: 'miss' };
+
+    const archive = readRegularFile(tarballPath, stat);
+    if (!archive || !matchesChecksum(sha256(archive), expectedSha256)) {
+      if (!stat.isDirectory()) rmSync(tarballPath, { force: true });
+      warn(`rejected unverified archive: ${filename}`);
+      return { status: 'tampered' };
+    }
 
     mkdirSync(dirname(destDir), { recursive: true });
-    removeDir(tmpDir);
-    cpSync(src, tmpDir, { recursive: true, force: true, verbatimSymlinks: true });
-    removeDir(destDir);
+    const stagingDir = `${destDir}.tmp-${process.pid}`;
+    mkdirSync(stagingDir, { mode: 0o700 });
+    tmpDir = stagingDir;
+    extractTarball(archive, tmpDir);
+    if (!isExecutableFile(join(tmpDir, 'bin', 'node'))) {
+      throw new Error('archive does not contain an executable bin/node');
+    }
+
+    rmSync(marker, { force: true });
+    rmSync(destDir, { recursive: true, force: true });
     renameSync(tmpDir, destDir);
-    writeFileSync(marker, '');
+    tmpDir = undefined;
+    writeFileSync(marker, '', { flag: 'wx' });
     return { status: 'restored' };
   } catch (error) {
-    removeDir(tmpDir);
-    warn(`failed to restore Node ${version} (${arch}): ${error.message}`);
+    warn(`failed to restore Node: ${error.message}`);
     return { status: 'error' };
+  } finally {
+    removeTemp(tmpDir);
   }
 };
 
-const saveNodeToolcache = ({ workspace, toolCache, arch, ref, repository, forceSave }) => {
-  if (forceSave !== '1' && (ref !== 'refs/heads/main' || repository !== 'Kilo-Org/cloud')) {
-    return { status: 'skip' };
+const downloadTarball = async url => {
+  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) throw new Error(`Node archive download returned HTTP ${response.status}`);
+  return Buffer.from(await response.arrayBuffer());
+};
+
+const pruneStaleEntries = (cacheRoot, filename) => {
+  for (const entry of readdirSync(cacheRoot)) {
+    if (entry !== filename) rmSync(join(cacheRoot, entry), { recursive: true, force: true });
   }
-  const version = readNodeVersion(workspace);
-  if (!workspace || !toolCache || !arch || !version) return { status: 'skip' };
+};
 
-  const src = join(toolCache, 'node', version, arch);
-  const marker = `${src}.complete`;
-  const cacheRoot = join(workspace, 'node_modules', '.pnpm-store', '.node-toolcache');
-  const dest = join(cacheRoot, version, arch);
-  const tmpDir = `${dest}.tmp-${process.pid}`;
-
+const saveNodeToolcache = async ({
+  workspace,
+  arch,
+  platform = process.platform,
+  ref,
+  repository,
+  forceSave,
+  checksums = defaultChecksums,
+  fetchTarball = downloadTarball,
+} = {}) => {
+  let tmpPath;
   try {
-    if (!existsSync(marker) || !existsSync(join(src, 'bin', 'node'))) {
-      return { status: 'no-source' };
+    if (
+      platform !== 'linux' ||
+      (forceSave !== '1' && (ref !== 'refs/heads/main' || repository !== 'Kilo-Org/cloud'))
+    ) {
+      return { status: 'skip' };
     }
-    if (existsSync(join(dest, 'bin', 'node'))) {
-      pruneStaleVersions(cacheRoot, version);
+    const release = nodeRelease(workspace, arch, checksums);
+    if (!release) return { status: 'skip' };
+    const { version, filename, expectedSha256 } = release;
+
+    const cacheRoot = cacheDirectory(workspace, true);
+    const tarballPath = join(cacheRoot, filename);
+    if (matchesChecksum(sha256File(tarballPath), expectedSha256)) {
+      pruneStaleEntries(cacheRoot, filename);
       return { status: 'already-cached' };
     }
 
-    mkdirSync(join(cacheRoot, version), { recursive: true });
-    removeDir(tmpDir);
-    cpSync(src, tmpDir, { recursive: true, force: true, verbatimSymlinks: true });
-    removeDir(dest);
-    renameSync(tmpDir, dest);
-    pruneStaleVersions(cacheRoot, version);
+    const bytes = await fetchTarball(`https://nodejs.org/dist/v${version}/${filename}`);
+    const stagingPath = `${tarballPath}.tmp-${process.pid}`;
+    const fd = openSync(stagingPath, 'wx', 0o600);
+    tmpPath = stagingPath;
+    try {
+      writeFileSync(fd, bytes);
+    } finally {
+      closeSync(fd);
+    }
+
+    if (!matchesChecksum(sha256File(tmpPath), expectedSha256)) {
+      warn(`downloaded archive checksum did not match: ${filename}`);
+      return { status: 'checksum-mismatch' };
+    }
+
+    renameSync(tmpPath, tarballPath);
+    tmpPath = undefined;
+    pruneStaleEntries(cacheRoot, filename);
     return { status: 'saved' };
   } catch (error) {
-    removeDir(tmpDir);
-    warn(`failed to save Node ${version} (${arch}): ${error.message}`);
+    warn(`failed to cache Node: ${error.message}`);
     return { status: 'error' };
+  } finally {
+    removeTemp(tmpPath);
   }
 };
-
-const run = () => {
-  const workspace = process.env.GITHUB_WORKSPACE;
-  const toolCache = process.env.RUNNER_TOOL_CACHE;
-  const arch = normalizeArch(process.env.RUNNER_ARCH || process.arch);
-
-  if (process.env.STATE_phase === 'post') {
-    saveNodeToolcache({
-      workspace,
-      toolCache,
-      arch,
-      ref: process.env.GITHUB_REF,
-      repository: process.env.GITHUB_REPOSITORY,
-      forceSave: process.env.INPUT_FORCE_SAVE,
-    });
-    return;
-  }
-
-  if (process.env.GITHUB_STATE) {
-    appendFileSync(process.env.GITHUB_STATE, 'phase=post\n');
-  }
-  restoreNodeToolcache({ workspace, toolCache, arch });
-};
-
-if (require.main === module) run();
 
 module.exports = { readNodeVersion, restoreNodeToolcache, saveNodeToolcache };

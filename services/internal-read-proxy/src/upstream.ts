@@ -261,10 +261,281 @@ export async function readBoundedResponse(
 const SECRET = '[secret]';
 const IP = '[ip]';
 
-type PatternTier = { guard: (text: string) => boolean; pattern: RegExp; replacement: string };
+type PatternTier =
+  | { guard: (text: string) => boolean; pattern: RegExp; replacement: string }
+  | { guard: (text: string) => boolean; scan: (text: string) => string };
 const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential|session/i;
-const JSON_SECRET_KEY =
-  '[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_.-]*';
+// Sensitive-key test applied to a maximal [A-Za-z0-9_.-]+ run (sliced once per run). The
+// alternation contains no overlapping quantifiers, so testing a run is linear in its length.
+const SENSITIVE_KEY_RE =
+  /token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id/i;
+
+function isKeyCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 46 ||
+    code === 45
+  );
+}
+
+function isWhitespaceCode(code: number): boolean {
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    code === 160 ||
+    code === 5760 ||
+    (code >= 8192 && code <= 8202) ||
+    code === 8232 ||
+    code === 8233 ||
+    code === 8239 ||
+    code === 8287 ||
+    code === 12288 ||
+    code === 65279
+  );
+}
+
+function skipWhitespace(text: string, pos: number): number {
+  let p = pos;
+  while (p < text.length && isWhitespaceCode(text.charCodeAt(p))) p += 1;
+  return p;
+}
+
+function isSensitiveKeyRun(text: string, start: number, end: number): boolean {
+  return SENSITIVE_KEY_RE.test(text.slice(start, end));
+}
+
+/**
+ * Finds the next unescaped `quote` at or after `from`, escaping being `\` + any char consumed
+ * as a pair (matching `(?:[^"\\]|\\[\s\S])*`). Watermarked: a scan proves the first closing
+ * quote (or its absence) for every start between its own start and that quote, since each
+ * start follows a quote char and so backslash runs are entered fresh, keeping scans O(n).
+ */
+function makeClosingQuoteFinder(text: string, quote: string) {
+  let scannedFrom = -1;
+  let result = -1;
+  let scannedToEnd = false;
+  return (from: number): number => {
+    if (scannedFrom !== -1 && from >= scannedFrom && (scannedToEnd || from <= result)) {
+      return result;
+    }
+    let pos = from;
+    while (pos < text.length) {
+      const ch = text[pos];
+      if (ch === '\\') {
+        pos += 2;
+        continue;
+      }
+      if (ch === quote) {
+        scannedFrom = from;
+        result = pos;
+        scannedToEnd = false;
+        return pos;
+      }
+      pos += 1;
+    }
+    scannedFrom = from;
+    result = -1;
+    scannedToEnd = true;
+    return -1;
+  };
+}
+
+/** Linear-time replacement for the quoted-JSON tier: `"key"\\s*:\\s*"value"` -> `"key":"[secret]"`. */
+function redactQuotedJsonKeys(text: string): string {
+  const findClosing = makeClosingQuoteFinder(text, '"');
+  let out = '';
+  let cursor = 0;
+  let i = text.indexOf('"');
+  while (i !== -1) {
+    const runStart = i + 1;
+    let runEnd = runStart;
+    while (runEnd < text.length && isKeyCharCode(text.charCodeAt(runEnd))) runEnd += 1;
+    if (runEnd > runStart && text[runEnd] === '"') {
+      const colon = skipWhitespace(text, runEnd + 1);
+      if (text[colon] === ':') {
+        const valueQuote = skipWhitespace(text, colon + 1);
+        if (text[valueQuote] === '"') {
+          const close = findClosing(valueQuote + 1);
+          if (close !== -1 && isSensitiveKeyRun(text, runStart, runEnd)) {
+            out +=
+              text.slice(cursor, i) + '"' + text.slice(runStart, runEnd) + '":"' + SECRET + '"';
+            cursor = close + 1;
+            i = text.indexOf('"', cursor);
+            continue;
+          }
+        }
+      }
+    }
+    i = text.indexOf('"', i + 1);
+  }
+  return out + text.slice(cursor);
+}
+
+/**
+ * Finds the `\"` closing an escaped-JSON value: the first `\"` at a unit boundary (lazy
+ * matching prefers the terminator over consuming `\"` as an escape pair), with the same
+ * watermarking as `makeClosingQuoteFinder`. A bare `"` at a unit boundary fails the value.
+ */
+function makeClosingEscapedFinder(text: string) {
+  let scannedFrom = -1;
+  let result = -1;
+  let scannedToEnd = false;
+  return (from: number): number => {
+    if (scannedFrom !== -1 && from >= scannedFrom && (scannedToEnd || from <= result)) {
+      return result;
+    }
+    let pos = from;
+    while (pos < text.length) {
+      if (text.startsWith('\\"', pos)) {
+        scannedFrom = from;
+        result = pos;
+        scannedToEnd = false;
+        return pos;
+      }
+      const ch = text[pos];
+      if (ch === '\\') {
+        pos += 2;
+        continue;
+      }
+      if (ch === '"') return -1;
+      pos += 1;
+    }
+    scannedFrom = from;
+    result = -1;
+    scannedToEnd = true;
+    return -1;
+  };
+}
+
+/** Linear-time replacement for the escaped-JSON tier: `\\"key\\"\\s*:\\s*\\"value\\"` -> `\\"key\\":\\"[secret]\\"` . */
+function redactEscapedJsonKeys(text: string): string {
+  const findClosing = makeClosingEscapedFinder(text);
+  let out = '';
+  let cursor = 0;
+  let i = text.indexOf('\\"');
+  while (i !== -1) {
+    const runStart = i + 2;
+    let runEnd = runStart;
+    while (runEnd < text.length && isKeyCharCode(text.charCodeAt(runEnd))) runEnd += 1;
+    if (runEnd > runStart && text.startsWith('\\"', runEnd)) {
+      const colon = skipWhitespace(text, runEnd + 2);
+      if (text[colon] === ':') {
+        const valueStart = skipWhitespace(text, colon + 1);
+        if (text.startsWith('\\"', valueStart)) {
+          const close = findClosing(valueStart + 2);
+          if (close !== -1 && isSensitiveKeyRun(text, runStart, runEnd)) {
+            out +=
+              text.slice(cursor, i) +
+              '\\"' +
+              text.slice(runStart, runEnd) +
+              '\\":\\"' +
+              SECRET +
+              '\\"';
+            cursor = close + 2;
+            i = text.indexOf('\\"', cursor);
+            continue;
+          }
+        }
+      }
+    }
+    i = text.indexOf('\\"', i + 1);
+  }
+  return out + text.slice(cursor);
+}
+
+function isAuthSchemeAt(text: string, pos: number): boolean {
+  const word = text.slice(pos, pos + 8).toLowerCase();
+  if (word.startsWith('bearer')) return isWhitespaceCode(text.charCodeAt(pos + 6));
+  if (word.startsWith('basic')) return isWhitespaceCode(text.charCodeAt(pos + 5));
+  return false;
+}
+
+function isStandalonePlaceholderAt(text: string, pos: number): boolean {
+  for (const placeholder of ['[secret]', '[email]', '[ip]']) {
+    if (text.slice(pos, pos + placeholder.length).toLowerCase() === placeholder) {
+      const next = text.charCodeAt(pos + placeholder.length);
+      return !(
+        (next >= 48 && next <= 57) ||
+        (next >= 65 && next <= 90) ||
+        (next >= 97 && next <= 122) ||
+        next === 95 ||
+        next === 45
+      );
+    }
+  }
+  return false;
+}
+
+/**
+ * Linear-time replacement for the bare `key: value` tier, anchored on each `:` and expanding
+ * backwards to the maximal key run (checked once against the keyword alternation). Value
+ * alternatives mirror the regex: double/single-quoted (falling back to a bare token when
+ * unclosed), `[...]` plus tail, or a bare `[^\s,;}\]]+` token.
+ */
+function redactBareKeyValues(text: string): string {
+  const findDoubleClosing = makeClosingQuoteFinder(text, '"');
+  const findSingleClosing = makeClosingQuoteFinder(text, "'");
+  let noBracketFrom = -1;
+  let out = '';
+  let cursor = 0;
+  let colon = text.indexOf(':');
+  while (colon !== -1) {
+    let runEnd = colon;
+    while (runEnd > 0 && isWhitespaceCode(text.charCodeAt(runEnd - 1))) runEnd -= 1;
+    let runStart = runEnd;
+    while (runStart > 0 && isKeyCharCode(text.charCodeAt(runStart - 1))) runStart -= 1;
+    if (runEnd > runStart && runStart >= cursor && isSensitiveKeyRun(text, runStart, runEnd)) {
+      const valueStart = skipWhitespace(text, colon + 1);
+      if (
+        valueStart < text.length &&
+        !isAuthSchemeAt(text, valueStart) &&
+        !isStandalonePlaceholderAt(text, valueStart)
+      ) {
+        let end = -1;
+        const first = text[valueStart];
+        if (first === '"') {
+          const close = findDoubleClosing(valueStart + 1);
+          if (close !== -1) end = close + 1;
+        } else if (first === "'") {
+          const close = findSingleClosing(valueStart + 1);
+          if (close !== -1) end = close + 1;
+        } else if (first === '[' && (noBracketFrom === -1 || valueStart < noBracketFrom)) {
+          const closeBracket = text.indexOf(']', valueStart + 1);
+          if (closeBracket === -1) {
+            noBracketFrom = valueStart + 1;
+          } else {
+            end = closeBracket + 1;
+            while (end < text.length) {
+              const code = text.charCodeAt(end);
+              if (isWhitespaceCode(code) || code === 44 || code === 59 || code === 125) break;
+              end += 1;
+            }
+          }
+        }
+        if (end === -1) {
+          end = valueStart;
+          while (end < text.length) {
+            const code = text.charCodeAt(end);
+            if (isWhitespaceCode(code) || code === 44 || code === 59 || code === 125 || code === 93)
+              break;
+            end += 1;
+          }
+        }
+        if (end > valueStart) {
+          out += text.slice(cursor, runStart) + text.slice(runStart, runEnd) + ':' + SECRET;
+          cursor = end;
+          colon = text.indexOf(':', cursor);
+          continue;
+        }
+      }
+    }
+    colon = text.indexOf(':', colon + 1);
+  }
+  return out + text.slice(cursor);
+}
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     guard: text =>
@@ -293,17 +564,12 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     // `token: …`): the value is consumed whole (escapes included) so serialized JSON nested in
     // a telemetry string under an innocent key cannot smuggle credentials past the scrubber.
     guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
-    pattern: new RegExp(`"(${JSON_SECRET_KEY})"\\s*:\\s*"(?:[^"\\\\]|\\\\[\\s\\S])*?"`, 'gi'),
-    replacement: `"$1":"${SECRET}"`,
+    scan: redactQuotedJsonKeys,
   },
   {
     guard: text =>
       text.indexOf(':') !== -1 && text.indexOf('\\"') !== -1 && SECRET_HINT_RE.test(text),
-    pattern: new RegExp(
-      `\\\\"(${JSON_SECRET_KEY})\\\\"\\s*:\\s*\\\\"(?:[^"\\\\]|\\\\[\\s\\S])*?\\\\"`,
-      'gi'
-    ),
-    replacement: `\\"$1\\":\\"${SECRET}\\"`,
+    scan: redactEscapedJsonKeys,
   },
   {
     // Whole-line Cookie/Set-Cookie headers: the bare tier below stops at the first `;`, which
@@ -321,14 +587,10 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   },
   {
     guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
-    // Lookaheads keep the dedicated auth-scheme tier (`Authorization: Bearer …`, handled
-    // below) and already-complete placeholders (`[secret]` as the whole value) intact;
-    // a placeholder with a tail (`[secret]tail`) is still consumed whole.
-    pattern: new RegExp(
-      `(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*(?![ \\t]*(?:Bearer|Basic)\\s)(?!\\[(?:secret|email|ip)\\](?![A-Za-z0-9_-]))(?:"(?:[^"\\\\]|\\\\[\\s\\S])*?"|'(?:[^'\\\\]|\\\\[\\s\\S])*?'|\\[[^\\]]*\\][^\\s,;}]*|[^\\s,;}\\]]+)`,
-      'gi'
-    ),
-    replacement: `$1:${SECRET}`,
+    // Scanner lookaheads keep the dedicated auth-scheme tier (`Authorization: Bearer …`,
+    // handled below) and already-complete placeholders (`[secret]` as the whole value)
+    // intact; a placeholder with a tail (`[secret]tail`) is still consumed whole.
+    scan: redactBareKeyValues,
   },
   {
     guard: text => text.indexOf('ghp_') !== -1 || text.indexOf('github_pat_') !== -1,
@@ -710,7 +972,8 @@ export function utf8ByteLength(text: string): number {
 export function redactCredentials(text: string): string {
   let out = text.indexOf('eyJ') === -1 ? text : redactJwts(text);
   for (const tier of SENSITIVE_TIERS) {
-    if (tier.guard(out)) out = out.replace(tier.pattern, tier.replacement);
+    if (!tier.guard(out)) continue;
+    out = 'scan' in tier ? tier.scan(out) : out.replace(tier.pattern, tier.replacement);
   }
   return out.indexOf('://') !== -1 && out.indexOf('@') !== -1 ? redactUrlUserinfo(out) : out;
 }

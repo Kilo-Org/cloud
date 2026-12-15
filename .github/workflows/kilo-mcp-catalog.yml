@@ -613,54 +613,58 @@ jobs:
           const ids = new Set();
           if (blobs.size > 0) {
             const list = [...blobs];
-            const check = execFileSync('git', ['cat-file', '--batch-check'], {
-              input: list.map(blob => `${blob}\n`).join(''),
-              encoding: 'utf8',
-            }).trimEnd().split('\n');
-            const missing = list.filter((_, index) => check[index]?.endsWith(' missing'));
-            if (missing.length > 0) {
-              execFileSync(
-                'git',
-                [
-                  'fetch',
-                  'origin',
-                  '--no-tags',
-                  '--no-write-fetch-head',
-                  '--recurse-submodules=no',
-                  '--filter=blob:none',
-                  '--stdin',
-                ],
-                { input: missing.map(blob => `${blob}\n`).join('') }
-              );
-            }
-            const batch = execFileSync('git', ['cat-file', '--batch'], {
-              input: list.map(blob => `${blob}\n`).join(''),
-              maxBuffer: 512 * 1024 * 1024,
-            });
-            let offset = 0;
-            for (const blob of list) {
-              const headerEnd = batch.indexOf(0x0a, offset);
-              if (headerEnd === -1) throw Error(`Missing git cat-file header for ${blob}`);
-              const header = batch.subarray(offset, headerEnd).toString('utf8');
-              offset = headerEnd + 1;
-              const [object, type, sizeText] = header.split(' ');
-              if (type === 'missing') {
-                throw Error(`Historical catalog blob ${object} is unavailable`);
-              }
-              const size = Number(sizeText);
-              if (type !== 'blob' || !Number.isInteger(size) || size < 0) {
-                throw Error(`Unexpected git cat-file header for ${blob}: ${header}`);
-              }
-              let catalog;
-              try {
-                catalog = JSON.parse(batch.subarray(offset, offset + size).toString('utf8'));
-              } catch {
+            // Fetch every catalog blob in one request rather than probing with
+            // `cat-file --batch-check` (which lazy-fetches each missing blob
+            // individually in a partial clone).
+            execFileSync(
+              'git',
+              [
+                'fetch',
+                'origin',
+                '--no-tags',
+                '--no-write-fetch-head',
+                '--recurse-submodules=no',
+                '--filter=blob:none',
+                '--stdin',
+              ],
+              { input: list.map(blob => `${blob}\n`).join('') }
+            );
+            // Process bounded chunks so `git cat-file --batch` never hits a
+            // maxBuffer limit as catalog history grows.
+            const CHUNK_SIZE = 32;
+            for (let start = 0; start < list.length; start += CHUNK_SIZE) {
+              const chunk = list.slice(start, start + CHUNK_SIZE);
+              const batch = execFileSync('git', ['cat-file', '--batch'], {
+                input: chunk.map(blob => `${blob}\n`).join(''),
+                maxBuffer: 256 * 1024 * 1024,
+              });
+              let offset = 0;
+              for (const blob of chunk) {
+                const headerEnd = batch.indexOf(0x0a, offset);
+                if (headerEnd === -1) throw Error(`Missing git cat-file header for ${blob}`);
+                const header = batch.subarray(offset, headerEnd).toString('utf8');
+                offset = headerEnd + 1;
+                const [object, type, sizeText] = header.split(' ');
+                if (type === 'missing') {
+                  throw Error(`Historical catalog blob ${object} is unavailable`);
+                }
+                const size = Number(sizeText);
+                if (type !== 'blob' || !Number.isInteger(size) || size < 0) {
+                  throw Error(`Unexpected git cat-file header for ${blob}: ${header}`);
+                }
+                let catalog;
+                try {
+                  catalog = JSON.parse(batch.subarray(offset, offset + size).toString('utf8'));
+                } catch {
+                  offset += size + 1;
+                  continue;
+                }
                 offset += size + 1;
-                continue;
+                if (catalog === null || typeof catalog !== 'object' || Array.isArray(catalog)) {
+                  continue;
+                }
+                for (const id of Object.keys(catalog)) ids.add(id);
               }
-              offset += size + 1;
-              if (catalog === null || typeof catalog !== 'object' || Array.isArray(catalog)) continue;
-              for (const id of Object.keys(catalog)) ids.add(id);
             }
           }
           fs.writeFileSync(process.env.OUT, ids.size > 0 ? `${[...ids].sort().join('\n')}\n` : '');

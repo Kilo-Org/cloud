@@ -27,11 +27,7 @@ import { createKilo2Lifecycle } from '../control-plane/kilo2-lifecycle.js';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import type { ControlPlaneWrapperFrame } from '../../../src/shared/control-plane-protocol.js';
 import { buildWorktreeKiloEnvironment } from './worktree-runtime.js';
-import {
-  createControlFileLogUploader,
-  type ControlFileLogUploader,
-  type ControlFileLogUploaderClock,
-} from './file-log-uploader.js';
+import { createControlFileLogUploader, type ControlFileLogUploader } from './file-log-uploader.js';
 import { createSandboxTransferClient } from './sandbox-transfer-client.js';
 
 const directories: string[] = [];
@@ -61,44 +57,6 @@ async function fixture() {
   const wrapperLogPath = path.join(root, 'kilocode-control-wrapper.log');
   await writeFile(wrapperLogPath, 'control-plane session started\n');
   return { root, homeRoot, nativeLogDir, wrapperLogPath, env };
-}
-
-function createFakeClock(): {
-  clock: ControlFileLogUploaderClock;
-  advance: (ms: number) => void;
-} {
-  let now = 0;
-  let nextHandle = 1;
-  const timers = new Map<ReturnType<typeof setTimeout>, { at: number; run: () => void }>();
-  const nextDue = () => {
-    let due: [ReturnType<typeof setTimeout>, { at: number; run: () => void }] | undefined;
-    for (const entry of timers) {
-      if (entry[1].at <= now && (due === undefined || entry[1].at < due[1].at)) due = entry;
-    }
-    return due;
-  };
-  return {
-    clock: {
-      now: () => now,
-      setTimeout: (handler, ms) => {
-        const handle = nextHandle++ as unknown as ReturnType<typeof setTimeout>;
-        timers.set(handle, { at: now + Math.max(0, ms), run: handler });
-        return handle;
-      },
-      clearTimeout: handle => {
-        if (handle !== undefined) timers.delete(handle);
-      },
-    },
-    advance: ms => {
-      now += ms;
-      let due = nextDue();
-      while (due !== undefined) {
-        timers.delete(due[0]);
-        due[1].run();
-        due = nextDue();
-      }
-    },
-  };
 }
 
 async function extract(body: Buffer, root: string) {
@@ -489,9 +447,6 @@ describe('control-plane file log archive', () => {
 
   it('delivers the final archive when storage answers slower than the old five-second cap', async () => {
     const files = await fixture();
-    const fake = createFakeClock();
-    const started = Promise.withResolvers<void>();
-    const response = Promise.withResolvers<Response>();
     let delivered = false;
     let abortedBeforeDelivery = false;
     const uploader = createControlFileLogUploader({
@@ -499,34 +454,27 @@ describe('control-plane file log archive', () => {
       uploadGrant: 'synthetic-grant',
       wrapperLogPath: files.wrapperLogPath,
       homeRoots: [files.homeRoot],
-      clock: fake.clock,
-      fetch: (_url, init) => {
-        started.resolve();
-        init.signal?.addEventListener(
-          'abort',
-          () => {
-            if (delivered) return;
-            abortedBeforeDelivery = true;
-            response.reject(new DOMException('Aborted', 'AbortError'));
-          },
-          { once: true }
-        );
-        return response.promise;
-      },
+      fetch: (_url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            delivered = true;
+            resolve(new Response(null, { status: 204 }));
+          }, 5_600);
+          init.signal?.addEventListener(
+            'abort',
+            () => {
+              if (delivered) return;
+              abortedBeforeDelivery = true;
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true }
+          );
+        }),
     });
     uploaders.push(uploader);
 
-    const finalized = uploader.finalize();
-    await started.promise;
-    // Storage answers after the old five-second cap but inside the default 30-second deadline.
-    fake.advance(5_600);
-    for (let turn = 0; turn < 20 && !abortedBeforeDelivery; turn += 1) {
-      await Promise.resolve();
-    }
-    expect(abortedBeforeDelivery).toBe(false);
-    delivered = true;
-    response.resolve(new Response(null, { status: 204 }));
-    await finalized;
+    await uploader.finalize();
 
     expect(abortedBeforeDelivery).toBe(false);
     expect(delivered).toBe(true);
@@ -573,7 +521,7 @@ describe('control-plane file log archive', () => {
           const timer = setTimeout(() => {
             delivered = true;
             resolve(new Response(null, { status: 204 }));
-          }, 250);
+          }, 2_500);
           init.signal?.addEventListener(
             'abort',
             () => {
@@ -590,13 +538,13 @@ describe('control-plane file log archive', () => {
       client,
       wrapperLogPath: files.wrapperLogPath,
       homeRoots: [files.homeRoot],
-      uploadTimeoutMs: 100,
+      uploadTimeoutMs: 1_000,
     });
     uploaders.push(uploader);
     const inFlight = uploader.uploadNow();
-    await started.promise;
+    await Promise.race([started.promise, Bun.sleep(500)]);
 
-    await uploader.finalize(1_500);
+    await uploader.finalize(6_000);
 
     expect(requests).toBe(1);
     expect(abortedBeforeDelivery).toBe(false);

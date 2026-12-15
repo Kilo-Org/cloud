@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
-import { relativeReferences } from '../affected-workspaces.mjs';
+import { packageTypecheckGroups, relativeReferences } from '../affected-workspaces.mjs';
 
 const SCHEMA = 'ci-check-cache-v1';
 const KEY_PREFIX = 'ci-check-v1';
@@ -225,15 +225,12 @@ function groupTarget(kind, target, workspaces) {
       const roots = dirsWhere(info => ['web', '@kilocode/storybook'].includes(info.name));
       return roots.length > 0 ? { roots, extras: ['dev'] } : null;
     }
-    if (target === 'packages') {
-      const excluded = new Set([
-        'web',
-        '@kilocode/trpc',
-        '@kilocode/storybook',
-        'kilo-app',
-        'kilo-extension',
-      ]);
-      const roots = dirsWhere(info => !excluded.has(info.name));
+    if (target === 'packages-1' || target === 'packages-2') {
+      const groups = packageTypecheckGroups(
+        workspaces.allDirs.map(dir => workspaces.byDir.get(dir).name)
+      );
+      const members = new Set(groups[target]);
+      const roots = dirsWhere(info => members.has(info.name));
       return roots.length > 0 ? { roots, extras: [] } : null;
     }
     if (target === 'trpc') {

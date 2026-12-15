@@ -196,18 +196,29 @@ test('group targets hash every workspace in the group', t => {
   repo.commit('initial');
 
   const webArgs = argsFor('web', 'typecheck');
-  const packagesArgs = argsFor('packages', 'typecheck');
+  const packagesOneArgs = argsFor('packages-1', 'typecheck');
+  const packagesTwoArgs = argsFor('packages-2', 'typecheck');
   const restArgs = argsFor('rest', 'lint');
   const trpcLintArgs = argsFor('trpc', 'lint');
   const webBase = run(repo.root, webArgs).key;
-  const packagesBase = run(repo.root, packagesArgs).key;
+  const packagesOneBase = run(repo.root, packagesOneArgs).key;
+  const packagesTwoBase = run(repo.root, packagesTwoArgs).key;
   const restBase = run(repo.root, restArgs).key;
   const trpcLintBase = run(repo.root, trpcLintArgs).key;
 
   repo.write('apps/web/src/index.ts', 'export const web = 2;\n');
   repo.commit('web');
   assert.notEqual(run(repo.root, webArgs).key, webBase, 'web group hashes apps/web');
-  assert.equal(run(repo.root, packagesArgs).key, packagesBase, 'packages excludes apps/web');
+  assert.equal(
+    run(repo.root, packagesOneArgs).key,
+    packagesOneBase,
+    'packages-1 excludes apps/web'
+  );
+  assert.equal(
+    run(repo.root, packagesTwoArgs).key,
+    packagesTwoBase,
+    'packages-2 excludes apps/web'
+  );
   const restAfterWeb = run(repo.root, restArgs).key;
   assert.notEqual(restAfterWeb, restBase, 'rest lint hashes apps/web');
 
@@ -219,10 +230,29 @@ test('group targets hash every workspace in the group', t => {
   repo.write('packages/unrelated/src/index.ts', 'export const unrelated = 4;\n');
   repo.commit('unrelated');
   assert.notEqual(run(repo.root, restArgs).key, restAfterWeb, 'rest lint hashes its workspaces');
+  const packagesTwoAfterUnrelated = run(repo.root, packagesTwoArgs).key;
   assert.notEqual(
-    run(repo.root, packagesArgs).key,
-    packagesBase,
-    'packages typecheck hashes package workspace edits'
+    packagesTwoAfterUnrelated,
+    packagesTwoBase,
+    'packages-2 hashes its package workspace edits'
+  );
+  assert.equal(
+    run(repo.root, packagesOneArgs).key,
+    packagesOneBase,
+    'packages-1 leaves packages-2 workspaces out'
+  );
+
+  repo.write('packages/peer/src/shared.ts', 'export const peer = 5;\n');
+  repo.commit('packages-1 edit');
+  assert.notEqual(
+    run(repo.root, packagesOneArgs).key,
+    packagesOneBase,
+    'packages-1 hashes its package workspace edits'
+  );
+  assert.equal(
+    run(repo.root, packagesTwoArgs).key,
+    packagesTwoAfterUnrelated,
+    'packages-2 leaves packages-1 workspaces out'
   );
 });
 
@@ -256,10 +286,13 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   repo.commit('initial');
 
   // Direct roots vs transitive closure: selecting only b vs both a and b.
-  const onlyB = run(repo.root, argsFor('packages', 'typecheck', ['--dirs', '["packages/b"]'])).key;
+  const onlyB = run(
+    repo.root,
+    argsFor('packages-1', 'typecheck', ['--dirs', '["packages/b"]'])
+  ).key;
   const bothAB = run(
     repo.root,
-    argsFor('packages', 'typecheck', ['--dirs', '["packages/a","packages/b"]'])
+    argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a","packages/b"]'])
   ).key;
   assert.notEqual(onlyB, bothAB, 'direct root selection changes key even within same closure');
 

@@ -53,6 +53,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Root paths that change how every workspace is checked. A dependency patch is
 // not one of them: its content enters the resolved closure of the workspaces
@@ -1132,14 +1133,80 @@ export function selectAffected({
 const TYPECHECK_WEB_PACKAGES = ['web', '@kilocode/storybook'];
 
 // Workspaces that another check owns: the web and trpc groups, kilo-app CI and
-// extension CI. The packages group covers everything else.
-const PACKAGES_GROUP_EXCLUDED = [
+// extension CI. The packages groups cover everything else.
+export const PACKAGES_GROUP_EXCLUDED = [
   'web',
   '@kilocode/trpc',
   '@kilocode/storybook',
   'kilo-app',
   'kilo-extension',
 ];
+
+// The two parallel typecheck groups that split the remaining workspaces. The
+// partition is the sorted package names dealt alternately, one rule shared by
+// this detector, scripts/typecheck-all.sh and scripts/ci/check-cache-key.mjs.
+export const PACKAGE_TYPECHECK_GROUPS = ['packages-1', 'packages-2'];
+
+const scriptRoot = posix.dirname(posix.dirname(fileURLToPath(import.meta.url)));
+
+// Every workspace package name from the repository manifests, without asking
+// pnpm to resolve the workspace graph.
+function workspacePackageNames() {
+  const workspaceFile = readFileSync(`${scriptRoot}/pnpm-workspace.yaml`, 'utf8');
+  const patterns = [];
+  let inPackages = false;
+  for (const line of workspaceFile.split('\n')) {
+    if (/^packages:\s*$/.test(line)) {
+      inPackages = true;
+      continue;
+    }
+    if (!inPackages) continue;
+    if (!line.trim() || line.trimStart().startsWith('#')) continue;
+    if (/^\S/.test(line)) break;
+    const match = /^\s+-\s+(\S+)\s*$/.exec(line);
+    if (match) patterns.push(match[1].replace(/^['"]|['"]$/g, ''));
+  }
+  const dirs = new Set();
+  for (const pattern of patterns) {
+    if (pattern.endsWith('/*')) {
+      const parent = pattern.slice(0, -2);
+      let entries = [];
+      try {
+        entries = readdirSync(`${scriptRoot}/${parent}`);
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (existsSync(`${scriptRoot}/${parent}/${entry}/package.json`)) {
+          dirs.add(`${parent}/${entry}`);
+        }
+      }
+    } else if (existsSync(`${scriptRoot}/${pattern}/package.json`)) {
+      dirs.add(pattern);
+    }
+  }
+  return [...dirs]
+    .map(dir => JSON.parse(readFileSync(`${scriptRoot}/${dir}/package.json`, 'utf8')).name)
+    .filter(Boolean);
+}
+
+export function packageTypecheckGroups(names) {
+  const sorted = [...new Set(names)]
+    .filter(name => !PACKAGES_GROUP_EXCLUDED.includes(name))
+    .sort();
+  return {
+    'packages-1': sorted.filter((_, index) => index % 2 === 0),
+    'packages-2': sorted.filter((_, index) => index % 2 === 1),
+  };
+}
+
+let cachedPackageGroups;
+export function packageTypecheckGroupsForRepository() {
+  if (!cachedPackageGroups) {
+    cachedPackageGroups = packageTypecheckGroups(workspacePackageNames());
+  }
+  return cachedPackageGroups;
+}
 
 // Workspaces the rest lint group leaves out: kilo-app CI lints the app, and the
 // extension belongs to the trpc group.
@@ -1164,8 +1231,22 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
     typecheck_groups.push('web');
   }
   if (everyTypecheck) typecheck_groups.push('trpc');
-  if (everyTypecheck || packages.some(name => !PACKAGES_GROUP_EXCLUDED.includes(name))) {
-    typecheck_groups.push('packages');
+  const packageGroups = packageTypecheckGroupsForRepository();
+  const affectedPackages = packages.filter(name => !PACKAGES_GROUP_EXCLUDED.includes(name));
+  if (everyTypecheck) {
+    typecheck_groups.push(...PACKAGE_TYPECHECK_GROUPS);
+  } else {
+    for (const group of PACKAGE_TYPECHECK_GROUPS) {
+      if (affectedPackages.some(name => packageGroups[group].includes(name))) {
+        typecheck_groups.push(group);
+      }
+    }
+    const known = new Set([...packageGroups['packages-1'], ...packageGroups['packages-2']]);
+    if (affectedPackages.some(name => !known.has(name))) {
+      for (const group of PACKAGE_TYPECHECK_GROUPS) {
+        if (!typecheck_groups.includes(group)) typecheck_groups.push(group);
+      }
+    }
   }
   const lint_groups = [];
   if (everyLint) lint_groups.push('trpc');
@@ -1250,7 +1331,18 @@ function printGroups() {
   console.log(JSON.stringify(selectGroups(JSON.parse(readFileSync(0, 'utf8')))));
 }
 
+// Print the package names one packages typecheck group covers, one per line.
+function printPackageGroup() {
+  const group = process.argv[3];
+  if (!PACKAGE_TYPECHECK_GROUPS.includes(group)) {
+    console.error(`unknown typecheck group: ${group ?? ''}`);
+    process.exit(1);
+  }
+  for (const name of packageTypecheckGroups(workspacePackageNames())[group]) console.log(name);
+}
+
 if (import.meta.main) {
   if (process.argv[2] === '--groups') printGroups();
+  else if (process.argv[2] === '--package-group') printPackageGroup();
   else detect(process.argv[2] ?? '', process.argv.includes('--worktree'));
 }

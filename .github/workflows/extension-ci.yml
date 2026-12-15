@@ -17,7 +17,7 @@ permissions: {}
 
 jobs:
   changes:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
     # dorny/paths-filter lists a pull request's changed files through the API.
@@ -232,7 +232,7 @@ jobs:
         run: pnpm --filter kilo-extension verify
 
   # Chrome end-to-end tests. The Playwright suite runs one worker at a time, so it
-  # is split into six shard jobs; the `e2e-chrome` job below reports their
+  # is split into ten shard jobs; the `e2e-chrome` job below reports their
   # combined result under the check name this workflow has always published.
   #
   # `--shard` divides the suite by whole test file, so the shards do not hold the
@@ -255,11 +255,11 @@ jobs:
   e2e-chrome-shard:
     needs: changes
     if: needs.changes.outputs.extension_e2e == 'true'
-    name: e2e-chrome (${{ matrix.shard }}/6)
+    name: e2e-chrome (${{ matrix.shard }}/10)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # The suite drives one browser and one Node process, so it does not use the
     # large runner the single job used: measured end to end, the heavier shard
     # takes the same time on 4 vCPU. The pinned Playwright has a Chromium
@@ -326,7 +326,7 @@ jobs:
       - name: Run Chrome e2e shard
         env:
           SHARD: ${{ matrix.shard }}
-        run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/6"
+        run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/10"
 
       # One artifact name per shard: two uploads under one name collide.
       - name: Upload Playwright report on failure

@@ -1,13 +1,45 @@
+import { BUNDLE_DENIED_REASONS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
+  DB_MIGRATION_LEASE_DENIAL_REASONS,
+  DEPLOY_TOKEN_DENIAL_REASONS,
   DenialBuffer,
   DenialCountsSchema,
+  GITHUB_APP_TOKEN_DENIAL_REASONS,
   MAX_ISOLATE_DISTINCT_PER_MINUTE,
   MAX_OVERFLOW_KEYS,
+  TOKEN_DENIED_REASONS,
   type Denial,
   type DenialCount,
   type DeployTokenDenial,
 } from '../../src/audit/denials';
+
+/** One representative denial per overflow bucket (channel, kind, operation, reason). */
+function allOverflowBuckets(): Denial[] {
+  const buckets: Denial[] = [];
+  for (const channel of ['http', 'worker-binding'] as const) {
+    for (const reason of BUNDLE_DENIED_REASONS) buckets.push({ channel, reason, actor: 'x', claims: {} });
+    for (const reason of TOKEN_DENIED_REASONS)
+      buckets.push({ kind: 'token', channel, reason, actor: 'x', claims: {} });
+    for (const reason of GITHUB_APP_TOKEN_DENIAL_REASONS)
+      buckets.push({ kind: 'github_app_token', channel, reason, actor: 'x', claims: {} });
+    for (const operation of ['create', 'revoke'] as const) {
+      for (const reason of DEPLOY_TOKEN_DENIAL_REASONS)
+        buckets.push({ kind: 'deploy_token', channel, reason, operation, actor: 'x', claims: {} });
+      for (const reason of DB_MIGRATION_LEASE_DENIAL_REASONS)
+        buckets.push({ kind: 'db_migration_lease', channel, reason, operation, actor: 'x', claims: {} });
+    }
+  }
+  return buckets;
+}
+
+async function fillNamedSlots(add: (denial: Denial) => Promise<void> | null): Promise<void> {
+  for (let actor = 0; actor < 5; actor += 1) {
+    for (let index = 0; index < 20; index += 1) {
+      await add({ ...replayed(`named-${actor}-${index}`), actor: `named-actor-${actor}` });
+    }
+  }
+}
 
 function replayed(ref: string): Denial {
   return {
@@ -366,6 +398,250 @@ describe('isolate denial buffer', () => {
       holds.push(waited);
     }
     expect(holds).toEqual([10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
+  });
+
+  it('does not hijack named or cross-bucket denials when one overflow bucket floods', async () => {
+    const subject = buffer();
+    const floodCount = MAX_OVERFLOW_KEYS + 30;
+    for (let index = 0; index < floodCount; index += 1) {
+      await subject.add({
+        ...replayed(`flood-${index}`),
+        reason: 'unknown_workload',
+        actor: `flood-${index}`,
+      });
+    }
+    const named: Denial = { ...replayed('named-after-flood'), actor: 'named-actor' };
+    await subject.add(named);
+    expect(subject.sent.at(-1)).toEqual([
+      { denial: named, count: 1, overflow: false, minute: FIRST },
+    ]);
+
+    const cross: Denial = {
+      kind: 'token',
+      channel: 'http',
+      reason: 'unknown_scope',
+      actor: 'cross-actor',
+      audience: 'sts',
+      scope: 'invented',
+      claims: {},
+    };
+    await subject.add(cross);
+    expect(subject.sent.at(-1)).toEqual([
+      {
+        denial: {
+          kind: 'token',
+          channel: 'http',
+          reason: 'unknown_scope',
+          actor: 'cross-actor',
+          claims: {},
+        },
+        count: 1,
+        overflow: true,
+        minute: FIRST,
+      },
+    ]);
+
+    // Per-bucket cap: 20 per-actor rows (each already sent once), then this bucket's
+    // actor-less row carries the rest of the flood's unsent counts.
+    subject.advance(60_000);
+    await subject.add(replayed('refs/heads/next-minute'));
+    const ended = (subject.sent.at(-1) ?? []).filter(
+      entry => entry.denial.reason === 'unknown_workload'
+    );
+    expect(ended).toEqual([
+      {
+        denial: { channel: 'http', reason: 'unknown_workload', actor: 'overflow', claims: {} },
+        count: floodCount - 21,
+        overflow: true,
+        minute: FIRST,
+      },
+    ]);
+    for (const batch of subject.sent) {
+      expect(DenialCountsSchema.safeParse(batch).success).toBe(true);
+    }
+  });
+
+  it('collapses only the incoming bucket when every overflow bucket holds one entry', async () => {
+    const subject = buffer();
+    const buckets = allOverflowBuckets();
+    expect(buckets).toHaveLength(MAX_OVERFLOW_KEYS);
+    await fillNamedSlots(subject.add);
+    for (const [index, bucketDenial] of buckets.entries()) {
+      await subject.add({ ...bucketDenial, actor: `bucket-actor-${index}` });
+    }
+    const late: Denial = {
+      channel: 'http',
+      reason: 'unknown_workload',
+      actor: 'late-actor',
+      claims: {},
+    };
+    await subject.add(late);
+    expect(subject.sent.at(-1)).toEqual([
+      {
+        denial: { channel: 'http', reason: 'unknown_workload', actor: 'overflow', claims: {} },
+        count: 1,
+        overflow: true,
+        minute: FIRST,
+      },
+    ]);
+
+    // The collapsed row was just dispatched; a second late actor in the same bucket
+    // reuses that already-sent row and must batch until rollover, not dispatch again.
+    const secondLate: Denial = { ...late, actor: 'second-late-actor' };
+    expect(subject.add(secondLate)).toBeNull();
+    subject.advance(60_000);
+    await subject.add(replayed('refs/heads/next-minute'));
+    expect(subject.sent.at(-1)).toContainEqual({
+      denial: { channel: 'http', reason: 'unknown_workload', actor: 'overflow', claims: {} },
+      count: 1,
+      overflow: true,
+      minute: FIRST,
+    });
+  });
+
+  it('collapses the largest multi-entry bucket, preserving unsent counts in their own bucket', async () => {
+    const subject = buffer();
+    const buckets = allOverflowBuckets();
+    expect(buckets).toHaveLength(MAX_OVERFLOW_KEYS);
+    await fillNamedSlots(subject.add);
+    const omitted = buckets.at(-1)!;
+    const target = buckets[0];
+    for (const [index, bucketDenial] of buckets.slice(0, -1).entries()) {
+      await subject.add({ ...bucketDenial, actor: `bucket-actor-${index}` });
+    }
+    const [targetFirst, targetSecond] = [
+      { ...target, actor: 'bucket-actor-0' },
+      { ...target, actor: 'target-second' },
+    ];
+    await subject.add(targetSecond);
+    // Unsent repeats on the target bucket's two per-actor rows: 2 + 3.
+    expect(subject.add(targetFirst)).toBeNull();
+    expect(subject.add(targetFirst)).toBeNull();
+    expect(subject.add(targetSecond)).toBeNull();
+    expect(subject.add(targetSecond)).toBeNull();
+    expect(subject.add(targetSecond)).toBeNull();
+
+    const late: Denial = { ...omitted, actor: 'late-omitted' };
+    await subject.add(late);
+    const batch = subject.sent.at(-1) ?? [];
+    expect(batch).toHaveLength(2);
+    expect(batch).toContainEqual({
+      denial: { ...target, actor: 'overflow', claims: {} },
+      count: 5,
+      overflow: true,
+      minute: FIRST,
+    });
+    expect(batch).toContainEqual({
+      denial: { ...omitted, actor: 'late-omitted', claims: {} },
+      count: 1,
+      overflow: true,
+      minute: FIRST,
+    });
+  });
+
+  it('does not re-expand a bucket collapsed by the largest-bucket collapse', async () => {
+    const subject = buffer();
+    const buckets = allOverflowBuckets();
+    expect(buckets).toHaveLength(MAX_OVERFLOW_KEYS);
+    await fillNamedSlots(subject.add);
+    const target = buckets[0];
+    // The target bucket holds three per-actor rows, each with one unsent repeat.
+    for (const actor of ['target-a', 'target-b', 'target-c']) {
+      await subject.add({ ...target, actor });
+      expect(subject.add({ ...target, actor })).toBeNull();
+    }
+    // Fill the remaining buckets except the last two, reaching MAX_OVERFLOW_KEYS
+    // entries with the target bucket the only multi-entry group.
+    const triggering = buckets.at(-2)!;
+    for (const [index, bucketDenial] of buckets.slice(1, -2).entries()) {
+      await subject.add({ ...bucketDenial, actor: `bucket-actor-${index + 1}` });
+    }
+    // This bucket arrives at the cap: collapsing the target bucket (3 rows into
+    // its actor-less row, preserving the 3 unsent repeats) frees two slots, so
+    // the cap no longer hits for the next denials.
+    await subject.add({ ...triggering, actor: 'trigger-actor' });
+    expect(subject.sent.at(-1)).toContainEqual({
+      denial: { ...target, actor: 'overflow', claims: {} },
+      count: 3,
+      overflow: true,
+      minute: FIRST,
+    });
+    expect(subject.sent.at(-1)).toContainEqual({
+      denial: { ...triggering, actor: 'trigger-actor', claims: {} },
+      count: 1,
+      overflow: true,
+      minute: FIRST,
+    });
+    // New actors in the already-collapsed bucket reuse its sent actor-less row
+    // and batch until rollover instead of recreating per-actor rows that dispatch.
+    expect(subject.add({ ...target, actor: 'target-new-1' })).toBeNull();
+    expect(subject.add({ ...target, actor: 'target-new-2' })).toBeNull();
+    subject.advance(60_000);
+    await subject.add(replayed('refs/heads/next-minute'));
+    expect(subject.sent.at(-1)).toContainEqual({
+      denial: { ...target, actor: 'overflow', claims: {} },
+      count: 2,
+      overflow: true,
+      minute: FIRST,
+    });
+    expect(
+      subject.sent
+        .flat()
+        .filter(entry => entry.denial.actor === 'target-new-1' || entry.denial.actor === 'target-new-2')
+    ).toEqual([]);
+  });
+
+  it('counts an overflow-actor denial into its bucket when capsHit collapses that bucket', async () => {
+    const subject = buffer();
+    const buckets = allOverflowBuckets();
+    await fillNamedSlots(subject.add);
+    const target = buckets[0];
+    const targetFirst: Denial = { ...target, actor: 'target-first' };
+    const targetSecond: Denial = { ...target, actor: 'target-second' };
+    await subject.add(targetFirst);
+    await subject.add(targetSecond);
+    // Unsent repeats on the target bucket's two per-actor rows: 2 + 3.
+    expect(subject.add(targetFirst)).toBeNull();
+    expect(subject.add(targetFirst)).toBeNull();
+    expect(subject.add(targetSecond)).toBeNull();
+    expect(subject.add(targetSecond)).toBeNull();
+    expect(subject.add(targetSecond)).toBeNull();
+    // Fill every other bucket but one: pendingOverflow reaches MAX_OVERFLOW_KEYS
+    // with the target bucket holding the only multi-entry group.
+    for (const [index, bucketDenial] of buckets.slice(1, -1).entries()) {
+      await subject.add({ ...bucketDenial, actor: `bucket-actor-${index + 1}` });
+    }
+    // actor 'overflow' keys directly onto the collapsed row; collapsing the
+    // target bucket must merge its 5 unsent counts plus this denial (6) rather
+    // than overwrite the collapsed row.
+    await subject.add({ ...target, actor: 'overflow' });
+    expect(subject.sent.at(-1)).toEqual([
+      {
+        denial: { ...target, actor: 'overflow', claims: {} },
+        count: 6,
+        overflow: true,
+        minute: FIRST,
+      },
+    ]);
+    // The collapsed row now exists (and the counter did not drift), so a new
+    // actor batches on it and the omitted bucket still gets its own row.
+    expect(subject.add({ ...target, actor: 'target-third' })).toBeNull();
+    const omitted = buckets.at(-1)!;
+    await subject.add({ ...omitted, actor: 'late-omitted' });
+    expect(subject.sent.at(-1)).toContainEqual({
+      denial: { ...omitted, actor: 'late-omitted', claims: {} },
+      count: 1,
+      overflow: true,
+      minute: FIRST,
+    });
+    subject.advance(60_000);
+    await subject.add(replayed('refs/heads/next-minute'));
+    expect(subject.sent.at(-1)).toContainEqual({
+      denial: { ...target, actor: 'overflow', claims: {} },
+      count: 1,
+      overflow: true,
+      minute: FIRST,
+    });
   });
 
   it('saturates accumulated denial counts at 1,000,000 instead of poisoning the buffer', async () => {

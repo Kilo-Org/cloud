@@ -329,7 +329,7 @@ tokens. It is stored only in `/ci/minting`, readable only by the `minting` ident
 5. Revoke the old Cloudflare token in the dashboard (`Manage Account > Account API Tokens`) and
    confirm a second deploy still mints.
 
-### 3c. GitHub App minting keys (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`)
+### 3c. GitHub App minting keys (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`, `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`)
 
 Blast radius:
 
@@ -337,6 +337,8 @@ Blast radius:
   `Kilo-Org/kilocode`, `Kilo-Org/cloud`, `Kilo-Org/kilo-marketplace`, `Kilo-Org/kilocode-legacy`.
 - `KWF_PUBLISHER_APP_PRIVATE_KEY` (`kilo-kwf-publisher` App): minting write-scoped publisher
   installation tokens against `Kilo-Org/cloud`, `Kilo-Org/bouncer`, `Kilo-Org/kilocode`.
+- `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY` (`kilo-release-committer` App): minting `contents: write`
+  tokens against `Kilo-Org/kilocode` only (with `main` and `v*` tag ruleset bypass for `publish.yml` `release-push`).
 
 1. Open the affected GitHub App's settings (`Kilo Maintainer` or `kilo-kwf-publisher`) →
    `Private keys` → `Generate a private key`. Download the PEM once.

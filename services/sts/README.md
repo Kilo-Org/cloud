@@ -822,6 +822,7 @@ deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation toke
 | Workload | GitHub environment | Workflow files | Events |
 |---|---|---|---|
 | `ci-kilocode-release` | `release-keys` | `publish.yml` | `workflow_dispatch` |
+| `ci-kilocode-release-push` | `release-commit-push` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-release-macos` | `release-macos` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-release-jetbrains` | `release-jetbrains` | `publish-jetbrains.yml`, `publish-jetbrains-bundled.yml` | `workflow_dispatch` |
 | `ci-kilocode-app-key` | `automation` | `nix-hashes.yml`, `prepare-jetbrains-release.yml` | `push`, `workflow_dispatch` |
@@ -831,7 +832,7 @@ deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation toke
 | `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
 
-`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its eleven
+`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its twelve
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
 admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, with
 `kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only a
@@ -845,7 +846,7 @@ These kilocode-side rules hold these policies to what they name:
 - None of these workflow files may gain an `on: workflow_call` trigger. A called workflow's jobs
   carry its own `job_workflow_ref` with the caller's `ref` and `event_name`, so any workflow on
   `main` that called it with a listed event would get the bundle.
-- The GitHub environments `automation`, `release-keys`, `release-macos` and `release-jetbrains` admit deployments
+- The GitHub environments `automation`, `release-keys`, `release-commit-push`, `release-macos` and `release-jetbrains` admit deployments
   from `main` only, except `automation`, which admits `main` and `v2` (a deployment branch policy;
   `automation` read back on 2026-11-27). STS trusts the `environment` claim; the branch rule is
   what makes it mean those branches, and the policy's ref and workflow pins hold each policy to its

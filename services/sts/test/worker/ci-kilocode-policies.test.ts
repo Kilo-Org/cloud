@@ -49,6 +49,24 @@ const EXPECTED: Expected[] = [
     ],
   },
   {
+    workload: 'ci-kilocode-release-push',
+    environment: 'release-commit-push',
+    ref: MAIN,
+    workflows: ['publish.yml'],
+    events: ['workflow_dispatch'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-release-committer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { contents: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 2,
+      },
+    ],
+  },
+  {
     workload: 'ci-kilocode-release-jetbrains',
     environment: 'release-jetbrains',
     ref: MAIN,

@@ -59,6 +59,12 @@ export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
     clientId: 'Iv23lijtA0k2aHGkvemj',
     installationId: 193195957,
   },
+  'kilo-release-committer': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-release-committer',
+    clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
+    installationId: 193273155,
+  },
 } as const;
 
 export type StsGithubAppRelayInstallationName = keyof typeof STS_GITHUB_APP_RELAY_INSTALLATIONS;

@@ -360,6 +360,30 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(stsAppAssertionInstallation(stsAppAssertion({ iss: 'other-client' }))).toBeNull();
   });
 
+  it('resolves kilo-release-committer to its own client id, installation, owner and slug', () => {
+    const rel = STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer'];
+    expect(rel).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-release-committer',
+      clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
+      installationId: 193273155,
+    });
+    const relPath = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${rel.installationId}/access_tokens`;
+    expect(matchStsGithubAppTarget(relPath)).toEqual({
+      matched: true,
+      allowed: true,
+      route: {
+        name: 'sts-access-tokens',
+        method: 'POST',
+        upstreamPath: `/app/installations/${rel.installationId}/access_tokens`,
+        installationName: 'kilo-release-committer',
+      },
+    });
+    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: rel.clientId }))).toBe(
+      'kilo-release-committer'
+    );
+  });
+
   it('resolves kwf-publisher to its own client id, installation, owner and slug, and refuses cross-App assertions on its mint path', async () => {
     const pub = STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher'];
     expect(pub).toEqual({

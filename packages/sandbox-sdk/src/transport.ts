@@ -194,7 +194,7 @@ function apiOrigin(value: string): string {
   return url.origin;
 }
 
-const defaultUrl = 'https://api.kilo.ai';
+const defaultUrl = 'https://cloud-agent.kiloapps.ai';
 
 type WireRequest = {
   params?: Record<string, string>;

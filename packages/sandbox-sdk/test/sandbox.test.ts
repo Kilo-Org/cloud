@@ -367,7 +367,7 @@ void test('default API origin is public and an environment override can include 
     if (old === undefined) delete process.env.KILO_SANDBOX_URL;
     else process.env.KILO_SANDBOX_URL = old;
   }
-  assert.deepEqual(urls, ['https://api.kilo.ai/v1/me', 'http://127.0.0.1:1234/v1/me']);
+  assert.deepEqual(urls, ['https://cloud-agent.kiloapps.ai/v1/me', 'http://127.0.0.1:1234/v1/me']);
 });
 
 void test('start sends no body and change reads send the file revision and scope', async () => {

@@ -22,6 +22,8 @@ import type {
 } from '../../../src/shared/control-plane-protocol.js';
 import {
   createNativeStatusReporter,
+  NATIVE_STATUS_INTERVAL_MS,
+  nativeStatusIntervalMs,
   type NativeStatusScheduler,
   type NativeStatusSnapshot,
 } from './native-status.js';
@@ -506,12 +508,15 @@ function createFakeStatusScheduler(): {
   scheduler: NativeStatusScheduler;
   fire: () => void;
   size: () => number;
+  intervals: () => number[];
 } {
   const timers = new Map<object, () => void>();
+  const intervals: number[] = [];
   return {
     scheduler: {
-      setInterval: handler => {
+      setInterval: (handler, ms) => {
         const handle = { unref: () => undefined };
+        intervals.push(ms);
         timers.set(handle, handler);
         return handle as unknown as ReturnType<typeof setInterval>;
       },
@@ -523,10 +528,39 @@ function createFakeStatusScheduler(): {
       for (const handler of [...timers.values()]) handler();
     },
     size: () => timers.size,
+    intervals: () => intervals,
   };
 }
 
 describe('createNativeStatusReporter', () => {
+  it('keeps the 60-second status interval independent of the timer divisor', () => {
+    expect(NATIVE_STATUS_INTERVAL_MS).toBe(60_000);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_TIMER_DIVISOR: '50' })).toBe(60_000);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '300' })).toBe(300);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '2147483647' })).toBe(
+      2_147_483_647
+    );
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '2147483648' })).toBe(
+      60_000
+    );
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '0' })).toBe(60_000);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: 'abc' })).toBe(60_000);
+  });
+
+  it('falls back to the production interval for an out-of-range reporter interval', () => {
+    const fake = createFakeStatusScheduler();
+    const reporter = createNativeStatusReporter({
+      enabled: true,
+      project: () => undefined,
+      snapshot: nativeStatusSnapshot,
+      intervalMs: 2_147_483_648,
+      scheduler: fake.scheduler,
+    });
+    reporter.start();
+    expect(fake.intervals()).toEqual([NATIVE_STATUS_INTERVAL_MS]);
+    reporter.stop();
+  });
+
   it('arms at most one timer and only when the gate is set', async () => {
     const fake = createFakeStatusScheduler();
     const disabled = createNativeStatusReporter({
@@ -550,6 +584,7 @@ describe('createNativeStatusReporter', () => {
     enabled.start();
     enabled.start();
     expect(fake.size()).toBe(1);
+    expect(fake.intervals()).toEqual([NATIVE_STATUS_INTERVAL_MS]);
     fake.fire();
     await Promise.resolve();
     await Promise.resolve();

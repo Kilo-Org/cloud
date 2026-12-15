@@ -1883,9 +1883,13 @@ feed object answers, terminal deletion and the audit rows.
 
 ## Tests
 
-- `pnpm test:workers`: unit and runtime tests in the Workers pool (`vitest.config.ts`,
-  `wrangler.test.jsonc`): key lifecycle with time travel, signing and verification with `jose`, key
-  persistence across restarts, rotation by alarm, an overdue rotation and a lost alarm, emergency
+- `pnpm test:unit`: pure-Node unit tests (`test/unit`, except the Workers-runtime cases in
+  `test/vitest-suites.ts`, plus `test/runtime/personal-grant-sso.test.ts`) under
+  `vitest.node.config.ts` (`--project unit`).
+- `pnpm test:workers`: runtime tests and the Workers-runtime unit tests in the Workers pool
+  (`vitest.config.ts`, `wrangler.test.jsonc`): key lifecycle with time travel, signing and
+  verification with `jose`, key persistence across restarts, rotation by alarm, an overdue
+  rotation and a lost alarm, emergency
   removal by direct call, the RPC surface, the SignerKeys entrypoint over real service bindings
   (its caller check) and the key-set shards (their names, their 5-second copy with one read in
   flight, at most one signer read per shard per 5 seconds under many concurrent isolates, and the
@@ -1903,7 +1907,7 @@ feed object answers, terminal deletion and the audit rows.
 - `pnpm test:script`: the sign-in pages' browser script (`test/script`), run against the rendered
   pages in a fresh `node:vm` context with stand-ins for the DOM, `fetch` and WebAuthn, and the
   checks of the provider sign-in proof on synthetic answers.
-- `pnpm test` runs all three; none needs Postgres. `pnpm test:postgres` runs the identity store
+- `pnpm test` runs all four; none needs Postgres. `pnpm test:postgres` runs the identity store
   tests (`test/db`, see "Local database and tests"), the OAuth grant functions, the DPoP `jti`
   check and the account functions (gates, PATs, bot keys, member removal) included.
 

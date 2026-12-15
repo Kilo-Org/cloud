@@ -40,6 +40,18 @@ export const USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS = 20_000;
 export const USAGE_ENQUEUE_RETRY_BUDGET_MS = 40_000;
 const RETRY_BASE_DELAY_MS = 500;
 const RETRY_MAX_DELAY_MS = 2_000;
+export type UsagePublisherTimings = {
+  timeoutMs: number;
+  firstAttemptTimeoutMs: number;
+  retryTimeoutMs: number;
+  retryBudgetMs: number;
+  retryBaseDelayMs: number;
+  retryMaxDelayMs: number;
+  slowAttemptLogThresholdMs: number;
+  stsFirstTokenMs: number;
+  stsSingleFirstTokenMs: number;
+  stsFirstSendReserveMs: number;
+};
 /**
  * Under `USAGE_PUBLISHER_AUTH=sts`, how long after the publication starts the first token may
  * take: `USAGE_ENQUEUE_STS_FIRST_TOKEN_MS` with transient retries,
@@ -101,6 +113,18 @@ function reportUnavailable(
 
 /** Attempts at least this slow are always logged, like failed attempts and retries. */
 const SLOW_ATTEMPT_LOG_THRESHOLD_MS = 1_000;
+const PRODUCTION_TIMINGS: UsagePublisherTimings = {
+  timeoutMs: USAGE_ENQUEUE_TIMEOUT_MS,
+  firstAttemptTimeoutMs: USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS,
+  retryTimeoutMs: USAGE_ENQUEUE_RETRY_TIMEOUT_MS,
+  retryBudgetMs: USAGE_ENQUEUE_RETRY_BUDGET_MS,
+  retryBaseDelayMs: RETRY_BASE_DELAY_MS,
+  retryMaxDelayMs: RETRY_MAX_DELAY_MS,
+  slowAttemptLogThresholdMs: SLOW_ATTEMPT_LOG_THRESHOLD_MS,
+  stsFirstTokenMs: USAGE_ENQUEUE_STS_FIRST_TOKEN_MS,
+  stsSingleFirstTokenMs: USAGE_ENQUEUE_STS_SINGLE_FIRST_TOKEN_MS,
+  stsFirstSendReserveMs: USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS,
+};
 
 type AttemptDiagnostic = {
   identity: PublicationIdentity;
@@ -134,10 +158,10 @@ function inStableOnePercentSample(usageId: string): boolean {
  * One `usage_publisher_attempt` line per completed attempt. A fast accepted first attempt is
  * logged only for the stable 1% sample; everything else is logged every time.
  */
-function reportAttempt(diagnostic: AttemptDiagnostic): void {
+function reportAttempt(diagnostic: AttemptDiagnostic, slowAttemptLogThresholdMs: number): void {
   const accepted = diagnostic.reason === null;
   const alwaysLogged =
-    !accepted || diagnostic.attempt > 1 || diagnostic.durationMs >= SLOW_ATTEMPT_LOG_THRESHOLD_MS;
+    !accepted || diagnostic.attempt > 1 || diagnostic.durationMs >= slowAttemptLogThresholdMs;
   if (!alwaysLogged && !inStableOnePercentSample(diagnostic.identity.usageId)) return;
   try {
     console.info(
@@ -180,7 +204,10 @@ function reportAttempt(diagnostic: AttemptDiagnostic): void {
 /** HTTP 202 confirms enqueueing, not a committed usage row. */
 export async function enqueueUsage(
   payload: LlmUsageQueueMessage,
-  { retryTransientFailures = false }: { retryTransientFailures?: boolean } = {}
+  {
+    retryTransientFailures = false,
+    timings,
+  }: { retryTransientFailures?: boolean; timings?: Partial<UsagePublisherTimings> } = {}
 ): Promise<UsageEnqueueOutcome> {
   return publishToUsageIngest(
     { usageId: payload.core.id },
@@ -188,6 +215,7 @@ export async function enqueueUsage(
     toUsageRecordWireBody(payload),
     {
       retryTransientFailures,
+      timings,
     }
   );
 }
@@ -321,8 +349,12 @@ async function publishToUsageIngest(
   identity: PublicationIdentity,
   path: IngestPath,
   payload: LlmUsageQueueMessage | EnkryptUsageWriteInput | ExaUsageRecord,
-  { retryTransientFailures }: { retryTransientFailures: boolean }
+  {
+    retryTransientFailures,
+    timings,
+  }: { retryTransientFailures: boolean; timings?: Partial<UsagePublisherTimings> }
 ): Promise<UsageEnqueueOutcome> {
+  const timing: UsagePublisherTimings = { ...PRODUCTION_TIMINGS, ...(timings ?? {}) };
   let credential: PublisherCredential | null;
   try {
     credential = await publisherCredential(path);
@@ -345,17 +377,15 @@ async function publishToUsageIngest(
   // An STS single attempt fits its token (at most 1 s) and its send (at least 1 s) into one 2 s
   // window.
   const deadline = retryTransientFailures
-    ? publicationStartedAt + USAGE_ENQUEUE_RETRY_BUDGET_MS
+    ? publicationStartedAt + timing.retryBudgetMs
     : credential.kind === 'sts'
-      ? publicationStartedAt + USAGE_ENQUEUE_TIMEOUT_MS
+      ? publicationStartedAt + timing.timeoutMs
       : Number.POSITIVE_INFINITY;
   // Under STS the first token must be in hand by here, which leaves the first request its reserve.
   const firstTokenDeadline = Math.min(
     publicationStartedAt +
-      (retryTransientFailures
-        ? USAGE_ENQUEUE_STS_FIRST_TOKEN_MS
-        : USAGE_ENQUEUE_STS_SINGLE_FIRST_TOKEN_MS),
-    deadline - USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS
+      (retryTransientFailures ? timing.stsFirstTokenMs : timing.stsSingleFirstTokenMs),
+    deadline - timing.stsFirstSendReserveMs
   );
   let reason = 'request_failed';
   let duplicatePossible = false;
@@ -375,7 +405,8 @@ async function publishToUsageIngest(
     const retryDelayMs = Math.min(
       Math.max(
         minimumDelayMs,
-        Math.random() * Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** (attempt - 1))
+        Math.random() *
+          Math.min(timing.retryMaxDelayMs, timing.retryBaseDelayMs * 2 ** (attempt - 1))
       ),
       remainingBackoffBudgetMs
     );
@@ -399,10 +430,10 @@ async function publishToUsageIngest(
     // timeout, and every attempt is still clipped to what is left of the total budget.
     const attemptTimeoutMs =
       retryTransientFailures && attempt === 1
-        ? USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS
+        ? timing.firstAttemptTimeoutMs
         : retryTransientFailures
-          ? USAGE_ENQUEUE_RETRY_TIMEOUT_MS
-          : USAGE_ENQUEUE_TIMEOUT_MS;
+          ? timing.retryTimeoutMs
+          : timing.timeoutMs;
     let authorization: string;
     if (credential.kind === 'secret') {
       authorization = `Bearer ${credential.secret}`;
@@ -467,12 +498,15 @@ async function publishToUsageIngest(
       // Cancel unused bodies without allowing asynchronous cleanup failures to change acceptance.
       void response.body?.cancel().catch(() => {});
       if (response.status === 202) {
-        reportAttempt({
-          ...attemptContext,
-          httpStatus,
-          reason: null,
-          durationMs: headersReceivedAt - attemptStartedAt,
-        });
+        reportAttempt(
+          {
+            ...attemptContext,
+            httpStatus,
+            reason: null,
+            durationMs: headersReceivedAt - attemptStartedAt,
+          },
+          timing.slowAttemptLogThresholdMs
+        );
         return { kind: 'accepted' };
       }
       reason = `http_${response.status}`;
@@ -486,12 +520,15 @@ async function publishToUsageIngest(
       duplicatePossible = true;
       retryable = true;
     }
-    reportAttempt({
-      ...attemptContext,
-      httpStatus,
-      reason,
-      durationMs: (headersReceivedAt ?? performance.now()) - attemptStartedAt,
-    });
+    reportAttempt(
+      {
+        ...attemptContext,
+        httpStatus,
+        reason,
+        durationMs: (headersReceivedAt ?? performance.now()) - attemptStartedAt,
+      },
+      timing.slowAttemptLogThresholdMs
+    );
 
     if (!retryable || attempt === maxAttempts) break;
     if (!(await backOff(attempt, 0))) break;

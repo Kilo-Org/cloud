@@ -17,11 +17,7 @@ import { getFeedStub } from '../dos/stubs';
 import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from '../env';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-/**
- * Each call to a feed object, retries included, ends by this deadline: before the feed Worker
- * gives the object up after 1 second (design 5.6), so a failed call reaches it as an answer.
- */
-export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
+const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };
 
@@ -31,7 +27,7 @@ type Refused = { status: 'refused' };
  * error. The result is validated against its contract and copied out of the RPC result, which is
  * then disposed. A call that fails until its deadline is `unavailable`.
  */
-async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
+export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
   env: Env,
   config: UtsConfig,
   ctx: ExecutionContext,
@@ -40,7 +36,7 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
   schema: Schema,
   name: string,
   method: 'head' | 'list',
-  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string | undefined) => Promise<unknown>
+  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
   const caller = callerOf(props);
   if (caller !== FEED_DEPLOYMENTS[config.environment]) {
@@ -50,8 +46,6 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
   const index = UtsFeedIndexSchema.safeParse(feed);
   if (!index.success) return { status: 'misconfigured' };
   try {
-    // Mint before the 800 ms object-call deadline starts: a cold bundle read (up to the
-    // 500 ms auth cap) must not starve the feed read it authenticates.
     const auth = doRpcAuthParam(
       await mintDoRpcAuth(env, config, ctx, {
         class: UTS_FEED_DO_CLASS,

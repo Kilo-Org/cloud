@@ -318,8 +318,6 @@ test('starts the AI gateway app before the web app that rewrites to it', () => {
     `STS_URL=${stsOrigin}`,
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
-    'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
-    'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
     'STS_LOCAL_WORKLOAD=web',
     'pnpm',
     'run',

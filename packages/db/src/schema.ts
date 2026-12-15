@@ -3345,6 +3345,23 @@ export const http_ip = pgTable(
   ]
 );
 
+export const anonymous_safety_identifiers = pgTable(
+  'anonymous_safety_identifiers',
+  {
+    http_ip_id: integer()
+      .primaryKey()
+      .references(() => http_ip.http_ip_id, { onDelete: 'cascade' }),
+    openrouter_upstream_safety_identifier: text().notNull(),
+    openrouter_downstream_safety_identifier: text().notNull(),
+    vercel_downstream_safety_identifier: text().notNull(),
+  },
+  table => [
+    uniqueIndex('UQ_anon_openrouter_upstream').on(table.openrouter_upstream_safety_identifier),
+    uniqueIndex('UQ_anon_openrouter_downstream').on(table.openrouter_downstream_safety_identifier),
+    uniqueIndex('UQ_anon_vercel_downstream').on(table.vercel_downstream_safety_identifier),
+  ]
+);
+
 export const vercel_ip_country = pgTable(
   'vercel_ip_country',
   {

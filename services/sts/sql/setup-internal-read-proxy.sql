@@ -200,6 +200,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('shared_cloud_agent_sessions'),
   ('shared_cli_sessions'),
   ('http_ip'),
+  ('anonymous_safety_identifiers'),
   ('ja4_digest'),
   -- Third-party OAuth, API keys, BYOK/BYOC, custom LLM credentials, env vars, coding plan keys
   ('byok_api_keys'),

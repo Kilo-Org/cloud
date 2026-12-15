@@ -245,23 +245,94 @@ describe('applyProviderSpecificLogic JSON ref field sanitization', () => {
   });
 });
 
+async function applyRequest(provider: Provider, model: string, request: GatewayRequest) {
+  await applyProviderSpecificLogic({
+    provider,
+    requestedModel: model,
+    requestToMutate: request,
+    extraHeaders: {},
+    userByok: null,
+    originalHeaders: EmptyFraudDetectionHeaders,
+    userId: 'user-1',
+    organizationId: null,
+    sessionId: null,
+    taskId: null,
+    isNonTrialEnterprise: false,
+    dataRegion: null,
+  });
+}
+
+describe('applyProviderSpecificLogic OpenAI function tools', () => {
+  it.each([VERCEL_AI_GATEWAY, OPENROUTER])(
+    'defaults omitted Responses strict flags on $type, including namespaced functions',
+    async provider => {
+      const model = 'openai/gpt-6.3-astra';
+      const fn = { type: 'function' as const, name: 'search', parameters: { type: 'object' } };
+      const namespace = {
+        type: 'namespace' as const,
+        name: 'files',
+        description: 'File tools',
+        tools: [{ ...fn }, { ...fn, name: 'read', strict: true }],
+      };
+      const request = {
+        kind: 'responses',
+        body: { model, input: 'hello', tools: [{ ...fn }, namespace], parallel_tool_calls: true },
+      } as GatewayRequest;
+
+      await applyRequest(provider, model, request);
+
+      expect(request.body).toMatchObject({
+        parallel_tool_calls: true,
+        tools: [
+          { ...fn, strict: false },
+          {
+            tools: [
+              { ...fn, strict: false },
+              { ...fn, name: 'read', strict: true },
+            ],
+          },
+        ],
+      });
+    }
+  );
+
+  it('uses the private provider’s served model and the nested Chat Completions function', async () => {
+    const model = 'vendor/private-model';
+    const request = makeRequest(model);
+    request.body.tools = [
+      { type: 'function', function: { name: 'search' } },
+      { type: 'function', function: { name: 'read', strict: true } },
+      { type: 'function', function: { name: 'list', strict: null } },
+    ];
+
+    await applyRequest(
+      { ...makeProvider(null), type: 'direct-byok', modelFamilyId: 'gpt-5.5' },
+      model,
+      request
+    );
+
+    expect(request.body.tools).toEqual([
+      { type: 'function', function: { name: 'search', strict: false } },
+      { type: 'function', function: { name: 'read', strict: true } },
+      { type: 'function', function: { name: 'list', strict: null } },
+    ]);
+  });
+
+  it.each(['openai/gpt-oss-120b', 'gpt-oss-20b', 'vendor/model'])(
+    'leaves omitted strict flags absent for %s',
+    async model => {
+      const request = makeRequest(model);
+      request.body.tools = [{ type: 'function', function: { name: 'search' } }];
+      await applyRequest(OPENROUTER, model, request);
+      expect(request.body.tools).toEqual([{ type: 'function', function: { name: 'search' } }]);
+    }
+  );
+});
+
 describe('applyProviderSpecificLogic latest aliases', () => {
   async function upstreamModel(provider: Provider, model: string) {
     const request = makeRequest(model);
-    await applyProviderSpecificLogic({
-      provider,
-      requestedModel: model,
-      requestToMutate: request,
-      extraHeaders: {},
-      userByok: null,
-      originalHeaders: EmptyFraudDetectionHeaders,
-      userId: 'user-1',
-      organizationId: null,
-      sessionId: null,
-      taskId: null,
-      isNonTrialEnterprise: false,
-      dataRegion: null,
-    });
+    await applyRequest(provider, model, request);
     return request.body.model;
   }
 

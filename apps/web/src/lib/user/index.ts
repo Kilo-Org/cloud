@@ -369,8 +369,7 @@ export type CreateOrUpdateUserOptions = {
    *
    * The only caller is SCIM directory-sync provisioning
    * (`apps/web/src/lib/scim/directory-sync.ts`). Production admits only an STS
-   * `web:scim.sync` token; outside production `SCIM_SYNC_RECEIVER_AUTH` still
-   * admits the shared secret (`apps/web/src/lib/internal-api-auth.ts`). Do not
+   * `web:scim.sync` token; outside production the receiver also admits the shared secret. Do not
    * set it on any path a user can reach.
    */
   skipSignupAdmission?: boolean;

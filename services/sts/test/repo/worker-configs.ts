@@ -705,7 +705,7 @@ const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint
   'security-auto-analysis': { '': ['cloud-agent-next'] },
   'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
   'cloud-agent-next': {
-    '': ['kilo-code-review-worker', 'cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
+    '': ['cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
   },
 };
 
@@ -744,12 +744,6 @@ const BINDING_EDGES: readonly BindingEdge[] = [
     service: 'session-ingest',
     entrypoint: 'SessionIngestRPC',
     envs: [null, 'dev'],
-  },
-  {
-    caller: 'kilo-code-review-worker',
-    binding: 'CLOUD_AGENT_NEXT',
-    service: 'cloud-agent-next',
-    envs: [null],
   },
 ];
 

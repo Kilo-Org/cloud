@@ -855,14 +855,13 @@ async function deleteOwnedLeafSession(
   }
 }
 
-accountErasureApi.get(accountErasureReceiver.metadataPath, c => {
-  if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
-  return accountErasureReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
-});
+accountErasureApi.get(
+  accountErasureReceiver.metadataPath,
+  c => accountErasureReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
+);
 accountErasureApi.post(
   '/internal/account-erasure/delete-leaf',
   async (c, next) => {
-    if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
     const refusal = await accountErasureReceiver.admitSts(c.req.raw, c.env, accountErasureRoute, {
       waitUntil: promise => getOptionalExecutionContext(c)?.waitUntil(promise),
     });

@@ -29,7 +29,7 @@ import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState } from './allocation.js';
 import { touchWorkspaceActivity, type WorkspaceTouchOwners } from './allocation-events.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
-import { mergeWorkspaceEnsure } from './workspace-placement.js';
+import { workspacePlacementInput } from './workspace-placement.js';
 import {
   parsePersistedPrepareSpec,
   safeGitHost,
@@ -390,7 +390,7 @@ export async function startWorkspacePrepare(
     !(await workspaceDiskCanRestore(platform, db, owners, workspace))
   )
     return { error: GIT_CREDENTIAL_REQUIRED };
-  const ensure = mergeWorkspaceEnsure(readWorkspaceSpec(db), platform.sandboxId);
+  const ensure = workspacePlacementInput(readWorkspaceSpec(db), platform.sandboxId);
   const credentialRefused = prepareCredentialRefusal({
     provider: ensure.provider ?? owners.provider.kind(),
     credentials,

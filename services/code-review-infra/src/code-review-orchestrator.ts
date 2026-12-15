@@ -906,7 +906,6 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       terminalReason?: CloudAgentTerminalReason;
     }
   ): Promise<UpdateStatusResult> {
-    // This Worker's own write: its credential follows CODE_REVIEW_STATUS_CALLBACK_AUTH.
     const credential = await statusCallbackCredential(
       this.env,
       this.ctx,

@@ -22,7 +22,6 @@ function envWith(binding: Fetcher | undefined): HostedShareEnv {
   return {
     STS: testSts({ NEXTAUTH_SECRET: SECRET }),
     ...(binding === undefined ? {} : { SESSION_SYNC: binding }),
-    WORKER_ENV: 'production',
   };
 }
 
@@ -34,7 +33,6 @@ function stsEnvWith(
     STS: { ...testSts({ NEXTAUTH_SECRET: SECRET }), mintTokens } as HostedShareEnv['STS'],
     SESSION_SYNC: binding,
     WORKER_ENV: 'production',
-    TRANSCRIPT_AUTH: 'sts',
   };
 }
 
@@ -335,8 +333,8 @@ describe('hosted share transcript', () => {
   });
 });
 
-describe('hosted share transcript credential switch', () => {
-  it('sends the STS bearer and claims header while TRANSCRIPT_AUTH is sts', async () => {
+describe('hosted share production transcript credentials', () => {
+  it('sends the STS bearer and claims header in production', async () => {
     const { binding, headers } = sessionSyncBinding({ withLateBatch: false });
 
     await expect(

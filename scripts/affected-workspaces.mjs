@@ -1206,9 +1206,9 @@ export function packageTypecheckGroupsForRepository() {
   return cachedPackageGroups;
 }
 
-// Workspaces the rest lint group leaves out: kilo-app CI lints the app, and the
-// extension belongs to the trpc group.
-const LINT_REST_EXCLUDED_DIRS = ['apps/mobile', 'apps/extension'];
+// Workspaces the rest lint group leaves out: apps/web has its own group,
+// kilo-app CI lints the app, and the extension belongs to the trpc group.
+const LINT_REST_EXCLUDED_DIRS = ['apps/mobile', 'apps/extension', 'apps/web'];
 
 // The CI matrix groups that a selection pays for (the ci.yml `changes` job).
 // The trpc rows repeat the extension's own typecheck and lint against the built
@@ -1248,6 +1248,7 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   }
   const lint_groups = [];
   if (everyLint) lint_groups.push('trpc');
+  if (everyLint || dirs.includes('apps/web')) lint_groups.push('web');
   if (everyLint || dirs.some(dir => !LINT_REST_EXCLUDED_DIRS.includes(dir)))
     lint_groups.push('rest');
   return { typecheck_groups, lint_groups };

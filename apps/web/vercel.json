@@ -287,6 +287,11 @@
       "path": "/api/cron/code-review-outcome-aggregate",
       "requestMethod": "GET"
     },
+    "backfill-anonymous-safety-identifiers": {
+      "schedule": "*/10 * * * *",
+      "path": "/api/cron/backfill-anonymous-safety-identifiers",
+      "requestMethod": "GET"
+    },
     "backfill-users": {
       "schedule": "20 2 * * *",
       "path": "/api/cron/backfill-users",

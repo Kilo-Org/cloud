@@ -28,14 +28,4 @@ describe('cloud-agent-next wrangler.jsonc', () => {
     expect(production.vars?.RUNTIME_HANDLE_ISSUER).toBe('legacy');
     expect(production.vars?.SANDBOX_GRANT_ISSUER).toBe('legacy');
   });
-
-  it('sends code review status callbacks with STS and Security Auto Analysis over the binding', () => {
-    const production = unstable_readConfig({ config });
-    const development = unstable_readConfig({ config, env: 'dev' });
-
-    expect(production.vars?.CALLBACK_SENDER_AUTH_CODE_REVIEW).toBe('sts');
-    expect(production.vars?.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS).toBe('binding');
-    expect(development.vars?.CALLBACK_SENDER_AUTH_CODE_REVIEW).toBeUndefined();
-    expect(development.vars?.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS).toBeUndefined();
-  });
 });

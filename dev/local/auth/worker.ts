@@ -71,8 +71,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       // wrangler.jsonc declares production at the top level; the local profile must not pin the
       // caller credential to STS (`cloud-agent-next-caller-auth.ts` pins on this value).
       ENVIRONMENT: 'development',
-      CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
-      CODE_REVIEW_STATUS_CALLBACK_AUTH: 'legacy',
     },
   },
   'webhook-agent-ingest': {
@@ -131,19 +129,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'dev',
     vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
-  'session-ingest': {
-    caller: 'session-ingest',
-    feed: true,
-    vars: {
-      // The local Cloud Agent Next worker sends the same binding props as production; keep the
-      // shared-key arm for the remaining local Web callers.
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
-      // The shared receiver reads its STS settings as development here and is given no canonical
-      // resource origin, so the strict production value would answer every web-route request
-      // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
-      SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    },
-  },
+  'session-ingest': { caller: 'session-ingest', feed: true },
   'session-sync': {
     caller: 'session-sync',
     feed: true,

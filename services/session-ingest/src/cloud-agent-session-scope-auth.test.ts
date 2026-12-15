@@ -93,14 +93,14 @@ describe('Cloud Agent session scope internal authentication', () => {
     expect(response.status).toBe(204);
   });
 
-  it.each(['legacy-and-binding', 'binding-only'])(
+  it.each(['development', 'production'] as const)(
     'admits the binding and JWT in %s',
     async mode => {
       const get = vi.fn();
       const response = await app.request(
         '/internal/cloud-agent/v1/session',
         { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
-        { SESSION_INGEST_CALLER_ACCEPT: mode, STS: testSts({ INTERNAL_API_SECRET: get }) },
+        { WORKER_ENV: mode, STS: testSts({ INTERNAL_API_SECRET: get }) },
         { props: { caller: 'cloud-agent-next' } } as never
       );
       expect(response.status).toBe(204);
@@ -112,30 +112,27 @@ describe('Cloud Agent session scope internal authentication', () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
       { method: 'POST' },
-      { SESSION_INGEST_CALLER_ACCEPT: 'binding-only' } as never,
+      { WORKER_ENV: 'production' } as never,
       { props: { caller: 'cloud-agent-next' } } as never
     );
     expect(response.status).toBe(401);
   });
 
-  it.each(['legacy-and-binding', 'binding-only'])(
-    'refuses an unauthorized caller before user JWT storage work in %s',
-    async mode => {
-      const response = await app.request(
-        '/internal/cloud-agent/v1/session',
-        { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
-        {
-          SESSION_INGEST_CALLER_ACCEPT: mode,
-          STS: testSts({ INTERNAL_API_SECRET: 'valid-internal-secret' }),
-        } as never,
-        { props: { caller: 'web' } } as never
-      );
-      expect(response.status).toBe(401);
-      expect(jwtAuth.kiloJwtAuthMiddleware).not.toHaveBeenCalled();
-    }
-  );
+  it('refuses an unauthorized binding before user JWT storage work', async () => {
+    const response = await app.request(
+      '/internal/cloud-agent/v1/session',
+      { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
+      {
+        WORKER_ENV: 'production',
+        STS: testSts({ INTERNAL_API_SECRET: 'valid-internal-secret' }),
+      } as never,
+      { props: { caller: 'web' } } as never
+    );
+    expect(response.status).toBe(401);
+    expect(jwtAuth.kiloJwtAuthMiddleware).not.toHaveBeenCalled();
+  });
 
-  it('keeps JWT validation ahead of the secret read when dormant', async () => {
+  it('keeps JWT validation ahead of the secret read in local development', async () => {
     const get = vi.fn();
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
@@ -153,7 +150,7 @@ describe('Cloud Agent session scope internal authentication', () => {
       const response = await app.request(
         '/internal/session/ses_12345678901234567890123456/export',
         { headers: { 'X-Internal-Secret': 'valid-internal-secret' } },
-        { SESSION_INGEST_CALLER_ACCEPT: 'binding-only' } as never,
+        { WORKER_ENV: 'production' } as never,
         { props } as never
       );
       expect(response.status).toBe(401);
@@ -164,7 +161,7 @@ describe('Cloud Agent session scope internal authentication', () => {
     const response = await app.request(
       '/internal/session/ses_12345678901234567890123456/export',
       {},
-      { SESSION_INGEST_CALLER_ACCEPT: 'binding-only' } as never,
+      { WORKER_ENV: 'production' } as never,
       { props: { caller: 'cloud-agent-next' } } as never
     );
     expect(response.status).toBe(400);

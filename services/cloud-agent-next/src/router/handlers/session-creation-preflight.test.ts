@@ -322,7 +322,6 @@ describe('session creation preflight', () => {
       env: {
         ...context.env,
         INTERNAL_API_SECRET: 'fixture-internal-secret',
-        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
       },
       authToken: jwt.sign({ aud: 'cloud-agent-next' }, 'fixture'),

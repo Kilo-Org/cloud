@@ -179,9 +179,8 @@ async function serviceBearer(scope: string, workload = 'web'): Promise<string> {
   )}`;
 }
 
-function env(mode?: string, extra: object = {}) {
+function env(extra: object = {}) {
   return {
-    SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: mode,
     STS_ENVIRONMENT: 'production',
     HYPERDRIVE: { connectionString: 'postgres://fixture.invalid' },
     STS: testSts({ NEXTAUTH_SECRET: secretRead }),
@@ -192,7 +191,6 @@ function env(mode?: string, extra: object = {}) {
 function request(
   path: string,
   options: {
-    mode?: string;
     bearer?: string;
     service?: string;
     method?: string;
@@ -213,7 +211,7 @@ function request(
       body: options.body,
       headers,
     },
-    env(options.mode, options.env)
+    env(options.env)
   );
 }
 
@@ -247,44 +245,36 @@ it('correlates service refusals to their deciding reason without exposing it in 
   try {
     const valid = await serviceBearer(ACTIVE_SCOPE);
     const cases = [
-      { mode: 'sts-only', service: 'Bearer malformed', status: 401, reason: 'malformed_token' },
-      { mode: 'disabled', service: valid, status: 401, reason: 'receiver_disabled' },
+      { service: 'Bearer malformed', status: 401, reason: 'malformed_token' },
       {
-        mode: 'legacy-only',
         service: valid,
         env: { STS_ENVIRONMENT: 'development' },
         status: 401,
         reason: 'service_credential_not_supported',
       },
       {
-        mode: 'sts-only',
         service: await serviceBearer(RENAME_SCOPE),
         status: 403,
         reason: 'scope_mismatch',
       },
       {
-        mode: 'sts-only',
         service: await serviceBearer(ACTIVE_SCOPE, 'cloud-agent-next'),
         status: 403,
         reason: 'workload_not_allowed',
       },
       {
-        mode: 'legacy-and-sts',
         service: valid,
         headers: { 'x-internal-secret': 'fixture-secret' },
         status: 400,
         reason: 'mixed_credentials',
       },
-      { mode: 'unsupported-mode', service: valid, status: 500, reason: 'accept_mode' },
       {
-        mode: 'sts-only',
         service: valid,
-        env: { STS_ENVIRONMENT: undefined },
+        env: { WORKER_ENV: 'production', STS_ENVIRONMENT: undefined },
         status: 500,
         reason: 'sts_environment',
       },
       {
-        mode: 'sts-only',
         service: valid,
         env: { STS_ENVIRONMENT: 'development', STS_ISSUER: 'https://sts.example.test' },
         status: 500,
@@ -336,7 +326,6 @@ it.each([
   try {
     accountBlocked = bearer === 'blocked';
     const response = await request(ACTIVE_PATH, {
-      mode: 'sts-only',
       bearer:
         bearer === 'none' ? undefined : bearer === 'malformed' ? 'Bearer malformed' : userBearer,
       service: await serviceBearer(ACTIVE_SCOPE),
@@ -366,40 +355,33 @@ it.each([
 });
 
 describe.each(routes)('$method $path', route => {
-  it.each(['legacy-and-sts', 'sts-only'])(
-    'requires the right Web scope in %s without falling back to a valid user assertion',
-    async mode => {
-      for (const [service, status] of [
-        [await serviceBearer(INVALIDATE_SCOPE), 403],
-        [await serviceBearer(route.otherScope), 403],
-        [await serviceBearer(route.scope, 'cloud-agent-next'), 403],
-        ['Bearer malformed', 401],
-        ['', 401],
-      ] as const) {
-        expect(
-          (
-            await request(route.path, {
-              ...route,
-              mode,
-              bearer: userBearer,
-              service,
-            })
-          ).status
-        ).toBe(status);
-      }
-      expect(secretRead).not.toHaveBeenCalled();
-      expect(getUserConnectionDO).not.toHaveBeenCalled();
+  it('requires the right Web scope even with a valid user assertion', async () => {
+    for (const [service, status] of [
+      [await serviceBearer(INVALIDATE_SCOPE), 403],
+      [await serviceBearer(route.otherScope), 403],
+      [await serviceBearer(route.scope, 'cloud-agent-next'), 403],
+      ['Bearer malformed', 401],
+      ['', 401],
+    ] as const) {
+      expect(
+        (
+          await request(route.path, {
+            ...route,
+            bearer: userBearer,
+            service,
+          })
+        ).status
+      ).toBe(status);
     }
-  );
+    expect(secretRead).not.toHaveBeenCalled();
+    expect(getUserConnectionDO).not.toHaveBeenCalled();
+  });
 
   it('requires the same admitted user when STS succeeds', async () => {
     const service = await serviceBearer(route.scope);
-    expect((await request(route.path, { ...route, mode: 'sts-only', service })).status).toBe(401);
+    expect((await request(route.path, { ...route, service })).status).toBe(401);
     accountBlocked = true;
-    expect(
-      (await request(route.path, { ...route, mode: 'sts-only', service, bearer: userBearer }))
-        .status
-    ).toBe(401);
+    expect((await request(route.path, { ...route, service, bearer: userBearer })).status).toBe(401);
     expect(getUserConnectionDO).not.toHaveBeenCalled();
     expect(sessionAccess).not.toHaveBeenCalled();
   });
@@ -408,7 +390,6 @@ describe.each(routes)('$method $path', route => {
     // The strict cutover's behavior change: `sts-only` never falls through to the legacy check.
     const response = await request(route.path, {
       ...route,
-      mode: 'sts-only',
       bearer: userBearer,
       headers: { 'x-internal-secret': 'fixture-secret' },
     });
@@ -416,43 +397,11 @@ describe.each(routes)('$method $path', route => {
     expect(getActiveSessions).not.toHaveBeenCalled();
     expect(getUserConnectionDO).not.toHaveBeenCalled();
   });
-
-  it('keeps sender and receiver switches independent', async () => {
-    const service = await serviceBearer(route.scope);
-    expect(
-      (
-        await request(route.path, {
-          ...route,
-          bearer: userBearer,
-          service,
-          env: { STS_ENVIRONMENT: 'development' },
-        })
-      ).status
-    ).toBe(401);
-    expect(
-      (await request(route.path, { ...route, mode: 'sts-only', bearer: userBearer })).status
-    ).toBe(401);
-    expect(
-      (await request(route.path, { ...route, mode: 'disabled', bearer: userBearer, service }))
-        .status
-    ).toBe(401);
-    expect(
-      (await request(route.path, { ...route, mode: 'invalid', bearer: userBearer, service })).status
-    ).toBe(500);
-    expect(jwksFetch).not.toHaveBeenCalled();
-    expect(secretRead).not.toHaveBeenCalled();
-    expect(getUserConnectionDO).not.toHaveBeenCalled();
-  });
 });
 
 it('returns the same user-keyed active list and title overlay in every credential arm', async () => {
   const service = await serviceBearer(ACTIVE_SCOPE);
-  for (const options of [
-    { env: { STS_ENVIRONMENT: 'development' } },
-    { mode: 'legacy-and-sts', env: { STS_ENVIRONMENT: 'development' } },
-    { mode: 'legacy-and-sts', service },
-    { mode: 'sts-only', service },
-  ]) {
+  for (const options of [{ env: { STS_ENVIRONMENT: 'development' } }, { service }]) {
     const response = await request(`${ACTIVE_PATH}?userId=usr_untrusted`, {
       ...options,
       bearer: userBearer,
@@ -463,21 +412,15 @@ it('returns the same user-keyed active list and title overlay in every credentia
       sessions: [{ ...activeSession, title: overlay.title }],
     });
   }
-  expect(getUserConnectionDO).toHaveBeenCalledTimes(4);
+  expect(getUserConnectionDO).toHaveBeenCalledTimes(2);
   expect(getUserConnectionDO).toHaveBeenLastCalledWith(expect.anything(), { kiloUserId: USER_ID });
 });
 
-it.each([
-  ['legacy-only', false],
-  ['legacy-and-sts', false],
-  ['legacy-and-sts', true],
-  ['sts-only', true],
-])('admits the workspace batch in %s with workload proof: %s', async (mode, withProof) => {
+it.each([false, true])('admits local or scoped workspace updates (STS: %s)', async withProof => {
   const response = await request(WORKSPACE_PATH, {
     method: 'POST',
     body: WORKSPACE_BODY,
     bearer: userBearer,
-    mode,
     service: withProof ? await serviceBearer(WORKSPACE_SCOPE) : undefined,
     env: withProof ? undefined : { STS_ENVIRONMENT: 'development' },
   });
@@ -491,7 +434,6 @@ it.each(['GET', 'HEAD', 'PUT', 'DELETE'])(
   async method => {
     const response = await request(WORKSPACE_PATH, {
       method,
-      mode: 'sts-only',
       bearer: userBearer,
       service: await serviceBearer(WORKSPACE_SCOPE),
     });
@@ -505,64 +447,60 @@ it('does not route authenticated requests to the former single-workspace endpoin
     method: 'POST',
     body: JSON.stringify({ organizationId: null }),
     bearer: userBearer,
-    mode: 'sts-only',
     service: await serviceBearer(WORKSPACE_SCOPE),
   });
   expect(response.status).toBe(404);
   expect(getUserConnectionDO).not.toHaveBeenCalled();
 });
 
-it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
-  'keeps rename validation and access checks in %j',
-  async ({ mode }: { mode?: string }) => {
-    const service = mode ? await serviceBearer(RENAME_SCOPE) : undefined;
-    const env = mode === undefined ? { STS_ENVIRONMENT: 'development' } : undefined;
-    const options = { method: 'POST', mode, service, bearer: userBearer, env };
-    expect(
-      (await request('/api/session/not-a-session/rename-notify', { ...options, body: '{}' })).status
-    ).toBe(400);
-    expect(
-      (await request(RENAME_PATH, { ...options, body: JSON.stringify({ title: '' }) })).status
-    ).toBe(400);
-    expect(
-      (
-        await request(RENAME_PATH, {
-          ...options,
-          body: JSON.stringify({ title: 'x'.repeat(5_000) }),
-        })
-      ).status
-    ).toBe(413);
-    expect(sessionAccess).not.toHaveBeenCalled();
+it.each([false, true])('keeps rename validation and access checks (STS: %s)', async withProof => {
+  const service = withProof ? await serviceBearer(RENAME_SCOPE) : undefined;
+  const env = withProof ? undefined : { STS_ENVIRONMENT: 'development' };
+  const options = { method: 'POST', service, bearer: userBearer, env };
+  expect(
+    (await request('/api/session/not-a-session/rename-notify', { ...options, body: '{}' })).status
+  ).toBe(400);
+  expect(
+    (await request(RENAME_PATH, { ...options, body: JSON.stringify({ title: '' }) })).status
+  ).toBe(400);
+  expect(
+    (
+      await request(RENAME_PATH, {
+        ...options,
+        body: JSON.stringify({ title: 'x'.repeat(5_000) }),
+      })
+    ).status
+  ).toBe(413);
+  expect(sessionAccess).not.toHaveBeenCalled();
 
-    const validBody = JSON.stringify({
-      title: 'Fixture title',
-      userId: 'usr_untrusted',
-      organizationId: 'org_untrusted',
+  const validBody = JSON.stringify({
+    title: 'Fixture title',
+    userId: 'usr_untrusted',
+    organizationId: 'org_untrusted',
+  });
+  expect((await request(RENAME_PATH, { ...options, body: validBody })).status).toBe(404);
+  // The scoped STS arm resolves access on the primary; the legacy arm uses the cache DO.
+  if (!withProof) {
+    expect(getSessionAccessCacheDO).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: USER_ID,
     });
-    expect((await request(RENAME_PATH, { ...options, body: validBody })).status).toBe(404);
-    // The scoped STS arm resolves access on the primary; the legacy arm uses the cache DO.
-    if (mode === undefined) {
-      expect(getSessionAccessCacheDO).toHaveBeenCalledWith(expect.anything(), {
-        kiloUserId: USER_ID,
-      });
-      expect(sessionAccess).toHaveBeenCalledWith(SESSION_ID);
-    }
-    expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
-
-    authorizedSessions = [
-      { kiloSessionId: SESSION_ID, organizationId: null, cloudAgentSessionScopeId: null },
-    ];
-    const response = await request(RENAME_PATH, { ...options, body: validBody });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ delivered: true });
-    expect(getUserConnectionDO).toHaveBeenCalledWith(expect.anything(), { kiloUserId: USER_ID });
-    expect(notifyPersonalSessionRenamed).toHaveBeenCalledExactlyOnceWith(
-      USER_ID,
-      SESSION_ID,
-      'Fixture title'
-    );
+    expect(sessionAccess).toHaveBeenCalledWith(SESSION_ID);
   }
-);
+  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+
+  authorizedSessions = [
+    { kiloSessionId: SESSION_ID, organizationId: null, cloudAgentSessionScopeId: null },
+  ];
+  const response = await request(RENAME_PATH, { ...options, body: validBody });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ delivered: true });
+  expect(getUserConnectionDO).toHaveBeenCalledWith(expect.anything(), { kiloUserId: USER_ID });
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledExactlyOnceWith(
+    USER_ID,
+    SESSION_ID,
+    'Fixture title'
+  );
+});
 
 function scopedUtsEnv(overrides: Record<string, unknown> = {}) {
   return {
@@ -575,7 +513,6 @@ function scopedUtsEnv(overrides: Record<string, unknown> = {}) {
 it('requires the exact STS workload proof beside the scoped user bearer', async () => {
   const selected = {
     method: 'POST',
-    mode: 'legacy-and-sts',
     bearer: utsRenameBearer,
     env: scopedUtsEnv(),
     body: JSON.stringify({ title: 'Fixture title', organization_id: null }),
@@ -618,45 +555,11 @@ it('requires the exact STS workload proof beside the scoped user bearer', async 
   expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(1);
 });
 
-it('requires STS in production even when the selector is unset', async () => {
+it('requires both the STS proof and user assertion in production', async () => {
   const service = await serviceBearer(ACTIVE_SCOPE);
-  // No selector: production pins the receiver to STS, so the user bearer alone is refused, and
   // the admitted request never falls back to the shared internal secret.
   expect((await request(ACTIVE_PATH, { bearer: userBearer })).status).toBe(401);
   expect((await request(ACTIVE_PATH, { bearer: userBearer, service })).status).toBe(200);
-});
-
-it('honors the configured STS admission policy instead of substituting sts-only', async () => {
-  const service = await serviceBearer(RENAME_SCOPE);
-  const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
-  const request0 = {
-    method: 'POST',
-    bearer: utsRenameBearer,
-    env: scopedUtsEnv(),
-    body,
-    service,
-  };
-  // One decision covers discovery and admission: an opted-in arm that this receiver cannot
-  // serve (disabled, invalid, or no STS) refuses before the route.
-  const nonProduction = scopedUtsEnv({ STS_ENVIRONMENT: 'development' });
-  expect(
-    (await request(RENAME_PATH, { ...request0, env: nonProduction, mode: 'disabled' })).status
-  ).toBe(401);
-  expect(
-    (await request(RENAME_PATH, { ...request0, env: nonProduction, mode: 'unsupported-mode' }))
-      .status
-  ).toBe(500);
-  expect(
-    (await request(RENAME_PATH, { ...request0, env: nonProduction, mode: 'legacy-only' })).status
-  ).toBe(401);
-  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
-  // Both STS-capable receivers serve the scoped arm through the same workload proof.
-  for (const mode of ['legacy-and-sts', 'sts-only']) {
-    const accepted = await request(RENAME_PATH, { ...request0, mode });
-    expect(accepted.status).toBe(200);
-    expect(await accepted.json()).toEqual({ delivered: true });
-  }
-  expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(2);
 });
 
 it('keeps grandfathered legacy renames on their own path in a mixed receiver', async () => {
@@ -664,7 +567,6 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
   const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
   const legacy = {
     method: 'POST',
-    mode: 'legacy-and-sts',
     bearer: userBearer,
     env: scopedUtsEnv(),
     body,
@@ -717,17 +619,15 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
 });
 
 it('grants no access to adjacent routes or to invalidation', async () => {
-  const mode = 'legacy-and-sts';
   const service = await serviceBearer(ACTIVE_SCOPE);
-  expect(
-    (await request(ACTIVE_PATH, { mode, method: 'HEAD', service, bearer: userBearer })).status
-  ).toBe(401);
+  expect((await request(ACTIVE_PATH, { method: 'HEAD', service, bearer: userBearer })).status).toBe(
+    401
+  );
   // A UTS-shaped bearer on a deployment without a UTS binding answers the gate's 500, and the
   // adjacent route still grants no access.
   expect(
     (
       await request('/api/instances/active', {
-        mode,
         bearer: service,
         env: { STS_ENVIRONMENT: 'development' },
       })
@@ -736,7 +636,6 @@ it('grants no access to adjacent routes or to invalidation', async () => {
   expect(
     (
       await request('/internal/session-access/invalidate', {
-        mode,
         method: 'POST',
         bearer: service,
         body: '{}',
@@ -747,32 +646,26 @@ it('grants no access to adjacent routes or to invalidation', async () => {
   expect(invalidateOrganization).not.toHaveBeenCalled();
 });
 
-it('advertises the exact Web service scopes on separate, opt-in metadata', async () => {
+it('advertises the exact Web service scopes on its own metadata endpoint', async () => {
   expect((await request(METADATA_PATH, { env: { STS_ENVIRONMENT: 'development' } })).status).toBe(
     404
   );
   expect(
     (
       await request(METADATA_PATH, {
-        mode: 'legacy-and-sts',
         env: { STS_ENVIRONMENT: 'development', STS_ISSUER: 'https://sts.example.test' },
       })
     ).status
   ).toBe(404);
-  for (const mode of ['legacy-and-sts', 'sts-only']) {
-    const response = await request(METADATA_PATH, { mode });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      resource: `${ORIGIN}/api`,
-      authorization_servers: [ISSUER],
-      scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE, WORKSPACE_SCOPE],
-    });
-  }
-  // The invalidation route no longer has a credential mode: its document is served whenever
-  // STS_ENVIRONMENT is configured, alongside the web routes' own opt-in document.
-  const invalidation = await request('/.well-known/oauth-protected-resource', {
-    mode: 'legacy-and-sts',
+  const response = await request(METADATA_PATH);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    resource: `${ORIGIN}/api`,
+    authorization_servers: [ISSUER],
+    scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE, WORKSPACE_SCOPE],
   });
+  // The separate invalidation endpoint advertises only its own scope.
+  const invalidation = await request('/.well-known/oauth-protected-resource');
   expect(invalidation.status).toBe(200);
   expect(await invalidation.json()).toEqual({
     resource: 'https://ingest.kilosessions.ai',

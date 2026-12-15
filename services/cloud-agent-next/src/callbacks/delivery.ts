@@ -6,6 +6,10 @@ import {
   SecurityCallbackAttemptSchema,
   type SecurityCallbackDelivery,
 } from '@kilocode/worker-utils/security-callback-binding';
+import {
+  CALLBACK_DELIVERY_ATTEMPT_HEADER,
+  CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
+} from '@kilocode/worker-utils/callback-delivery-attempt';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type {
   CallbackDeliveryIdentity,
@@ -76,12 +80,20 @@ function redirectOrigin(response: Response, targetUrl: string): string | undefin
 async function deliverToTarget(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  attempts: number
 ): Promise<TargetResult> {
   try {
     const requestInit: RequestInit = {
       method: 'POST',
-      headers,
+      headers: {
+        ...headers,
+        // The receiver cannot know the queue's retry policy, so every delivery
+        // says which attempt it is and how many the sender allows. A refusal
+        // the receiver can retry is then distinguishable from the last one.
+        [CALLBACK_DELIVERY_ATTEMPT_HEADER]: String(attempts),
+        [CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER]: String(CALLBACK_DELIVERY_MAX_ATTEMPTS),
+      },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
       // A redirect would carry the target's headers (service credentials) to
@@ -141,11 +153,7 @@ async function deliverSecurityCallback(
   if (!attempt.success) {
     return { ok: false, status: 400, error: 'Invalid security callback binding target' };
   }
-  // Production pins the binding, like every other receiver switch, so a missing or stale var can
-  // never refuse the typed target at delivery.
-  const configured =
-    env.ENVIRONMENT === 'production' ? 'binding' : env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
-  if (configured !== 'binding' || !env.SECURITY_AUTO_ANALYSIS) {
+  if (!env.SECURITY_AUTO_ANALYSIS) {
     return { ok: false, error: 'Security callback binding unavailable' };
   }
   try {
@@ -181,7 +189,7 @@ async function deliverSecurityCallback(
 /**
  * Delivers one execution callback with the headers `callbackAuth` resolves for its target. With no
  * credential under `sts` nothing is sent and the delivery retries like an unanswered request, so
- * a token outage or a switch fix within the retry window still delivers.
+ * a transient token outage within the retry window can recover.
  */
 export async function deliverCallbackJob(
   target: CallbackTarget,
@@ -220,7 +228,7 @@ export async function deliverCallbackJob(
   if (auth.kind === 'headers' && auth.legacyWebhook) {
     console.log('webhook_execution_callback_legacy_send');
   }
-  const result = await deliverToTarget(target, payload, auth.headers);
+  const result = await deliverToTarget(target, payload, auth.headers, attempts);
 
   return classifyCallbackDelivery(result, payload, attempts);
 }

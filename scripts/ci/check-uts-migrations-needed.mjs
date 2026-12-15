@@ -12,7 +12,6 @@ const EXPECTED_JOB_NAME = 'uts-migrations / migrate';
 
 // Any path that can change the launcher, its inputs, its dependencies, or its lease mechanics.
 const MIGRATION_INPUT_PATTERNS = [
-  /^services\/uts\/src\/db\/migrations\//,
   /^services\/uts\/migrations\//,
   /^services\/uts\/drizzle\//,
   /^services\/uts\/scripts\//,
@@ -20,8 +19,13 @@ const MIGRATION_INPUT_PATTERNS = [
   /^services\/uts\/drizzle\.config/,
   /^services\/uts\/package\.json$/,
   /^packages\/sts-contracts\//,
+  /^package\.json$/,
+  /^pnpm-workspace\.yaml$/,
+  /^patches\//,
+  /^\.github\/workflows\/ci\.yml$/,
   /^\.github\/workflows\/uts-production-migrations\.yml$/,
   /^\.github\/actions\/sts-db-lease\//,
+  /^scripts\/ci\/check-uts-migrations-needed\.mjs$/,
   /^pnpm-lock\.yaml$/,
   /^\.nvmrc$/,
 ];
@@ -228,7 +232,7 @@ export function checkUtsMigrationsNeeded(
   }
 }
 
-function sanitizeOutputValue(value) {
+export function sanitizeOutputValue(value) {
   return String(value).replace(/\s+/g, ' ').trim();
 }
 

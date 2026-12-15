@@ -10,9 +10,11 @@ import {
   FeedReadsListSchema,
   feedOfFeedKid,
 } from '@kilocode/uts-contracts';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
 import { FeedLedger } from '../../src/feed/ledger';
+import { feedCall } from '../../src/feed/reads';
 import {
   FEED_ALARM_INTERVAL_MS,
   FEED_BACKFILL_DEADLINE_MS,
@@ -22,7 +24,7 @@ import {
 } from '../../src/feed/UtsFeedDO';
 import { serializeList, serializeShards } from '../../src/revocation/entries';
 import { feedPublisher } from '../../src/revocation/publish';
-import { feedAnswer, resetKeySetShards } from './support';
+import { DO_RPC_FIXTURE_KEY, feedAnswer, resetKeySetShards, fixtureRpcAuth } from './support';
 import { grantEntry } from './oauth-support';
 import { config, env } from './test-env';
 
@@ -42,7 +44,7 @@ afterEach(() => {
 describe('feed objects', () => {
   it('publish two keys each under their own feed kid, kept across a restart', async () => {
     for (const feed of [0, 1]) {
-      const first = await feedStub(feed).publicKeys();
+      const first = await feedStub(feed).publicKeys(fixtureRpcAuth('feed', 'publicKeys', feed));
       if (first.status !== 'ok') throw new Error(`feed ${feed} answered ${first.status}`);
       expect(first.feed).toBe(feed);
       expect(first.keys).toHaveLength(2);
@@ -50,13 +52,13 @@ describe('feed objects', () => {
       await runInDurableObject(feedStub(feed), (_instance, state) =>
         state.abort('test restart')
       ).catch(() => undefined);
-      const again = await feedStub(feed).publicKeys();
+      const again = await feedStub(feed).publicKeys(fixtureRpcAuth('feed', 'publicKeys', feed));
       expect(again).toEqual(first);
     }
   });
 
   it('keep the 5-second alarm that runs the backfill', async () => {
-    await feedStub(0).publicKeys();
+    await feedStub(0).publicKeys(fixtureRpcAuth('feed', 'publicKeys'));
     const alarm = await runInDurableObject(feedStub(0), (_instance, state) =>
       state.storage.getAlarm()
     );
@@ -71,7 +73,7 @@ describe('feed objects', () => {
     );
     // An object that ticked hourly while unbound backfills at once after the deploy that binds the
     // store, rather than an hour later.
-    await feedStub(0).publicKeys();
+    await feedStub(0).publicKeys(fixtureRpcAuth('feed', 'publicKeys'));
     await runInDurableObject(feedStub(0), (_instance, state) =>
       state.storage.setAlarm(Date.now() + FEED_UNBOUND_ALARM_INTERVAL_MS)
     );
@@ -82,7 +84,7 @@ describe('feed objects', () => {
     // reloaded one has moved the alarm.
     await vi.waitFor(
       async () => {
-        await feedStub(0).publicKeys();
+        await feedStub(0).publicKeys(fixtureRpcAuth('feed', 'publicKeys'));
         const alarm = await runInDurableObject(feedStub(0), (_instance, state) =>
           state.storage.getAlarm()
         );
@@ -96,18 +98,31 @@ describe('feed objects', () => {
 
   it('take a valid batch, refuse anything else, and sign no head without a good backfill', async () => {
     const stub = feedStub(1);
-    expect(await stub.publish([grantEntry()])).toEqual({ status: 'stored', vouching: false });
-    expect(await stub.publish([{ kind: 'grant', id: 'x' }])).toEqual({
+    expect(await stub.publish([grantEntry()], fixtureRpcAuth('feed', 'publish', 1))).toEqual({
+      status: 'stored',
+      vouching: false,
+    });
+    expect(
+      await stub.publish([{ kind: 'grant', id: 'x' }], fixtureRpcAuth('feed', 'publish', 1))
+    ).toEqual({
       status: 'refused',
       reason: 'invalid_entries',
     });
-    expect(await stub.publish('not a batch')).toMatchObject({ status: 'refused' });
+    expect(await stub.publish('not a batch', fixtureRpcAuth('feed', 'publish', 1))).toMatchObject({
+      status: 'refused',
+    });
     await runInDurableObject(stub, async (instance: UtsFeedDO) => {
       await instance.alarm();
     });
-    expect(await stub.head()).toEqual({ status: 'unavailable' });
-    expect(await stub.list('A'.repeat(43))).toEqual({ status: 'not_found' });
-    expect(await stub.list('not a hash')).toEqual({ status: 'not_found' });
+    expect(await stub.head(undefined, fixtureRpcAuth('feed', 'head', 1))).toEqual({
+      status: 'unavailable',
+    });
+    expect(await stub.list('A'.repeat(43), fixtureRpcAuth('feed', 'list', 1))).toEqual({
+      status: 'not_found',
+    });
+    expect(await stub.list('not a hash', fixtureRpcAuth('feed', 'list', 1))).toEqual({
+      status: 'not_found',
+    });
   });
 
   it('serve each of the 16 shards by its hash beside the whole list', async () => {
@@ -115,10 +130,19 @@ describe('feed objects', () => {
     const batch = [grantEntry('shard-g-1'), grantEntry('shard-g-2')];
     const shards = serializeShards(batch, FEED_SHARD_COUNT);
     const whole = serializeList(batch);
-    expect(await stub.publish(batch)).toEqual({ status: 'stored', vouching: false });
-    expect(await stub.list(whole.hash)).toEqual({ status: 'ok', list: whole.text });
+    expect(await stub.publish(batch, fixtureRpcAuth('feed', 'publish'))).toEqual({
+      status: 'stored',
+      vouching: false,
+    });
+    expect(await stub.list(whole.hash, fixtureRpcAuth('feed', 'list'))).toEqual({
+      status: 'ok',
+      list: whole.text,
+    });
     for (const shard of shards) {
-      expect(await stub.list(shard.hash)).toEqual({ status: 'ok', list: shard.text });
+      expect(await stub.list(shard.hash, fixtureRpcAuth('feed', 'list'))).toEqual({
+        status: 'ok',
+        list: shard.text,
+      });
     }
   });
 
@@ -151,9 +175,14 @@ describe('feed objects', () => {
         .mockRejectedValueOnce(new Error('alarm write failed'));
       try {
         const batch = [grantEntry()];
-        await expect(instance.publish(batch)).rejects.toThrow('alarm write failed');
+        await expect(instance.publish(batch, fixtureRpcAuth('feed', 'publish', 1))).rejects.toThrow(
+          'alarm write failed'
+        );
         expect(await state.storage.getAlarm()).toBe(regularAlarm);
-        expect(await instance.publish(batch)).toEqual({ status: 'stored', vouching: false });
+        expect(await instance.publish(batch, fixtureRpcAuth('feed', 'publish', 1))).toEqual({
+          status: 'stored',
+          vouching: false,
+        });
         expect(await state.storage.getAlarm()).toBe(wanted);
       } finally {
         fail.mockRestore();
@@ -175,12 +204,14 @@ describe('feed objects', () => {
   });
 
   it('load their stored keys when opened by a raw id, which carries no name, as an alarm does', async () => {
-    const first = await feedStub(0).publicKeys();
+    const first = await feedStub(0).publicKeys(fixtureRpcAuth('feed', 'publicKeys'));
     const id = env.UTS_FEED_DO.idFromString(feedStub(0).id.toString());
     await runInDurableObject(feedStub(0), (_instance, state) => state.abort('test restart')).catch(
       () => undefined
     );
-    expect(await env.UTS_FEED_DO.get(id).publicKeys()).toEqual(first);
+    expect(await env.UTS_FEED_DO.get(id).publicKeys(fixtureRpcAuth('feed', 'publicKeys'))).toEqual(
+      first
+    );
   });
 
   it("refuse stored keys in any object but that feed's object of this environment", async () => {
@@ -204,7 +235,7 @@ describe('feed objects', () => {
 
   it('head({ list: true }) omits an over-cap list and still answers the head alone', async () => {
     const oversized = 'x'.repeat(FEED_INLINE_LIST_MAX_BYTES + 1);
-    await feedStub(0).publicKeys();
+    await feedStub(0).publicKeys(fixtureRpcAuth('feed', 'publicKeys'));
     await runInDurableObject(feedStub(0), async (instance: UtsFeedDO) => {
       const signed = vi.spyOn(FeedLedger.prototype, 'head').mockResolvedValue({
         status: 'signed',
@@ -222,7 +253,7 @@ describe('feed objects', () => {
         bytes: FEED_INLINE_LIST_MAX_BYTES + 1,
       });
       try {
-        const answer = await instance.head({ list: true });
+        const answer = await instance.head({ list: true }, fixtureRpcAuth('feed', 'head'));
         expect(answer).toEqual({
           status: 'ok',
           head: 'headcompact',
@@ -236,7 +267,7 @@ describe('feed objects', () => {
           hash: 'A'.repeat(43),
           bytes: 600_000,
         });
-        expect(await instance.head({ list: true })).toEqual({
+        expect(await instance.head({ list: true }, fixtureRpcAuth('feed', 'head'))).toEqual({
           status: 'ok',
           head: 'headcompact',
           listHash: 'A'.repeat(43),
@@ -248,7 +279,7 @@ describe('feed objects', () => {
           hash: 'A'.repeat(43),
           bytes: FEED_INLINE_LIST_MAX_BYTES,
         });
-        const atCap = await instance.head({ list: true });
+        const atCap = await instance.head({ list: true }, fixtureRpcAuth('feed', 'head'));
         if (atCap.status !== 'ok') throw new Error(`head answered ${atCap.status}`);
         expect(atCap.list?.length).toBe(FEED_INLINE_LIST_MAX_BYTES);
       } finally {
@@ -280,7 +311,7 @@ describe('feed publisher', () => {
     await waitOnExecutionContext(ctx);
     const logged = errors.mock.calls.map(call => String(call[0])).join('\n');
     expect(logged).toContain('"event":"uts.feed.publish_unvouched"');
-    expect(await feedStub(0).publish([grantEntry()])).toEqual({
+    expect(await feedStub(0).publish([grantEntry()], fixtureRpcAuth('feed', 'publish'))).toEqual({
       status: 'stored',
       vouching: false,
     });
@@ -304,7 +335,9 @@ describe('FeedReads entrypoint', () => {
   it('answers a head asked for with its list in the old shape alone while it cannot sign', async () => {
     // No good backfill in the pool, so no head is signed: asking for the list changes nothing
     // and no `list` field rides an unavailable answer, in the exact old shape.
-    expect(await feedStub(0).head({ list: true })).toEqual({ status: 'unavailable' });
+    expect(await feedStub(0).head({ list: true }, fixtureRpcAuth('feed', 'head'))).toEqual({
+      status: 'unavailable',
+    });
     expect(await env.FEED_READS.head(0, { list: true })).toEqual({ status: 'unavailable' });
     expect(await env.FEED_READS.head(0)).toEqual({ status: 'unavailable' });
   });
@@ -324,5 +357,113 @@ describe('FeedReads entrypoint', () => {
   it('refuses every other caller without a call to a feed object', async () => {
     expect(await env.OTHER_READS.head(0)).toEqual({ status: 'refused' });
     expect(await env.OTHER_READS.list(0, 'A'.repeat(43))).toEqual({ status: 'refused' });
+  });
+});
+
+describe('FeedReads call budget', () => {
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  /** A head the feed Worker accepts: its `iat` is this second, so the head counts as current. */
+  const head = (issuedAt = Math.floor(Date.now() / 1000)) => ({
+    status: 'ok',
+    head: 'head',
+    listHash: 'A'.repeat(43),
+    issuedAt,
+  });
+  const slowBundle = (delayMs: number): BundleBinding => ({
+    getBundle: async () => {
+      await sleep(delayMs);
+      return {
+        status: 'ok',
+        workload: 'uts',
+        environment: 'development',
+        etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
+        stale: false,
+        fetchedAt: new Date().toISOString(),
+        secrets: { UTS_DO_RPC_HMAC_KEY: { value: DO_RPC_FIXTURE_KEY, version: 1 } },
+        missing: [],
+      };
+    },
+  });
+  const headCall = (
+    ctx: ExecutionContext,
+    bundleMs: number,
+    call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>,
+    namespace = env.UTS_FEED_DO
+  ) =>
+    feedCall(
+      { ...env, STS: slowBundle(bundleMs), UTS_FEED_DO: namespace },
+      config,
+      ctx,
+      { caller: 'uts-feed-local' },
+      0,
+      FeedReadsHeadSchema,
+      'uts.feed_reads.head',
+      'head',
+      call
+    );
+
+  it('fails closed within the bundle budget when the production mint cannot authenticate', async () => {
+    const ctx = createExecutionContext();
+    const startedAt = Date.now();
+    const call = vi.fn(async () => head());
+    const answer = await headCall(ctx, 1_000, call);
+    const elapsed = Date.now() - startedAt;
+    await waitOnExecutionContext(ctx);
+    expect(answer).toEqual({ status: 'unavailable' });
+    expect(call).not.toHaveBeenCalled();
+    expect(elapsed).toBeLessThan(850);
+  });
+
+  it('serves a fast object read after a 400 ms bundle mint', async () => {
+    const ctx = createExecutionContext();
+    const startedAt = Date.now();
+    const answer = await headCall(ctx, 400, async (_stub, auth) => {
+      expect(auth).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      await sleep(100);
+      return head();
+    });
+    expect(answer).toMatchObject({ status: 'ok', head: 'head' });
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('returns a retried head after a 460 ms bundle mint', async () => {
+    const ctx = createExecutionContext();
+    const attempt = vi.fn(async () => head());
+    attempt.mockRejectedValueOnce(new Error('transient transport error'));
+    const namespace = new Proxy(env.UTS_FEED_DO, {
+      get(target, property) {
+        if (property !== 'getByName') return Reflect.get(target, property);
+        return (name: string, options?: DurableObjectNamespaceGetDurableObjectOptions) =>
+          new Proxy(target.getByName(name), {
+            get(stub, method) {
+              if (method !== 'head') return Reflect.get(stub, method);
+              return async () => {
+                try {
+                  return await attempt();
+                } catch (error) {
+                  if (options?.retry?.timeoutMs === undefined) throw error;
+                  return await attempt();
+                }
+              };
+            },
+          });
+      },
+    });
+    const answer = await headCall(ctx, 460, (stub, auth) => stub.head(undefined, auth), namespace);
+    expect(answer).toMatchObject({ status: 'ok', head: 'head' });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('answers unavailable when the object outlives its own deadline', async () => {
+    const ctx = createExecutionContext();
+    const startedAt = Date.now();
+    const answer = await headCall(ctx, 400, () => new Promise<never>(() => undefined));
+    const elapsed = Date.now() - startedAt;
+    await waitOnExecutionContext(ctx);
+    expect(answer).toEqual({ status: 'unavailable' });
+    expect(elapsed).toBeGreaterThanOrEqual(1_150);
+    expect(elapsed).toBeLessThan(1_500);
   });
 });

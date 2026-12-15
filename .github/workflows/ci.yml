@@ -56,9 +56,7 @@ jobs:
       # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
       # and HEAD^2 for pull_request merge commits. Non-PR bases are fetched
       # lazily one commit at a time below, avoiding a 25-30s full history clone.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 2
           filter: blob:none
@@ -380,10 +378,7 @@ jobs:
     timeout-minutes: 10
     steps:
       # The checks read product files at this commit only.
-      # Keep the Blacksmith mirror refresh off this required check.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           # Nothing here pushes, and the repository is public.
           persist-credentials: false
@@ -970,11 +965,11 @@ jobs:
 
   # On scoped PRs affecting only web/web-shared/ai-gateway sources, runs one
   # fast `--findRelatedTests` shard; on merge_group, main push, or shared-input
-  # PRs, fans out across 8 parallel shards.
+  # PRs, fans out across 16 parallel shards.
   web-test:
     needs: changes
     if: needs.changes.outputs.kilocode_backend == 'true' || contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/8)', matrix.shard) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/16)', matrix.shard) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1030,9 +1025,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
@@ -1040,6 +1032,9 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       # The shards run one Jest suite, and that suite reads four projects: web,
       # its web-shared and db dependencies, and ai-gateway, whose src is one of
@@ -1062,18 +1057,18 @@ jobs:
               exit 0
             fi
           fi
-          pnpm --filter web test --shard="$SHARD/8"
+          pnpm --filter web test --shard="$SHARD/16"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers.
   test-scripts:
     needs: changes
     if: needs.changes.outputs.test_scripts == 'true'
-    name: test-scripts (${{ matrix.shard }}/2)
+    name: test-scripts (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     env:
@@ -1101,7 +1096,7 @@ jobs:
       - name: Run script tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pnpm run test:scripts --shard="$SHARD/2"
+        run: pnpm run test:scripts --shard="$SHARD/4"
 
   # Postgres and Durable Object data regressions, split from test-scripts so
   # script-only PRs skip container startup and DB-only PRs skip script suites.
@@ -1193,7 +1188,7 @@ jobs:
   dependency-cycle-check:
     needs: changes
     if: needs.changes.outputs.kilocode_backend == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3

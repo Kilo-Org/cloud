@@ -684,8 +684,6 @@ function buildServiceDefs(): ServiceDef[] {
           `STS_URL=${stsOrigin}`,
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
           `O11Y_SERVICE_URL=${o11yOrigin}`,
-          'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
-          'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=web',
           'pnpm',
           'run',

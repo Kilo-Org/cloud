@@ -35,7 +35,6 @@
   "routes": [{ "pattern": "uts.kiloapps.io", "zone_name": "kiloapps.io", "custom_domain": true }],
   "vars": {
     "UTS_ENVIRONMENT": "production",
-    "UTS_DO_RPC_AUTH_MODE": "enforce",
     "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // Signer objects hold private keys, so production pins them to the EU.
     "DO_JURISDICTION": "eu",
@@ -60,10 +59,6 @@
     // to the direct host, a real Hyperdrive PATCH under load, the switch-token check) are not
     // verified either.
     "LOGIN_ROTATION": "off",
-    // The app's email sign-in. A start sends mail with no Turnstile, so it is admitted only with a
-    // verified device attestation over a single-use `email` challenge and the identity store's
-    // durable 30-starts-an-hour cap per client network (src/signin/native/routes.ts).
-    "UTS_NATIVE_EMAIL_SIGNIN": "on",
     // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot
     // account and organization. The benchmark Worker gets the four destination scopes its split
     // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own
@@ -124,9 +119,6 @@
     // logged (`uts.grant.personal_domain_sso_mismatch`) until the cohort is reviewed; a
     // reviewed deploy flips this to `enforce` to refuse them (src/grants/personal-sso.ts).
     "UTS_PERSONAL_DOMAIN_SSO_MODE": "observe",
-    // Third-party OAuth device-code sign-in and consent organization picker (migration 0045).
-    "UTS_THIRD_PARTY_DEVICE_GRANTS": "on",
-    "UTS_THIRD_PARTY_CONSENT_ORG_PICKER": "on",
   },
   "durable_objects": {
     "bindings": [

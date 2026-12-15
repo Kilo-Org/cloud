@@ -52,10 +52,7 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import {
-  bindingCallerAcceptance,
-  serviceBindingProps,
-} from '@kilocode/worker-utils/service-binding-caller';
+import { serviceBindingProps } from '@kilocode/worker-utils/service-binding-caller';
 import {
   RESOURCE_METADATA_PATH,
   createInvalidateAuth,
@@ -116,12 +113,10 @@ const requireValidInternalSecret = createMiddleware<AppEnv>(async (c, next) => {
 });
 
 const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
-  const mode = bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT);
-  if (mode === null) return c.json({ success: false, error: 'Service misconfigured' }, 500);
-  if (mode !== 'legacy-only' && cloudAgentBindingCaller.safeParse(serviceBindingProps(c)).success) {
-    return next();
+  if (cloudAgentBindingCaller.safeParse(serviceBindingProps(c)).success) return next();
+  if (c.env.WORKER_ENV === 'production') {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
   }
-  if (mode === 'binding-only') return c.json({ success: false, error: 'Unauthorized' }, 401);
   return requireValidInternalSecret(c, next);
 });
 
@@ -255,18 +250,11 @@ app.use('/internal/cloud-agent/v1/*', rejectUnscopedUtsBearer);
 app.use(
   '/internal/cloud-agent/v1/*',
   createMiddleware<AppEnv>((c, next) =>
-    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
-      ? next()
-      : requireCloudAgentCaller(c, next)
-  )
-);
-app.use('/internal/cloud-agent/v1/*', kiloJwtAuthMiddleware);
-app.use(
-  '/internal/cloud-agent/v1/*',
+    c.env.WORKER_ENV === 'production' ? requireCloudAgentCaller(c, next) : next()
+  ),
+  kiloJwtAuthMiddleware,
   createMiddleware<AppEnv>((c, next) =>
-    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
-      ? requireValidInternalSecret(c, next)
-      : next()
+    c.env.WORKER_ENV === 'production' ? next() : requireCloudAgentCaller(c, next)
   )
 );
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);

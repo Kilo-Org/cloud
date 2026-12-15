@@ -1,5 +1,5 @@
 import { describe, expect, it, jest, afterEach, beforeEach } from '@jest/globals';
-import type { NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import type * as nextServerModule from 'next/server';
 import type * as codeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
 import type * as recordPublicationOutcomeModule from '@/lib/code-reviews/summary/record-publication-outcome';
@@ -14,6 +14,10 @@ import type {
   PlatformIntegration,
 } from '@kilocode/db/schema';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
+import {
+  CALLBACK_DELIVERY_ATTEMPT_HEADER,
+  CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
+} from '@kilocode/worker-utils/callback-delivery-attempt';
 import {
   COUNCIL_RESULT_MARKER_TAG,
   COUNCIL_VERDICT_BLOCK_START,
@@ -30,7 +34,11 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admitOperation } from '@kilocode/db/operation-ledger';
 import { MODEL_NOT_FOUND_SUMMARY_BODY } from '@/lib/code-reviews/terminal-reason-copy';
-import { GitLabCommitStatusPermissionError } from '@/lib/integrations/platforms/gitlab/adapter';
+import {
+  GitLabCommitStatusPermissionError,
+  GitLabNotesObservationError,
+} from '@/lib/integrations/platforms/gitlab/adapter';
+import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
   GITHUB_CHECK_RUN_UPDATE_REQUEST,
@@ -145,6 +153,7 @@ const mockClaimCodeReviewAttemptPublicationOutcome = jest.fn<any>();
 const mockResolveConfirmedReviewThreads = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockVerifyBitbucketReviewSummaryForCompletion = jest.fn<any>();
+const mockGetValidGitLabProjectAccessToken = jest.fn<(...args: unknown[]) => Promise<string>>();
 const mockLogExceptInTest = jest.fn();
 const mockWarnExceptInTest = jest.fn();
 
@@ -244,6 +253,8 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
   );
   return {
     GitLabCommitStatusPermissionError: actual.GitLabCommitStatusPermissionError,
+    GitLabListingTimeoutError: actual.GitLabListingTimeoutError,
+    GitLabNotesObservationError: actual.GitLabNotesObservationError,
     setCommitStatus: mockSetCommitStatus,
     addReactionToMR: mockAddReactionToMR,
     createMRNote: mockCreateMRNote,
@@ -256,9 +267,8 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
 
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: jest.fn<() => Promise<string>>().mockResolvedValue('mock-token'),
-  getValidGitLabProjectAccessToken: jest
-    .fn<() => Promise<string>>()
-    .mockResolvedValue('mock-token'),
+  getValidGitLabProjectAccessToken: (...args: unknown[]) =>
+    mockGetValidGitLabProjectAccessToken(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
@@ -345,6 +355,7 @@ function makeRequest(
   options: {
     callbackToken?: string | null;
     attemptId?: string;
+    callbackDelivery?: { attempt: number; limit: number };
   } = {}
 ): NextRequest {
   const url = new URL(`https://test.kilo.ai/api/internal/code-review-status/${REVIEW_ID}`);
@@ -352,18 +363,15 @@ function makeRequest(
     url.searchParams.set('attemptId', options.attemptId);
   }
 
-  return {
-    nextUrl: url,
-    headers: {
-      get: (name: string) => {
-        if (name === 'X-Callback-Token') {
-          return options.callbackToken === undefined ? defaultCallbackToken : options.callbackToken;
-        }
-        return null;
-      },
-    },
-    json: () => Promise.resolve(body),
-  } as unknown as NextRequest;
+  const headers = new Headers();
+  const callbackToken =
+    options.callbackToken === undefined ? defaultCallbackToken : options.callbackToken;
+  if (callbackToken !== null) headers.set('x-callback-token', callbackToken);
+  if (options.callbackDelivery) {
+    headers.set(CALLBACK_DELIVERY_ATTEMPT_HEADER, String(options.callbackDelivery.attempt));
+    headers.set(CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER, String(options.callbackDelivery.limit));
+  }
+  return new NextRequest(url, { method: 'POST', headers, body: JSON.stringify(body) });
 }
 
 function makeParams(reviewId: string): { params: Promise<{ reviewId: string }> } {
@@ -574,6 +582,7 @@ beforeEach(async () => {
   mockMintRetryWorkflowToken.mockResolvedValue('retry-workflow-token');
   mockTryDispatchPendingReviews.mockResolvedValue(undefined);
   mockGetBotUserId.mockResolvedValue(null);
+  mockGetValidGitLabProjectAccessToken.mockResolvedValue('mock-token');
   mockGetIntegrationById.mockResolvedValue(makeIntegration());
   mockUpdateCheckRun.mockResolvedValue(undefined);
   mockSetCommitStatus.mockResolvedValue(undefined);
@@ -6776,19 +6785,36 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       }, 20_000);
     });
 
-    it('returns a retryable 500 when the GitLab summary observation fails', async () => {
+    it('returns a retryable 500 when the GitLab summary observation fails before the last delivery', async () => {
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
       );
       mockGitLabReviewIntegration();
       mockObserveKiloReviewNotes.mockRejectedValue(new Error('summary lookup failed'));
 
-      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
 
       expect(response.status).toBe(500);
       await expect(response.json()).resolves.toMatchObject({
         reason: 'code_review_gitlab_summary_unverified',
       });
+      // The line names the failed step and the delivery, so a bounded log proves
+      // why verification failed without a token or note body.
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'observation',
+          errorCategory: 'other',
+          errorName: 'Error',
+          deliveryAttempt: 1,
+          deliveryAttemptLimit: 5,
+          finalDelivery: false,
+        })
+      );
       // An unverifiable lookup must not claim completion, record a write-once
       // outcome, run success effects, or patch the note.
       expect(mockObserveKiloReviewNotes).toHaveBeenCalledTimes(1);
@@ -6798,6 +6824,200 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
       expect(mockAddReactionToMR).not.toHaveBeenCalled();
       expect(mockSetCommitStatus).not.toHaveBeenCalled();
+    });
+
+    it('reports a per-request deadline as a timeout, not as an unknown category', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(
+        new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'observation',
+          errorCategory: 'timeout',
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('reports a plain TypeError by name instead of guessing a network failure', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(new TypeError('invalid note payload'));
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'observation',
+          errorCategory: 'other',
+          errorName: 'TypeError',
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('reports a transient instance resolution failure as a network category', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(
+        new GitLabInstanceUrlError('GitLab instance URL host could not be resolved.', {
+          transient: true,
+        })
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'instance',
+          errorCategory: 'network',
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('reports the notes request status when the notes list is refused', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(new GitLabNotesObservationError('notes', 500));
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'notes',
+          gitlabStatus: 500,
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('completes with publication unknown on the last delivery when the GitLab note read fails', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(new GitLabNotesObservationError('user', 403));
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 5, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      // The last attempt names the refused GitLab call and its status.
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'user',
+          gitlabStatus: 403,
+          deliveryAttempt: 5,
+          deliveryAttemptLimit: 5,
+          finalDelivery: true,
+        })
+      );
+      // No redelivery follows, so the completion is claimed and the outcome is
+      // recorded as unknown instead of leaving the review running.
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ codeReviewId: REVIEW_ID, status: 'completed' })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      // A failed observation is not a confirmed miss, so no missing-publication
+      // failure and no second note read run.
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+      expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+    });
+
+    it('skips the token-dependent GitLab effects when the final delivery cannot resolve a token', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockGetValidGitLabProjectAccessToken.mockRejectedValueOnce(
+        new Error('credential broker unavailable')
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 5, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      // The broker is asked once, before the claim. A retry for each provider
+      // effect would add sequential lookups on the last delivery.
+      expect(mockGetValidGitLabProjectAccessToken).toHaveBeenCalledTimes(1);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ codeReviewId: REVIEW_ID, status: 'completed' })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_effects_skipped',
+        expect.objectContaining({
+          reviewId: REVIEW_ID,
+          attemptId,
+          reason: 'token_unavailable',
+        })
+      );
+      // No token-dependent provider effect runs: no commit status, reaction,
+      // note lookup or footer write.
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockAddReactionToMR).not.toHaveBeenCalled();
+      expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+      expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
     });
 
     it('records not_applicable through the helper for a kilo-mode completion without a provider lookup', async () => {

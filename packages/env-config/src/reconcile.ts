@@ -30,6 +30,7 @@ export type RemoteAuthConfig = {
   githubApiBase?: string;
   vercelApiBase?: string;
   expoApiUrl?: string;
+  allowEasPrune?: boolean;
   retry?: HttpRetryOptions;
 };
 
@@ -292,7 +293,7 @@ type PreparedRemoteTarget =
       scope: { projectId: string };
       plan: ReconcilePlan;
       records: Map<string, EasManagedRecord>;
-      deps: { expoToken: string; apiUrl?: string; retry?: HttpRetryOptions };
+      deps: { expoToken: string; apiUrl?: string; allowDelete?: boolean; retry?: HttpRetryOptions };
     };
 
 /**
@@ -373,6 +374,7 @@ export async function reconcileRemoteTargets(options: {
       const deps = {
         expoToken,
         apiUrl: options.auth.expoApiUrl,
+        allowDelete: options.auth.allowEasPrune,
         retry: options.auth.retry,
       };
       const { current, records, skippedProtected } = await readEasProductionPlainVars(def, deps);
@@ -395,6 +397,11 @@ export async function reconcileRemoteTargets(options: {
       }
       if (item.kind === 'github') {
         validateGithubPlan(item.scope, item.plan);
+      }
+      if (item.kind === 'eas' && item.plan.deletes.length > 0 && item.deps.allowDelete !== true) {
+        throw new Error(
+          `Refusing automatic EAS pruning on '${item.plan.targetId}' for ${item.plan.deletes.map(d => `'${d.key}'`).join(', ')}: pass --allow-eas-prune in an exclusive window`
+        );
       }
     }
 

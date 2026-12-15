@@ -25,6 +25,7 @@ type ParsedArgs = {
   targetFlagProvided: boolean;
   kinds: RemoteKind[];
   kindFlagProvided: boolean;
+  allowEasPrune: boolean;
   failOnDiff: boolean;
   json: boolean;
 };
@@ -48,6 +49,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   let targetFlagProvided = false;
   const kinds: RemoteKind[] = [];
   let kindFlagProvided = false;
+  let allowEasPrune = false;
   let failOnDiff = false;
   let json = false;
 
@@ -101,6 +103,8 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
         }
         kinds.push(mapped);
       }
+    } else if (arg === '--allow-eas-prune') {
+      allowEasPrune = true;
     } else if (arg === '--fail-on-diff') {
       failOnDiff = true;
     } else if (arg === '--json') {
@@ -121,6 +125,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     targetFlagProvided,
     kinds,
     kindFlagProvided,
+    allowEasPrune,
     failOnDiff,
     json,
   };
@@ -176,6 +181,7 @@ export async function runCli(
         '  --docs <path>            Markdown file to splice catalog into (e.g. ENVIRONMENT.md)',
         '  --target <id[,id]>       Filter to specific target id(s)',
         '  --kind <k[,k]>           Filter remote targets by kind (github, vercel, eas)',
+        '  --allow-eas-prune        Explicitly permit EAS deletion in an exclusive maintenance window',
         '  --fail-on-diff           Exit with code 2 when `plan` finds drift or conflicts',
         '  --json                   Output structured key/action JSON (never prints raw values)',
       ].join('\n')
@@ -294,6 +300,7 @@ export async function runCli(
         githubToken: process.env.GITHUB_TOKEN,
         vercelToken: process.env.VERCEL_TOKEN,
         expoToken: process.env.EXPO_TOKEN,
+        allowEasPrune: args.allowEasPrune,
       },
       targetFilter,
       kindFilter,

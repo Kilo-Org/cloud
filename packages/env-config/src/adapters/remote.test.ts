@@ -484,9 +484,19 @@ describe('EAS GraphQL adapter', () => {
       skippedSecrets: read.skippedProtected,
     });
 
+    // Unattended apply without allowDelete MUST refuse EAS pruning before mutating.
+    requests.length = 0;
+    await expect(
+      applyEasPlan(scope, plan, read.records, {
+        expoToken: 'expo_tok',
+        retry: { fetch: fakeFetch, sleep: async () => undefined },
+      })
+    ).rejects.toThrow(/Refusing automatic EAS pruning/);
+
     requests.length = 0;
     await applyEasPlan(scope, plan, read.records, {
       expoToken: 'expo_tok',
+      allowDelete: true,
       retry: { fetch: fakeFetch, sleep: async () => undefined },
     });
 
@@ -518,6 +528,7 @@ describe('EAS GraphQL adapter', () => {
     await expect(
       applyEasPlan(scope, deleteOnlyPlan, read.records, {
         expoToken: 'expo_tok',
+        allowDelete: true,
         retry: {
           fetch: async (_url, init) => {
             const p = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
@@ -555,6 +566,7 @@ describe('EAS GraphQL adapter', () => {
     await expect(
       applyEasPlan(scope, plan, read.records, {
         expoToken: 'expo_tok',
+        allowDelete: true,
         retry: {
           fetch: async () => Response.json({ data: null }),
           sleep: async () => undefined,

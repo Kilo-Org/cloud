@@ -37,18 +37,10 @@
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   // Starts the refresher after a deploy without waiting for a read (README).
   "triggers": { "crons": ["*/5 * * * *"] },
-  "routes": [
-    {
-      "pattern": "sts.kiloapps.io",
-      "zone_name": "kiloapps.io",
-      "custom_domain": true,
-    },
-    {
-      "pattern": "sts.kilo-sts.dev",
-      "zone_name": "kilo-sts.dev",
-      "custom_domain": true,
-    },
-  ],
+  // Temporary one-deploy bootstrap: empty routes skips publishCustomDomains (keeping both live
+  // custom domains sts.kiloapps.io and sts.kilo-sts.dev attached) so live sts receives the updated
+  // ci-deploy-sts.yaml kilo-sts.dev zone grant before Step 4 declares sts.kilo-sts.dev alone.
+  "routes": [],
   // The UTS verifier sources (staff tokens): the key set and the signed revocation feed. STS
   // reads the verifier methods only; the feed admits this deployed name in production
   // (services/uts-feed/src/reader.ts).

@@ -39,9 +39,9 @@ describe('readConfig', () => {
 
   it('reads the secondary STS issuer and refuses one beside no primary', () => {
     expect(
-      readConfig({ ...BASE, STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev' }).stsAdditionalIssuers
-    ).toEqual(['https://sts.kilo-sts.dev']);
-    expect(() => readConfig({ ...BASE, STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io' })).toThrow(
+      readConfig({ ...BASE, STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io' }).stsAdditionalIssuers
+    ).toEqual(['https://sts.kiloapps.io']);
+    expect(() => readConfig({ ...BASE, STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev' })).toThrow(
       /STS_ISSUER_SECONDARY/
     );
   });

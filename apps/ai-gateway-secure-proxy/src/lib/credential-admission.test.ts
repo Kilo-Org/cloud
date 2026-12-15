@@ -143,11 +143,11 @@ afterEach(() => {
 });
 
 it('forwards a token naming the secondary issuer when STS_ISSUER_SECONDARY is set', async () => {
-  stubEnv({ STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev' });
+  stubEnv({ STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io' });
   const network = mockNetwork();
 
   const response = await newHandler()(
-    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.kilo-sts.dev' })}`)
+    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.kiloapps.io' })}`)
   );
 
   expect(response.status).toBe(200);
@@ -155,11 +155,36 @@ it('forwards a token naming the secondary issuer when STS_ISSUER_SECONDARY is se
   expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.production}${JWKS_PATH}`]);
 });
 
+it('forwards a draining-issuer token while STS_ISSUER_SECONDARY still holds the step-2 primary (rolling release)', async () => {
+  stubEnv({ STS_ISSUER_SECONDARY: STS_ISSUERS.production });
+  const network = mockNetwork();
+
+  const response = await newHandler()(
+    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.kiloapps.io' })}`)
+  );
+
+  expect(response.status).toBe(200);
+  expect(network.forwarded()).toEqual([FORWARDED]);
+  expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.production}${JWKS_PATH}`]);
+});
+
+it('refuses every token when STS_ISSUER_SECONDARY is unclean', async () => {
+  stubEnv({ STS_ISSUER_SECONDARY: `${STS_ISSUERS.production}/x` });
+  const network = mockNetwork();
+
+  const response = await newHandler()(
+    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.kiloapps.io' })}`)
+  );
+
+  expect(response.status).toBe(500);
+  expect(network.forwarded()).toEqual([]);
+});
+
 it('refuses a token naming the secondary issuer when STS_ISSUER_SECONDARY is unset', async () => {
   const network = mockNetwork();
 
   const response = await newHandler()(
-    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.kilo-sts.dev' })}`)
+    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.kiloapps.io' })}`)
   );
 
   expect(response.status).toBe(401);

@@ -1555,7 +1555,7 @@ describe('internal-read-proxy HTTP handler', () => {
         { ...env, UTS_FEED: fakeFeed },
         {
           environment: 'production',
-          stsIssuer: 'https://sts.kiloapps.io',
+          stsIssuer: 'https://sts.kilo-sts.dev',
           stsAdditionalIssuers: [],
           webOrigin: 'https://app.kilo.ai',
           doJurisdiction: 'eu',
@@ -1566,7 +1566,7 @@ describe('internal-read-proxy HTTP handler', () => {
         btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       const now = Math.floor(Date.now() / 1000);
       const token = `${b64u({ alg: 'EdDSA', typ: 'at+jwt', kid: 'sts-test-kid' })}.${b64u({
-        iss: 'https://sts.kiloapps.io',
+        iss: 'https://sts.kilo-sts.dev',
         sub: 'workload:web',
         aud: INTERNAL_READ_PROXY_AUDIENCE,
         scope: STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope,
@@ -1581,7 +1581,7 @@ describe('internal-read-proxy HTTP handler', () => {
         { waitUntil: p => ctx.waitUntil(p) }
       );
       await waitOnExecutionContext(ctx);
-      expect(requestedUrls).toEqual(['https://sts.kiloapps.io/.well-known/jwks.json']);
+      expect(requestedUrls).toEqual(['https://sts.kilo-sts.dev/.well-known/jwks.json']);
     } finally {
       fetchSpy.mockRestore();
     }
@@ -1934,18 +1934,18 @@ describe('STS issuer configuration', () => {
       ENVIRONMENT: 'production',
       DO_JURISDICTION: 'eu',
       WEB_ORIGIN: 'https://app.kilo.ai',
-      STS_ISSUER: 'https://sts.kiloapps.io',
-      STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev',
+      STS_ISSUER: 'https://sts.kilo-sts.dev',
+      STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
     });
-    expect(config.stsAdditionalIssuers).toEqual(['https://sts.kilo-sts.dev']);
+    expect(config.stsAdditionalIssuers).toEqual(['https://sts.kiloapps.io']);
     expect(() =>
       readConfig({
         ...env,
         ENVIRONMENT: 'production',
         DO_JURISDICTION: 'eu',
         WEB_ORIGIN: 'https://app.kilo.ai',
-        STS_ISSUER: 'https://sts.kiloapps.io',
-        STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io',
+        STS_ISSUER: 'https://sts.kilo-sts.dev',
+        STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev',
       })
     ).toThrow(/STS_ISSUER_SECONDARY/);
   });

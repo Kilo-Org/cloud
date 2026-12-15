@@ -101,7 +101,7 @@ Non-secret environment variables. The process refuses to start when a value is i
 | `GITHUB_EGRESS_PUBLIC_URL` | required | Public origin for the RFC 9728 challenge, such as `https://egress.example.com` |
 | `GITHUB_EGRESS_PORT` | `8080` | The private instance port |
 | `GITHUB_EGRESS_STS_ENVIRONMENTS` | `production` | Comma-separated STS environments whose tokens are accepted |
-| `STS_ISSUER_SECONDARY` | unset | A second STS issuer origin accepted beside the primary during the dedicated STS zone cutover; production sets `https://sts.kilo-sts.dev` |
+| `STS_ISSUER_SECONDARY` | unset | A second STS issuer origin accepted beside the primary during the dedicated STS zone cutover; production sets `https://sts.kiloapps.io` |
 | `GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE` | `600` | Per-organization limit |
 | `GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE` | `6000` | Per-caller limit; must be greater than the organization limit |
 | `GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER` | `32` | Concurrent upstream exchanges per caller |

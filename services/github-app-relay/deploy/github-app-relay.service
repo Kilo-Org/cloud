@@ -10,7 +10,7 @@ StartLimitIntervalSec=0
 ExecStart=/opt/node/bin/node --max-old-space-size=160 /opt/github-app-relay/server.mjs
 # Production STS only: the relay refuses to start with any other environment.
 Environment=RELAY_STS_ENVIRONMENTS=production
-Environment=STS_ISSUER_SECONDARY=https://sts.kilo-sts.dev
+Environment=STS_ISSUER_SECONDARY=https://sts.kiloapps.io
 Environment=RELAY_PUBLIC_URL=https://github-app-relay.kiloapps.io
 Environment=RELAY_PORT=8080
 Environment=NODE_ENV=production

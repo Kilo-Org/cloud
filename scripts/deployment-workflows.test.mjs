@@ -1655,7 +1655,7 @@ test('one direct database gate: production holds the credential only', () => {
   );
   assert.equal(productionSteps[productionIssue].if, undefined);
   assert.equal(productionSteps[productionIssue].with.target, 'app');
-  assert.equal(productionSteps[productionIssue].with['sts-url'], 'https://sts.kiloapps.io');
+  assert.equal(productionSteps[productionIssue].with['sts-url'], 'https://sts.kilo-sts.dev');
   assert.equal(
     productionSteps[productionRevoke].if,
     "always() && steps.db-lease.outputs.LEASE_ID != ''"

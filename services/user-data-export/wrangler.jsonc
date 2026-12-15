@@ -48,7 +48,7 @@
     // (`user-data-export:internal.dispatch` and `.download`). `Authorization` always carries the
     // independent export owner assertion.
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
+    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "STS_RESOURCE_ORIGIN": "https://user-data-export.kilosessions.ai",
   },
   "services": [

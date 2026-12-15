@@ -43,7 +43,7 @@ const triggerId = 'settlement-fixture';
 const receiverOrigin = 'https://hooks.kilosessions.ai';
 const callbackPath = '/api/callbacks/execution';
 const receiver = `${receiverOrigin}${callbackPath}`;
-const issuer = 'https://sts.kiloapps.io';
+const issuer = 'https://sts.kilo-sts.dev';
 const callbackSecret = crypto.randomUUID();
 const wire: { headers: Headers; status: number }[] = [];
 let deliveryFault: { requestId: string; beforeReceiver: boolean } | undefined;

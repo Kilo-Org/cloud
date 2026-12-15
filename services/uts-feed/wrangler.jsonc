@@ -36,8 +36,8 @@
   // The HTTPS feed (head, list, bootstrap) admits the production Gateway's STS read token.
   "vars": {
     "UTS_ENVIRONMENT": "production",
-    "STS_URL": "https://sts.kiloapps.io",
-    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
+    "STS_URL": "https://sts.kilo-sts.dev",
+    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
   },
   "ratelimits": [
     {

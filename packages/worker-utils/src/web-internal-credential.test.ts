@@ -303,7 +303,7 @@ describe('webInternalCredential', () => {
     const binding = issuing();
 
     const credential = await webInternalCredential(
-      { WEB_INTERNAL_AUTH: 'sts', STS: binding, STS_ISSUER: 'https://sts.kiloapps.io' },
+      { WEB_INTERNAL_AUTH: 'sts', STS: binding, STS_ISSUER: 'https://sts.kilo-sts.dev' },
       STS_WEB_SCIM_SYNC,
       legacySecret('shared-secret'),
       'http://localhost:3000/api/internal/scim/sync'

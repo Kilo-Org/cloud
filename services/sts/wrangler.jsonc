@@ -62,10 +62,10 @@
   ],
   "vars": {
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER": "https://sts.kiloapps.io",
-    // Dedicated-zone cutover step 2 (README "Dedicated STS zone cutover"): dual-accept the new
-    // issuer beside the primary; nothing mints under it yet.
-    "STS_ISSUER_SECONDARY": "https://sts.kilo-sts.dev",
+    "STS_ISSUER": "https://sts.kilo-sts.dev",
+    // Dedicated-zone cutover step 3 (README "Dedicated STS zone cutover"): mint under the new
+    // issuer; dual-accept the old issuer while its five-minute tokens drain.
+    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     // Per-workload broker caller-proof soak (src/broker-auth.ts): named workloads must present
     // a verified caller HMAC; unlisted workloads keep the dual-accept legacy path.
     "STS_BROKER_CALLER_ENFORCE_WORKLOADS": "o11y,uts",

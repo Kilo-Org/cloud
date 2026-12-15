@@ -56,22 +56,63 @@ describe('stsAdditionalIssuersOfDeployment', () => {
     ).toEqual([]);
   });
 
-  it('names the dedicated-zone secondary beside the production primary', () => {
+  it('names the draining previous production issuer beside the production primary', () => {
+    expect(
+      stsAdditionalIssuersOfDeployment(
+        { ...PRODUCTION, STS_ISSUER_SECONDARY: 'https://sts.kiloapps.io' },
+        'production',
+        STS_ISSUERS.production
+      )
+    ).toEqual(['https://sts.kiloapps.io']);
+  });
+
+  it('maps the step-2 secondary (now the primary) to the draining issuer during a Vercel rolling release', () => {
     expect(
       stsAdditionalIssuersOfDeployment(
         { ...PRODUCTION, STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev' },
         'production',
         STS_ISSUERS.production
       )
-    ).toEqual(['https://sts.kilo-sts.dev']);
+    ).toEqual(['https://sts.kiloapps.io']);
+    expect(
+      stsAdditionalIssuersOfDeployment(
+        { ...PRODUCTION, STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev/' },
+        'production',
+        STS_ISSUERS.production
+      )
+    ).toEqual(['https://sts.kiloapps.io']);
   });
 
   it('fails closed on a secondary that is not a clean origin beside the primary', () => {
     expect(
       stsAdditionalIssuersOfDeployment(
-        { ...PRODUCTION, STS_ISSUER_SECONDARY: STS_ISSUERS.production },
+        { ...PRODUCTION, STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev/x' },
         'production',
         STS_ISSUERS.production
+      )
+    ).toBeNull();
+    expect(
+      stsAdditionalIssuersOfDeployment(
+        { ...PRODUCTION, STS_ISSUER_SECONDARY: 'https://sts.kilo-sts.dev.' },
+        'production',
+        STS_ISSUERS.production
+      )
+    ).toBeNull();
+    expect(
+      stsAdditionalIssuersOfDeployment(
+        { ...PRODUCTION, STS_ISSUER_SECONDARY: 'http://sts.kilo-sts.dev' },
+        'production',
+        STS_ISSUERS.production
+      )
+    ).toBeNull();
+  });
+
+  it('fails closed when a secondary equal to a non-production primary repeats it', () => {
+    expect(
+      stsAdditionalIssuersOfDeployment(
+        { STS_ISSUER_SECONDARY: LOCAL_STS_ISSUER },
+        'development',
+        LOCAL_STS_ISSUER
       )
     ).toBeNull();
   });

@@ -719,7 +719,7 @@ describe('stsCanaryConfiguration', () => {
   const productionRuntime = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
   const stagingRuntime = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
   const productionAppUrl = 'https://app.kilo.ai';
-  const productionStsUrl = 'https://sts.kiloapps.io';
+  const productionStsUrl = 'https://sts.kilo-sts.dev';
   const productionUsageUrl = 'https://usage-ingest.engineering-e11.workers.dev/usage';
 
   it('pins discovery and verify to the same production environment', () => {
@@ -737,7 +737,7 @@ describe('stsCanaryConfiguration', () => {
       verifyUrl: 'https://usage-ingest.engineering-e11.workers.dev/sts-canary/verify',
       document: {
         resource: 'https://app.kilo.ai/api/internal/sts-canary',
-        authorization_servers: ['https://sts.kiloapps.io'],
+        authorization_servers: ['https://sts.kilo-sts.dev'],
         scopes_supported: ['web:sts.canary'],
         bearer_methods_supported: ['header'],
       },

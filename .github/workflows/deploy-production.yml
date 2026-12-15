@@ -109,7 +109,7 @@ jobs:
         uses: ./.github/actions/sts-db-lease
         with:
           target: app
-          sts-url: https://sts.kiloapps.io
+          sts-url: https://sts.kilo-sts.dev
 
       - name: Check production DB startup path
         env:
@@ -127,7 +127,7 @@ jobs:
         with:
           mode: revoke
           lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
-          sts-url: https://sts.kiloapps.io
+          sts-url: https://sts.kilo-sts.dev
   # Blocking pre-promote gate: verifies every SDK rate_limit_api_id rule in the
   # candidate manifest is active and properly keyed in Vercel Firewall before
   # promoting kilocode-app or kilocode-ai-gateway.

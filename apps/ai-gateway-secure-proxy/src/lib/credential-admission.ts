@@ -62,6 +62,30 @@ function canonicalOrigin(value: string): string | null {
   return url.protocol === 'https:' && url.origin === value ? value : null;
 }
 
+/** The production STS issuer before the step-3 primary flip, accepted while its tokens drain. */
+const PREVIOUS_PRODUCTION_STS_ISSUER = 'https://sts.kiloapps.io';
+
+/**
+ * The accepted secondary issuers beside the production primary. Vercel rolling-release overlap
+ * (step 3): the shared production env still carries the step-2 value
+ * `STS_ISSUER_SECONDARY=https://sts.kilo-sts.dev`, now the primary itself; that equality maps to
+ * the previous production issuer, so new pods accept its draining tokens beside old pods. Any
+ * other value keeps the strict `cleanOriginBeside` check, so an unclean secondary fails closed.
+ */
+function productionAdditionalIssuers(
+  secondary: string | undefined
+): readonly string[] | null {
+  const primary = STS_ISSUERS.production;
+  if (
+    secondary !== undefined &&
+    secondary !== '' &&
+    secondary.replace(/\/+$/, '') === primary
+  ) {
+    return stsAdditionalIssuers('production', primary, PREVIOUS_PRODUCTION_STS_ISSUER);
+  }
+  return stsAdditionalIssuers('production', primary, secondary);
+}
+
 /**
  * Only Vercel production has an STS environment, and both deployment labels must be `production`.
  */
@@ -102,11 +126,7 @@ export function stsDeployment(): StsDeployment | null {
   }
   const environment = vercelEnvironment(env);
   if (environment === null || origin === null) return null;
-  const additionalIssuers = stsAdditionalIssuers(
-    environment,
-    STS_ISSUERS[environment],
-    env.STS_ISSUER_SECONDARY
-  );
+  const additionalIssuers = productionAdditionalIssuers(env.STS_ISSUER_SECONDARY);
   return additionalIssuers === null
     ? null
     : { environment, issuer: STS_ISSUERS[environment], origin, additionalIssuers };

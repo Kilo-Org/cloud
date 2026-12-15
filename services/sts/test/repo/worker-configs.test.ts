@@ -566,7 +566,7 @@ describe('worker config rules', () => {
   it('refuses an STS block whose vars readConfig would refuse or whose issuer differs', () => {
     const vars = {
       STS_ENVIRONMENT: 'production',
-      STS_ISSUER: 'https://sts.kiloapps.io',
+      STS_ISSUER: 'https://sts.kilo-sts.dev',
       MANAGER_BASE_URL: 'https://eu.infisical.com',
       MANAGER_PROJECT_ID: 'project',
       MANAGER_ENVIRONMENT_SLUG: 'production',
@@ -610,11 +610,11 @@ describe('worker config rules', () => {
       ]);
     }
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'https://sts.example.test' })])).toEqual([
-      'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.example.test, expected https://sts.kiloapps.io',
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.example.test, expected https://sts.kilo-sts.dev',
     ]);
     // Only the local block names the loopback issuer; a deployed block never does.
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
-      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts.kiloapps.io',
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts.kilo-sts.dev',
     ]);
   });
 

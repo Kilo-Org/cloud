@@ -864,12 +864,12 @@ describe('issuers', () => {
   it('match STS_ISSUER of each wrangler environment', () => {
     expect(STS_ISSUERS).toEqual({
       development: 'http://localhost:8825',
-      production: 'https://sts.kiloapps.io',
+      production: 'https://sts.kilo-sts.dev',
     });
   });
 
   it('accept only the configured environment issuer', () => {
-    expect(stsIssuerOf('production')).toBe('https://sts.kiloapps.io');
+    expect(stsIssuerOf('production')).toBe('https://sts.kilo-sts.dev');
     expect(stsIssuerOf('development', '')).toBe('http://localhost:8825');
     expect(stsIssuerOf('production', 'http://localhost:8825')).toBeNull();
     expect(stsIssuerOf('development', 'https://sts.example.test')).toBeNull();
@@ -880,18 +880,18 @@ describe('issuers', () => {
   });
 
   it('accepts the primary alone when no secondary issuer is configured', () => {
-    expect(acceptedStsIssuers('production')).toEqual(['https://sts.kiloapps.io']);
-    expect(acceptedStsIssuers('production', undefined, '')).toEqual(['https://sts.kiloapps.io']);
+    expect(acceptedStsIssuers('production')).toEqual(['https://sts.kilo-sts.dev']);
+    expect(acceptedStsIssuers('production', undefined, '')).toEqual(['https://sts.kilo-sts.dev']);
     expect(acceptedStsIssuers('development', '')).toEqual(['http://localhost:8825']);
   });
 
   it('accepts a clean secondary origin beside the primary, stripping its trailing slash', () => {
     expect(acceptedStsIssuers('production', undefined, 'https://sts.kilo.example')).toEqual([
-      'https://sts.kiloapps.io',
+      'https://sts.kilo-sts.dev',
       'https://sts.kilo.example',
     ]);
     expect(acceptedStsIssuers('production', undefined, 'https://sts.kilo.example/')).toEqual([
-      'https://sts.kiloapps.io',
+      'https://sts.kilo-sts.dev',
       'https://sts.kilo.example',
     ]);
     expect(acceptedStsIssuers('development', undefined, 'http://127.0.0.1:8826')).toEqual([
@@ -901,19 +901,19 @@ describe('issuers', () => {
   });
 
   it('derives additional issuers beside an already derived primary, loopback included', () => {
-    expect(stsAdditionalIssuers('production', 'https://sts.kiloapps.io')).toEqual([]);
-    expect(stsAdditionalIssuers('production', 'https://sts.kiloapps.io', '')).toEqual([]);
+    expect(stsAdditionalIssuers('production', 'https://sts.kilo-sts.dev')).toEqual([]);
+    expect(stsAdditionalIssuers('production', 'https://sts.kilo-sts.dev', '')).toEqual([]);
     expect(
-      stsAdditionalIssuers('production', 'https://sts.kiloapps.io', 'https://sts.kilo-sts.dev')
-    ).toEqual(['https://sts.kilo-sts.dev']);
+      stsAdditionalIssuers('production', 'https://sts.kilo-sts.dev', 'https://sts.kiloapps.io')
+    ).toEqual(['https://sts.kiloapps.io']);
     expect(
       stsAdditionalIssuers('development', 'http://127.0.0.1:9409', 'http://127.0.0.1:9410')
     ).toEqual(['http://127.0.0.1:9410']);
     expect(
-      stsAdditionalIssuers('production', 'https://sts.kiloapps.io', 'https://sts.kiloapps.io')
+      stsAdditionalIssuers('production', 'https://sts.kilo-sts.dev', 'https://sts.kilo-sts.dev')
     ).toBeNull();
     expect(
-      stsAdditionalIssuers('production', 'https://sts.kiloapps.io', 'https://sts.kilo-sts.dev/x')
+      stsAdditionalIssuers('production', 'https://sts.kilo-sts.dev', 'https://sts.kiloapps.io/x')
     ).toBeNull();
   });
 
@@ -937,8 +937,8 @@ describe('issuers', () => {
 
   it.each([
     ['an invalid primary', 'production', 'http://localhost:8825', 'https://sts.kilo.example'],
-    ['a secondary equal to the primary', 'production', undefined, 'https://sts.kiloapps.io'],
-    ['a secondary equal after stripping', 'production', undefined, 'https://sts.kiloapps.io/'],
+    ['a secondary equal to the primary', 'production', undefined, 'https://sts.kilo-sts.dev'],
+    ['a secondary equal after stripping', 'production', undefined, 'https://sts.kilo-sts.dev/'],
     ['a secondary with a path', 'production', undefined, 'https://sts.kilo.example/token'],
     ['a secondary with a query', 'production', undefined, 'https://sts.kilo.example?x=1'],
     ['a secondary with a fragment', 'production', undefined, 'https://sts.kilo.example#x'],
@@ -948,7 +948,7 @@ describe('issuers', () => {
       'the primary with a trailing-dot host as secondary',
       'production',
       undefined,
-      'https://sts.kiloapps.io.',
+      'https://sts.kilo-sts.dev.',
     ],
     ['an http secondary on a public host', 'development', undefined, 'http://sts.example.test'],
     [

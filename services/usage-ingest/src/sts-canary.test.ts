@@ -22,7 +22,7 @@ import {
 import { USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
 
-const STS_URL = 'https://sts.kiloapps.io';
+const STS_URL = 'https://sts.kilo-sts.dev';
 const WEB_URL = 'https://app.kilo.ai/api/internal/sts-canary';
 const VERIFY_URL = 'https://usage-ingest.test/sts-canary/verify';
 

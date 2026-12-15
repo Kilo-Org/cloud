@@ -2167,7 +2167,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && (${gate}) && ${cached}`
+    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && (${gate}) && ${cached}`
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
@@ -2258,6 +2258,26 @@ test('the STS suite partitions are in the required test fan-in', () => {
   );
   assert.equal(node?.env.SHARD, "${{ matrix.workspace.suite == 'node-1' && '1' || '2' }}");
   assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"');
+});
+
+test('the kilo-chat suite runs two Vitest shards', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  assert.match(
+    matrix.run,
+    /elif \$n == "kilo-chat" then\s*\(\. \+ \{suite:"shard-1", runner:\$large\}\),\s*\(\. \+ \{suite:"shard-2", runner:\$large\}\)/
+  );
+  const workspace = ciJobs['workspace-tests'];
+  const shards = workspace.steps.find(step => step.name === 'Run kilo-chat test shards');
+  assert.equal(
+    shards?.if,
+    "matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'"
+  );
+  assert.equal(shards?.env.SHARD, "${{ matrix.workspace.suite == 'shard-2' && '2' || '1' }}");
+  assert.equal(shards?.run, 'pnpm --filter kilo-chat run test --shard="$SHARD/2"');
+  const manifest = JSON.parse(
+    readFileSync(new URL('../services/kilo-chat/package.json', import.meta.url), 'utf8')
+  );
+  assert.equal(manifest.scripts.test, 'vitest');
 });
 
 test('the local checks restore and save a content-addressed check cache', () => {

@@ -1588,10 +1588,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the single wrapper-other part is gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
   assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
-  assert.match(
-    other.run,
-    /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/
-  );
+  assert.match(other.run, /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/);
   assert.match(other.run, /awk -v shard="\$SHARD" '\(\(NR - 1\) % 3 \+ 1\) == shard'/);
 });
 
@@ -2268,7 +2265,8 @@ test('the local checks restore and save a content-addressed check cache', () => 
     assert.ok(install, `${name} installs dependencies`);
     assert.ok((install.if ?? '').includes(miss), `${name} install is gated on a cache miss`);
     assert.ok(
-      steps.indexOf(key) < steps.indexOf(restore) && steps.indexOf(restore) < steps.indexOf(install),
+      steps.indexOf(key) < steps.indexOf(restore) &&
+        steps.indexOf(restore) < steps.indexOf(install),
       `${name} computes and restores the cache before install`
     );
     const checkRuns = steps.filter(step =>

@@ -324,11 +324,7 @@ function hashKey(lines) {
 }
 
 function keySegment(target) {
-  return (
-    target
-      .replace(/[^A-Za-z0-9._-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'target'
-  );
+  return target.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'target';
 }
 
 export function computeCheckCacheKey({

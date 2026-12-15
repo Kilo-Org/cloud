@@ -97,7 +97,10 @@ describe('internal AWS setup authority boundary', () => {
       { ...env, BYOC_AWS_IDS: 'org:*' }
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ accountId: '123456789012' });
+    expect(await response.json()).toMatchObject({
+      accountId: '123456789012',
+      release: { customerAccounts: ['123456789012'] },
+    });
   });
   it.each([
     '{',

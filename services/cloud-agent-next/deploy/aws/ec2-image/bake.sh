@@ -8,6 +8,9 @@
 #
 # Environment: AWS_PROFILE and AWS_REGION select the account. KILO_BAKE_SUBNET_ID is a subnet
 # with internet access for the builder. KILO_BAKE_BUCKET is a private bucket for the bundle.
+# KILO_BAKE_INSTANCE_PROFILE is required for the release layer: an instance profile whose role
+# can read s3://$KILO_BAKE_BUCKET/ec2-image/*. The builder reads the bundle with that role, so no
+# credential-bearing URL enters the image volume.
 # The builder powers off only after every step and check passed, so a stopped builder is the
 # success signal; a builder that is still running at the deadline is a failed bake.
 set -eu
@@ -16,6 +19,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 layer=${1:?layer}
 source_ami=${2:?source AMI}
 : "${KILO_BAKE_SUBNET_ID:?}"
+if [ "$layer" = release ]; then
+	: "${KILO_BAKE_INSTANCE_PROFILE:?Set KILO_BAKE_INSTANCE_PROFILE to an instance profile that can read the release bundle}"
+fi
 region=${AWS_REGION:?}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -42,10 +48,14 @@ esac
 		sha=$(shasum -a 256 "$bundle" | cut -d' ' -f1)
 		key="ec2-image/$sha.tar.gz"
 		aws s3 cp --quiet "$bundle" "s3://$KILO_BAKE_BUCKET/$key"
-		# The presigned URL is in user data for the build only. Do not print it.
-		url=$(aws s3 presign "s3://$KILO_BAKE_BUCKET/$key" --expires-in 900)
 		printf 'bundle=$(mktemp)\n'
-		printf 'curl -fsS --max-time 600 -o "$bundle" '\''%s'\''\n' "$url"
+		printf 'token=$(curl -fsS --max-time 30 -X PUT -H '\''X-aws-ec2-metadata-token-ttl-seconds: 21600'\'' http://169.254.169.254/latest/api/token)\n'
+		printf 'role=$(curl -fsS --max-time 30 -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/iam/security-credentials/)\n'
+		printf 'creds=$(curl -fsS --max-time 30 -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.254/latest/meta-data/iam/security-credentials/$role")\n'
+		printf 'access=$(printf '\''%%s'\'' "$creds" | jq -r .AccessKeyId)\n'
+		printf 'secret=$(printf '\''%%s'\'' "$creds" | jq -r .SecretAccessKey)\n'
+		printf 'session=$(printf '\''%%s'\'' "$creds" | jq -r .Token)\n'
+		printf 'curl -fsS --max-time 600 --aws-sigv4 "aws:amz:%s:s3" --user "$access:$secret" -H "x-amz-security-token: $session" -o "$bundle" '\''https://%s.s3.%s.amazonaws.com/%s'\''\n' "$region" "$KILO_BAKE_BUCKET" "$region" "$key"
 		printf 'echo '\''%s  '\''"$bundle" | sha256sum -c -\n' "$sha"
 		printf 'unpack=$(mktemp -d)\ntar -xzf "$bundle" -C "$unpack" ./install\n'
 		printf 'sh "$unpack/install" "$bundle"\n'
@@ -64,18 +74,31 @@ esac
 		exit 2
 		;;
 	esac
+	printf 'amz='\''X-Amz-'\''\n'
+	printf 'if grep -R -I -F -q -e "${amz}Signature=" -e "${amz}Credential=" /var/lib/cloud /var/log /root /home 2>/dev/null; then\n'
+	printf '\techo '\''Credential-bearing data remains on the image volume'\'' >&2\n'
+	printf '\texit 1\n'
+	printf 'fi\n'
 	printf 'cloud-init clean --logs --machine-id\n'
 	printf 'trap - EXIT\necho KILO-BAKE-OK\nsystemctl poweroff\n'
 } >"$work/user-data"
 test "$(wc -c <"$work/user-data")" -lt 16000
+if grep -Eq 'X-Amz-(Signature|Credential)=|AWSAccessKeyId=' "$work/user-data"; then
+	echo 'Bake failed: user data contains credential-bearing data.' >&2
+	exit 1
+fi
 
-builder=$(aws ec2 run-instances --image-id "$source_ami" --instance-type m7i.large \
+set -- --image-id "$source_ami" --instance-type m7i.large \
 	--subnet-id "$KILO_BAKE_SUBNET_ID" --associate-public-ip-address \
 	--metadata-options HttpTokens=required,HttpEndpoint=enabled \
 	--block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=16,VolumeType=gp3}' \
 	--user-data "file://$work/user-data" \
 	--tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=kilo-image-bake-$layer}]" \
-	--query 'Instances[0].InstanceId')
+	--query 'Instances[0].InstanceId'
+if [ "$layer" = release ]; then
+	set -- "$@" --iam-instance-profile "Name=$KILO_BAKE_INSTANCE_PROFILE"
+fi
+builder=$(aws ec2 run-instances "$@")
 echo "Builder $builder"
 cleanup() { aws ec2 terminate-instances --instance-ids "$builder" >/dev/null || true; }
 trap 'cleanup; rm -rf "$work"' EXIT

@@ -151,7 +151,8 @@ export async function createAwsEc2SetupIntent(
     externalId: generateSandboxCredential(),
     kiloRoleArn: roleArn,
     installation: binding.generation,
-    release: selected,
+    // The previous Web build requires this field to include the account during rollout.
+    release: { ...selected, customerAccounts: [accountId] },
   });
 }
 

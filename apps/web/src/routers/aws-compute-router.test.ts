@@ -91,6 +91,7 @@ let member: User;
 const organizationId = crypto.randomUUID();
 let beforeReply: (input: Record<string, unknown>) => Promise<void>;
 let remoteFailure: string | undefined;
+let prepareRelease: Record<string, unknown>;
 let requests: Record<string, unknown>[];
 
 beforeAll(async () => {
@@ -119,6 +120,7 @@ beforeEach(async () => {
   wrongEngineReply = false;
   validationWaiting = false;
   revalidatedEgressIp = '192.0.2.10';
+  prepareRelease = ec2Release;
   requests = [];
   remoteFailure = undefined;
   beforeReply = async () => {};
@@ -131,13 +133,13 @@ beforeEach(async () => {
     if (input.action === 'prepare')
       return Response.json({
         format: 1,
-        accountId,
+        accountId: String(input.accountId),
         stackName: `kilo-${String(input.credentialId).replaceAll('-', '')}`,
         externalId: ec2Configuration.externalId,
         kiloRoleArn: 'arn:aws:iam::123456789012:role/kilo',
         installation: input.generation,
         provider: 'aws-ec2',
-        release: ec2Release,
+        release: prepareRelease,
       });
     if (input.action === 'validate')
       return Response.json(
@@ -429,6 +431,23 @@ describe('EC2 owner and persistence contracts', () => {
     });
     expect(orgRow?.user_id).toBeNull();
     expect((await row()).organization_id).toBeNull();
+  });
+  it('creates an organization draft when the release omits legacy customerAccounts', async () => {
+    const { customerAccounts: _legacy, ...release } = ec2Release;
+    prepareRelease = release;
+    const nextAccountId = '888877776666';
+    const status = await orgCaller({ user: admin }).prepare({
+      organizationId,
+      accountId: nextAccountId,
+    });
+    expect(status).toMatchObject({ state: 'pending', accountId: nextAccountId });
+    const row = await db.query.byoc_connections.findFirst({
+      where: and(
+        eq(byoc_connections.provider, 'aws-ec2'),
+        eq(byoc_connections.organization_id, organizationId)
+      ),
+    });
+    expect(row?.setup_status).toBe('pending');
   });
   it('rejects a successful reply containing another engine configuration', async () => {
     const caller = personalCaller({ user });

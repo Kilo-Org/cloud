@@ -18,6 +18,12 @@ test "$(dpkg --print-architecture)" = amd64
 test "$VERSION_ID" = 13
 export DEBIAN_FRONTEND=noninteractive
 
+# The stack exposes no SSH port. Stop and purge the cloud image's SSH server before APT can
+# upgrade it, because its post-install script generates host private keys on the builder volume.
+systemctl disable --now ssh.service ssh.socket 2>/dev/null || true
+apt-get purge -y openssh-server openssh-sftp-server
+rm -f /etc/ssh/ssh_host_*
+
 apt-get update
 apt-get install -y --no-install-recommends \
 	ca-certificates \
@@ -74,17 +80,20 @@ npm install -g "pnpm@${PNPM_VERSION}"
 # The image is immutable: updates arrive with a new image, not on running sandboxes.
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 apt-get purge -y unattended-upgrades 2>/dev/null || true
-
-# The stack exposes no SSH port. Remove the cloud image's SSH server and its host keys so a
-# public image shares no host identity.
-systemctl disable --now ssh.service ssh.socket 2>/dev/null || true
-apt-get purge -y openssh-server 2>/dev/null || true
-rm -f /etc/ssh/ssh_host_*
-
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 
-# Fail the bake unless every tool runs at its pinned version.
+# Fail the bake unless the SSH server is absent and every tool runs at its pinned version.
+for package in openssh-server openssh-sftp-server; do
+	if dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q '^install ok installed$'; then
+		echo "$package must not be installed in the image" >&2
+		exit 1
+	fi
+done
+if [ -x /usr/sbin/sshd ] || ls /etc/ssh/ssh_host_* >/dev/null 2>&1; then
+	echo 'sshd or SSH host keys must not remain in the image' >&2
+	exit 1
+fi
 test "$(node --version)" = "v${NODE_VERSION}"
 test "$(bun --version)" = "${BUN_VERSION}"
 test "$(pnpm --version)" = "${PNPM_VERSION}"

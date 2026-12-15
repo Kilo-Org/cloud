@@ -168,14 +168,16 @@ for 60 seconds.
    The images must be unencrypted: AWS cannot make an AMI with encrypted snapshots public, and
    `CopyImage` cannot decrypt an encrypted AMI. The customer disks stay encrypted because the
    template sets `Encrypted: true` on both root volumes, so EC2 encrypts each new volume with the
-   customer's EBS key. `bake.sh` prevents cloud-init from generating SSH host keys on the builder
-   and removes the SSH server in the base layer; it fails when EBS encryption by default is on in
-   the bake account and Region, when the new image has an encrypted EBS mapping, when signed-URL
-   data remains in cloud-init metadata or logs, or when SSH host keys, the SSH server, or private
-   key material remains on the image volume. Confirm with the output of each bake that the image
-   passed those checks before you share it. Image block public access blocks public AMIs by
-   default for each Region. Check it and disable it for `us-east-1`, then add the public launch
-   permission to each AMI:
+   customer's EBS key. `bake.sh` prevents cloud-init from generating SSH host keys on the builder.
+   Before any package update, the base toolset disables and purges `openssh-server` and
+   `openssh-sftp-server`, removes `/etc/ssh/ssh_host_*` immediately after, and asserts the server
+   is absent at the end, so no server upgrade can generate host keys. `bake.sh` fails when EBS
+   encryption by default is on in the bake account and Region, when the new image has an encrypted
+   EBS mapping, when signed-URL data remains in cloud-init metadata or logs, or when SSH host
+   keys, the SSH server, or private key material remains on the image volume. Confirm with the
+   output of each bake that the image passed those checks before you share it. Image block public
+   access blocks public AMIs by default for each Region. Check it and disable it for `us-east-1`,
+   then add the public launch permission to each AMI:
 
    ```sh
    aws ec2 get-image-block-public-access-state --region us-east-1
@@ -189,7 +191,11 @@ for 60 seconds.
      --launch-permission 'Add=[{Group=all}]'
    ```
 
-   Do not make either image public unless every listed mapping is `false`.
+   Do not make either image public unless every listed mapping is `false`. The `describe-images`
+   check only verifies the EBS mapping encryption. Before making either image public, also verify
+   the image content by mounting its root snapshot on a helper instance or booting a temporary
+   instance from it: confirm that no `/etc/ssh/ssh_host_*` file exists and that `/usr/sbin/sshd`
+   does not exist. Do not publish either image until both checks pass.
 5. Publish `deploy/aws/template.ec2.json` in the release bucket, and set the EC2 release manifest
    and AMI allowlist. CloudFormation reads the template with the customer's console session, so
    allow public `s3:GetObject` on the template prefix only. Keep all other release objects private.

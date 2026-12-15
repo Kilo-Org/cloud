@@ -15,11 +15,22 @@ export const NATIVE_STATUS_INTERVAL_MS = 60_000;
 /** The test-only override for the status interval; absent in production. */
 export const NATIVE_STATUS_INTERVAL_ENV = 'CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS';
 
+/** Larger delays wrap or collapse in the timer implementation. */
+const MAX_TIMER_INTERVAL_MS = 2_147_483_647;
+
+function boundedIntervalMs(value: number | undefined): number {
+  return value !== undefined &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= MAX_TIMER_INTERVAL_MS
+    ? value
+    : NATIVE_STATUS_INTERVAL_MS;
+}
+
 export function nativeStatusIntervalMs(env: Record<string, string | undefined>): number {
   const raw = env[NATIVE_STATUS_INTERVAL_ENV];
   if (raw === undefined || !/^\d+$/.test(raw)) return NATIVE_STATUS_INTERVAL_MS;
-  const interval = Number(raw);
-  return Number.isSafeInteger(interval) && interval > 0 ? interval : NATIVE_STATUS_INTERVAL_MS;
+  return boundedIntervalMs(Number(raw));
 }
 
 /** The live fields the status assembler reads from the wrapper owners. */
@@ -65,7 +76,7 @@ export function createNativeStatusReporter(
   options: NativeStatusReporterOptions
 ): NativeStatusReporter {
   const scheduler = options.scheduler ?? { setInterval, clearInterval };
-  const intervalMs = options.intervalMs ?? NATIVE_STATUS_INTERVAL_MS;
+  const intervalMs = boundedIntervalMs(options.intervalMs);
   let handle: ReturnType<typeof setInterval> | undefined;
   let inFlight = false;
   let stopped = false;

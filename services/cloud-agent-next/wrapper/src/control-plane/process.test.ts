@@ -318,9 +318,9 @@ describe('control-plane wrapper process', () => {
   }, 15_000);
 
   it('writes no wrapper.status line when the native gate is unset', async () => {
-    const controlPort = await closedPort();
+    const server = startControlServer('accept');
     const uploadPort = await closedPort();
-    const env = childEnv(`ws://127.0.0.1:${controlPort}/sandbox-control-v2/fake`, {
+    const env = childEnv(`ws://127.0.0.1:${server.port}/sandbox-control-v2/fake`, {
       CONTROL_LOG_UPLOAD_URL: `http://127.0.0.1:${uploadPort}/sandbox-logs/a/b/c`,
       CONTROL_LOG_UPLOAD_GRANT: 'test-grant-value',
       CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '300',
@@ -329,14 +329,16 @@ describe('control-plane wrapper process', () => {
     delete env.CONTROL_PLANE_NATIVE_LOGS;
     const handle = spawnWrapper(env);
     try {
+      await waitFor(() => server.state.hellos.length > 0, 10_000);
       await Bun.sleep(700);
       expect(handle.child.exitCode).toBeNull();
       expect(statusLine(handle.stderr())).toBeUndefined();
     } finally {
       if (handle.child.exitCode === null) handle.child.kill();
       await handle.child.exited;
+      server.stop();
     }
-  }, 10_000);
+  }, 20_000);
 
   it('generates a new wrapper identity for each process with the same launch environment', async () => {
     const server = startControlServer('accept');

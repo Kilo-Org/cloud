@@ -44,6 +44,8 @@ export type TimeoutAbortOptions = {
   timeoutMessage: string;
   signal?: AbortSignal;
   abortMessage: string;
+  setTimeout?: (handler: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeout?: (handle: ReturnType<typeof setTimeout> | undefined) => void;
 };
 
 const EXEC_TIMEOUT_EXIT_CODE = 124;
@@ -392,11 +394,16 @@ export async function withTimeoutAndAbort<T>(
   promise: Promise<T>,
   opts: TimeoutAbortOptions
 ): Promise<T> {
+  const setTimer =
+    opts.setTimeout ?? ((handler: () => void, ms: number) => setTimeout(handler, ms));
+  const clearTimer =
+    opts.clearTimeout ??
+    ((handle: ReturnType<typeof setTimeout> | undefined) => clearTimeout(handle));
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let abortHandler: (() => void) | undefined;
 
   const timeoutPromise = new Promise<never>((_, reject) => {
-    timeout = setTimeout(() => reject(new Error(opts.timeoutMessage)), opts.timeoutMs);
+    timeout = setTimer(() => reject(new Error(opts.timeoutMessage)), opts.timeoutMs);
   });
   const abortPromise = new Promise<never>((_, reject) => {
     if (!opts.signal) return;
@@ -409,7 +416,7 @@ export async function withTimeoutAndAbort<T>(
   });
 
   return Promise.race([promise, timeoutPromise, abortPromise]).finally(() => {
-    if (timeout) clearTimeout(timeout);
+    clearTimer(timeout);
     if (opts.signal && abortHandler) opts.signal.removeEventListener('abort', abortHandler);
   });
 }

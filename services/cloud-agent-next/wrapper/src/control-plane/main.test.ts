@@ -537,8 +537,28 @@ describe('createNativeStatusReporter', () => {
     expect(NATIVE_STATUS_INTERVAL_MS).toBe(60_000);
     expect(nativeStatusIntervalMs({ CONTROL_PLANE_TIMER_DIVISOR: '50' })).toBe(60_000);
     expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '300' })).toBe(300);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '2147483647' })).toBe(
+      2_147_483_647
+    );
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '2147483648' })).toBe(
+      60_000
+    );
     expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '0' })).toBe(60_000);
     expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: 'abc' })).toBe(60_000);
+  });
+
+  it('falls back to the production interval for an out-of-range reporter interval', () => {
+    const fake = createFakeStatusScheduler();
+    const reporter = createNativeStatusReporter({
+      enabled: true,
+      project: () => undefined,
+      snapshot: nativeStatusSnapshot,
+      intervalMs: 2_147_483_648,
+      scheduler: fake.scheduler,
+    });
+    reporter.start();
+    expect(fake.intervals()).toEqual([NATIVE_STATUS_INTERVAL_MS]);
+    reporter.stop();
   });
 
   it('arms at most one timer and only when the gate is set', async () => {

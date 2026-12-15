@@ -73,6 +73,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-clie
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProvidersConfig: async () => ({
+    rules: [{ includes: ['openai/gpt'], providers: ['openai'], includePaidEnterprise: true }],
+  }),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/personal-catalog', () => ({
+  tagPersonalByokAvailability: async (_userId: string, models: unknown[]) => models,
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModelsForUser: jest.fn(),
   getDirectByokModelsForOrganization: jest.fn(),
@@ -239,6 +247,22 @@ describe('/api/auto-routing/custom-routers', () => {
 
   afterEach(async () => {
     await cleanupDbForTest();
+  });
+
+  test('explains how to add a personal model whose only provider requires BYOK', async () => {
+    mockedGetEnhanced.mockResolvedValue({
+      data: [{ ...model(DENIED), inference_provider_ids: ['openai'] }],
+    });
+    const result = await create(
+      routerBody({
+        entries: [gateway(DENIED)],
+        defaultEntryKey: customRouterEntryKey(gateway(DENIED)),
+      })
+    );
+    expect(result.status).toBe(400);
+    expect(result.body).toMatchObject({
+      error: { message: expect.stringContaining('personal API key or billing connection') },
+    });
   });
 
   describe('migrated owner pools', () => {

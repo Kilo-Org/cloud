@@ -44,8 +44,6 @@ process.env.INTERNAL_API_SECRET = 'backfill-test-secret';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
   KILOCLAW_API_URL: 'https://claw.test',
-  // The erase routes admit only STS, so a local run targets the loopback Workers the development
-  // token goes to.
   SESSION_INGEST_WORKER_URL: 'http://127.0.0.1:8821',
 }));
 jest.mock('@/lib/web-config.server', () => ({
@@ -109,8 +107,7 @@ describe('historical GDPR user-ID backfill', () => {
       VERCEL: undefined,
       VERCEL_ENV: undefined,
       VERCEL_TARGET_ENV: undefined,
-      // Both erase routes admit only STS; the local signer backs the development mint.
-      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
+      STS_URL: 'http://localhost:8825',
       POSTHOG_PERSONAL_API_KEY: 'backfill-test-posthog-key',
       POSTHOG_ENVIRONMENT_ID: 'backfill-test',
       POSTHOG_HOST: 'https://posthog.test',

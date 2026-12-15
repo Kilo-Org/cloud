@@ -47,8 +47,6 @@ export async function recordEnkryptUsageInPrimaryRegion(
 }
 
 async function handOff(usageWrite: EnkryptUsageWriteInput): Promise<string | null> {
-  // `WEB_INTERNAL_SENDER_AUTH`: the internal secret unless set to `sts`, then a
-  // `web:usage.region-handoff.record` STS token. Without one the caller writes locally. A cold
   // mint waits at most `REGION_HANDOFF_TOKEN_WAIT_MS`, taken out of `HANDOFF_TIMEOUT_MS`.
   const startedAt = Date.now();
   let credential: WebInternalSenderCredential;

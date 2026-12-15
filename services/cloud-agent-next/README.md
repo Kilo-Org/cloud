@@ -729,26 +729,16 @@ cp .dev.vars.example .dev.vars
 
 Production internal HTTP and tRPC routes require route-scoped STS tokens in `x-kilo-service-authorization`. Local requests can still use `x-internal-api-key`. The user token stays in `Authorization`. Balance bypass requires a separate scoped service token in `x-kilo-balance-bypass-authorization`; when paired with an action token, both must name the same workload. Mixed credentials are refused. The resource metadata lives at `/.well-known/oauth-protected-resource/internal`.
 
-#### Web sender credential switches
+#### Web sender credentials
 
-The `kilocode-app` switches below are independent. Unset, empty or `legacy` keeps the shared
-key. `sts` requires the production Web workload and `CLOUD_AGENT_NEXT_API_URL` set to exactly
-`https://cloud-agent-next.kilosessions.ai`. The sender does not follow redirects or fall back to
-the shared key on STS failure. The confirmed Vercel production deployment (`VERCEL_ENV` and
-`VERCEL_TARGET_ENV` both `production`) is pinned to `sts` whatever a switch says; previews and
-local development read them.
+Confirmed Vercel production Web sends only scoped STS to
+`https://cloud-agent-next.kilosessions.ai`. It does not follow redirects or fall back to the shared key.
+The tRPC sender covers session preparation, cleanup, and eligible balance bypasses. The user or
+delegated bearer stays in `Authorization`. Internal HTTP uses route-scoped tokens for billing,
+BYOC, stream close, widget approval keys, and AWS setup.
 
-- `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
-  balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
-  only against a receiver configured to verify STS.
-- `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
-  BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
-  the production Web sender must stay on `sts`. The AWS setup route is pinned to its
-  `cloud-agent-next:byoc.aws-setup` scope on confirmed production instead of reading either
-  switch, and keeps the shared secret elsewhere.
-
-A non-production deployment can roll the tRPC sender back to `legacy` (or unset) while its
-receiver still accepts legacy; confirmed production has no such arm.
+Local tRPC uses development STS with the registered local issuer and canonical loopback Worker.
+Internal HTTP and other non-production requests keep the legacy credential.
 
 #### Running
 

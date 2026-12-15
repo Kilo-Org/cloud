@@ -587,7 +587,11 @@ describe('POST /checkin', () => {
 
   it('includes instanceId when dispatching instance-ready notifications for instance-keyed sandboxes', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
-    const env = makeEnv({ tryMarkInstanceReady, internalApiSecret: 'internal-secret' });
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      internalApiSecret: 'internal-secret',
+      workerEnv: 'development',
+    });
     const instanceId = '11111111-1111-4111-8111-111111111111';
     const instanceSandboxId = 'ki_11111111111141118111111111111111';
     const headers = await makeAuthHeaders(instanceSandboxId);
@@ -629,7 +633,11 @@ describe('POST /checkin', () => {
 
   it('still dispatches instance-ready notification when the one-time email gate is closed', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
-    const env = makeEnv({ tryMarkInstanceReady, internalApiSecret: 'internal-secret' });
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      internalApiSecret: 'internal-secret',
+      workerEnv: 'development',
+    });
     const headers = await makeAuthHeaders();
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')

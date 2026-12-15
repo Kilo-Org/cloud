@@ -569,10 +569,13 @@ describe('dispatchOne email web internal auth', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('sends the local internal secret to loopback without an STS binding', async () => {
+  it('sends the local internal secret to loopback in development even with an STS binding', async () => {
+    const mintTokens = mintStub();
     const env = {
+      WORKER_ENV: 'development',
       BACKEND_API_URL: 'http://localhost:3000',
       INTERNAL_API_SECRET: 'internal-secret',
+      STS: { mintTokens },
     } as unknown as KiloClawEnv;
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
@@ -590,5 +593,6 @@ describe('dispatchOne email web internal auth', () => {
       'Content-Type': 'application/json',
       'X-Internal-Secret': 'internal-secret',
     });
+    expect(mintTokens).not.toHaveBeenCalled();
   });
 });

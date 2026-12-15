@@ -17,7 +17,7 @@ export async function webInternalHeaders(
   url: string,
   options?: { ctx?: WaitUntilContext; signal?: AbortSignal }
 ): Promise<WebInternalHeadersResult> {
-  if (isLocalWebOrigin(url) && env.STS === undefined) {
+  if (env.WORKER_ENV === 'development' && isLocalWebOrigin(url)) {
     return env.INTERNAL_API_SECRET && !options?.signal?.aborted
       ? { kind: 'ok', headers: { 'X-Internal-Secret': env.INTERNAL_API_SECRET } }
       : { kind: 'unavailable', reason: 'secret_missing' };
@@ -31,10 +31,12 @@ export async function webInternalHeaders(
  * Callers can skip work before minting when neither STS nor a local secret is available.
  */
 export function hasWebInternalCredential(env: KiloClawEnv): boolean {
-  return (
-    env.STS !== undefined ||
-    (env.BACKEND_API_URL !== undefined &&
-      isLocalWebOrigin(env.BACKEND_API_URL) &&
-      Boolean(env.INTERNAL_API_SECRET))
-  );
+  if (
+    env.WORKER_ENV === 'development' &&
+    env.BACKEND_API_URL !== undefined &&
+    isLocalWebOrigin(env.BACKEND_API_URL)
+  ) {
+    return Boolean(env.INTERNAL_API_SECRET);
+  }
+  return env.STS !== undefined;
 }

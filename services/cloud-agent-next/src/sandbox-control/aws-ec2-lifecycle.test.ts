@@ -21,7 +21,6 @@ import {
 import { createAwsEc2SnapshotCapture, type AwsEc2SnapshotOperation } from './aws-ec2-snapshot.js';
 import { ProviderStoppedError } from './provider.js';
 import { ProviderLifecycleError } from './provider-failure.js';
-import { logger } from '../logger.js';
 
 const config = awsEc2ByocConfigurationSchema.parse({
   region: 'us-east-1',

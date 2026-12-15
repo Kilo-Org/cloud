@@ -55,6 +55,7 @@ readonly UNAVAILABLE_RETRY_AFTER_SECONDS=60
 readonly UNAVAILABLE_RETRY_MARGIN_SECONDS=2
 readonly UNAVAILABLE_REVOKE_MAX_RETRIES=2
 readonly OIDC_TIMEOUT_SECONDS=30
+readonly OIDC_MAX_ATTEMPTS=3
 readonly STS_POST_TIMEOUT_SECONDS=60
 readonly MINT_ATTEMPT_SECONDS=$((OIDC_TIMEOUT_SECONDS + STS_POST_TIMEOUT_SECONDS))
 
@@ -108,18 +109,51 @@ single_json() {
   jq -cs 'if length == 1 then .[0] else null end' 2>/dev/null || printf 'null'
 }
 
+retryable_oidc_curl_exit() {
+  case $1 in
+    7 | 16 | 28 | 35 | 52 | 55 | 56 | 92) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Sets OIDC to a fresh GitHub OIDC token for the STS audience and masks it: anyone who reads it
-# can ask STS for a deploy token until it expires.
+# can ask STS for a deploy token until it expires. Retries transient 429/5xx/transport failures up
+# to OIDC_MAX_ATTEMPTS times and fails fast on deterministic 4xx refusals (e.g. 401/403).
 fetch_oidc() {
   if [[ -z ${ACTIONS_ID_TOKEN_REQUEST_URL:-} || -z ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]; then
     fail "No GitHub OIDC token: the job needs permissions: id-token: write"
   fi
-  local answer
-  # Pass the bearer via stdin and ignore any runner curl config.
-  answer=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
-    curl -q -sS --fail --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$1" -H @- -G \
-      --data-urlencode "audience=$AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL") ||
-    fail "GitHub did not issue an OIDC token"
+  local attempt=1 raw="" status="" answer="" curl_rc=0 retry_base=2
+  if [[ ${STS_DEPLOY_TOKEN_TEST:-} == 1 && -n ${STS_DEPLOY_TOKEN_TEST_OIDC_RETRY_DELAY:-} ]]; then
+    retry_base=$STS_DEPLOY_TOKEN_TEST_OIDC_RETRY_DELAY
+  fi
+  while :; do
+    curl_rc=0
+    # Pass the bearer via stdin and ignore any runner curl config.
+    raw=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
+      curl -q -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$1" -H @- -G \
+        --data-urlencode "audience=$AUDIENCE" -w '\n%{http_code}' "$ACTIONS_ID_TOKEN_REQUEST_URL") || curl_rc=$?
+    if (( curl_rc == 0 )); then
+      status=${raw##*$'\n'}
+      answer=${raw%$'\n'*}
+      if [[ $status =~ ^2[0-9][0-9]$ ]]; then
+        break
+      fi
+      if [[ $status != 429 && ! $status =~ ^5[0-9][0-9]$ ]]; then
+        fail "GitHub did not issue an OIDC token"
+      fi
+    elif ! retryable_oidc_curl_exit "$curl_rc"; then
+      fail "GitHub did not issue an OIDC token"
+    fi
+    if (( attempt >= OIDC_MAX_ATTEMPTS )); then
+      fail "GitHub did not issue an OIDC token"
+    fi
+    local wait_seconds=$((retry_base * attempt))
+    printf '::warning::GitHub OIDC token request failed (attempt %d of %d, status=%s, curl=%d); retrying in %ds\n' \
+      "$attempt" "$OIDC_MAX_ATTEMPTS" "${status:-none}" "$curl_rc" "$wait_seconds" >&2
+    (( wait_seconds > 0 )) && sleep "$wait_seconds"
+    attempt=$((attempt + 1))
+  done
   answer=$(printf '%s' "$answer" | single_json)
   OIDC=$(printf '%s' "$answer" | jq -r --arg pattern "$TOKEN_JQ" \
     '.value | select(type == "string" and test($pattern))' 2>/dev/null) || OIDC=""

@@ -3366,48 +3366,51 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
   });
 
   it.each([
-    'managed_lookup_miss',
-    'ambiguous_eligible_installations',
-    'installation_token_http404',
-    undefined,
-    'secret-repository-name',
-    { token: 'secret-token' },
-    404,
-  ])('retains only closed final broker provenance: %j', async rejectionProvenance => {
-    const broker = createGrantBroker();
-    broker.service.issueGitHubSessionCapability = async () => {
-      broker.calls.github += 1;
-      return { success: false, reason: 'no_installation_found', rejectionProvenance } as never;
-    };
-    const stub = await setup(createFakeProvider());
-    await installGrantBroker(stub, broker.service);
-    const capture = captureRouteFailed();
-    const view = await stub.prepare(prepareInput(SESSION));
-    const events = capture.forAttempt(failedAttemptId(view));
-    capture.restore();
-    expect(view).toEqual({
-      state: 'failed',
-      attemptId: expect.any(String),
-      reason: 'github_repository_access_denied',
-    });
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      grantPhase: 'broker_issuance',
-      grantFailureReason: 'no_installation_found',
-    });
-    if (typeof rejectionProvenance === 'string' && !rejectionProvenance.startsWith('secret')) {
-      expect(events[0]?.grantRejectionProvenance).toBe(rejectionProvenance);
-    } else {
-      expect(events[0]).not.toHaveProperty('grantRejectionProvenance');
+    ['managed_lookup_miss', 'github_repository_access_denied'],
+    ['ambiguous_eligible_installations', 'workspace_setup_failed'],
+    ['installation_token_http404', 'github_repository_access_denied'],
+    [undefined, 'github_repository_access_denied'],
+    ['secret-repository-name', 'github_repository_access_denied'],
+    [{ token: 'secret-token' }, 'github_repository_access_denied'],
+    [404, 'github_repository_access_denied'],
+  ] as const)(
+    'retains only closed final broker provenance: %j',
+    async (rejectionProvenance, expectedReason) => {
+      const broker = createGrantBroker();
+      broker.service.issueGitHubSessionCapability = async () => {
+        broker.calls.github += 1;
+        return { success: false, reason: 'no_installation_found', rejectionProvenance } as never;
+      };
+      const stub = await setup(createFakeProvider());
+      await installGrantBroker(stub, broker.service);
+      const capture = captureRouteFailed();
+      const view = await stub.prepare(prepareInput(SESSION));
+      const events = capture.forAttempt(failedAttemptId(view));
+      capture.restore();
+      expect(view).toEqual({
+        state: 'failed',
+        attemptId: expect.any(String),
+        reason: expectedReason,
+      });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        grantPhase: 'broker_issuance',
+        grantFailureReason: 'no_installation_found',
+      });
+      if (typeof rejectionProvenance === 'string' && !rejectionProvenance.startsWith('secret')) {
+        expect(events[0]?.grantRejectionProvenance).toBe(rejectionProvenance);
+      } else {
+        expect(events[0]).not.toHaveProperty('grantRejectionProvenance');
+      }
+      expect(broker.calls).toEqual({ github: 1, gitlab: 0, authorize: 0 });
+      const serialized = JSON.stringify(events[0]);
+      expect(serialized.length).toBeLessThanOrEqual(2048);
+      expect(serialized).not.toContain('secret-');
+      const row = await readRouteRow(stub, SESSION);
+      expect(row?.state).toBe('failed');
+      expect(row?.attempt_deadline_at).toBe(0);
     }
-    expect(broker.calls).toEqual({ github: 1, gitlab: 0, authorize: 0 });
-    const serialized = JSON.stringify(events[0]);
-    expect(serialized.length).toBeLessThanOrEqual(2048);
-    expect(serialized).not.toContain('secret-');
-    const row = await readRouteRow(stub, SESSION);
-    expect(row?.state).toBe('failed');
-    expect(row?.attempt_deadline_at).toBe(0);
-  });
+  );
 
   it('fails the route when the native containers namespace is unbound', async () => {
     const provider = createFakeProvider();

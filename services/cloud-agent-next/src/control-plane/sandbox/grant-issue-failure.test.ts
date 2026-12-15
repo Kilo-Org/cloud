@@ -114,6 +114,22 @@ describe('grantIssueFailure', () => {
     });
   });
 
+  it('keeps an ambiguous installation lookup on the generic workspace failure', () => {
+    expect(
+      grantIssueFailure(
+        new ScmCapabilityIssueError(
+          'github',
+          'no_installation_found',
+          'ambiguous_eligible_installations'
+        ),
+        'credential_grant_failed'
+      )
+    ).toEqual({
+      reason: 'workspace_setup_failed',
+      stage: 'credential_grant_failed',
+    });
+  });
+
   it.each([
     [new ScopeMemberLimitError(), 'scope_member_limit'],
     [new MixedCredentialClassError(), 'mixed_credential_class'],

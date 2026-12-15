@@ -446,6 +446,43 @@ hold the key, so enforcement needs no soak; an operator who wants one anyway set
 `STS_DO_CAPABILITY_KEY_PREVIOUS` to the old key, replace `STS_DO_CAPABILITY_KEY`, and remove the
 previous key once every isolate mints under the new one.
 
+### Broker caller proofs
+
+A `SecretsBroker` binding's `props.caller` is deploy-level trust, so each broker RPC
+(`getBundle`, `mintTokens`, `secretCrudChallenge`) can carry a per-workload caller proof
+(`src/broker-auth.ts`, format in `@kilocode/sts-contracts`): a base64url HMAC-SHA256 over the
+method, the STS environment, the caller name and a 30-second bucket, sent as a trailing RPC
+argument an older STS ignores. The caller holds its key as its own Worker secret
+`STS_BROKER_CALLER_HMAC_KEY`; STS holds every workload's key in its own Worker secret
+`STS_BROKER_CALLER_HMAC_KEYS`, JSON `{"<workload>": "<key>" | ["<current>", "<previous>"]}`.
+Both are plain Worker secrets, never Infisical bundle values, and neither a proof nor a key is
+ever logged (`sts.broker.caller_verified`, `sts.broker.caller_legacy` and
+`sts.broker.caller_refused` carry only the event, caller, method and environment, plus the fixed
+`reason` enum on `sts.broker.caller_legacy`: `absent` or `unconfigured_with_token`).
+
+Rollout is zero-downtime in any order, and this code change alone provisions nothing:
+
+1. Deploy STS and the callers. With nothing configured every call runs the legacy path, and a
+   caller that already sends a proof still runs (`sts.broker.caller_legacy`,
+   `reason: unconfigured_with_token`), so either side can go first.
+2. Canary one workload (o11y is wired first): generate 32+ random characters, set it as that
+   workload's `STS_BROKER_CALLER_HMAC_KEY` and as its entry in STS's
+   `STS_BROKER_CALLER_HMAC_KEYS`. Its calls now verify (`sts.broker.caller_verified`); an
+   absent proof still runs under the default `dual-accept`, a present-but-invalid proof is
+   always refused (`identity_rejected`, audited, before any bundle, signer or ledger hop).
+3. Soak per workload with `STS_BROKER_CALLER_ENFORCE_WORKLOADS` (a comma list): a named
+   workload's absent proof is refused, others stay dual-accept. Naming a workload that has no
+   valid key in the map refuses it fail-closed, so add its key first.
+4. When every caller verifies, set `STS_BROKER_CALLER_AUTH_MODE=enforce`; remove the enforce
+   list. Roll back at any step by removing the mode or the workload from the list — never by
+   deleting a caller's key while it is enforced.
+
+To rotate one workload's key: set its map entry to `["<new>", "<old>"]`, replace the workload's
+`STS_BROKER_CALLER_HMAC_KEY` with the new key, wait until its isolates mint under the new key,
+then drop the old entry. A malformed top-level map or mode refuses every broker call
+(`sts.broker.caller_key_invalid`); one workload's malformed entry refuses only that workload,
+so a typo on a canary cannot knock out unrelated workloads.
+
 ## Configuration
 
 No secret is stored in this Worker's configuration. Everything is a plain var, validated with zod

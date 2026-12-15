@@ -1,4 +1,4 @@
-import type { BundleResult } from '@kilocode/sts-contracts';
+import { mintBrokerCallerProof, type BundleResult } from '@kilocode/sts-contracts';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
@@ -10,6 +10,21 @@ import { servedPolicies } from '../fixtures/served-policies';
 import { stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
 import { config, env } from './test-env';
+import type { Env } from '../../src/env';
+
+const O11Y_BROKER_KEY = 'o11y-broker-key-that-is-long-enough-0123456789';
+
+function brokerEnv(overrides: Partial<Env>): Env {
+  // Copy through descriptors so a non-enumerable binding of the runtime env survives.
+  return Object.assign(
+    Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)),
+    overrides
+  ) as Env;
+}
+
+function callerKeysEnv(keys: Record<string, string>, overrides: Partial<Env> = {}): Env {
+  return brokerEnv({ STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify(keys), ...overrides });
+}
 
 beforeEach(async () => {
   stubOfflineNetwork();
@@ -209,5 +224,114 @@ describe('SecretsBroker', () => {
     const answer = await new SecretsBroker(bindingContext('o11y'), env).getBundle({});
     expect(answer).toEqual(OK_BUNDLE);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('SecretsBroker caller proof', () => {
+  it('refuses a forged proof before the bundle hop and audits the denial', async () => {
+    clearDenialBuffers();
+    await resetDenialObject(getDenialStub(env, config));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
+    const hops: Promise<unknown>[] = [];
+    const ctx = {
+      props: { caller: 'o11y' },
+      waitUntil: (hop: Promise<unknown>) => hops.push(hop),
+      passThroughOnException: () => undefined,
+    } as unknown as ExecutionContext;
+    const forged = await mintBrokerCallerProof(
+      'attacker-held-key-that-is-long-enough-0123456',
+      'getBundle',
+      'development',
+      'o11y'
+    );
+
+    const result = await new SecretsBroker(ctx, callerKeysEnv({ o11y: O11Y_BROKER_KEY })).getBundle(
+      {},
+      forged
+    );
+    await Promise.all(hops);
+
+    expect(result).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect(getByName).not.toHaveBeenCalled();
+    const rows = await runInDurableObject(getDenialStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ denial: string }>('SELECT denial FROM denial_window')
+        .toArray()
+        .map(row => JSON.parse(row.denial))
+    );
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        kind: 'bundle',
+        channel: 'worker-binding',
+        reason: 'identity_rejected',
+        actor: 'o11y',
+        claims: {},
+      })
+    );
+  });
+
+  it('admits a valid proof and, in dual-accept, an absent one to the bundle hop', async () => {
+    standInBundleObject(async () => OK_BUNDLE);
+    const brokerCallerEnv = callerKeysEnv({ o11y: O11Y_BROKER_KEY });
+    const proof = await mintBrokerCallerProof(O11Y_BROKER_KEY, 'getBundle', 'development', 'o11y');
+    await expect(
+      new SecretsBroker(bindingContext('o11y'), brokerCallerEnv).getBundle({}, proof)
+    ).resolves.toEqual(OK_BUNDLE);
+    await expect(
+      new SecretsBroker(bindingContext('o11y'), brokerCallerEnv).getBundle({})
+    ).resolves.toEqual(OK_BUNDLE);
+  });
+
+  it('refuses an absent proof under enforce without a bundle hop', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
+    const brokerCallerEnv = callerKeysEnv(
+      { o11y: O11Y_BROKER_KEY },
+      { STS_BROKER_CALLER_AUTH_MODE: 'enforce' }
+    );
+    await expect(
+      new SecretsBroker(bindingContext('o11y'), brokerCallerEnv).getBundle({})
+    ).resolves.toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    expect(getByName).not.toHaveBeenCalled();
+  });
+
+  it('refuses a forged mint proof as identity_rejected', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const forged = await mintBrokerCallerProof(
+      'attacker-held-key-that-is-long-enough-0123456',
+      'mintTokens',
+      'development',
+      'usage-ingest'
+    );
+    const result = await new SecretsBroker(
+      bindingContext('usage-ingest'),
+      callerKeysEnv({ 'usage-ingest': O11Y_BROKER_KEY })
+    ).mintTokens({ tokens: [{ audience: 'web', scope: 'web:sts.canary' }] }, forged);
+    expect(result).toEqual({ status: 'identity_rejected' });
+  });
+
+  it('answers null for a forged challenge proof without a ledger hop', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_SECRET_CRUD_DO, 'getByName');
+    const forged = await mintBrokerCallerProof(
+      'attacker-held-key-that-is-long-enough-0123456',
+      'secretCrudChallenge',
+      'development',
+      'uts'
+    );
+    const result = await new SecretsBroker(
+      bindingContext('uts'),
+      callerKeysEnv({ uts: O11Y_BROKER_KEY })
+    ).secretCrudChallenge(
+      { requestId: '00000000-0000-4000-8000-000000000000', nonceHash: 'a'.repeat(64) },
+      { includeContext: true },
+      forged
+    );
+    expect(result).toBeNull();
+    expect(getByName).not.toHaveBeenCalled();
   });
 });

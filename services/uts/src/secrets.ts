@@ -4,7 +4,7 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
-import type { BundleResult, OkBundle } from '@kilocode/sts-contracts';
+import { brokerProofFromEnv, type BundleResult, type OkBundle } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from './env';
 import { UTS_SECRET_NAMES, type UtsSecretName } from './secret-names';
@@ -35,6 +35,11 @@ export type UtsSecrets =
 export type SecretsEnv = {
   /** The STS secrets broker for the `uts` runtime bundle. */
   STS?: BundleBinding;
+  /**
+   * This Worker's per-workload `SecretsBroker` caller HMAC key (caller `uts`), held as its own
+   * Worker secret. Absent until provisioned; `getBundle` then carries no caller proof.
+   */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   /**
    * Development only: the local bundle as a JSON object of secret names to values, read in place
    * of an unbound `STS` (`bundleBinding`). Production never reads it.
@@ -150,7 +155,9 @@ export async function readUtsSecrets(
     logUnavailable('not_bound');
     return { status: 'read', values: NO_VALUES };
   }
-  const client = workerSecretsFor(binding);
+  const client = workerSecretsFor(binding, {
+    brokerProof: brokerProofFromEnv(env, 'uts', config.environment),
+  });
   try {
     const read = await client.getMany(UTS_SECRET_NAMES, ctx);
     const values = utsValues(read.values);

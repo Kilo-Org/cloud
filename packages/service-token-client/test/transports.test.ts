@@ -1,6 +1,7 @@
 import {
   PendingIdentityDenialError,
   StsTransportError,
+  verifyBrokerCallerProof,
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
@@ -8,7 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MINT_BATCH_WINDOW_MS } from '../src/client';
 import { ServiceTokenError } from '../src/errors';
 import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
-import { createWorkerServiceTokens, workerServiceTokensFor } from '../src/worker';
+import {
+  brokerProofFromEnv,
+  createWorkerServiceTokens,
+  workerServiceTokensFor,
+} from '../src/worker';
+
+const BROKER_KEY = 'o11y-broker-key-that-is-long-enough-0123456789';
 
 const WEB = { audience: 'web', scope: 'web:sts.canary' };
 const INGEST = { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' };
@@ -91,6 +98,59 @@ describe('createWorkerServiceTokens', () => {
     const first = workerServiceTokensFor(binding);
     expect(workerServiceTokensFor(binding)).toBe(first);
     expect(workerServiceTokensFor({ mintTokens: binding.mintTokens })).not.toBe(first);
+  });
+
+  it('sends a caller proof the contracts verifier accepts when configured', async () => {
+    const calls: Array<[MintRequest, string | undefined]> = [];
+    const mintTokens = vi.fn(async (request: MintRequest, proof?: string) => {
+      calls.push([request, proof]);
+      return issued(request);
+    });
+    const tokens = createWorkerServiceTokens(
+      { mintTokens },
+      {
+        brokerProof: brokerProofFromEnv(
+          { STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY },
+          'o11y',
+          'production'
+        ),
+      }
+    );
+
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toEqual({ tokens: [WEB] });
+    await expect(
+      verifyBrokerCallerProof(BROKER_KEY, 'mintTokens', 'production', 'o11y', calls[0][1])
+    ).resolves.toBe(true);
+  });
+
+  it('sends no proof argument while unconfigured', async () => {
+    const mintTokens = vi.fn<(request: MintRequest, proof?: string) => Promise<MintResult>>(
+      async request => issued(request)
+    );
+    const tokens = createWorkerServiceTokens(
+      { mintTokens },
+      { brokerProof: brokerProofFromEnv({}, 'o11y', 'production') }
+    );
+
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(mintTokens.mock.calls[0]).toHaveLength(1);
+    expect(mintTokens.mock.calls[0][1]).toBeUndefined();
+  });
+
+  it('throws at construction on a malformed broker key', () => {
+    const mintTokens = vi.fn(async (request: MintRequest) => issued(request));
+    expect(() =>
+      brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: 'short' }, 'o11y', 'production')
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
+    expect(() =>
+      createWorkerServiceTokens(
+        { mintTokens },
+        { brokerProof: { key: 'short', caller: 'o11y', environment: 'production' } }
+      )
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
+    expect(mintTokens).not.toHaveBeenCalled();
   });
 });
 

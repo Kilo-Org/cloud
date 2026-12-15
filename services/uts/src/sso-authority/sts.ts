@@ -13,6 +13,7 @@ import {
   UtsSsoResolveResponseSchema,
   signInAdmissionOf,
 } from '@kilocode/uts-contracts';
+import type { BrokerProofOptions } from '@kilocode/sts-contracts';
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
@@ -63,11 +64,15 @@ async function readWebAnswer(
   config: UtsConfig,
   context: WaitUntil,
   call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
-  event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed'
+  event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
+  brokerProof?: BrokerProofOptions
 ): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
-  const posted = await postWeb(binding, config, context, call);
+  const posted = await postWeb(binding, config, context, {
+    ...call,
+    ...(brokerProof === undefined ? {} : { brokerProof }),
+  });
   if (posted.status === 'unavailable') {
     logAuthorityFailed(event, {
       stage: 'unavailable',
@@ -133,7 +138,8 @@ async function readWebAnswer(
 export function stsSsoAuthority(
   binding: Env['STS'],
   config: UtsConfig,
-  context: WaitUntil
+  context: WaitUntil,
+  brokerProof?: BrokerProofOptions
 ): SsoAuthority {
   return async input => {
     const answer = await readWebAnswer(
@@ -146,7 +152,8 @@ export function stsSsoAuthority(
         body: input,
         headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
       },
-      'uts.sso_authority.failed'
+      'uts.sso_authority.failed',
+      brokerProof
     );
     const parsed = UtsSsoResolveResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return { outcome: 'retry' };
@@ -166,7 +173,8 @@ export function stsSsoAuthority(
 export function stsOrgsDirectory(
   binding: Env['STS'],
   config: UtsConfig,
-  context: WaitUntil
+  context: WaitUntil,
+  brokerProof?: BrokerProofOptions
 ): OrgsDirectory {
   return async input => {
     const answer = await readWebAnswer(
@@ -179,7 +187,8 @@ export function stsOrgsDirectory(
         body: input,
         headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
       },
-      'uts.orgs_directory.failed'
+      'uts.orgs_directory.failed',
+      brokerProof
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
     return parsed.success ? parsed.data : { outcome: 'retry' };
@@ -199,7 +208,8 @@ export function stsOrgsDirectory(
 export function stsSignInOrgAdmission(
   binding: Env['STS'],
   config: UtsConfig,
-  context: WaitUntil
+  context: WaitUntil,
+  brokerProof?: BrokerProofOptions
 ): SignInOrgAdmission {
   return async input => {
     const answer = await readWebAnswer(
@@ -215,7 +225,8 @@ export function stsSignInOrgAdmission(
           [UTS_SIGNIN_ADMISSION_HEADER]: UTS_SIGNIN_ADMISSION_EXPLICIT,
         },
       },
-      'uts.orgs_directory.failed'
+      'uts.orgs_directory.failed',
+      brokerProof
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return 'unavailable';

@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import { brokerProofFromEnv } from '@kilocode/sts-contracts';
 import { callerOf } from '../callers';
 import { readConfig, type Env } from '../env';
 import { identityStoreBinding } from '../grants/binding';
@@ -32,8 +33,18 @@ export class TicketRedeemer extends WorkerEntrypoint<Env> {
       {
         config,
         tickets: ticketAccess(binding.connectionString, this.ctx, {
-          orgs: stsOrgsDirectory(this.env.STS, config, this.ctx),
-          sso: stsSsoAuthority(this.env.STS, config, this.ctx),
+          orgs: stsOrgsDirectory(
+            this.env.STS,
+            config,
+            this.ctx,
+            brokerProofFromEnv(this.env, 'uts', config.environment)
+          ),
+          sso: stsSsoAuthority(
+            this.env.STS,
+            config,
+            this.ctx,
+            brokerProofFromEnv(this.env, 'uts', config.environment)
+          ),
         }),
       },
       caller,

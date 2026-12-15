@@ -11,6 +11,7 @@ import {
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
+import { verifyBrokerCaller } from './broker-auth';
 import {
   BUNDLE_OBJECT_DEADLINE_MS,
   BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
@@ -78,12 +79,32 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     this.#authority = new.target.mintAuthority;
   }
 
-  async getBundle(request: unknown): Promise<BundleResult> {
+  async getBundle(request: unknown, proof?: unknown): Promise<BundleResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success) {
       // No caller name to audit: a binding without valid props is a deploy error.
       console.warn('sts: bundle call refused: the binding carries no valid props.caller');
+      return { status: 'denied', reason: 'identity_rejected' };
+    }
+    // The per-workload caller proof (broker-auth.ts) runs before the policy check and any
+    // bundle hop, so a refused proof costs no hop. It is a trailing RPC argument: an older
+    // STS ignores it, and the strict bundle request schema never carries it.
+    const callerVerdict = await verifyBrokerCaller(
+      this.env,
+      config,
+      'getBundle',
+      props.data.caller,
+      proof
+    );
+    if (callerVerdict.mode === 'refused') {
+      recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
+        kind: 'bundle',
+        channel: 'worker-binding',
+        reason: 'identity_rejected',
+        actor: props.data.caller,
+        claims: {},
+      });
       return { status: 'denied', reason: 'identity_rejected' };
     }
     // A Worker binding's request crosses RPC unchecked: the helper reads it after the policy
@@ -103,11 +124,28 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    * Service tokens for the caller named in props (design 6.1): one per requested audience, issued
    * or denied each by policy. One token-signer hop for the whole call.
    */
-  async mintTokens(request: MintRequest): Promise<MintResult> {
+  async mintTokens(request: MintRequest, proof?: unknown): Promise<MintResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success) {
       console.warn('sts: mint call refused: the binding carries no valid props.caller');
+      return { status: 'identity_rejected' };
+    }
+    const callerVerdict = await verifyBrokerCaller(
+      this.env,
+      config,
+      'mintTokens',
+      props.data.caller,
+      proof
+    );
+    if (callerVerdict.mode === 'refused') {
+      recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
+        kind: 'token',
+        channel: 'worker-binding',
+        reason: 'identity_rejected',
+        actor: props.data.caller,
+        claims: {},
+      });
       return { status: 'identity_rejected' };
     }
     return await serveWorkerMint(
@@ -129,11 +167,20 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    */
   async secretCrudChallenge(
     request: unknown,
-    options?: unknown
+    options?: unknown,
+    proof?: unknown
   ): Promise<SecretCrudChallengeLookupResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success || props.data.caller !== 'uts') return null;
+    const callerVerdict = await verifyBrokerCaller(
+      this.env,
+      config,
+      'secretCrudChallenge',
+      props.data.caller,
+      proof
+    );
+    if (callerVerdict.mode === 'refused') return null;
     const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);
     if (!parsed.success) return null;
     const parsedOptions = SecretCrudChallengeOptionsSchema.safeParse(options ?? {});

@@ -7,11 +7,10 @@ import type { KiloClawEnv } from './types';
 
 /**
  * The credential kiloclaw presents to the web app's `/api/internal/kiloclaw/*` routes.
- * `WEB_INTERNAL_AUTH` is the sender switch (expand phase, decision D59): absent, empty or
- * `legacy` sends the shared `X-Internal-Secret`, exactly as before; `sts` mints a scoped STS
- * token over the `STS` binding and sends `Authorization: Bearer`, never reading the secret.
- * Any other value sends nothing. Production keeps the `legacy` default in wrangler until the
- * contract phase flips it, so this helper must not pin production to `sts`.
+ * `WEB_INTERNAL_AUTH` is the sender switch (decision D59): absent, empty or `legacy` sends
+ * the shared `X-Internal-Secret` for local development; `sts` (set in production wrangler
+ * vars) mints a scoped STS token over the `STS` binding and sends `Authorization: Bearer`,
+ * never reading the secret. Any other value sends nothing.
  */
 export type WaitUntilContext = { waitUntil(promise: Promise<unknown>): void };
 

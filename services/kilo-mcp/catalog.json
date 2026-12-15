@@ -34927,6 +34927,9 @@
         },
         "isEnabled": {
           "type": "boolean"
+        },
+        "allowPartialEnable": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -34940,9 +34943,10 @@
       "togglereviewagent",
       "organizationid",
       "platform",
-      "isenabled"
+      "isenabled",
+      "allowpartialenable"
     ],
-    "searchBlob": "organizations.reviewAgent.toggleReviewAgent Enable or disable an organization's code review agent for a platform. Use to turn automatic code reviews on or off. organizations reviewagent togglereviewagent organizationid platform isenabled organizationId platform isEnabled"
+    "searchBlob": "organizations.reviewAgent.toggleReviewAgent Enable or disable an organization's code review agent for a platform. Use to turn automatic code reviews on or off. organizations reviewagent togglereviewagent organizationid platform isenabled allowpartialenable organizationId platform isEnabled allowPartialEnable"
   },
   "organizations.reviewAgent.triggerBitbucketCodeReview": {
     "path": "organizations.reviewAgent.triggerBitbucketCodeReview",
@@ -38905,6 +38909,9 @@
         },
         "isEnabled": {
           "type": "boolean"
+        },
+        "allowPartialEnable": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -38915,9 +38922,10 @@
       "personalreviewagent",
       "togglereviewagent",
       "platform",
-      "isenabled"
+      "isenabled",
+      "allowpartialenable"
     ],
-    "searchBlob": "personalReviewAgent.toggleReviewAgent Turn the personal code review agent on or off for a user. Use it to enable or disable automatic code reviews. personalreviewagent togglereviewagent platform isenabled platform isEnabled"
+    "searchBlob": "personalReviewAgent.toggleReviewAgent Turn the personal code review agent on or off for a user. Use it to enable or disable automatic code reviews. personalreviewagent togglereviewagent platform isenabled allowpartialenable platform isEnabled allowPartialEnable"
   },
   "platformIntegrations.listSetupStatus": {
     "path": "platformIntegrations.listSetupStatus",

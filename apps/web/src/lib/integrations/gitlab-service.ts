@@ -32,9 +32,11 @@ import {
   enrollGitLabForgeGrant,
   gitLabForgeBearer,
   retireGitLabForgeGrantMetadata,
+  type GitLabForgeGrantBearer,
   type GitLabForgeGrantCreate,
   type GitLabForgeGrantEnrollment,
   type GitLabForgeGrantEnrollmentOptions,
+  type SkippedGitLabRepository,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
 import {
@@ -55,6 +57,7 @@ import {
   type GitLabPATValidationResult,
   GitLabAuthenticationError,
   GitLabProjectAccessTokenPermissionError,
+  GitLabProjectAccessTokenRequestError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -1034,6 +1037,72 @@ export type GitLabIntegrationMetadata = {
  * Default name for Kilo Code Review Bot tokens
  */
 const KILO_BOT_TOKEN_NAME = 'Kilo Code Review Bot';
+const GITLAB_READ_RETRY_DELAYS_MS = [150, 300] as const;
+const GITLAB_ACCESS_LEVEL_RETRY_DELAY_MS = 200;
+
+function waitForGitLabRetry(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const onAbort = () => {
+    clearTimeout(timer);
+    resolve(false);
+  };
+  const timer = setTimeout(() => {
+    signal?.removeEventListener('abort', onAbort);
+    resolve(true);
+  }, ms);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  return promise;
+}
+
+async function resolveGitLabForgeBearerWithRetry(
+  actor: GitLabCredentialActor,
+  integrationId: string,
+  projectId: string,
+  signal?: AbortSignal
+): Promise<GitLabForgeGrantBearer> {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    const bearer = await gitLabForgeBearer(actor, integrationId, projectId);
+    signal?.throwIfAborted();
+    if (bearer.kind !== 'unavailable' || attempt >= GITLAB_READ_RETRY_DELAYS_MS.length) {
+      return bearer;
+    }
+    const waited = await waitForGitLabRetry(GITLAB_READ_RETRY_DELAYS_MS[attempt], signal);
+    if (!waited) {
+      signal?.throwIfAborted();
+      return bearer;
+    }
+  }
+}
+
+async function fetchGitLabProjectAccessLevelWithRetry(
+  accessToken: string,
+  projectPath: string,
+  instanceUrl: string,
+  signal?: AbortSignal
+): Promise<number | null> {
+  try {
+    return await fetchGitLabProjectAccessLevel(accessToken, projectPath, instanceUrl, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    const isTransientServerError =
+      error instanceof GitLabProjectAccessTokenRequestError &&
+      error.statusCode >= 500 &&
+      error.statusCode <= 599;
+    if (!isTransientServerError) throw error;
+    logExceptInTest('[fetchGitLabProjectAccessLevelWithRetry] Retrying transient 5xx failure', {
+      projectPath,
+      status: error.statusCode,
+    });
+    const waited = await waitForGitLabRetry(GITLAB_ACCESS_LEVEL_RETRY_DELAY_MS, signal);
+    if (!waited) {
+      signal?.throwIfAborted();
+      throw error;
+    }
+    return fetchGitLabProjectAccessLevel(accessToken, projectPath, instanceUrl, signal);
+  }
+}
 
 async function validateStoredProjectAccessToken(
   token: string,
@@ -1087,17 +1156,28 @@ export async function getOrCreateProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor,
-  assertLeaseOwned?: () => void
+  assertLeaseOwned?: () => void,
+  signal?: AbortSignal
 ): Promise<string> {
   return (
-    await provisionGitLabProjectAccessToken(integration, projectId, actor, false, assertLeaseOwned)
+    await provisionGitLabProjectAccessToken(
+      integration,
+      projectId,
+      actor,
+      false,
+      assertLeaseOwned,
+      signal
+    )
   ).token;
 }
 
 export async function enrollSelectedGitLabProjects(
   owner: AgentConfigOwner,
   userId: string,
-  onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>,
+  onCommitInTx?: (
+    tx: DrizzleTransaction,
+    skippedProjects: readonly SkippedGitLabRepository[]
+  ) => Promise<boolean>,
   expectedConfig?: { id: string; configRevision: number; updatedAt: string },
   createGrant?: GitLabForgeGrantCreate,
   options?: GitLabForgeGrantEnrollmentOptions
@@ -1265,7 +1345,12 @@ async function provisionGitLabProjectAccessToken(
   // the project credential twice.
   let unenrolledFence: GitLabUnenrolledProvisioningFence | undefined;
   if (!enrollment) {
-    const bearer = await gitLabForgeBearer(actor, integration.id, projectIdStr);
+    const bearer = await resolveGitLabForgeBearerWithRetry(
+      actor,
+      integration.id,
+      projectIdStr,
+      signal
+    );
     if (bearer.kind === 'refused') {
       throw new TRPCError({ code: 'UNAUTHORIZED', message: GITLAB_RECONNECT_REQUIRED_MESSAGE });
     }
@@ -1533,7 +1618,12 @@ async function provisionGitLabProjectAccessToken(
   // can never widen the connection to a project it does not administer.
   let accessLevel: number | null;
   try {
-    accessLevel = await fetchGitLabProjectAccessLevel(userToken, projectIdStr, instanceUrl, signal);
+    accessLevel = await fetchGitLabProjectAccessLevelWithRetry(
+      userToken,
+      projectIdStr,
+      instanceUrl,
+      signal
+    );
   } catch (error) {
     // A provider 401 while enrolling means the connection's own credential must be replaced
     // before enabling can succeed. Only enrolment answers it here, and only for 401: a 403 is a

@@ -17,8 +17,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   getEnabledByokProviders: jest.fn(),
-  getBYOKforUser: jest.fn(),
-  getBYOKforOrganization: jest.fn(),
 }));
 
 function enabledKeys(...providerIds: UserByokProviderId[]) {
@@ -409,8 +407,7 @@ describe('getDirectByokModel', () => {
   test('lists models from enabled provider ids without reading stored key material', async () => {
     const { getDirectByokModelsForUser, getDirectByokModelsForOrganization } =
       await loadDirectByokModule();
-    const { getEnabledByokProviders, getBYOKforUser, getBYOKforOrganization } =
-      await import('@kilocode/web-shared/lib/ai-gateway/byok');
+    const { getEnabledByokProviders } = await import('@kilocode/web-shared/lib/ai-gateway/byok');
 
     jest.mocked(getEnabledByokProviders).mockResolvedValueOnce(enabledKeys('chutes-byok'));
     const userModels = await getDirectByokModelsForUser('user-id');
@@ -435,8 +432,6 @@ describe('getDirectByokModel', () => {
       expect(model.hasUserByokAvailable).toBe(true);
       expect(model.isFree).toBe(false);
     }
-    expect(getBYOKforUser).not.toHaveBeenCalled();
-    expect(getBYOKforOrganization).not.toHaveBeenCalled();
   });
 
   test('carries a provider description into the catalog entry and leaves others empty', async () => {

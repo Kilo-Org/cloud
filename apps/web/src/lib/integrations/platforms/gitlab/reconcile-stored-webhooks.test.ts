@@ -1,4 +1,4 @@
-import { platform_integrations } from '@kilocode/db/schema';
+import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -270,6 +270,18 @@ describe('removeManagedGitLabWebhooks', () => {
 
   it('fences DB metadata removal by deleted hook_id so a concurrently replaced hook is preserved', async () => {
     const user = await insertTestUser();
+    const [configRow] = await db
+      .insert(agent_configs)
+      .values({
+        owned_by_user_id: user.id,
+        created_by: user.id,
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        is_enabled: true,
+        config_revision: 3,
+        config: { repository_selection_mode: 'selected', selected_repository_ids: [101] },
+      })
+      .returning({ id: agent_configs.id });
     const [integration] = await db
       .insert(platform_integrations)
       .values({
@@ -290,7 +302,7 @@ describe('removeManagedGitLabWebhooks', () => {
       })
       .returning({ id: platform_integrations.id });
 
-    // Simulate a concurrent save replacing project 202's webhook with hook_id 99 right after DELETE.
+    // Simulate a concurrent save replacing project 202's webhook with hook_id 99 during DELETE.
     mockDeleteProjectWebhook.mockImplementation(async (_token, projectId) => {
       if (projectId === 202) {
         await db
@@ -313,6 +325,8 @@ describe('removeManagedGitLabWebhooks', () => {
     const result = await cleanupManagedGitLabWebhooksForOwner({
       owner: { type: 'user', id: user.id },
       userId: user.id,
+      agentConfigId: configRow.id,
+      expectedConfigRevision: 3,
       projectIds: [202, 303],
     });
 
@@ -328,6 +342,141 @@ describe('removeManagedGitLabWebhooks', () => {
         '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
         // Replacement hook_id 99 survived because DELETE only removed hook_id 8; hook_id 9 was removed.
         '202': { hook_id: 99, created_at: '2026-01-02T00:00:00.000Z' },
+      },
+    });
+  });
+
+  it('skips cleanup before targeting any hook when a concurrent save already replaced the selection and hook', async () => {
+    const user = await insertTestUser();
+    // Concurrent save already re-selected project 202 (advancing config_revision 3 -> 4)
+    // and installed replacement hook_id 99 BEFORE cleanup reads integration metadata.
+    const [configRow] = await db
+      .insert(agent_configs)
+      .values({
+        owned_by_user_id: user.id,
+        created_by: user.id,
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        is_enabled: true,
+        config_revision: 4,
+        config: { repository_selection_mode: 'selected', selected_repository_ids: [101, 202] },
+      })
+      .returning({ id: agent_configs.id });
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '99',
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          uts_forge_grant: { grant_id: 'keep-me' },
+          configured_webhooks: {
+            '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+            '202': { hook_id: 99, created_at: '2026-01-02T00:00:00.000Z' },
+          },
+        },
+      })
+      .returning({ id: platform_integrations.id });
+
+    const result = await cleanupManagedGitLabWebhooksForOwner({
+      owner: { type: 'user', id: user.id },
+      userId: user.id,
+      agentConfigId: configRow.id,
+      expectedConfigRevision: 3,
+      projectIds: [202],
+    });
+
+    expect(result).toEqual({ deletedProjectIds: [], failedProjectIds: [] });
+    expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
+    expect(mockDeleteProjectWebhook).not.toHaveBeenCalled();
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(stored.metadata).toEqual({
+      gitlab_instance_url: 'https://gitlab.example.com',
+      uts_forge_grant: { grant_id: 'keep-me' },
+      configured_webhooks: {
+        '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+        '202': { hook_id: 99, created_at: '2026-01-02T00:00:00.000Z' },
+      },
+    });
+  });
+
+  it('stops deleting remaining hooks mid-loop when a concurrent save advances config_revision', async () => {
+    const user = await insertTestUser();
+    const [configRow] = await db
+      .insert(agent_configs)
+      .values({
+        owned_by_user_id: user.id,
+        created_by: user.id,
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        is_enabled: true,
+        config_revision: 3,
+        config: { repository_selection_mode: 'selected', selected_repository_ids: [101] },
+      })
+      .returning({ id: agent_configs.id });
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '100',
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          configured_webhooks: {
+            '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+            '202': { hook_id: 8, created_at: '2026-01-01T00:00:00.000Z' },
+            '303': { hook_id: 9, created_at: '2026-01-01T00:00:00.000Z' },
+          },
+        },
+      })
+      .returning({ id: platform_integrations.id });
+
+    // While deleting project 202's hook, a concurrent save re-selects project 303.
+    mockDeleteProjectWebhook.mockImplementation(async (_token, projectId) => {
+      if (projectId === 202) {
+        await db
+          .update(agent_configs)
+          .set({
+            config_revision: 4,
+            config: { repository_selection_mode: 'selected', selected_repository_ids: [101, 303] },
+          })
+          .where(eq(agent_configs.id, configRow.id));
+      }
+    });
+
+    const result = await cleanupManagedGitLabWebhooksForOwner({
+      owner: { type: 'user', id: user.id },
+      userId: user.id,
+      agentConfigId: configRow.id,
+      expectedConfigRevision: 3,
+      projectIds: [202, 303],
+    });
+
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledWith(
+      'token',
+      202,
+      8,
+      'https://gitlab.example.com'
+    );
+    expect(result).toEqual({ deletedProjectIds: [202], failedProjectIds: [] });
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(stored.metadata).toEqual({
+      gitlab_instance_url: 'https://gitlab.example.com',
+      configured_webhooks: {
+        '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+        '303': { hook_id: 9, created_at: '2026-01-01T00:00:00.000Z' },
       },
     });
   });

@@ -1,5 +1,5 @@
 import 'server-only';
-import { platform_integrations } from '@kilocode/db/schema';
+import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { and, eq, sql } from 'drizzle-orm';
@@ -121,6 +121,12 @@ type RemoveManagedGitLabWebhooksInput = {
   organizationId?: string;
   projectIds: readonly number[];
   /**
+   * Optional selection-epoch fence evaluated after reading `integration.metadata` and right before
+   * each provider `DELETE`. Returning `false` stops cleanup without reporting failure, preventing
+   * deletion of a hook installed or kept by a newer selection save.
+   */
+  shouldContinueCleanup?: () => Promise<boolean>;
+  /**
    * Atomically removes deleted entries from `metadata.configured_webhooks`, fenced by the exact
    * `hook_id` deleted so a replacement hook written by a concurrent save is never removed.
    */
@@ -164,6 +170,10 @@ export async function removeManagedGitLabWebhooks(
     return { deletedProjectIds: [], failedProjectIds: [] };
   }
 
+  if (input.shouldContinueCleanup && !(await input.shouldContinueCleanup())) {
+    return { deletedProjectIds: [], failedProjectIds: [] };
+  }
+
   const instanceUrl =
     typeof metadata.gitlab_instance_url === 'string'
       ? metadata.gitlab_instance_url
@@ -190,6 +200,9 @@ export async function removeManagedGitLabWebhooks(
   const deletedHooks: DeletedManagedGitLabWebhook[] = [];
   const failedProjectIds: number[] = [];
   for (const target of targets) {
+    if (input.shouldContinueCleanup && !(await input.shouldContinueCleanup())) {
+      break;
+    }
     try {
       await deleteProjectWebhook(accessToken, target.projectId, target.hookId, instanceUrl);
       deletedHooks.push(target);
@@ -223,6 +236,8 @@ export async function removeManagedGitLabWebhooks(
 export async function cleanupManagedGitLabWebhooksForOwner(input: {
   owner: Owner;
   userId: string;
+  agentConfigId: string;
+  expectedConfigRevision: number;
   projectIds: readonly number[];
 }): Promise<ManagedGitLabWebhookCleanupResult> {
   if (input.projectIds.length === 0) {
@@ -232,11 +247,23 @@ export async function cleanupManagedGitLabWebhooksForOwner(input: {
   if (!integration) {
     return { deletedProjectIds: [], failedProjectIds: [] };
   }
+  // `agent_configs.config_revision` increments on every GitLab repository-selection or enable-state
+  // write BEFORE that write syncs webhooks. Checking it after reading `integration.metadata` and
+  // before every provider DELETE guarantees we never target a hook created or kept by a newer save.
+  const isSelectionRevisionCurrent = async (): Promise<boolean> => {
+    const [current] = await db
+      .select({ configRevision: agent_configs.config_revision })
+      .from(agent_configs)
+      .where(eq(agent_configs.id, input.agentConfigId))
+      .limit(1);
+    return current?.configRevision === input.expectedConfigRevision;
+  };
   return removeManagedGitLabWebhooks({
     integration,
     userId: input.userId,
     organizationId: input.owner.type === 'org' ? input.owner.id : undefined,
     projectIds: input.projectIds,
+    shouldContinueCleanup: isSelectionRevisionCurrent,
     removeConfiguredWebhookEntries: async deletedHooks => {
       const matchClauses = sql.join(
         deletedHooks.map(

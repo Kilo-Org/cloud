@@ -133,6 +133,8 @@ export async function setCodeReviewEnabled(params: {
         const cleanup = await cleanupManagedGitLabWebhooksForOwner({
           owner: params.owner,
           userId: params.createdBy,
+          agentConfigId: written.id,
+          expectedConfigRevision: written.config_revision,
           projectIds: skippedRepositories.map(repo => repo.projectId),
         });
         if (cleanup.failedProjectIds.length > 0) {

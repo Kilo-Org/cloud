@@ -6,8 +6,10 @@
 export const WORKERS_UNIT_TEST_FILES = [
   'test/unit/broker-proof.test.ts',
   'test/unit/client-context-logs.test.ts',
+  'test/unit/fetch-timeout.test.ts',
   'test/unit/lazy-import.test.ts',
   'test/unit/native-signin.test.ts',
+  'test/unit/oauth-params.test.ts',
   'test/unit/passkey-signin.test.ts',
   'test/unit/scheduled.test.ts',
   'test/unit/security-principal.test.ts',

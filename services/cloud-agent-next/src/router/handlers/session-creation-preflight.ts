@@ -473,7 +473,10 @@ async function loadAutoGitSettingsForSession(
   }
 }
 
-function enforceReplayEgressPolicy(request: SessionCreateRequest): void {
+function enforceReplayEgressPolicy(
+  request: SessionCreateRequest,
+  snapshotOrigin: string | undefined
+): void {
   try {
     assertReplayEgressPolicy({
       ...(request.options?.createdOnPlatform === undefined
@@ -482,6 +485,7 @@ function enforceReplayEgressPolicy(request: SessionCreateRequest): void {
       repository: request.repository,
       ...(request.runtime === undefined ? {} : { runtime: request.runtime }),
       profileNetworkSecretHosts: profileNetworkSecretHosts(request.profile),
+      ...(snapshotOrigin === undefined ? {} : { snapshotOrigin }),
     });
   } catch (error) {
     if (error instanceof ReplayEgressPolicyError) {
@@ -576,7 +580,7 @@ export async function resolveEffectiveSessionConfiguration(
       ...effectiveRequest,
       runtime: { ...runtime, egressMode: 'unrestricted' as const, egressAudit: true },
     };
-    enforceReplayEgressPolicy(setupRequest);
+    enforceReplayEgressPolicy(setupRequest, ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN);
     return setupRequest;
   }
   // A saved allowlist enters the same runtime slot as explicit input, but only
@@ -615,7 +619,7 @@ export async function resolveEffectiveSessionConfiguration(
       runtime: { ...effectiveRequest.runtime, egressAllowlist: merged ?? [] },
     };
   }
-  enforceReplayEgressPolicy(effectiveRequest);
+  enforceReplayEgressPolicy(effectiveRequest, ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN);
   return effectiveRequest;
 }
 
@@ -945,7 +949,7 @@ export async function preflightSessionCreation(
   let resolvedRequest =
     inheritedRequest ??
     (await resolveEffectiveSessionConfiguration(ctx, request, policy, db, binding));
-  enforceReplayEgressPolicy(resolvedRequest);
+  enforceReplayEgressPolicy(resolvedRequest, ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN);
   if (policyOptions?.continuationModeResolution) {
     // Replace the agent object instead of mutating it: the resolution result
     // shares the caller's `agent` reference, and the continuation handler derives

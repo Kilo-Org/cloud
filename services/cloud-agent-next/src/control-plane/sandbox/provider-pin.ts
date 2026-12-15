@@ -77,7 +77,7 @@ export function pinFromInput(
     replay &&
     (policy.data.egressMode !== 'allowlist' ||
       policy.data.egressAudit !== true ||
-      parseReplaySnapshotUrl(repositoryUrl) === null)
+      parseReplaySnapshotUrl(repositoryUrl, env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN) === null)
   ) {
     throw new ProviderCreationError('invalid_configuration');
   }

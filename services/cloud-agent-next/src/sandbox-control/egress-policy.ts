@@ -23,6 +23,7 @@ export { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
 type AllowlistContext = {
   env: KiloTargetEnv & {
     WORKER_URL?: string;
+    CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN?: string;
     CLOUD_AGENT_MCP_URL_OVERRIDE?: string;
     R2_ENDPOINT?: string;
   };
@@ -95,7 +96,10 @@ export function buildNativeEgressAllowlist(
     // Replay derives the allowlist on the server: caller hosts, profile
     // network secrets, MCP/R2 endpoints and extra repository targets never
     // enter it. The only added host is the validated snapshot source.
-    const snapshot = parseReplaySnapshotUrl(input.repositoryUrl);
+    const snapshot = parseReplaySnapshotUrl(
+      input.repositoryUrl,
+      input.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN
+    );
     if (snapshot === null) throw new ProviderCreationError('invalid_configuration');
     return compileAllowlist([], [facade, CLOUD_AGENT_SESSION_SYNC_ORIGIN, snapshot.url], false);
   }

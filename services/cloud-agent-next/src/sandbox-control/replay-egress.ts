@@ -7,6 +7,7 @@ type ReplayEgressInput = {
   repository: SessionCreateRequest['repository'];
   runtime?: SessionCreateRequest['runtime'];
   profileNetworkSecretHosts?: readonly string[];
+  snapshotOrigin?: string;
 };
 
 export class ReplayEgressPolicyError extends Error {
@@ -17,17 +18,18 @@ export class ReplayEgressPolicyError extends Error {
 }
 
 export function replaySnapshotSource(
-  repository: SessionCreateRequest['repository']
+  repository: SessionCreateRequest['repository'],
+  snapshotOrigin: string | undefined
 ): ReplaySnapshotSource {
   if (repository.type !== 'git') {
     throw new ReplayEgressPolicyError(
       'Code-review replay requires the generic git snapshot source'
     );
   }
-  const snapshot = parseReplaySnapshotUrl(repository.url);
+  const snapshot = parseReplaySnapshotUrl(repository.url, snapshotOrigin);
   if (snapshot === null) {
     throw new ReplayEgressPolicyError(
-      'Code-review replay requires a valid HTTPS sealed snapshot URL'
+      'Code-review replay requires a validated HTTPS sealed snapshot URL from the configured eval origin'
     );
   }
   return snapshot;
@@ -46,7 +48,7 @@ export function profileNetworkSecretHosts(profile: SessionCreateRequest['profile
  */
 export function assertReplayEgressPolicy(input: ReplayEgressInput): ReplaySnapshotSource | null {
   if (!isCodeReviewReplayOrigin(input.createdOnPlatform)) return null;
-  const snapshot = replaySnapshotSource(input.repository);
+  const snapshot = replaySnapshotSource(input.repository, input.snapshotOrigin);
   if (input.runtime?.egressMode !== 'allowlist' || input.runtime.egressAudit !== true) {
     throw new ReplayEgressPolicyError(
       'Code-review replay requires allowlist egress mode with audit enabled'

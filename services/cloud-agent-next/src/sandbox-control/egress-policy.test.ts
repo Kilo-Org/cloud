@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { buildNativeEgressAllowlist, matchesActiveEgressPolicy } from './egress-policy.js';
 
 const env = { WORKER_URL: 'https://agent.example.com' };
+const snapshotOrigin = 'https://sealed-snapshots.example.com';
+const replayEnv = { ...env, CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: snapshotOrigin };
 
 describe('buildNativeEgressAllowlist', () => {
   it('includes validated provider routing targets through the canonical builder', () => {
@@ -86,7 +88,7 @@ describe('buildNativeEgressAllowlist', () => {
   it('derives the replay allowlist from the facade, session sync and validated snapshot host only', () => {
     const policy = buildNativeEgressAllowlist({
       allowlist: ['caller.example.com'],
-      env: { ...env, R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com' },
+      env: { ...replayEnv, R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com' },
       networkSecretHosts: ['secret.example.com'],
       cloudAgentMcp: true,
       providerRoutingTargets: ['https://route.example.com'],
@@ -129,17 +131,32 @@ describe('buildNativeEgressAllowlist', () => {
     'https://sealed-snapshots.example.com/repo.git',
     'http://sealed-snapshots.example.com/s/capability/repo.git',
     'https://sealed-snapshots.example.com:8443/s/capability/repo.git',
+    'https://other-snapshots.example.com/s/capability/repo.git',
     undefined,
   ])('rejects a non-snapshot replay repository source: %s', repositoryUrl => {
     expect(() =>
       buildNativeEgressAllowlist({
         allowlist: [],
-        env,
+        env: replayEnv,
         ...(repositoryUrl === undefined ? {} : { repositoryUrl }),
         includeStandardGitDomains: false,
       })
     ).toThrow('Sandbox configuration is invalid or unsupported');
   });
+
+  it.each([undefined, '', 'http://sealed-snapshots.example.com', snapshotOrigin + '/path'])(
+    'rejects replay when the configured eval snapshot origin is invalid: %s',
+    configuredOrigin => {
+      expect(() =>
+        buildNativeEgressAllowlist({
+          allowlist: [],
+          env: { ...env, CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: configuredOrigin },
+          repositoryUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+          includeStandardGitDomains: false,
+        })
+      ).toThrow('Sandbox configuration is invalid or unsupported');
+    }
+  );
 
   it('allows the MCP and R2 hosts only for MCP-enabled workspaces', () => {
     const config = {
@@ -290,7 +307,7 @@ describe('active deployed egress pins', () => {
     const replaySelected = {
       egressAllowlist: buildNativeEgressAllowlist({
         allowlist: [],
-        env,
+        env: replayEnv,
         repositoryUrl: 'https://sealed-snapshots.example.com/s/capability/repo.git',
         includeStandardGitDomains: false,
       }),
@@ -301,7 +318,7 @@ describe('active deployed egress pins', () => {
         stored: replaySelected,
         selected: replaySelected,
         request: replayRequest,
-        env,
+        env: replayEnv,
       })
     ).toBe(true);
     // A stored baseline with extra hosts (old upstream or forge) never matches replay.

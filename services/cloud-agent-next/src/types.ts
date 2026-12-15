@@ -680,6 +680,12 @@ export type Env = {
   STS_ISSUER?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
+  /**
+   * Exact HTTPS origin of the internal code-review-eval snapshot worker. Replay
+   * admission and pin creation accept a snapshot URL only from this origin; an
+   * unset or invalid value refuses replay.
+   */
+  CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN?: string;
   /** Sandbox control transport; local dev uses RPC for streaming backup restores */
   SANDBOX_TRANSPORT?: 'http' | 'websocket' | 'rpc';
   /**

@@ -154,9 +154,12 @@ function parentMetadata(workspace?: Record<string, unknown>, identity?: Record<s
   };
 }
 
+const snapshotOrigin = 'https://sealed-snapshots.example.com';
+
 const context = {
   env: {
     HYPERDRIVE: { connectionString: 'postgres://preflight-test' },
+    CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: snapshotOrigin,
   } as TRPCContext['env'],
   userId: 'user-123',
   authToken: 'test-auth-token',
@@ -322,6 +325,7 @@ describe('session creation preflight', () => {
     'https://github.com/Kilo-Org/kilocode.git',
     'https://github.com/s/capability/repo.git',
     'https://snapshots.example.com/repo.git',
+    'https://other-snapshots.example.com/s/capability/repo.git',
   ])('rejects a non-snapshot replay repository host: %s', async url => {
     await expect(
       preflightSessionCreation(
@@ -335,6 +339,35 @@ describe('session creation preflight', () => {
       )
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
+
+  it.each([undefined, '', 'http://sealed-snapshots.example.com', snapshotOrigin + '/path'])(
+    'rejects a code-review-replay create when the configured eval snapshot origin is invalid: %s',
+    async configuredOrigin => {
+      await expect(
+        preflightSessionCreation(
+          request({
+            repository: {
+              type: 'git',
+              url: 'https://sealed-snapshots.example.com/s/capability/repo.git',
+            },
+            options: { createdOnPlatform: 'code-review-replay' },
+            runtime: { egressMode: 'allowlist', egressAudit: true },
+          }),
+          {
+            ...context,
+            env: {
+              ...context.env,
+              ...(configuredOrigin === undefined
+                ? { CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: undefined }
+                : { CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN: configuredOrigin }),
+            },
+            internalServiceWorkload: 'kilo-code-review-eval',
+          },
+          'prepareSession'
+        )
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  );
 
   it('checks organization access for an automation caller and not for an interactive create', async () => {
     const creation = request({

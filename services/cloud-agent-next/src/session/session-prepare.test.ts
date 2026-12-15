@@ -2974,6 +2974,67 @@ describe('explicit sandbox session creation', () => {
     expect(metadata?.workspace?.sandboxAllocation).toBeUndefined();
     expect(metadata?.workspace?.sandboxId).toMatch(/^sbx-[0-9a-f]{48}$/);
   });
+
+  describe('code-review-replay ownership metadata', () => {
+    const snapshotOrigin = 'https://sealed-snapshots.example.com';
+    const snapshotUrl = `${snapshotOrigin}/s/capability/repo.git`;
+
+    function replayContext(doStub: ReturnType<typeof makeDoStub>) {
+      const ctx = selectedContext(doStub);
+      ctx.internalServiceWorkload = 'kilo-code-review-eval';
+      ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN = snapshotOrigin;
+      return ctx;
+    }
+
+    function replayRequest(): SessionCreateRequest {
+      return makeRequest({
+        repository: { type: 'git', url: snapshotUrl },
+        options: {
+          kilocodeOrganizationId: orgId,
+          operationKey: OPERATION_KEY,
+          createdOnPlatform: 'code-review-replay',
+        },
+        runtime: { egressMode: 'allowlist', egressAudit: true, egressAllowlist: [] },
+      });
+    }
+
+    function expectOwnershipWithoutSnapshotUrl(doStub: ReturnType<typeof makeDoStub>): void {
+      expect(createCliSessionMock).toHaveBeenCalled();
+      for (const [ownership] of createCliSessionMock.mock.calls) {
+        expect(ownership).not.toHaveProperty('gitUrl');
+        expect(JSON.stringify(ownership)).not.toContain('capability');
+      }
+      expect(createdMetadata(doStub)?.repository).toMatchObject({
+        type: 'git',
+        url: snapshotUrl,
+      });
+    }
+
+    it('omits the snapshot URL on fresh registration while private preparation keeps it', async () => {
+      const doStub = makeDoStub();
+      const ctx = replayContext(doStub);
+
+      await registerNewSession(replayRequest(), ctx, { billingOrigin: 'code-review-replay' });
+
+      expectOwnershipWithoutSnapshotUrl(doStub);
+    });
+
+    it('omits the snapshot URL on ledger recovery while private preparation keeps it', async () => {
+      const doStub = makeDoStub();
+      const ctx = replayContext(doStub);
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'takeover',
+        row: makeLedgerRow({ organization_id: orgId, canonical_result: null }),
+      });
+
+      await createSessionWithLedger(replayRequest(), ctx, {
+        ...CREATE_OPTIONS,
+        billingOrigin: 'code-review-replay',
+      });
+
+      expectOwnershipWithoutSnapshotUrl(doStub);
+    });
+  });
 });
 
 describe('sessionCreateIntentFingerprint', () => {

@@ -240,7 +240,8 @@ function assertSupportedSandboxAllocation(
   input: SessionRegistrationInput,
   options?: { billingOrigin?: string },
   trustedCodeReview?: boolean,
-  trustedCodeReviewReplay?: boolean
+  trustedCodeReviewReplay?: boolean,
+  snapshotOrigin?: string
 ): void {
   if (!egressPolicySchema.safeParse(input.runtime ?? {}).success) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid egress policy' });
@@ -255,6 +256,7 @@ function assertSupportedSandboxAllocation(
         repository: input.repository,
         ...(input.runtime === undefined ? {} : { runtime: input.runtime }),
         profileNetworkSecretHosts: profileNetworkSecretHosts(input.profile),
+        ...(snapshotOrigin === undefined ? {} : { snapshotOrigin }),
       });
     } catch (error) {
       if (error instanceof ReplayEgressPolicyError) {
@@ -813,7 +815,8 @@ function ownershipRequestForCreate(
     sandboxProvider: SessionRegistrationResult['sandboxProvider'];
     worktreeId?: CloudAgentWorktreeId;
     generatedBranch: string;
-  }
+  },
+  billingOrigin?: string
 ): CreateSessionForCloudAgentParams {
   const worktreeId = allocation.worktreeId;
   // With automatic branch creation off and no explicit branch, the wrapper
@@ -823,6 +826,9 @@ function ownershipRequestForCreate(
     input.finalization?.autoBranch !== false ||
     input.repository.baseBranch !== undefined ||
     input.hostedGitHubRepositories !== undefined;
+  const replay =
+    isCodeReviewReplayOrigin(input.options?.createdOnPlatform) ||
+    isCodeReviewReplayOrigin(billingOrigin);
   return {
     sessionId: allocation.kiloSessionId,
     kiloUserId: ctx.userId,
@@ -830,7 +836,7 @@ function ownershipRequestForCreate(
     organizationId: input.options?.kilocodeOrganizationId,
     createdOnPlatform: input.options?.createdOnPlatform ?? 'cloud-agent',
     title: input.ownershipTitle ?? `New session - ${new Date().toISOString()}`,
-    gitUrl: deriveCanonicalRepositoryUrl(input.repository),
+    ...(replay ? {} : { gitUrl: deriveCanonicalRepositoryUrl(input.repository) }),
     gitBranch:
       input.repository.branch ?? (usesGeneratedBranch ? allocation.generatedBranch : undefined),
     ...stackedOwnershipFields(input),
@@ -1578,14 +1584,19 @@ async function allocateNewSession(
       logger.info('Creating new session ownership row');
       ingestResult = await createIngestOwnershipRow(
         ctx.env,
-        ownershipRequestForCreate(input, ctx, {
-          cloudAgentSessionId,
-          kiloSessionId,
-          sandboxId,
-          sandboxProvider,
-          generatedBranch,
-          ...(worktreeId ? { worktreeId } : {}),
-        })
+        ownershipRequestForCreate(
+          input,
+          ctx,
+          {
+            cloudAgentSessionId,
+            kiloSessionId,
+            sandboxId,
+            sandboxProvider,
+            generatedBranch,
+            ...(worktreeId ? { worktreeId } : {}),
+          },
+          options?.billingOrigin
+        )
       );
     }
   } catch (error) {
@@ -2108,7 +2119,8 @@ export async function registerNewSession(
     rawInput,
     options,
     trustedCodeReviewAllocation(ctx),
-    trustedCodeReviewReplayAllocation(ctx)
+    trustedCodeReviewReplayAllocation(ctx),
+    ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN
   );
   const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
     env: ctx.env,
@@ -2138,7 +2150,9 @@ export async function registerNewSession(
       ctx.botWorkGrant !== undefined
         ? (getStub, register) => register(getStub())
         : (getStub, register) => registerSplitSessionWithReplay(getStub, register, options?.signal),
-      ctx.botWorkGrant ? ownershipRequestForCreate(input, ctx, allocation) : undefined
+      ctx.botWorkGrant
+        ? ownershipRequestForCreate(input, ctx, allocation, options?.billingOrigin)
+        : undefined
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
@@ -2457,7 +2471,8 @@ export async function startNewSession(
     rawInput,
     options,
     trustedCodeReviewAllocation(ctx),
-    trustedCodeReviewReplayAllocation(ctx)
+    trustedCodeReviewReplayAllocation(ctx),
+    ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN
   );
   // A ledger create has resolved the saved allocation already; this is a no-op then.
   const resolved = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
@@ -2881,7 +2896,8 @@ export async function createSessionWithLedger(
     rawInput,
     { billingOrigin: options.billingOrigin },
     trustedCodeReviewAllocation(ctx),
-    trustedCodeReviewReplayAllocation(ctx)
+    trustedCodeReviewReplayAllocation(ctx),
+    ctx.env.CODE_REVIEW_EVAL_SNAPSHOT_ORIGIN
   );
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
@@ -3347,7 +3363,7 @@ async function resumeCloneCreate(
   try {
     ingestResult = await createIngestOwnershipRow(
       ctx.env,
-      ownershipRequestForCreate(input, ctx, allocation)
+      ownershipRequestForCreate(input, ctx, allocation, options.billingOrigin)
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
@@ -3415,7 +3431,7 @@ async function resumeFirstWorktreeCreate(
     try {
       ingestResult = await createIngestOwnershipRow(
         ctx.env,
-        ownershipRequestForCreate(input, ctx, allocation)
+        ownershipRequestForCreate(input, ctx, allocation, options.billingOrigin)
       );
     } catch (error) {
       await recordPostSetupFailure(() =>

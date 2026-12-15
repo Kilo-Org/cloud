@@ -24,7 +24,7 @@ import { formatDistanceToNow } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
   REVIEW_FOCUS_AREAS,
@@ -326,6 +326,9 @@ export function ReviewConfigForm({
       webhookCleanupFailed?: boolean;
     }>
   >([]);
+  const [isToggleFlowPending, setIsToggleFlowPending] = useState(false);
+  const preserveDraftOnNextHydrationRef = useRef(false);
+  const hasUnsavedChangesRef = useRef(false);
   const [showManualWebhookSetup, setShowManualWebhookSetup] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
@@ -455,9 +458,200 @@ export function ReviewConfigForm({
     }
   };
 
+  const serializeComparableConfig = useCallback(
+    (state: {
+      reviewStyle: string;
+      focusAreas: readonly string[];
+      customInstructions: string;
+      showCustomInstructions: boolean;
+      selectedModel: string;
+      thinkingEffort: string | null;
+      gateThreshold: string;
+      repositorySelectionMode: 'all' | 'selected';
+      selectedRepositoryIds: readonly number[];
+      repositoryModelOverrides: ReadonlyMap<number, RepositoryModelOverrideValue>;
+      excludedBaseBranches: readonly string[];
+      repositoryExcludedBaseBranches: readonly NumericBranchExclusionEntry[];
+      councilAggregation: CouncilAggregationStrategy;
+      councilSelections: Record<string, CouncilSpecialistSelection>;
+      councilRequiredLabelsInput: string;
+      councilEnabledRepositoryIds: ReadonlySet<number>;
+      useReviewMd: boolean;
+      guidelineSourcesInput: string;
+      skipBotPullRequests: boolean;
+      autoResolveFixedThreads: boolean;
+      sandboxAllocation: CodeReviewSandboxAllocation | null;
+    }) =>
+      JSON.stringify({
+        reviewStyle: state.reviewStyle,
+        focusAreas: [...state.focusAreas].sort(),
+        customInstructions: state.showCustomInstructions ? state.customInstructions.trim() : null,
+        selectedModel: state.selectedModel,
+        thinkingEffort: state.thinkingEffort,
+        gateThreshold: state.gateThreshold,
+        repositorySelectionMode: isGitLab ? 'selected' : state.repositorySelectionMode,
+        selectedRepositoryIds: [...new Set(state.selectedRepositoryIds)].sort((a, b) => a - b),
+        repositoryModelOverrides: Array.from(state.repositoryModelOverrides.entries())
+          .sort(([a], [b]) => a - b)
+          .map(([id, value]) => [id, value.modelSlug, value.thinkingEffort]),
+        excludedBaseBranches: [...state.excludedBaseBranches],
+        repositoryExcludedBaseBranches: [...state.repositoryExcludedBaseBranches]
+          .sort((a, b) => a.repositoryId - b.repositoryId)
+          .map(entry => [entry.repositoryId, entry.branches]),
+        councilAggregation: state.councilAggregation,
+        councilSelections: Object.entries(state.councilSelections)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, value]) => [key, value.enabled, value.modelSlug, value.thinkingEffort]),
+        councilRequiredLabelsInput: state.councilRequiredLabelsInput.trim(),
+        councilEnabledRepositoryIds: Array.from(state.councilEnabledRepositoryIds).sort(
+          (a, b) => a - b
+        ),
+        useReviewMd: state.useReviewMd,
+        guidelineSourcesInput: isGitLab ? null : state.guidelineSourcesInput.trim(),
+        skipBotPullRequests: isGitLab ? null : state.skipBotPullRequests,
+        autoResolveFixedThreads: supportsAutoResolveFixedThreads(platform)
+          ? state.autoResolveFixedThreads
+          : null,
+        sandboxAllocation: organizationId ? state.sandboxAllocation : null,
+      }),
+    [isGitLab, organizationId, platform]
+  );
+
+  const savedConfigSnapshot = useMemo(() => {
+    if (!configData) return null;
+    const savedThinkingEffort = configData.thinkingEffort ?? null;
+    const normalizedThinkingEffort =
+      !isLoadingModels && savedThinkingEffort && !availableVariants.includes(savedThinkingEffort)
+        ? null
+        : savedThinkingEffort;
+    const loadedCouncil = configData.council ?? null;
+    const overridesMap = new Map<number, RepositoryModelOverrideValue>();
+    for (const override of configData.repositoryModelOverrides ?? []) {
+      if (typeof override.repositoryId === 'number') {
+        overridesMap.set(override.repositoryId, {
+          repoFullName: override.repoFullName,
+          modelSlug: override.modelSlug,
+          thinkingEffort: override.thinkingEffort ?? null,
+        });
+      }
+    }
+    return serializeComparableConfig({
+      reviewStyle: configData.reviewStyle,
+      focusAreas: configData.focusAreas,
+      customInstructions: configData.customInstructions || '',
+      showCustomInstructions:
+        showCustomInstructions || Boolean(configData.customInstructions?.trim()),
+      selectedModel: configData.modelSlug,
+      thinkingEffort: normalizedThinkingEffort,
+      gateThreshold: configData.gateThreshold ?? 'off',
+      repositorySelectionMode: isGitLab ? 'selected' : configData.repositorySelectionMode || 'all',
+      selectedRepositoryIds: configData.selectedRepositoryIds.filter(
+        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+      ),
+      repositoryModelOverrides: overridesMap,
+      excludedBaseBranches: configData.excludedBaseBranches ?? [],
+      repositoryExcludedBaseBranches: (configData.repositoryExcludedBaseBranches ?? []).flatMap(
+        entry =>
+          typeof entry.repositoryId === 'number'
+            ? [
+                {
+                  repositoryId: entry.repositoryId,
+                  repoFullName: entry.repoFullName,
+                  branches: entry.branches,
+                },
+              ]
+            : []
+      ),
+      councilAggregation:
+        loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
+      councilSelections: loadedCouncil
+        ? councilSelectionsFromConfig(loadedCouncil)
+        : defaultCouncilSelections(),
+      councilRequiredLabelsInput: (loadedCouncil?.required_labels ?? []).join(', '),
+      councilEnabledRepositoryIds: new Set(
+        (configData.councilEnabledRepositoryIds ?? []).filter(
+          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+        )
+      ),
+      useReviewMd: !(configData.disableReviewMd ?? false),
+      guidelineSourcesInput: (configData.reviewGuidelineSourceRepositories ?? []).join('\n'),
+      skipBotPullRequests: configData.skipBotPullRequests ?? true,
+      autoResolveFixedThreads: configData.autoResolveFixedThreads ?? false,
+      sandboxAllocation: configData.sandboxAllocation ?? null,
+    });
+  }, [
+    availableVariants,
+    configData,
+    isGitLab,
+    isLoadingModels,
+    serializeComparableConfig,
+    showCustomInstructions,
+  ]);
+
+  const currentConfigSnapshot = useMemo(
+    () =>
+      serializeComparableConfig({
+        reviewStyle,
+        focusAreas,
+        customInstructions,
+        showCustomInstructions,
+        selectedModel,
+        thinkingEffort,
+        gateThreshold,
+        repositorySelectionMode,
+        selectedRepositoryIds,
+        repositoryModelOverrides,
+        excludedBaseBranches,
+        repositoryExcludedBaseBranches,
+        councilAggregation,
+        councilSelections,
+        councilRequiredLabelsInput,
+        councilEnabledRepositoryIds,
+        useReviewMd,
+        guidelineSourcesInput,
+        skipBotPullRequests,
+        autoResolveFixedThreads,
+        sandboxAllocation,
+      }),
+    [
+      autoResolveFixedThreads,
+      councilAggregation,
+      councilEnabledRepositoryIds,
+      councilRequiredLabelsInput,
+      councilSelections,
+      customInstructions,
+      excludedBaseBranches,
+      focusAreas,
+      gateThreshold,
+      guidelineSourcesInput,
+      repositoryExcludedBaseBranches,
+      repositoryModelOverrides,
+      repositorySelectionMode,
+      reviewStyle,
+      sandboxAllocation,
+      selectedModel,
+      selectedRepositoryIds,
+      serializeComparableConfig,
+      showCustomInstructions,
+      skipBotPullRequests,
+      thinkingEffort,
+      useReviewMd,
+    ]
+  );
+
+  const hasUnsavedChanges =
+    savedConfigSnapshot !== null && currentConfigSnapshot !== savedConfigSnapshot;
+  useEffect(() => {
+    hasUnsavedChangesRef.current = hasUnsavedChanges;
+  }, [hasUnsavedChanges]);
+
   useEffect(() => {
     if (configData) {
       setIsEnabled(configData.isEnabled);
+      if (preserveDraftOnNextHydrationRef.current) {
+        preserveDraftOnNextHydrationRef.current = false;
+        return;
+      }
       setReviewStyle(configData.reviewStyle);
       setFocusAreas(configData.focusAreas);
       setCustomInstructions(configData.customInstructions || '');
@@ -524,6 +718,25 @@ export function ReviewConfigForm({
     }
   }, [configData, isGitLab]);
 
+  const reconcileSkippedRepositoriesAfterSave = (
+    refreshed:
+      | {
+          repositorySelectionMode?: 'all' | 'selected';
+          selectedRepositoryIds?: readonly (number | string)[];
+        }
+      | undefined
+  ) => {
+    if (!refreshed) return;
+    setSkippedRepositoriesOnEnable(prev => {
+      if (prev.length === 0) return prev;
+      if (!isGitLab && refreshed.repositorySelectionMode === 'all') return [];
+      const selectedIds = new Set(
+        (refreshed.selectedRepositoryIds ?? []).filter((id): id is number => typeof id === 'number')
+      );
+      return prev.filter(repo => !selectedIds.has(repo.projectId));
+    });
+  };
+
   const orgToggleMutation = useMutation(
     trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
       onSuccess: async data => {
@@ -537,10 +750,12 @@ export function ReviewConfigForm({
           toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
         }
         setIsEnabled(data.isEnabled);
+        if (!data.isEnabled && hasUnsavedChangesRef.current) {
+          preserveDraftOnNextHydrationRef.current = true;
+        }
         await refetch();
       },
       onError: error => {
-        setSkippedRepositoriesOnEnable([]);
         toast.error('Failed to toggle Code Reviewer', {
           description: error.message,
         });
@@ -551,7 +766,6 @@ export function ReviewConfigForm({
   const orgSaveMutation = useMutation(
     trpc.organizations.reviewAgent.patchReviewConfig.mutationOptions({
       onSuccess: async data => {
-        setSkippedRepositoriesOnEnable([]);
         if (data.webhookSync) {
           setWebhookSyncResult(data.webhookSync);
           const { created, updated, deleted, errors } = data.webhookSync;
@@ -569,7 +783,8 @@ export function ReviewConfigForm({
         } else {
           toast.success('Review configuration saved');
         }
-        await refetch();
+        const refreshed = await refetch();
+        reconcileSkippedRepositoriesAfterSave(refreshed.data);
       },
       onError: error => {
         toast.error('Failed to save configuration', {
@@ -592,10 +807,12 @@ export function ReviewConfigForm({
           toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
         }
         setIsEnabled(data.isEnabled);
+        if (!data.isEnabled && hasUnsavedChangesRef.current) {
+          preserveDraftOnNextHydrationRef.current = true;
+        }
         await refetch();
       },
       onError: error => {
-        setSkippedRepositoriesOnEnable([]);
         toast.error('Failed to toggle Code Reviewer', {
           description: error.message,
         });
@@ -606,7 +823,6 @@ export function ReviewConfigForm({
   const personalSaveMutation = useMutation(
     trpc.personalReviewAgent.patchReviewConfig.mutationOptions({
       onSuccess: async data => {
-        setSkippedRepositoriesOnEnable([]);
         if (data.webhookSync) {
           setWebhookSyncResult(data.webhookSync);
           const { created, updated, deleted, errors } = data.webhookSync;
@@ -624,7 +840,8 @@ export function ReviewConfigForm({
         } else {
           toast.success('Review configuration saved');
         }
-        await refetch();
+        const refreshed = await refetch();
+        reconcileSkippedRepositoriesAfterSave(refreshed.data);
       },
       onError: error => {
         toast.error('Failed to save configuration', {
@@ -672,28 +889,11 @@ export function ReviewConfigForm({
     })
   );
 
-  const isTogglePending = orgToggleMutation.isPending || personalToggleMutation.isPending;
+  const isTogglePending =
+    orgToggleMutation.isPending || personalToggleMutation.isPending || isToggleFlowPending;
   const isSavePending = orgSaveMutation.isPending || personalSaveMutation.isPending;
   const isReconcilePending = orgReconcileMutation.isPending || personalReconcileMutation.isPending;
   const isMutationPending = isTogglePending || isSavePending || isReconcilePending;
-
-  const handleToggle = (checked: boolean) => {
-    if (isMutationPending) return;
-    if (organizationId) {
-      orgToggleMutation.mutate({
-        organizationId,
-        platform,
-        isEnabled: checked,
-        ...(isGitLab && checked ? { allowPartialEnable: true } : {}),
-      });
-    } else {
-      personalToggleMutation.mutate({
-        platform,
-        isEnabled: checked,
-        ...(isGitLab && checked ? { allowPartialEnable: true } : {}),
-      });
-    }
-  };
 
   // Per-repository cards come from the saved settings plus the repositories added in
   // this session. The review scope is not an input to this list, so a scope edit can
@@ -831,14 +1031,13 @@ export function ReviewConfigForm({
     });
   };
 
-  const handleSave = () => {
-    if (isMutationPending) return;
+  const buildSavePatch = () => {
     let guidelineSources: string[] | null = null;
     if (!isGitLab) {
       const sources = parseGuidelineSourceRepositories(guidelineSourcesInput);
       if (!sources.success) {
         setGuidelineSourcesError(sources.error);
-        return;
+        return null;
       }
       setGuidelineSourcesError('');
       guidelineSources = sources.data;
@@ -867,7 +1066,7 @@ export function ReviewConfigForm({
       toast.error('Council needs more specialists', {
         description: `Select at least ${COUNCIL_MIN_SPECIALISTS} council specialists.`,
       });
-      return;
+      return null;
     }
     // Parse the comma-separated label gate into a deduped, trimmed list (case-insensitive dedupe).
     // Empty ⇒ omit the field entirely (no label requirement), keeping the persisted config clean.
@@ -890,7 +1089,7 @@ export function ReviewConfigForm({
       toast.error('Too many council labels', {
         description: `Use at most ${COUNCIL_MAX_REQUIRED_LABELS} labels.`,
       });
-      return;
+      return null;
     }
     if (
       councilActiveForSave &&
@@ -899,7 +1098,7 @@ export function ReviewConfigForm({
       toast.error('Council label too long', {
         description: `Each label must be ${COUNCIL_REQUIRED_LABEL_MAX_LENGTH} characters or fewer.`,
       });
-      return;
+      return null;
     }
     const councilPayload = councilActiveForSave
       ? {
@@ -928,7 +1127,7 @@ export function ReviewConfigForm({
       includeCouncil: councilAvailableForOwner,
     });
 
-    const patch = {
+    return {
       platform,
       reviewStyle,
       focusAreas,
@@ -958,6 +1157,61 @@ export function ReviewConfigForm({
       ...(modeChanged ? { repositorySelectionMode } : {}),
       ...(isGitLab && selectionChanged ? { autoConfigureWebhooks } : {}),
     };
+  };
+
+  const handleToggle = async (checked: boolean) => {
+    if (isMutationPending) return;
+    // Enabling with unsaved edits persists the on-screen selection and settings first so
+    // enabling never discards edits or enrolls a stale saved repository selection.
+    if (checked && hasUnsavedChanges) {
+      const patch = buildSavePatch();
+      if (!patch) return;
+      setIsToggleFlowPending(true);
+      try {
+        if (organizationId) {
+          await orgSaveMutation.mutateAsync({ organizationId, ...patch });
+          await orgToggleMutation.mutateAsync({
+            organizationId,
+            platform,
+            isEnabled: true,
+            ...(isGitLab ? { allowPartialEnable: true } : {}),
+          });
+        } else {
+          await personalSaveMutation.mutateAsync(patch);
+          await personalToggleMutation.mutateAsync({
+            platform,
+            isEnabled: true,
+            ...(isGitLab ? { allowPartialEnable: true } : {}),
+          });
+        }
+      } catch {
+        // Mutation onError handlers already show the user-facing toast.
+      } finally {
+        setIsToggleFlowPending(false);
+      }
+      return;
+    }
+
+    if (organizationId) {
+      orgToggleMutation.mutate({
+        organizationId,
+        platform,
+        isEnabled: checked,
+        ...(isGitLab && checked ? { allowPartialEnable: true } : {}),
+      });
+    } else {
+      personalToggleMutation.mutate({
+        platform,
+        isEnabled: checked,
+        ...(isGitLab && checked ? { allowPartialEnable: true } : {}),
+      });
+    }
+  };
+
+  const handleSave = () => {
+    if (isMutationPending) return;
+    const patch = buildSavePatch();
+    if (!patch) return;
 
     if (organizationId) {
       orgSaveMutation.mutate({ organizationId, ...patch });
@@ -1054,7 +1308,7 @@ export function ReviewConfigForm({
           {skippedRepositoriesOnEnable.length > 0 && (
             <Alert variant="warning">
               <AlertCircle className="h-4 w-4" />
-              <AlertTitle>
+              <AlertTitle className="line-clamp-none">
                 {skippedRepositoriesOnEnable.length === 1
                   ? '1 repository was turned off while enabling Code Reviewer'
                   : `${skippedRepositoriesOnEnable.length} repositories were turned off while enabling Code Reviewer`}

@@ -365,18 +365,73 @@ const CODE_REVIEW_REPLAY_ALLOWED_COMMANDS = [
 
 const CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS = ['diff', 'log', 'show', 'status', 'rev-parse'];
 
-// `/proc` carries the process environment. Permission patterns are whole-command
-// globs with no path normalization, so cover absolute paths with redundant
-// separators or dot segments, bare `/proc`, cwd-relative `proc/...` after a
-// `cd /`, and quoted relative segments before the shell removes the quotes.
-const CODE_REVIEW_REPLAY_PROC_DENIED_PATTERNS = [
-  '*/proc *',
+// `/proc` carries the process environment, and shell expansion can build any
+// path spelling before execution. Replay reads only workspace-relative paths:
+// deny absolute paths for the read commands, every `/proc` path spelling, the
+// shell-expanded forms that still contain the literal `self/environ` suffix,
+// and backslash splits of `proc` (the matcher normalizes them to slashes).
+function splitWordSlashPatterns(word: string): string[] {
+  const patterns: string[] = [];
+  for (let mask = 1; mask < 1 << (word.length - 1); mask += 1) {
+    let spelling = word.slice(0, 1);
+    for (let index = 1; index < word.length; index += 1) {
+      if ((mask & (1 << (index - 1))) !== 0) spelling += '/';
+      spelling += word.slice(index, index + 1);
+    }
+    patterns.push(`*${spelling}/*`);
+  }
+  return patterns;
+}
+
+const CODE_REVIEW_REPLAY_READ_COMMANDS = [
+  'ls',
+  'cat',
+  'stat',
+  'file',
+  'head',
+  'tail',
+  'wc',
+  'nl',
+  'cut',
+  'jq',
+  'find',
+  'grep',
+  'rg',
+  'sort',
+  'uniq',
+];
+
+const CODE_REVIEW_REPLAY_ABSOLUTE_PATH_DENIED_PATTERNS = CODE_REVIEW_REPLAY_READ_COMMANDS.flatMap(
+  command => [`${command} /*`, `${command} * /*`]
+);
+
+const CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS = [
+  ...CODE_REVIEW_REPLAY_ABSOLUTE_PATH_DENIED_PATTERNS,
   '*/proc/*',
-  '* proc *',
   '* proc/*',
   '* "proc/*',
   "* 'proc/*",
+  '* */self/environ*',
+  ...splitWordSlashPatterns('proc'),
 ];
+
+// `uniq` writes its second positional operand. A pattern ending in ` *` is
+// compiled as an optional group, so allow the common single-flag read form
+// explicitly and deny only when it carries two operands.
+const CODE_REVIEW_REPLAY_UNIQ_OPTION_BASES = [
+  'uniq -c',
+  'uniq -d',
+  'uniq -u',
+  'uniq -i',
+  'uniq --count',
+  'uniq --repeated',
+  'uniq --unique',
+  'uniq --ignore-case',
+];
+const CODE_REVIEW_REPLAY_UNIQ_SINGLE_FILE_ALLOWED_PATTERNS =
+  CODE_REVIEW_REPLAY_UNIQ_OPTION_BASES.map(base => `${base} *`);
+const CODE_REVIEW_REPLAY_UNIQ_TWO_OPERAND_DENIED_PATTERNS =
+  CODE_REVIEW_REPLAY_UNIQ_OPTION_BASES.map(base => `${base} * *?`);
 
 const CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS = [
   // `find`, `sort`, `uniq` and the git reads keep the live review option denials.
@@ -413,7 +468,7 @@ const CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS = [
   'uniq * *?',
   'rg *--pre*',
   'rg *--pre-glob*',
-  ...CODE_REVIEW_REPLAY_PROC_DENIED_PATTERNS,
+  ...CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS,
   'gh',
   'glab',
   'bb',
@@ -442,7 +497,7 @@ const CODE_REVIEW_REPLAY_GIT_READ_DENIED_OPTION_PATTERNS = [
   'git log *--text*',
   'git show *--text*',
   'git log *--all*',
-  ...CODE_REVIEW_REPLAY_PROC_DENIED_PATTERNS,
+  ...CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS,
 ];
 
 const CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS = [
@@ -911,12 +966,17 @@ export function getCommandGuardPolicy(
         ...CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS,
         'git',
       ],
-      allowedAfterDenied: CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
-        `git ${subcommand}`,
-        `git ${subcommand} *`,
-      ]),
+      allowedAfterDenied: [
+        ...CODE_REVIEW_REPLAY_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
+          `git ${subcommand}`,
+          `git ${subcommand} *`,
+        ]),
+        ...CODE_REVIEW_REPLAY_UNIQ_SINGLE_FILE_ALLOWED_PATTERNS,
+      ],
       deniedAfterAllowedOverrides: [
         ...CODE_REVIEW_REPLAY_GIT_READ_DENIED_OPTION_PATTERNS,
+        ...CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS,
+        ...CODE_REVIEW_REPLAY_UNIQ_TWO_OPERAND_DENIED_PATTERNS,
         ...CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS,
         ...CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS,
       ],
@@ -1014,7 +1074,9 @@ export function getCommandGuardPermissions(
 ): Record<string, CommandGuardPermission> {
   const bitbucketReviewPolicy = policy.policyName === 'bitbucket-code-review-read-only';
   const securityRemediationPolicy = policy.policyName === 'security-remediation-pr';
+  const replayReviewPolicy = policy.policyName === 'code-review-replay-read-only';
   return {
+    ...(replayReviewPolicy ? { external_directory: 'deny' } : {}),
     edit: securityRemediationPolicy
       ? // The edit tool writes any path without a shell command, and git reads
         // its configuration from both the repository's own file and the user's

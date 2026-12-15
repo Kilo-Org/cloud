@@ -655,12 +655,15 @@ describe('code-review-replay command guard policy', () => {
       'cat *>*',
       'git diff *>*',
       '*>.git/*',
-      '*/proc *',
+      'cat /*',
+      'cat * /*',
       '*/proc/*',
-      '* proc *',
       '* proc/*',
       '* "proc/*',
       "* 'proc/*",
+      '* */self/environ*',
+      '*pr/oc/*',
+      'uniq -c * *?',
       'git log *--all*',
     ]) {
       expect(permissions[retained], retained).toBe('deny');
@@ -687,8 +690,14 @@ describe('code-review-replay command guard policy', () => {
     'grep -rn "createSession" src',
     'rg -n "createSession" src',
     'sort -u src/app.ts',
+    'sort proc',
     'uniq',
     'uniq README.md',
+    'uniq -c README.md',
+    'uniq -d README.md',
+    'rg -n proc README.md',
+    'grep -n proc README.md',
+    'rg -n "/api" README.md',
     'git diff',
     'git diff HEAD~1..HEAD',
     'git log --oneline -5',
@@ -736,6 +745,17 @@ describe('code-review-replay command guard policy', () => {
     'cd / && cat proc/self/environ',
     'head -c 200 /./proc/self/environ',
     'ls /proc',
+    'cat /pr\\oc/self/environ',
+    'cat /pro"c"/self/environ',
+    "cat /pro''c/self/environ",
+    'cat /{proc,}/self/environ',
+    'cat /p*/self/environ',
+    'cat /pro?/self/environ',
+    'head -c 200 /p*/self/environ',
+    'cd / && cat pro"c"/self/environ',
+    'cat /tmp/repo/README.md',
+    'uniq -c README.md /tmp/uniq.txt',
+    'uniq -d README.md /tmp/uniq.txt',
     'rg --pre=sh foo src',
     'rg --pre sh foo src',
     'rg --pre-glob "*.ts" foo src',
@@ -762,6 +782,7 @@ describe('code-review-replay command guard policy', () => {
 
   it('denies edit, webfetch, websearch and codesearch tool permissions', () => {
     const permissions = getCommandGuardPermissions(replayPolicy(), '/workspace/app');
+    expect(permissions.external_directory).toBe('deny');
     expect(permissions.edit).toBe('deny');
     expect(permissions.webfetch).toBe('deny');
     expect(permissions.websearch).toBe('deny');

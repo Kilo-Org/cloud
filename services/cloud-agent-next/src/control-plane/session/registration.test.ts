@@ -507,6 +507,7 @@ describe('migrated origin permissions', () => {
     input.identity.createdOnPlatform = 'code-review-replay';
     const { spec } = buildControlPlaneSessionRegistration(input, selection);
     expect(spec.permission).toMatchObject({
+      external_directory: 'deny',
       question: 'deny',
       edit: 'deny',
       webfetch: 'deny',

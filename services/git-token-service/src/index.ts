@@ -1349,11 +1349,6 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                     })
                   : this.resolveCloudAgentAuthForRepo(params),
               resolveUserAuth: params => this.redeemPinnedUserAuthorization(params),
-              // User attachments are name-bound, so a repository-ID capability never uses them.
-              selectUserAuthorization: async params =>
-                repositoryId !== undefined
-                  ? { selected: false, reason: 'no_user_authorization' }
-                  : this.githubUserAuthorizationService.selectUserAuthorization(params),
               scopeUserToken: async ({
                 token,
                 owner,

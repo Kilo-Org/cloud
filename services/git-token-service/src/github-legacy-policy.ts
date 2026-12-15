@@ -231,7 +231,12 @@ export function parseGitHubCapabilityRequest(
 export function validateLegacyGitHubRequest(
   requestMethod: string,
   requestUrl: string,
-  repository: { owner: string; repo: string; permissionScope?: 'repository' }
+  repository: {
+    owner: string;
+    repo: string;
+    permissionScope?: 'repository';
+    source?: 'user' | 'installation';
+  }
 ): GitHubCapabilityUpstream {
   const parsed = parseGitHubCapabilityRequest(requestMethod, requestUrl);
   if (parsed.failure) return { failure: parsed.failure };
@@ -259,7 +264,10 @@ export function validateLegacyGitHubRequest(
   if (url.hostname === 'uploads.github.com') {
     if (path === GITHUB_USER_ATTACHMENT_PATH) {
       if (method !== 'POST') return { failure: 'invalid_upstream_request' };
-      // Attachments need the user's OAuth token, which repository-only authority never grants.
+      // Attachments need the user's OAuth token, which installation authority never grants.
+      if (repository.source !== 'user') {
+        return { failure: 'invalid_upstream_request' };
+      }
       if (repository.permissionScope === 'repository') {
         return { failure: 'invalid_upstream_request' };
       }

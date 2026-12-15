@@ -5,7 +5,7 @@ import {
   validateLegacyGitHubRequest,
 } from './github-legacy-policy.js';
 
-const repository = { owner: 'acme', repo: 'repo' };
+const repository = { owner: 'acme', repo: 'repo', source: 'user' } as const;
 
 describe('frozen legacy GitHub request policy', () => {
   it.each([
@@ -146,6 +146,22 @@ describe('frozen legacy GitHub request policy', () => {
     });
     expect(
       validateLegacyGitHubRequest('POST', url, { ...repository, permissionScope: 'repository' })
+    ).toEqual({ failure: 'invalid_upstream_request' });
+    // Installation-source capabilities must never escalate to a personal user OAuth token.
+    expect(
+      validateLegacyGitHubRequest('POST', url, { ...repository, source: 'installation' })
+    ).toEqual({
+      failure: 'invalid_upstream_request',
+    });
+    expect(
+      validateLegacyGitHubRequest('POST', url, {
+        ...repository,
+        source: 'installation',
+        permissionScope: 'repository',
+      })
+    ).toEqual({ failure: 'invalid_upstream_request' });
+    expect(
+      validateLegacyGitHubRequest('POST', url, { owner: repository.owner, repo: repository.repo })
     ).toEqual({ failure: 'invalid_upstream_request' });
   });
   it.each([

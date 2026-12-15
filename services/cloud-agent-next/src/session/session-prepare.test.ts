@@ -968,6 +968,45 @@ describe('explicit sandbox session creation', () => {
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 
+  it('keeps repeated code-update resets inside one 500 ms replay budget', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    const firstStarted = Promise.withResolvers<void>();
+    const register = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        firstStarted.resolve();
+        throw reset;
+      })
+      .mockRejectedValue(reset);
+    const doStub = makeDoStub({ registerSessionFromMetadata: register });
+    const ctx = modernContext(makeContext(doStub));
+    const outcome = registerNewSession(makeRequest(), ctx).catch((error: unknown) => error);
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    try {
+      await firstStarted.promise;
+      await vi.advanceTimersByTimeAsync(499);
+      expect(register.mock.calls.length).toBeGreaterThan(1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await expect(outcome).resolves.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+      });
+      const callsAtDeadline = register.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(register.mock.calls.length).toBe(callsAtDeadline);
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not accept a replay the Session DO rejects for a different intent', async () => {
     const register = vi
       .fn()

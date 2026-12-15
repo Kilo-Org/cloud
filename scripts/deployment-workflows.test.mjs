@@ -2939,6 +2939,12 @@ test('cloud-agent-next deploys from its own workflow and STS identity outside th
   assert.equal(fullInstall.if, "inputs.pinned_version_id == ''");
   const bunSetup = deploy.steps.find(step => step.name === 'Setup Bun');
   assert.equal(bunSetup.if, "inputs.pinned_version_id == ''");
+  const pinnedSetupNode = deploy.steps.find(
+    step => step.name === 'Setup Node.js (pinned, uncached)'
+  );
+  assert.equal(pinnedSetupNode.if, "inputs.pinned_version_id != ''");
+  assert.equal(pinnedSetupNode.with['package-manager-cache'], false);
+  assert.equal(pinnedSetupNode.with.cache, undefined);
   const pinnedInstall = deploy.steps.find(step => step.name === 'Install pinned deploy tooling');
   assert.equal(pinnedInstall.if, "inputs.pinned_version_id != ''");
   assert.match(

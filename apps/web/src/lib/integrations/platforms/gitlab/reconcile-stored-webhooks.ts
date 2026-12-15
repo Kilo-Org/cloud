@@ -110,13 +110,23 @@ export type ManagedGitLabWebhookCleanupResult = {
   failedProjectIds: number[];
 };
 
+export type DeletedManagedGitLabWebhook = {
+  projectId: number;
+  hookId: number;
+};
+
 type RemoveManagedGitLabWebhooksInput = {
   integration: { id: string; metadata: unknown };
   userId: string;
   organizationId?: string;
   projectIds: readonly number[];
-  /** Atomically removes deleted project keys from `metadata.configured_webhooks`. */
-  removeConfiguredWebhookKeys: (deletedKeys: readonly string[]) => Promise<void>;
+  /**
+   * Atomically removes deleted entries from `metadata.configured_webhooks`, fenced by the exact
+   * `hook_id` deleted so a replacement hook written by a concurrent save is never removed.
+   */
+  removeConfiguredWebhookEntries: (
+    deletedHooks: readonly DeletedManagedGitLabWebhook[]
+  ) => Promise<void>;
 };
 
 /**
@@ -177,12 +187,12 @@ export async function removeManagedGitLabWebhooks(
     };
   }
 
-  const deletedProjectIds: number[] = [];
+  const deletedHooks: DeletedManagedGitLabWebhook[] = [];
   const failedProjectIds: number[] = [];
   for (const target of targets) {
     try {
       await deleteProjectWebhook(accessToken, target.projectId, target.hookId, instanceUrl);
-      deletedProjectIds.push(target.projectId);
+      deletedHooks.push(target);
     } catch (error) {
       failedProjectIds.push(target.projectId);
       logExceptInTest('[removeManagedGitLabWebhooks] Failed to delete managed webhook', {
@@ -194,11 +204,12 @@ export async function removeManagedGitLabWebhooks(
     }
   }
 
-  if (deletedProjectIds.length > 0) {
+  const deletedProjectIds = deletedHooks.map(hook => hook.projectId);
+  if (deletedHooks.length > 0) {
     try {
-      await input.removeConfiguredWebhookKeys(deletedProjectIds.map(String));
+      await input.removeConfiguredWebhookEntries(deletedHooks);
     } catch (error) {
-      logExceptInTest('[removeManagedGitLabWebhooks] Failed to remove webhook metadata keys', {
+      logExceptInTest('[removeManagedGitLabWebhooks] Failed to remove webhook metadata entries', {
         integrationId: input.integration.id,
         deletedProjectIds,
         error: error instanceof Error ? error.message : String(error),
@@ -226,10 +237,13 @@ export async function cleanupManagedGitLabWebhooksForOwner(input: {
     userId: input.userId,
     organizationId: input.owner.type === 'org' ? input.owner.id : undefined,
     projectIds: input.projectIds,
-    removeConfiguredWebhookKeys: async deletedKeys => {
-      const keysSql = sql.join(
-        deletedKeys.map(key => sql`${key}`),
-        sql`, `
+    removeConfiguredWebhookEntries: async deletedHooks => {
+      const matchClauses = sql.join(
+        deletedHooks.map(
+          hook =>
+            sql`(entry.key = ${String(hook.projectId)} AND jsonb_typeof(entry.value) = 'object' AND entry.value->>'hook_id' = ${String(hook.hookId)})`
+        ),
+        sql` OR `
       );
       await db
         .update(platform_integrations)
@@ -237,13 +251,20 @@ export async function cleanupManagedGitLabWebhooksForOwner(input: {
           metadata: sql`jsonb_set(
             ${platform_integrations.metadata},
             '{configured_webhooks}',
-            COALESCE(${platform_integrations.metadata}->'configured_webhooks', '{}'::jsonb) - ARRAY[${keysSql}]::text[]
+            COALESCE(
+              (
+                SELECT jsonb_object_agg(entry.key, entry.value)
+                FROM jsonb_each(${platform_integrations.metadata}->'configured_webhooks') AS entry(key, value)
+                WHERE NOT (${matchClauses})
+              ),
+              '{}'::jsonb
+            )
           )`,
         })
         .where(
           and(
             eq(platform_integrations.id, integration.id),
-            sql`${platform_integrations.metadata} ? 'configured_webhooks'`
+            sql`jsonb_typeof(${platform_integrations.metadata}->'configured_webhooks') = 'object'`
           )
         );
     },

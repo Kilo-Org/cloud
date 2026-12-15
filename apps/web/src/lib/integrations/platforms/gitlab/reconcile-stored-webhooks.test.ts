@@ -1,4 +1,8 @@
+import { platform_integrations } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { eq } from 'drizzle-orm';
 import {
   createProjectWebhook,
   deleteProjectWebhook,
@@ -6,6 +10,7 @@ import {
   updateProjectWebhook,
 } from './adapter';
 import {
+  cleanupManagedGitLabWebhooksForOwner,
   reconcileStoredGitLabWebhooks,
   removeManagedGitLabWebhooks,
 } from './reconcile-stored-webhooks';
@@ -200,7 +205,7 @@ describe('removeManagedGitLabWebhooks', () => {
   });
 
   it('skips token resolution and provider calls when none of the removed projects have a managed webhook', async () => {
-    const removeConfiguredWebhookKeys = jest.fn().mockResolvedValue(undefined);
+    const removeConfiguredWebhookEntries = jest.fn().mockResolvedValue(undefined);
 
     const result = await removeManagedGitLabWebhooks({
       integration: {
@@ -211,20 +216,20 @@ describe('removeManagedGitLabWebhooks', () => {
       },
       userId: 'user-1',
       projectIds: [202],
-      removeConfiguredWebhookKeys,
+      removeConfiguredWebhookEntries,
     });
 
     expect(result).toEqual({ deletedProjectIds: [], failedProjectIds: [] });
     expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
     expect(mockDeleteProjectWebhook).not.toHaveBeenCalled();
-    expect(removeConfiguredWebhookKeys).not.toHaveBeenCalled();
+    expect(removeConfiguredWebhookEntries).not.toHaveBeenCalled();
   });
 
-  it('deletes only the removed projects webhooks and reports failures without removing failed keys', async () => {
+  it('deletes only the removed projects webhooks and reports failures without removing failed entries', async () => {
     mockDeleteProjectWebhook
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('GitLab delete webhook failed: 403'));
-    const removeConfiguredWebhookKeys = jest.fn().mockResolvedValue(undefined);
+    const removeConfiguredWebhookEntries = jest.fn().mockResolvedValue(undefined);
 
     const result = await removeManagedGitLabWebhooks({
       integration: {
@@ -241,7 +246,7 @@ describe('removeManagedGitLabWebhooks', () => {
       userId: 'user-1',
       organizationId: 'org-1',
       projectIds: [202, 303],
-      removeConfiguredWebhookKeys,
+      removeConfiguredWebhookEntries,
     });
 
     expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(2);
@@ -259,7 +264,71 @@ describe('removeManagedGitLabWebhooks', () => {
       9,
       'https://gitlab.example.com'
     );
-    expect(removeConfiguredWebhookKeys).toHaveBeenCalledWith(['202']);
+    expect(removeConfiguredWebhookEntries).toHaveBeenCalledWith([{ projectId: 202, hookId: 8 }]);
     expect(result).toEqual({ deletedProjectIds: [202], failedProjectIds: [303] });
+  });
+
+  it('fences DB metadata removal by deleted hook_id so a concurrently replaced hook is preserved', async () => {
+    const user = await insertTestUser();
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '98',
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          uts_forge_grant: { grant_id: 'keep-me' },
+          configured_webhooks: {
+            '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+            '202': { hook_id: 8, created_at: '2026-01-01T00:00:00.000Z' },
+            '303': { hook_id: 9, created_at: '2026-01-01T00:00:00.000Z' },
+          },
+        },
+      })
+      .returning({ id: platform_integrations.id });
+
+    // Simulate a concurrent save replacing project 202's webhook with hook_id 99 right after DELETE.
+    mockDeleteProjectWebhook.mockImplementation(async (_token, projectId) => {
+      if (projectId === 202) {
+        await db
+          .update(platform_integrations)
+          .set({
+            metadata: {
+              gitlab_instance_url: 'https://gitlab.example.com',
+              uts_forge_grant: { grant_id: 'keep-me' },
+              configured_webhooks: {
+                '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+                '202': { hook_id: 99, created_at: '2026-01-02T00:00:00.000Z' },
+                '303': { hook_id: 9, created_at: '2026-01-01T00:00:00.000Z' },
+              },
+            },
+          })
+          .where(eq(platform_integrations.id, integration.id));
+      }
+    });
+
+    const result = await cleanupManagedGitLabWebhooksForOwner({
+      owner: { type: 'user', id: user.id },
+      userId: user.id,
+      projectIds: [202, 303],
+    });
+
+    expect(result).toEqual({ deletedProjectIds: [202, 303], failedProjectIds: [] });
+    const [updated] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(updated.metadata).toEqual({
+      gitlab_instance_url: 'https://gitlab.example.com',
+      uts_forge_grant: { grant_id: 'keep-me' },
+      configured_webhooks: {
+        '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+        // Replacement hook_id 99 survived because DELETE only removed hook_id 8; hook_id 9 was removed.
+        '202': { hook_id: 99, created_at: '2026-01-02T00:00:00.000Z' },
+      },
+    });
   });
 });

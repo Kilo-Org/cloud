@@ -89,7 +89,7 @@ import {
   type SnapshotStartSelection,
 } from './snapshot-start.js';
 import { workspaceComputeAdmission, type WorkspaceLeaseState } from './workspace-lease.js';
-import { mergeWorkspaceEnsure } from './workspace-placement.js';
+import { workspacePlacementInput } from './workspace-placement.js';
 import type { WorkspacePrepareState } from './workspace-prepare.js';
 import {
   clearWorkspaceSnapshotAllocation,
@@ -226,9 +226,7 @@ export async function ensureCompute(
       const workspaceOwned = isSandboxV1Workspace(workspace);
       const pin = pinFromInput(
         { sandboxId: platform.sandboxId, env: platform.env() },
-        workspaceOwned
-          ? mergeWorkspaceEnsure(readWorkspaceSpec(db), platform.sandboxId, input)
-          : input,
+        workspaceOwned ? workspacePlacementInput(workspace, platform.sandboxId) : input,
         workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
         workspaceOwned ? (owners.workspace.networkSecretGrants() ?? []) : []
       );

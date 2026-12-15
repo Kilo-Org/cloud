@@ -22,12 +22,11 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  * disallowed provider serves can still be on it. Models that bypass model policy, such as private
  * custom LLMs and direct BYOK models, are not in the snapshot and so not on it.
  *
- * `model_deny_list` is obsolete and kept only as a derived compatibility field, to be removed once
- * older clients no longer send it and the "seen" record below has a replacement. It lists the catalog models the organization has seen and that
- * are not on the allow list, plus older entries outside the catalog, which keep a model disabled
- * if it comes back. It serves the admin-facing readers (the web and mobile forms, audit diffs and
- * older clients) and the fallback; enforcement does not read it once the allow list applies. A
- * catalog model on neither list is one the organization has not seen yet, because the catalog
+ * `model_deny_list` records disabled models, including older entries outside the catalog that
+ * keep a model disabled if it comes back. Older clients and uninitialized organizations still
+ * use it. The forms, audit log and sync use that history to distinguish pending models from
+ * explicit denials. The allow list alone determines the initialized model baseline.
+ * A catalog model on neither list is one the organization has not seen yet, because the catalog
  * gained it after the last write. Every writer classifies such models in the same write
  * (`classifyModelAccessLists`), and that is the only place `disable_new_models` matters: without
  * the policy they are added to the allow list, with it they go on the deny list. A model the

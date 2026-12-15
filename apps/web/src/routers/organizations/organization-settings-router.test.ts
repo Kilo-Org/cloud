@@ -634,6 +634,82 @@ describe('organizations settings trpc router', () => {
         });
       }
 
+      async function auditMessages() {
+        const rows = await db
+          .select({ message: organization_audit_logs.message })
+          .from(organization_audit_logs)
+          .where(eq(organization_audit_logs.organization_id, allowListOrg.id));
+        return rows.map(row => row.message);
+      }
+
+      it('audits explicit enables from an empty allow list but not automatic enables', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({ model_allow_list: [] }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_changes: { enable: ['openai/gpt-4o:free', 'openai/gpt-4o'], disable: [] },
+        });
+
+        expect(result.settings.model_allow_list).toContain('openai/gpt-4.1');
+        expect(await auditMessages()).toEqual(['Allowed models: openai/gpt-4o']);
+      });
+
+      it('audits normalized access changes despite stale denials and catalog churn', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          disable_new_models: true,
+          model_allow_list: ['openai/gpt-4o:free', 'openai/gpt-4.1:free', 'retired/model'],
+          model_deny_list: ['openai/gpt-4o', 'openai/gpt-4.1'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_changes: { enable: ['openai/gpt-4.1'], disable: ['openai/gpt-4o'] },
+        });
+
+        expect(result.settings.model_allow_list).toEqual(['openai/gpt-4.1']);
+        expect(await auditMessages()).toEqual(['Denied models: openai/gpt-4o']);
+      });
+
+      it('audits a pending model explicitly disabled before auto-enable', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_allow_list: ['openai/gpt-4o'],
+          model_deny_list: ['anthropic/claude-3-opus'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_changes: {
+            enable: [],
+            disable: ['openai/gpt-4.1:free', 'anthropic/claude-3-opus'],
+          },
+        });
+
+        expect(await auditMessages()).toEqual(['Denied models: openai/gpt-4.1']);
+      });
+
+      it('does not audit an ignored allow request or automatic denials as manual edits', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          disable_new_models: true,
+          model_allow_list: [],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        const result = await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_allow_list: ['openai/gpt-4o'],
+        });
+
+        expect(result.settings.model_allow_list).toEqual([]);
+        expect(await auditMessages()).toEqual(['Updated access lists']);
+      });
+
       it('writes the catalog minus the new deny list together with the deny list', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['legacy/model'],
@@ -655,6 +731,9 @@ describe('organizations settings trpc router', () => {
         const updatedOrg = await getOrganizationById(allowListOrg.id);
         expect(updatedOrg?.settings.model_allow_list).toEqual(expected);
         expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list_version');
+        expect(await auditMessages()).toEqual([
+          'Denied models: openai/gpt-4o; Allowed providers: anthropic',
+        ]);
       });
 
       it('recomputes the allow list when models are removed from the deny list', async () => {
@@ -681,6 +760,7 @@ describe('organizations settings trpc router', () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_deny_list: ['openai/gpt-4o'],
           model_allow_list: ['openai/gpt-4.1'],
+          provider_allow_list: ['anthropic'],
         }));
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
@@ -691,11 +771,14 @@ describe('organizations settings trpc router', () => {
         });
 
         expect(result.settings.model_allow_list).toEqual(['openai/gpt-4.1']);
+        expect(await auditMessages()).toEqual([
+          'Allowed providers: openai; Disallowed providers: anthropic',
+        ]);
       });
 
       it('takes an allow list sent alone and derives the deny list', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
-          model_deny_list: ['not/in-catalog', 'openai/gpt-4o'],
+          model_deny_list: ['not/in-catalog', 'openai/gpt-4o:free'],
         }));
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
@@ -709,6 +792,9 @@ describe('organizations settings trpc router', () => {
           model_deny_list: ['not/in-catalog', 'openai/gpt-4.1'],
           model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
         });
+        expect(await auditMessages()).toEqual([
+          'Denied models: openai/gpt-4.1; Allowed models: openai/gpt-4o',
+        ]);
       });
 
       describe('with disable_new_models', () => {
@@ -735,6 +821,9 @@ describe('organizations settings trpc router', () => {
             model_allow_list: ['anthropic/claude-3-opus'],
             model_deny_list: ['openai/gpt-4o', 'openai/gpt-4.1'],
           });
+          expect(await auditMessages()).toEqual([
+            'Denied models: openai/gpt-4o; Allowed models: anthropic/claude-3-opus',
+          ]);
         });
 
         it('does not let repeated saves from a stale form enable a model the policy disabled', async () => {
@@ -831,17 +920,21 @@ describe('organizations settings trpc router', () => {
       it('clears the allow list when there is no snapshot', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['stale/model'],
+          model_deny_list: ['openai/gpt-4.1:free', 'anthropic/claude-3-opus'],
         }));
         const caller = await createCallerForUser(owner.id);
 
         const result = await caller.organizations.settings.updateAllowLists({
           organizationId: allowListOrg.id,
-          model_deny_list: ['openai/gpt-4o'],
+          model_deny_list: ['openai/gpt-4o:free', 'openai/gpt-4.1'],
         });
 
         expect(result.settings.model_allow_list).toBeUndefined();
         const updatedOrg = await getOrganizationById(allowListOrg.id);
         expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list');
+        expect(await auditMessages()).toEqual([
+          'Denied models: openai/gpt-4o; Allowed models: anthropic/claude-3-opus',
+        ]);
       });
     });
   });

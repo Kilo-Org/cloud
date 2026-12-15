@@ -18,9 +18,14 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { AuditDataCollectionTag } from '@kilocode/app-shared/organizations';
+import {
+  modelAllowListChanges,
+  modelSelectionFromSettings,
+} from '@kilocode/app-shared/organizations/model-access';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import {
@@ -69,28 +74,63 @@ const PRIVILEGED_ORGANIZATION_IDS = [
   '03366a2a-b498-498a-8560-98bffe4a0997', // john's local test org
 ] as const;
 
-/**
- * Creates a human-readable diff message for model/provider access changes
- */
+function manualModelAccessDiff(
+  old: OrganizationSettings,
+  next: OrganizationSettings,
+  request: ModelAccessRequest,
+  catalog: ReadonlySet<string> | undefined
+) {
+  if (!catalog || next.model_allow_list === undefined) {
+    // Without a snapshot the writer can only update the legacy deny list.
+    const before = new Set(old.model_deny_list?.map(normalizeModelId));
+    const after = new Set(next.model_deny_list?.map(normalizeModelId));
+    return {
+      denied: [...after].filter(id => !before.has(id)),
+      allowed: [...before].filter(id => !after.has(id)),
+    };
+  }
+
+  // Use the writer's catalog for first initialization and for pending models. An explicit
+  // disable of a pending model prevents auto-enabling it even though it was already off.
+  const before = modelSelectionFromSettings({ ...old, model_allow_list: readModelAllowList(old) }, [
+    ...catalog,
+  ]);
+  const diff = modelAllowListChanges(before, { modelAllowList: next.model_allow_list });
+  if (!diff) return { denied: [], allowed: [] };
+
+  // Saving also classifies unseen models and drops retired ones. Only a form delta can
+  // explicitly enable an unseen model; full-list writers enable only previously seen ones.
+  if (request.kind === 'changes') {
+    const enabled = new Set(request.enable.map(normalizeModelId));
+    const disabled = new Set(request.disable.map(normalizeModelId));
+    return {
+      denied: diff.disable.filter(id => catalog.has(id) && disabled.has(id)),
+      allowed: diff.enable.filter(id => enabled.has(id)),
+    };
+  }
+  const pending = new Set(before.pendingAutoEnable);
+  return {
+    denied: diff.disable.filter(id => catalog.has(id)),
+    allowed: diff.enable.filter(id => !pending.has(id)),
+  };
+}
+
 function createAccessListsDiffMessage(
   oldSettings: OrganizationSettings | undefined,
-  newSettings: OrganizationSettings
+  newSettings: OrganizationSettings,
+  modelRequest: ModelAccessRequest | undefined,
+  catalog: ReadonlySet<string> | undefined
 ): string {
   const changes: string[] = [];
   const old = oldSettings || {};
 
-  if (old.model_deny_list !== newSettings.model_deny_list) {
-    const oldModels = new Set(old.model_deny_list || []);
-    const newModels = new Set(newSettings.model_deny_list || []);
-
-    const added = [...newModels].filter(model => !oldModels.has(model));
-    const removed = [...oldModels].filter(model => !newModels.has(model));
-
-    if (added.length > 0) {
-      changes.push(`Denied models: ${added.join(', ')}`);
+  if (modelRequest) {
+    const { denied, allowed } = manualModelAccessDiff(old, newSettings, modelRequest, catalog);
+    if (denied.length > 0) {
+      changes.push(`Denied models: ${denied.join(', ')}`);
     }
-    if (removed.length > 0) {
-      changes.push(`Allowed models: ${removed.join(', ')}`);
+    if (allowed.length > 0) {
+      changes.push(`Allowed models: ${allowed.join(', ')}`);
     }
   }
 
@@ -615,6 +655,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
 
       const prefetchedCatalog = modelRequest ? await readCurrentModelCatalog(db) : null;
       let previousSettings: OrganizationSettings | undefined;
+      let catalogModelIds: ReadonlySet<string> | undefined;
       const updatedSettings = await db.transaction(async tx => {
         await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
         const settings = await mutateOrganizationSettings(
@@ -641,6 +682,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
                 ? undefined
                 : modelDenyListForUpdateWithoutCatalog(currentSettings, modelRequest);
               if (catalog) {
+                catalogModelIds = catalog.modelIds;
                 const lists = modelAccessListsForUpdate({
                   settings: currentSettings,
                   catalog: catalog.modelIds,
@@ -681,7 +723,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
           details: { id: 'setting.accessLists' },
-          message: createAccessListsDiffMessage(previousSettings, settings),
+          message: createAccessListsDiffMessage(
+            previousSettings,
+            settings,
+            modelRequest,
+            catalogModelIds
+          ),
           organization_id: organizationId,
           tx,
         });

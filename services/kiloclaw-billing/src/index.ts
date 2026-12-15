@@ -23,6 +23,7 @@ import {
 } from './lifecycle.js';
 import { logger, withLogTags, type BillingLogFields } from './logger.js';
 import { bootstrapProvisionSubscription, resolveProvisionEntitlement } from './bootstrap.js';
+import { isNonRetryableSenderCredentialError } from './sender-auth.js';
 
 const BootstrapProvisionSubscriptionSchema = z.object({
   userId: z.string().min(1),
@@ -635,7 +636,13 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
             message.ack();
           } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
+            const nonRetryable = isNonRetryableSenderCredentialError(error);
             const willGoToDlq = message.attempts >= BILLING_QUEUE_MAX_RETRIES;
+            const isCreditRenewalItem = parsed.data.kind === 'credit_renewal_item';
+            // A credit-renewal item must not early-ack on a non-retryable credential error:
+            // it retries until attempts are exhausted, then records its terminal failure, so
+            // auto-top-up replay survives a grant or deployment fix within the retry window.
+            const earlyAckNonRetryable = nonRetryable && !isCreditRenewalItem;
 
             log('error', 'Billing queue message failed', {
               event: 'queue_retry',
@@ -645,12 +652,12 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
               error: errorMessage,
             });
 
-            if (willGoToDlq) {
+            if (willGoToDlq || earlyAckNonRetryable) {
               log('error', 'Billing lifecycle run failed before DLQ', {
                 event: 'run_failed',
                 outcome: 'failed',
                 attempts: message.attempts,
-                willGoToDlq: true,
+                willGoToDlq,
                 error: errorMessage,
               });
 
@@ -681,6 +688,13 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
                   return;
                 }
 
+                message.ack();
+                return;
+              }
+
+              // A denied or misconfigured STS credential cannot succeed on a retry; the next
+              // scheduled sweep re-discovers the work once the grant or deployment is fixed.
+              if (nonRetryable) {
                 message.ack();
                 return;
               }

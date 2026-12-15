@@ -404,7 +404,7 @@ for (const [file, name, command, condition] of [
     'ci.yml',
     'workspace-tests',
     'pnpm --filter "$WORKSPACE" test',
-    "matrix.workspace.name == '@kilocode/harness-sdk'",
+    "matrix.workspace.name == '@kilocode/harness-sdk' && steps.check_cache.outputs.cache-hit != 'true'",
   ],
 ]) {
   test(`${file} ${name} restores the compiler plugin cache after install and before use`, () => {
@@ -476,7 +476,7 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
   ]);
   assert.equal(
     ciJobs['workspace-tests'].steps.find(step => step.uses?.startsWith('actions/cache/save@')).if,
-    "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true'",
+    "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
     'the two savers must not both save in one run'
   );
 });
@@ -484,7 +484,11 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
 // mobile-native-build runs the action once, in `prepare-harness-sdk`, and both
 // platform jobs download its artifact instead; the test below pins that split.
 const harnessBuildGuards = [
-  ['ci.yml', 'lint-trpc', "contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint')"],
+  [
+    'ci.yml',
+    'lint-trpc',
+    "contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.check_cache.outputs.cache-hit != 'true'",
+  ],
   [
     'explorer-ios-release.yml',
     'build',
@@ -1575,7 +1579,28 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.deepEqual(
     job.strategy.matrix.part,
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}',
-    'the four parts still fan out'
+    'the parts still fan out'
+  );
+  const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
+  for (const part of ['wrapper-other-1', 'wrapper-other-2', 'wrapper-other-3']) {
+    assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
+  }
+  assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the single wrapper-other part is gone');
+  const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
+  assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
+  assert.match(
+    other.run,
+    /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/
+  );
+  assert.match(other.run, /awk -v shard="\$SHARD" '\(\(NR - 1\) % 3 \+ 1\) == shard'/);
+});
+
+test('workspace-tests defaults to the medium runner', () => {
+  const step = ciJobs.changes.steps.find(candidate => candidate.id === 'workspaces');
+  assert.match(step.run, /else\s+\(\. \+ \{runner:\$med\}\)/, 'other rows get the 4vCPU runner');
+  assert.equal(
+    ciJobs['workspace-tests']['runs-on'],
+    "${{ matrix.workspace.runner || vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-2404' }}"
   );
 });
 
@@ -1879,18 +1904,22 @@ test('the extension verify job installs the closure its steps read', () => {
   );
 });
 
-// A shard's duration belongs to the Playwright suite, and the workspace install
-// stays under a tenth of it, so a closure install cannot save a tenth of the
-// job. The measured decision leaves this install whole, so only a measurement
-// under this test changes it.
-test('the Chrome e2e shards keep the workspace install and both shards', () => {
+// The Chrome bundle resolves the extension and the workspace packages it
+// imports, so each shard installs that closure and the root project. Six
+// shards cut the single-worker suite's wall time; the shard count must match
+// the `--shard=$SHARD/6` command.
+test('the Chrome e2e shards install the extension closure and run six shards', () => {
   const job = workflows['extension-ci.yml'].jobs['e2e-chrome-shard'];
   assert.equal(
     job.steps.find(step => step.name === 'Install dependencies').run,
-    'pnpm install --frozen-lockfile',
-    'a shard installs the workspace, because the suite sets its duration'
+    "pnpm install --frozen-lockfile --filter 'kilo-extension...' --filter kilocode-monorepo",
+    'a shard installs the extension closure and the root project'
   );
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2], 'both shards still run');
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6], 'six shards run');
+  assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/6)');
+  const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
+  assert.equal(run.env.SHARD, '${{ matrix.shard }}');
+  assert.match(run.run, /--shard="\$SHARD\/6"/);
 });
 
 // The account database job runs the root `drizzle` script, which executes
@@ -1926,6 +1955,11 @@ test('the session-sync Postgres job installs the closure its steps read', () => 
 // suite requires before it changes roles or drops databases.
 test('the UTS Postgres job installs the UTS closure and tests against its service', () => {
   const job = ciJobs['uts-postgres'];
+  assert.equal(job.name, 'uts-postgres (${{ matrix.suite }})');
+  assert.deepEqual(job.strategy, {
+    'fail-fast': false,
+    matrix: { suite: ['identity-store', 'migration-gate'] },
+  });
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
@@ -1951,6 +1985,7 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   const bootstrap = job.steps.find(step => step.name === 'Create the identity-store admin login');
   assert.equal(bootstrap.run, 'pnpm --filter cloudflare-uts db:up');
   assert.equal(bootstrap.env.UTS_PG_CONTAINER, '${{ job.services.postgres.id }}');
+  assert.equal(bootstrap.if, undefined, 'both matrix rows bootstrap the service container');
   const adminUrl = new URL(job.env.UTS_TEST_ADMIN_URL);
   assert.equal(adminUrl.hostname, '127.0.0.1', 'the suite accepts only a loopback host');
   assert.deepEqual(
@@ -1960,9 +1995,15 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   );
   const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
   assert.equal(run.run, 'pnpm --filter cloudflare-uts test:postgres');
+  assert.equal(run.if, "matrix.suite == 'identity-store'");
   const migrationGate = job.steps.find(
     step => step.name === 'Exercise the UTS migration gate over local TLS'
   );
+  assert.equal(migrationGate.if, "matrix.suite == 'migration-gate'");
+  const issuance = job.steps.find(
+    step => step.name === 'Exercise UTS issuance receipts over local HTTP'
+  );
+  assert.equal(issuance.if, "matrix.suite == 'migration-gate'");
   assert.equal(
     migrationGate.env.UTS_PG_CONTAINER,
     '${{ job.services.postgres.id }}',
@@ -1981,6 +2022,29 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     ciJobs.test.needs.includes('uts-postgres'),
     'the required test job fails when the suite fails'
   );
+});
+
+test('the STS db-lease job runs psql through the already-pulled Postgres image', () => {
+  const job = ciJobs['sts-db-lease-postgres'];
+  const wrapper = job.steps.find(step => step.name === 'Install psql wrapper');
+  assert.ok(wrapper, 'the psql wrapper step exists');
+  assert.doesNotMatch(wrapper.run, /apt-get|postgresql-client/, 'no apt package install');
+  assert.match(
+    wrapper.run,
+    /postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9/
+  );
+  assert.equal(
+    job.services.pg17.image,
+    'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9',
+    'the wrapper uses the image the pg17 service already pulled'
+  );
+  assert.match(wrapper.run, /--network host/);
+  assert.match(wrapper.run, /--env-file/);
+  assert.match(wrapper.run, /env \| grep -E '\^\(PG\|KILO_\)'/);
+  assert.match(wrapper.run, /-v "\$GITHUB_WORKSPACE:\$GITHUB_WORKSPACE"/);
+  assert.match(wrapper.run, /-v \/tmp:\/tmp/);
+  assert.match(wrapper.run, /-w "\$PWD"/);
+  assert.match(wrapper.run, /--entrypoint psql/);
 });
 
 // The wiring job reads the root project and executes Wrangler's real config
@@ -2064,11 +2128,15 @@ test('the kilo-app CI consumers install the app closure', () => {
 // reports and the required `test` passes while its steps are skipped.
 test('the extension matrix row defers to extension CI outside the merge queue', () => {
   const gate = "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'";
+  const cached = "steps.check_cache.outputs.cache-hit != 'true'";
   const steps = ciJobs['workspace-tests'].steps;
-  assert.equal(steps.find(step => step.name === 'Install dependencies').if, gate);
+  assert.equal(
+    steps.find(step => step.name === 'Install dependencies').if,
+    `(${gate}) && ${cached}`
+  );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && (${gate})`
+    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && (${gate}) && ${cached}`
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
@@ -2132,7 +2200,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   const mint = workspace.steps.find(step => step.name === 'Run STS mint tests');
   assert.equal(
     mint?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-')"
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
   assert.equal(mint?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.equal(mint?.run, `${workerTest} "test/worker/$SUITE.test.ts"`);
@@ -2140,7 +2208,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   const rest = workspace.steps.find(step => step.name === 'Run remaining STS tests');
   assert.equal(
     rest?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-')"
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
   assert.equal(
     rest?.env.SHARD,
@@ -2154,9 +2222,77 @@ test('the STS suite partitions are in the required test fan-in', () => {
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
   assert.equal(
     node?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node'"
+    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node' && steps.check_cache.outputs.cache-hit != 'true'"
   );
   assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node');
+});
+
+test('the local checks restore and save a content-addressed check cache', () => {
+  const cacheJobs = [
+    ['workspace-tests', 'test'],
+    ['typecheck-groups', 'typecheck'],
+    ['lint-groups', 'lint'],
+    ['typecheck-trpc', 'typecheck'],
+    ['lint-trpc', 'lint'],
+  ];
+  const restoreUse = 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  const saveUse = 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  const keyExpr = '${{ steps.check_key.outputs.key }}';
+  const markerPath = `.ci-check-cache/${keyExpr}.pass`;
+  const miss = "steps.check_cache.outputs.cache-hit != 'true'";
+  for (const [name, kind] of cacheJobs) {
+    const steps = ciJobs[name].steps;
+    const key = steps.find(step => step.id === 'check_key');
+    assert.ok(key, `${name} computes a check cache key`);
+    assert.equal(key.env.CHECK_KIND, kind, `${name} keys the check kind`);
+    assert.match(key.run, /scripts\/ci\/check-cache-key\.mjs/);
+    if (name === 'workspace-tests') {
+      assert.equal(key.env.CHECK_TARGET, '${{ matrix.workspace.name }}');
+      assert.equal(key.env.CHECK_SHARD, "${{ matrix.workspace.suite || '' }}");
+      assert.match(key.run, /--shard "\$CHECK_SHARD"/);
+    } else if (name === 'typecheck-groups' || name === 'lint-groups') {
+      assert.equal(key.env.CHECK_TARGET, '${{ matrix.group }}');
+    } else {
+      assert.equal(key.env.CHECK_TARGET, 'trpc');
+    }
+    const restore = steps.find(step => step.id === 'check_cache');
+    assert.equal(restore.uses, restoreUse, `${name} restores the check cache`);
+    assert.equal(restore.if, "steps.check_key.outputs.cacheable == 'true'");
+    assert.equal(restore.with.path, markerPath);
+    assert.equal(restore.with.key, keyExpr);
+    assert.equal(restore.with['restore-keys'], undefined, `${name} restores the exact key only`);
+    const install = steps.find(step => /^pnpm install --frozen-lockfile\b/.test(step.run ?? ''));
+    assert.ok(install, `${name} installs dependencies`);
+    assert.ok((install.if ?? '').includes(miss), `${name} install is gated on a cache miss`);
+    assert.ok(
+      steps.indexOf(key) < steps.indexOf(restore) && steps.indexOf(restore) < steps.indexOf(install),
+      `${name} computes and restores the cache before install`
+    );
+    const checkRuns = steps.filter(step =>
+      ['Typecheck', 'Lint', 'Run tests', 'Test AWS templates', 'Run STS mint tests'].includes(
+        step.name
+      )
+    );
+    assert.ok(checkRuns.length > 0, `${name} has check steps`);
+    for (const step of checkRuns) {
+      assert.ok((step.if ?? '').includes(miss), `${name} ${step.name} is gated on a cache miss`);
+    }
+    const marker = steps.find(step => step.name === 'Write check cache marker');
+    assert.ok(marker, `${name} writes the check cache marker`);
+    assert.equal(marker.env.CHECK_KEY, keyExpr);
+    assert.match(marker.run, /\.ci-check-cache\/\$\{CHECK_KEY\}\.pass/);
+    const save = steps.find(step => step.uses === saveUse && step.with?.path === markerPath);
+    assert.ok(save, `${name} saves the check cache`);
+    assert.equal(save.with.key, keyExpr);
+    for (const fragment of [
+      'success()',
+      miss,
+      "steps.check_key.outputs.cacheable == 'true'",
+      "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)",
+    ]) {
+      assert.ok(save.if.includes(fragment), `${name} save condition includes ${fragment}`);
+    }
+  }
 });
 
 // A selection document from scripts/affected-workspaces.mjs, as the root script

@@ -232,7 +232,7 @@ jobs:
         run: pnpm --filter kilo-extension verify
 
   # Chrome end-to-end tests. The Playwright suite runs one worker at a time, so it
-  # is split into two shard jobs; the `e2e-chrome` job below reports their
+  # is split into six shard jobs; the `e2e-chrome` job below reports their
   # combined result under the check name this workflow has always published.
   #
   # `--shard` divides the suite by whole test file, so the shards do not hold the
@@ -255,11 +255,11 @@ jobs:
   e2e-chrome-shard:
     needs: changes
     if: needs.changes.outputs.extension_e2e == 'true'
-    name: e2e-chrome (${{ matrix.shard }}/2)
+    name: e2e-chrome (${{ matrix.shard }}/6)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5, 6]
     # The suite drives one browser and one Node process, so it does not use the
     # large runner the single job used: measured end to end, the heavier shard
     # takes the same time on 4 vCPU. The pinned Playwright has a Chromium
@@ -286,12 +286,11 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # The whole workspace is installed here on purpose. The Playwright suite
-      # sets this job's duration, and the install is under a tenth of it, so a
-      # closure install cannot save a tenth of this job's wall time. Measured on
-      # this workflow; revisit when the install, not the suite, dominates a shard.
+      # The bundle resolves the extension and the workspace packages it imports,
+      # so install only that closure and the root project. Widen the filter when
+      # a step here imports a workspace outside it.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --filter 'kilo-extension...' --filter kilocode-monorepo
 
       # Builds the bundle the shard loads, with the analytics key the analytics
       # specs need at build time. A build failure fails this shard before the
@@ -327,7 +326,7 @@ jobs:
       - name: Run Chrome e2e shard
         env:
           SHARD: ${{ matrix.shard }}
-        run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/2"
+        run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/6"
 
       # One artifact name per shard: two uploads under one name collide.
       - name: Upload Playwright report on failure

@@ -263,7 +263,7 @@ export function isModuleSpecifier(text, index) {
 
 // [file, repository path, read as a path] for every quoted relative path in
 // workspace sources. The last item is false for a module specifier.
-function relativeReferences(dirs) {
+export function relativeReferences(dirs) {
   let out = '';
   try {
     out = git(

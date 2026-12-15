@@ -166,7 +166,7 @@ jobs:
           typecheck_groups_non_trpc=$(jq -c '[.typecheck_groups[] | select(. != "trpc")]' <<< "$groups")
           lint_groups_non_trpc=$(jq -c '[.lint_groups[] | select(. != "trpc")]' <<< "$groups")
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
-            ["unit", "workers-1", "workers-2", "workers-3", "wrapper-process", "wrapper-other", "other"] as $all |
+            ["unit", "workers-1", "workers-2", "workers-3", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "other"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
               | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit" else $all[] end
@@ -246,7 +246,7 @@ jobs:
               elif ($heavy | index($n)) != null then
                 (. + {runner:$large})
               else
-                .
+                (. + {runner:$med})
               end
             ]' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -497,31 +497,75 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: Compute check cache key
+        id: check_key
+        env:
+          CHECK_KIND: typecheck
+          CHECK_TARGET: ${{ matrix.group }}
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+        run: node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore check cache
+        id: check_cache
+        if: steps.check_key.outputs.cacheable == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
+
+      - name: Setup pnpm
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/pnpm-store
+
       - name: Install dependencies
+        if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
 
       # The harness-sdk row of workspace-tests saves the compiled plugin; this
       # group only reads it, so a skipped saver costs a compile, never a failure.
       - name: Restore compiler plugins
+        if: steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/ttsc-plugin-cache
 
       - name: Typecheck
+        if: steps.check_cache.outputs.cache-hit != 'true'
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
           GOMEMLIMIT: 'off'
         run: scripts/typecheck-all.sh --group "$GROUP"
+
+      - name: Write check cache marker
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true'
+        env:
+          CHECK_KEY: ${{ steps.check_key.outputs.key }}
+        run: |
+          mkdir -p .ci-check-cache
+          : > ".ci-check-cache/${CHECK_KEY}.pass"
+
+      - name: Save check cache
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
 
   # The trpc typecheck row: the extension group, the only typecheck row that
   # reads the trpc-declarations artifact. `always()` makes a failed producer
@@ -540,23 +584,44 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: Compute check cache key
+        id: check_key
+        env:
+          CHECK_KIND: typecheck
+          CHECK_TARGET: trpc
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+        run: node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore check cache
+        id: check_cache
+        if: steps.check_key.outputs.cacheable == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
+
+      - name: Setup pnpm
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/pnpm-store
+
       - name: Install dependencies
+        if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
 
       # The harness-sdk row of workspace-tests saves the compiled plugin; this
       # group only reads it, so a skipped saver costs a compile, never a failure.
       - name: Restore compiler plugins
+        if: steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/ttsc-plugin-cache
 
       - name: Download tRPC declarations
@@ -566,11 +631,34 @@ jobs:
           path: packages/trpc/dist
 
       - name: Typecheck
+        if: steps.check_cache.outputs.cache-hit != 'true'
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           # The download above is the build, so the script must not rebuild it.
           KILO_TYPECHECK_TRPC_BUILT: '1'
         run: scripts/typecheck-all.sh --group trpc
+
+      - name: Write check cache marker
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true'
+        env:
+          CHECK_KEY: ${{ steps.check_key.outputs.key }}
+        run: |
+          mkdir -p .ci-check-cache
+          : > ".ci-check-cache/${CHECK_KEY}.pass"
+
+      - name: Save check cache
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
 
   # Required check. Skipped groups (nothing affected) pass; a failed or
   # cancelled group fails this job.
@@ -606,25 +694,68 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: Compute check cache key
+        id: check_key
+        env:
+          CHECK_KIND: lint
+          CHECK_TARGET: ${{ matrix.group }}
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+        run: node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore check cache
+        id: check_cache
+        if: steps.check_key.outputs.cacheable == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
+
+      - name: Setup pnpm
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/pnpm-store
+
       - name: Install dependencies
+        if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Lint
+        if: steps.check_cache.outputs.cache-hit != 'true'
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
         run: scripts/lint-all.sh --group "$GROUP"
+
+      - name: Write check cache marker
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true'
+        env:
+          CHECK_KEY: ${{ steps.check_key.outputs.key }}
+        run: |
+          mkdir -p .ci-check-cache
+          : > ".ci-check-cache/${CHECK_KEY}.pass"
+
+      - name: Save check cache
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
 
   # The trpc lint row: the extension sources lint against the built tRPC types,
   # and the only lint row that reads the trpc-declarations artifact. `always()`
@@ -643,18 +774,38 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: Compute check cache key
+        id: check_key
+        env:
+          CHECK_KIND: lint
+          CHECK_TARGET: trpc
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+        run: node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore check cache
+        id: check_cache
+        if: steps.check_key.outputs.cacheable == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
+
+      - name: Setup pnpm
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/pnpm-store
+
       - name: Install dependencies
+        if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Download tRPC declarations
@@ -665,13 +816,36 @@ jobs:
 
       # A full lint also covers apps/mobile, which needs the harness SDK build.
       - name: Restore or build the harness SDK
-        if: contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint')
+        if: contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/harness-sdk-build
 
       - name: Lint
+        if: steps.check_cache.outputs.cache-hit != 'true'
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
         run: scripts/lint-all.sh --group trpc
+
+      - name: Write check cache marker
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true'
+        env:
+          CHECK_KEY: ${{ steps.check_key.outputs.key }}
+        run: |
+          mkdir -p .ci-check-cache
+          : > ".ci-check-cache/${CHECK_KEY}.pass"
+
+      - name: Save check cache
+        if: >-
+          success() &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
 
   # Required check. Skipped groups (nothing affected) pass; a failed or
   # cancelled group fails this job.
@@ -1344,12 +1518,24 @@ jobs:
         working-directory: services/cloud-agent-next/wrapper
         run: bun test ./src/control-plane/process.test.ts
 
-      # Every other wrapper test file, in bun's own discovery order: some
-      # files mock modules for the whole process, so the order matters.
+      # Every other wrapper test file, partitioned deterministically across
+      # three parts so the largest files no longer set the row's duration.
       - name: Run the other wrapper tests
-        if: matrix.part == 'wrapper-other'
+        if: startsWith(matrix.part, 'wrapper-other-')
         working-directory: services/cloud-agent-next/wrapper
-        run: bun test src --path-ignore-patterns='**/control-plane/process.test.ts'
+        env:
+          SHARD: ${{ matrix.part == 'wrapper-other-1' && '1' || matrix.part == 'wrapper-other-2' && '2' || '3' }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(
+            find src -name '*.test.ts' ! -name 'process.test.ts' | sort |
+              awk -v shard="$SHARD" '((NR - 1) % 3 + 1) == shard'
+          )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no wrapper tests assigned to shard $SHARD"
+            exit 0
+          fi
+          bun test "${files[@]}"
 
       - name: Run Cloud Agent Postgres aggregate tests
         if: matrix.part == 'other'
@@ -1529,6 +1715,11 @@ jobs:
   uts-postgres:
     needs: changes
     if: needs.changes.outputs.uts == 'true'
+    name: uts-postgres (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [identity-store, migration-gate]
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
@@ -1590,9 +1781,11 @@ jobs:
         run: pnpm --filter cloudflare-uts db:up
 
       - name: Run UTS identity-store tests
+        if: matrix.suite == 'identity-store'
         run: pnpm --filter cloudflare-uts test:postgres
 
       - name: Exercise the UTS migration gate over local TLS
+        if: matrix.suite == 'migration-gate'
         env:
           UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
@@ -1602,6 +1795,7 @@ jobs:
           pnpm --filter cloudflare-uts test:migration-gate
 
       - name: Exercise UTS issuance receipts over local HTTP
+        if: matrix.suite == 'migration-gate'
         env:
           UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
           UTS_E2E_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
@@ -1673,8 +1867,28 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      - name: Install PostgreSQL client
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      # Reuse the postgres image already pulled for the pg17 service instead of
+      # apt-installing a client. The wrapper forwards PG* and KILO_* env vars and
+      # mounts the workspace and /tmp so `psql -f <sql-file>` resolves both
+      # repository and temporary files.
+      - name: Install psql wrapper
+        run: |
+          sudo tee /usr/local/bin/psql >/dev/null <<'PSQL'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          image='postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9'
+          env_file=$(mktemp)
+          trap 'rm -f "$env_file"' EXIT
+          env | grep -E '^(PG|KILO_)' > "$env_file" || true
+          docker run --rm -i --network host \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+            -v /tmp:/tmp \
+            -w "$PWD" \
+            --env-file "$env_file" \
+            --entrypoint psql \
+            "$image" "$@"
+          PSQL
+          sudo chmod 0755 /usr/local/bin/psql
 
       - name: Install dependencies
         run: >-
@@ -1739,23 +1953,48 @@ jobs:
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
     name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
-    runs-on: ${{ matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ matrix.workspace.runner || vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
+
+      - name: Compute check cache key
+        id: check_key
+        env:
+          CHECK_KIND: test
+          CHECK_TARGET: ${{ matrix.workspace.name }}
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+          CHECK_SHARD: ${{ matrix.workspace.suite || '' }}
+        run: |
+          args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
+          if [ -n "$CHECK_SHARD" ]; then
+            args+=(--shard "$CHECK_SHARD")
+          fi
+          node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore check cache
+        id: check_cache
+        if: steps.check_key.outputs.cacheable == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}
+
+      - name: Setup pnpm
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        if: steps.check_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/pnpm-store
 
       # A full install: several workspace suites import other workspaces
       # without declaring them (kiloclaw reaches kiloclaw-billing and
@@ -1768,7 +2007,9 @@ jobs:
       # behind its own install. The row stays in the matrix so the check keeps
       # reporting on every run, and a skipped step passes the required `test`.
       - name: Install dependencies
-        if: matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'
+        if: >-
+          (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
+          steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
 
       # The harness SDK's own vitest run compiles the typia plugin through
@@ -1777,7 +2018,7 @@ jobs:
       # this matrix: its sharded suite runs in kilo-app CI.
       - name: Restore compiler plugins
         id: plugins
-        if: matrix.workspace.name == '@kilocode/harness-sdk'
+        if: matrix.workspace.name == '@kilocode/harness-sdk' && steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/ttsc-plugin-cache
 
       - name: Run tests
@@ -1785,40 +2026,41 @@ jobs:
           matrix.workspace.name != 'cloudflare-sts' &&
           matrix.workspace.name != 'cloudflare-uts' &&
           matrix.workspace.name != 'auto-routing-benchmark' &&
-          (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group')
+          (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
+          steps.check_cache.outputs.cache-hit != 'true'
         env:
           WORKSPACE: ${{ matrix.workspace.name }}
         run: pnpm --filter "$WORKSPACE" test
 
       - name: Test AWS templates
-        if: matrix.workspace.name == '@kilocode/github-egress'
+        if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter @kilocode/github-egress test:aws-templates
 
       - name: Run STS mint tests
-        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-')
+        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
           SUITE: ${{ matrix.workspace.suite }}
         run: pnpm --filter cloudflare-sts run test:workers "test/worker/$SUITE.test.ts"
 
       - name: Run remaining STS tests
-        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-')
+        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
           SHARD: ${{ matrix.workspace.suite == 'rest-1' && '1' || matrix.workspace.suite == 'rest-2' && '2' || matrix.workspace.suite == 'rest-3' && '3' || '4' }}
         run: |
           pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/4"
 
       - name: Run STS repo and runtime tests
-        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node'
+        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter cloudflare-sts run test:node
 
       - name: Run UTS Worker test shards
-        if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-')
+        if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
           SHARD: ${{ matrix.workspace.suite == 'shard-1' && '1' || matrix.workspace.suite == 'shard-2' && '2' || matrix.workspace.suite == 'shard-3' && '3' || '4' }}
         run: pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/4"
 
       - name: Run UTS repo, script, and unit tests
-        if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script'
+        if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script' && steps.check_cache.outputs.cache-hit != 'true'
         run: |
           if jq -e '.scripts["test:unit"]' services/uts/package.json >/dev/null; then
             pnpm --filter cloudflare-uts run test:unit
@@ -1826,19 +2068,19 @@ jobs:
           pnpm --filter cloudflare-uts run test:repo && pnpm --filter cloudflare-uts run test:script
 
       - name: Run auto-routing-benchmark vitest shards
-        if: matrix.workspace.name == 'auto-routing-benchmark' && startsWith(matrix.workspace.suite, 'vitest-')
+        if: matrix.workspace.name == 'auto-routing-benchmark' && startsWith(matrix.workspace.suite, 'vitest-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
           SHARD: ${{ matrix.workspace.suite == 'vitest-2' && '2' || '1' }}
         run: pnpm --filter auto-routing-benchmark exec vitest run --shard="$SHARD/2"
 
       - name: Run auto-routing-benchmark deploy and Python tests
-        if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'deploy-python'
+        if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'deploy-python' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter auto-routing-benchmark run test:deploy && pnpm --filter auto-routing-benchmark run test:python
 
       # Stores what the run compiled, unless this run selected the harness-sdk
       # job, which stores it then.
       - name: Save compiler plugins
-        if: matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true'
+        if: matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && steps.check_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: node_modules/.cache/ttsc/plugins
@@ -1851,5 +2093,29 @@ jobs:
       # change that still selects this row, where it is the only place the file
       # runs.
       - name: Test native heartbeat attachment compatibility
-        if: matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true'
+        if: matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter cloudflare-session-ingest run test:integration test/integration/user-connection-attachment.test.ts
+
+      - name: Write check cache marker
+        if: >-
+          success() &&
+          (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true'
+        env:
+          CHECK_KEY: ${{ steps.check_key.outputs.key }}
+        run: |
+          mkdir -p .ci-check-cache
+          : > ".ci-check-cache/${CHECK_KEY}.pass"
+
+      - name: Save check cache
+        if: >-
+          success() &&
+          (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
+          steps.check_cache.outputs.cache-hit != 'true' &&
+          steps.check_key.outputs.cacheable == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
+          key: ${{ steps.check_key.outputs.key }}

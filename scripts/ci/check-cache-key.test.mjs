@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = fileURLToPath(new URL('./check-cache-key.mjs', import.meta.url));
+const GIT_ENV = {
+  GIT_AUTHOR_NAME: 'check-cache-key-test',
+  GIT_AUTHOR_EMAIL: 'check-cache-key-test@example.com',
+  GIT_COMMITTER_NAME: 'check-cache-key-test',
+  GIT_COMMITTER_EMAIL: 'check-cache-key-test@example.com',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+};
+
+function createRepo(t) {
+  const root = mkdtempSync(join(tmpdir(), 'check-cache-key-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync('git', args, {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, ...GIT_ENV },
+    }).trim();
+  git('init', '-q');
+  const write = (path, content) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  };
+  const commit = message => {
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  return { root, write, commit };
+}
+
+function seedFixture(repo) {
+  repo.write('package.json', JSON.stringify({ name: 'fixture-root', private: true }) + '\n');
+  repo.write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n  - services/*\n');
+  repo.write('.nvmrc', '24\n');
+  repo.write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
+  repo.write(
+    'packages/a/package.json',
+    JSON.stringify({ name: '@t/a', scripts: { test: 'true' } }) + '\n'
+  );
+  repo.write('packages/a/src/index.ts', 'export const a = 1;\n');
+  repo.write(
+    'packages/b/package.json',
+    JSON.stringify({ name: '@t/b', dependencies: { '@t/a': 'workspace:*' } }) + '\n'
+  );
+  repo.write('packages/b/src/index.ts', 'export const b = 1;\n');
+  repo.write(
+    'packages/unrelated/package.json',
+    JSON.stringify({ name: '@t/unrelated', scripts: { test: 'true' } }) + '\n'
+  );
+  repo.write('packages/unrelated/src/index.ts', 'export const unrelated = 1;\n');
+  repo.write('packages/peer/package.json', JSON.stringify({ name: '@t/peer' }) + '\n');
+  repo.write('packages/peer/src/shared.ts', 'export const peer = 1;\n');
+  repo.write('root-input.txt', 'root v1\n');
+  repo.write('services/reader/package.json', JSON.stringify({ name: 'reader' }) + '\n');
+  repo.write(
+    'services/reader/src/index.ts',
+    [
+      "import { peer } from '../../../packages/peer/src/shared';",
+      "import root from '../../../root-input.txt';",
+      'export const value = [peer, root];',
+      '',
+    ].join('\n')
+  );
+  repo.write('apps/web/package.json', JSON.stringify({ name: 'web' }) + '\n');
+  repo.write('apps/web/src/index.ts', 'export const web = 1;\n');
+  repo.write(
+    'apps/extension/package.json',
+    JSON.stringify({ name: 'kilo-extension', dependencies: { '@t/a': 'workspace:*' } }) + '\n'
+  );
+  repo.write('apps/extension/src/index.ts', 'export const extension = 1;\n');
+  repo.write('apps/mobile/package.json', JSON.stringify({ name: 'kilo-app' }) + '\n');
+  repo.write('apps/mobile/src/index.ts', 'export const mobile = 1;\n');
+}
+
+function run(root, args) {
+  const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env },
+  });
+  assert.equal(result.status, 0, `script failed: ${result.stderr}`);
+  const lines = result.stdout.trim().split('\n');
+  const output = {};
+  for (const line of lines) {
+    const index = line.indexOf('=');
+    assert.ok(index > 0, `unexpected output line: ${line}`);
+    output[line.slice(0, index)] = line.slice(index + 1);
+  }
+  return output;
+}
+
+const argsFor = (target, kind = 'test', extra = []) => [
+  '--kind',
+  kind,
+  '--target',
+  target,
+  '--os',
+  'Linux',
+  '--arch',
+  'X64',
+  ...extra,
+];
+
+test('the key is deterministic for identical inputs', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const args = argsFor('@t/b');
+  const first = run(repo.root, args);
+  const second = run(repo.root, args);
+  assert.equal(first.cacheable, 'true');
+  assert.equal(second.cacheable, 'true');
+  assert.equal(first.key, second.key);
+  assert.match(first.key, /^ci-check-v1-test-t-b-[0-9a-f]{32}$/);
+});
+
+test('the key changes with the target closure and root inputs, not unrelated leaves', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const args = argsFor('@t/b');
+  const base = run(repo.root, args).key;
+
+  repo.write('packages/unrelated/src/index.ts', 'export const unrelated = 2;\n');
+  repo.commit('unrelated');
+  assert.equal(run(repo.root, args).key, base, 'an unrelated leaf keeps the key');
+
+  repo.write('packages/a/src/index.ts', 'export const a = 2;\n');
+  repo.commit('transitive dependency');
+  const dependencyChanged = run(repo.root, args).key;
+  assert.notEqual(dependencyChanged, base, 'a transitive dependency changes the key');
+
+  repo.write('packages/b/src/index.ts', 'export const b = 2;\n');
+  repo.commit('target');
+  const targetChanged = run(repo.root, args).key;
+  assert.notEqual(targetChanged, dependencyChanged, 'the target tree changes the key');
+
+  repo.write('.nvmrc', '22\n');
+  repo.commit('.nvmrc');
+  const nvmrcChanged = run(repo.root, args).key;
+  assert.notEqual(nvmrcChanged, targetChanged, '.nvmrc changes the key');
+
+  repo.write('pnpm-lock.yaml', "lockfileVersion: '9.1'\n");
+  repo.commit('lockfile');
+  assert.notEqual(run(repo.root, args).key, nvmrcChanged, 'pnpm-lock.yaml changes the key');
+});
+
+test('the shard is part of the key', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const base = run(repo.root, argsFor('@t/b')).key;
+  const one = run(repo.root, argsFor('@t/b', 'test', ['--shard', 'rest-1'])).key;
+  const two = run(repo.root, argsFor('@t/b', 'test', ['--shard', 'rest-2'])).key;
+  assert.notEqual(one, base);
+  assert.notEqual(one, two);
+});
+
+test('relative cross-workspace reads and root reads join the closure', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const args = argsFor('reader');
+  const base = run(repo.root, args).key;
+
+  repo.write('packages/peer/src/shared.ts', 'export const peer = 2;\n');
+  repo.commit('relative workspace read');
+  const peerChanged = run(repo.root, args).key;
+  assert.notEqual(peerChanged, base, 'a relative workspace read changes the key');
+
+  repo.write('root-input.txt', 'root v2\n');
+  repo.commit('root read');
+  const rootChanged = run(repo.root, args).key;
+  assert.notEqual(rootChanged, peerChanged, 'a root file read changes the key');
+
+  repo.write('packages/unrelated/src/index.ts', 'export const unrelated = 3;\n');
+  repo.commit('unrelated');
+  assert.equal(run(repo.root, args).key, rootChanged, 'an unrelated leaf keeps the key');
+});
+
+test('group targets hash every workspace in the group', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+
+  const webArgs = argsFor('web', 'typecheck');
+  const packagesArgs = argsFor('packages', 'typecheck');
+  const restArgs = argsFor('rest', 'lint');
+  const trpcLintArgs = argsFor('trpc', 'lint');
+  const webBase = run(repo.root, webArgs).key;
+  const packagesBase = run(repo.root, packagesArgs).key;
+  const restBase = run(repo.root, restArgs).key;
+  const trpcLintBase = run(repo.root, trpcLintArgs).key;
+
+  repo.write('apps/web/src/index.ts', 'export const web = 2;\n');
+  repo.commit('web');
+  assert.notEqual(run(repo.root, webArgs).key, webBase, 'web group hashes apps/web');
+  assert.equal(run(repo.root, packagesArgs).key, packagesBase, 'packages excludes apps/web');
+  const restAfterWeb = run(repo.root, restArgs).key;
+  assert.notEqual(restAfterWeb, restBase, 'rest lint hashes apps/web');
+
+  repo.write('apps/mobile/src/index.ts', 'export const mobile = 2;\n');
+  repo.commit('mobile');
+  assert.equal(run(repo.root, restArgs).key, restAfterWeb, 'rest lint excludes apps/mobile');
+  assert.notEqual(run(repo.root, trpcLintArgs).key, trpcLintBase, 'trpc lint includes apps/mobile');
+
+  repo.write('packages/unrelated/src/index.ts', 'export const unrelated = 4;\n');
+  repo.commit('unrelated');
+  assert.notEqual(run(repo.root, restArgs).key, restAfterWeb, 'rest lint hashes its workspaces');
+});
+
+test('an unresolved target or missing git object fails open', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+
+  const unknown = run(repo.root, argsFor('does-not-exist'));
+  assert.equal(unknown.cacheable, 'false');
+  assert.equal(unknown.key, '');
+
+  const badDirs = run(repo.root, argsFor('@t/b', 'test', ['--dirs', '["missing"]']));
+  assert.equal(badDirs.cacheable, 'false');
+  assert.equal(badDirs.key, '');
+
+  repo.write('packages/untracked/package.json', JSON.stringify({ name: '@t/untracked' }) + '\n');
+  const untracked = run(repo.root, argsFor('@t/untracked'));
+  assert.equal(untracked.cacheable, 'false');
+  assert.equal(untracked.key, '');
+});

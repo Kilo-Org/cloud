@@ -735,21 +735,20 @@ the old table, by a scheduled job, not a migration or a manual script.
 **The job.** A `microdollar-usage-v2-history-copy` cron in `apps/web`, like
 `usage-hourly-rollup`:
 
-- It runs every few minutes, under `withCronRunLock`, and stops starting work
-  when its time budget, below `maxDuration`, runs out. The next run continues.
+- It runs every few minutes, under `withCronRunLock`. Its time budget is well
+  below `maxDuration`, for example half, and it starts a step only when that
+  step's statements fit comfortably in the time left. The next run continues.
 - Its state lives in a small progress table added by a Phase 5 migration: an
   `enabled` switch, off by default, the month in progress, its step, the last
   loaded `created_at` range, the old tables' write counters and row counts when
   the month started, and the verification results.
 - Each run reads `enabled` from the table, so an operator can pause or resume
   the job with one `UPDATE`, without a deploy.
-- **Serialization.** Only the Redis run lock keeps runs apart. Today
+- **Serialization.** The Redis run lock keeps runs apart. Today
   `withCronRunLock` runs the job unlocked when Redis is unreachable, so it gets
-  an option to skip the run instead; the next run tries again. Its TTL is
-  above `maxDuration` plus the statement timeout, so a killed run's last
-  statement has ended before the lock frees. Each step commits its progress in
-  the same transaction as its work, so a killed run loses nothing and the next
-  run resumes where it stopped.
+  an option to skip the run instead; the next run tries again. Each step
+  commits its progress in the same transaction as its work, so the next run
+  resumes where the last one stopped.
 - Every statement is bounded so it finishes well inside one run. A run skips
   its work while replica replay lag is above a threshold.
 - It stops at the attach. Lowering `B` stays a deploy, after the post-attach

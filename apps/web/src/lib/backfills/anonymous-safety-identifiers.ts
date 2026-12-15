@@ -1,4 +1,4 @@
-import { asc, desc, eq, gt, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, lt } from 'drizzle-orm';
 import { anonymous_safety_identifiers as identifiers, http_ip } from '@kilocode/db';
 import {
   generateOpenRouterDownstreamSafetyIdentifier,
@@ -9,6 +9,7 @@ import { getAnonymousUserId } from '@kilocode/web-shared/lib/anonymous/ip-rate-l
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { ANONYMOUS_SAFETY_CURSOR } from '@kilocode/web-shared/lib/redis-keys';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { BACKFILL_BATCH_SIZE, BACKFILL_BATCHES_PER_REQUEST } from './batch';
 
 function identifiersForIp(id: number, ip: string) {
@@ -23,14 +24,20 @@ function identifiersForIp(id: number, ip: string) {
   };
 }
 
-// Bound the source page, not just the missing rows: a fully indexed table should be cheap to check.
-async function fillPage(direction: 'new' | 'history', boundary: number) {
+// With a checkpoint, page over the source index. Without one, skip indexed rows in SQL so
+// repeated runs can reach older gaps even when Redis stays unavailable for the entire backfill.
+async function fillPage(direction: 'new' | 'history' | 'missing', boundary: number) {
   const id = http_ip.http_ip_id;
   const rows = await db
     .select({ id, ip: http_ip.http_ip, indexed: identifiers.http_ip_id })
     .from(http_ip)
     .leftJoin(identifiers, eq(identifiers.http_ip_id, id))
-    .where(direction === 'new' ? gt(id, boundary) : boundary ? lt(id, boundary) : undefined)
+    .where(
+      and(
+        direction === 'new' ? gt(id, boundary) : boundary ? lt(id, boundary) : undefined,
+        direction === 'missing' ? isNull(identifiers.http_ip_id) : undefined
+      )
+    )
     .orderBy(direction === 'new' ? asc(id) : desc(id))
     .limit(BACKFILL_BATCH_SIZE);
 
@@ -50,10 +57,20 @@ async function fillPage(direction: 'new' | 'history', boundary: number) {
   };
 }
 
+async function readCheckpoint() {
+  try {
+    const redis = await getDeferredRedisClient();
+    const stored = await redis.get<string>(ANONYMOUS_SAFETY_CURSOR);
+    return { redis, cursor: /^(backfill|recheck):(\d{1,10}):(\d{1,10})$/.exec(stored ?? '') };
+  } catch {
+    warnExceptInTest('Anonymous safety identifier checkpoint unavailable; using PostgreSQL');
+    return null;
+  }
+}
+
 export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
-  const redis = await getDeferredRedisClient();
-  const stored = await redis.get<string>(ANONYMOUS_SAFETY_CURSOR);
-  const cursor = /^(backfill|recheck):(\d{1,10}):(\d{1,10})$/.exec(stored ?? '');
+  let cache = await readCheckpoint();
+  const cursor = cache?.cursor;
   // A lost checkpoint must replay at backfill speed, even across pages already indexed.
   const rechecking = cursor?.[1] === 'recheck';
   let before = Number(cursor?.[2] ?? 0);
@@ -65,7 +82,9 @@ export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
   let sweepComplete = false;
   for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
     if (Date.now() >= deadlineAt) break;
-    const page = catchingUp ? await fillPage('new', newest) : await fillPage('history', before);
+    const page = catchingUp
+      ? await fillPage('new', newest)
+      : await fillPage(!cache || (!cursor && i === 0) ? 'missing' : 'history', before);
     processed += page.processed;
     if (catchingUp) {
       newest = page.last ?? newest;
@@ -74,9 +93,22 @@ export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
       sweepComplete = !page.full;
       before = page.full ? (page.last ?? 0) : 0;
     }
-    const phase = rechecking || sweepComplete ? 'recheck' : 'backfill';
-    const checkpoint = `${phase}:${before}:${newest}`;
-    await redis.set(ANONYMOUS_SAFETY_CURSOR, checkpoint, { ex: 7 * 24 * 60 * 60 });
+    if (cache) {
+      const phase = rechecking || sweepComplete ? 'recheck' : 'backfill';
+      try {
+        await cache.redis.set(ANONYMOUS_SAFETY_CURSOR, `${phase}:${before}:${newest}`, {
+          ex: 7 * 24 * 60 * 60,
+        });
+      } catch {
+        warnExceptInTest('Anonymous safety identifier checkpoint write failed; using PostgreSQL');
+        // The stored checkpoint may be stale. Check the entire missing set, including newer IPs.
+        cache = null;
+        catchingUp = false;
+        sweepComplete = false;
+        before = 0;
+        continue;
+      }
+    }
     if (sweepComplete || (rechecking && !catchingUp && page.processed === 0)) break;
     if (!page.full) catchingUp = false;
   }

@@ -9,11 +9,10 @@ let cursor: string | null;
 const checkpoint = jest.fn(async (_key: string, value: string) => {
   cursor = value;
 });
+const readCursor = jest.fn(async () => cursor);
+const connect = jest.fn(async () => ({ get: readCursor, set: checkpoint }));
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  getDeferredRedisClient: async () => ({
-    get: async () => cursor,
-    set: checkpoint,
-  }),
+  getDeferredRedisClient: () => connect(),
 }));
 
 beforeEach(async () => {
@@ -55,21 +54,40 @@ it('finishes a burst larger than the run budget before completing the older swee
   expect(await db.select().from(identifiers)).toHaveLength(15);
 });
 
-it('replays indexed pages at full speed after interruption or cursor loss', async () => {
+it('keeps filling gaps after a failed checkpoint write and a lost cursor', async () => {
   await insertIps(1, 2, 3, 4, 5, 6, 7);
   checkpoint
     .mockImplementationOnce(async (_key, value) => {
       cursor = value;
     })
     .mockRejectedValueOnce(new Error('checkpoint failed'));
-  await expect(run()).rejects.toThrow('checkpoint failed');
+  expect(await run()).toEqual({ processed: 6, sweepComplete: false });
   expect(cursor).toBe('backfill:6:7');
-  expect(await db.select().from(identifiers)).toHaveLength(4);
   cursor = null;
-  expect(await run()).toEqual({ processed: 2, sweepComplete: false });
   expect(await run()).toEqual({ processed: 1, sweepComplete: true });
   expect(await db.select().from(identifiers)).toHaveLength(7);
 });
+
+it.each(['connect', 'read', 'write'] as const)(
+  'converges across runs when Redis %s stays unavailable',
+  async failure => {
+    await insertIps(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+    // A readable but unwritable cache can keep returning the same stale high-water mark.
+    cursor = 'recheck:2:13';
+    for (let i = 0; i < 4; i++) {
+      const error = new Error('Redis unavailable');
+      if (failure === 'connect') connect.mockRejectedValueOnce(error);
+      if (failure === 'read') readCursor.mockRejectedValueOnce(error);
+      if (failure === 'write') checkpoint.mockRejectedValueOnce(error);
+      const result = await run();
+      expect(result.processed).toBeLessThanOrEqual(6);
+      if (result.sweepComplete) break;
+    }
+    expect(await db.select().from(identifiers)).toHaveLength(13);
+    await insertIps(14);
+    expect(await run()).toEqual({ processed: 1, sweepComplete: true });
+  }
+);
 
 it('does not advance or store partial hashes when configuration is missing', async () => {
   await insertIps(1, 2);

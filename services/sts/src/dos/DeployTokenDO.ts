@@ -2311,8 +2311,11 @@ export class DeployTokenDO extends DurableObject<Env> {
    * since that list. Such a route is expected only when one live token intends both its Worker
    * (`intendedScripts`) and its pattern (`intendedRoutes`), so a new or changed pattern that sends
    * traffic to an intended Worker counts too, and so does one token's pattern pointed at another
-   * token's Worker. A removed route, or one changed to run no Worker, counts unless one live
-   * token intended its previous (pattern, script) — a teardown of a token's own route.
+   * token's Worker. A changed existing route is expected only when the same live token also
+   * intended its previous (script, pattern), so taking over another service's route or a scriptless
+   * route counts even to an intended (script, pattern). A removed route, or one changed to run no
+   * Worker at its previous pattern, counts unless one live token intended its previous
+   * (pattern, script) — a teardown of a token's own route.
    */
   async #auditUnexpectedRoutes(
     routeDiffs: Map<string, ZoneRouteDiff>,
@@ -2327,13 +2330,13 @@ export class DeployTokenDO extends DurableObject<Env> {
       since: number | undefined;
       live: LiveWindow[];
     }[] = [];
-    const intends = (live: LiveWindow[], script: string | null, pattern: string): boolean =>
+    const windowIntends = (window: LiveWindow, script: string | null, pattern: string): boolean =>
       script !== null &&
-      live.some(window =>
-        window.routesByScript !== null
-          ? (window.routesByScript.get(script)?.includes(pattern) ?? false)
-          : window.intended.includes(script) && window.routes.includes(pattern)
-      );
+      (window.routesByScript !== null
+        ? (window.routesByScript.get(script)?.includes(pattern) ?? false)
+        : window.intended.includes(script) && window.routes.includes(pattern));
+    const intends = (live: LiveWindow[], script: string | null, pattern: string): boolean =>
+      live.some(window => windowIntends(window, script, pattern));
     for (const { zone, since, existing, changed, removed } of routeDiffs.values()) {
       const live = windows.filter(
         window => window.zones.includes(zone) && (since === undefined || window.to >= since)
@@ -2342,8 +2345,22 @@ export class DeployTokenDO extends DurableObject<Env> {
         const before = existing.get(route.id);
         const { script } = route;
         if (script !== null) {
-          if (intends(live, script, route.pattern)) continue;
-        } else if (intends(live, before?.script ?? null, before?.pattern ?? route.pattern)) {
+          if (
+            before === undefined
+              ? intends(live, script, route.pattern)
+              : live.some(
+                  window =>
+                    windowIntends(window, before.script, before.pattern) &&
+                    windowIntends(window, script, route.pattern)
+                )
+          ) {
+            continue;
+          }
+        } else if (
+          before !== undefined &&
+          route.pattern === before.pattern &&
+          intends(live, before.script, before.pattern)
+        ) {
           continue;
         }
         unexpected.push({

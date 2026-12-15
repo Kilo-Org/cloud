@@ -3502,6 +3502,154 @@ describe('window check', () => {
     ).toEqual(['route-crossed']);
   });
 
+  it('audits taking over another service’s or a scriptless route to an intended pair, but not an intended pair-to-pair move or a new intended route', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-own', pattern: 'bouncer.example.invalid/*', script: 'bouncer' },
+      { id: 'route-other', pattern: 'www.example.invalid/*', script: 'site-worker' },
+      { id: 'route-off', pattern: 'off.example.invalid/*' },
+    ]);
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(
+      (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes.routeId)
+    ).toEqual(['route-off', 'route-other']);
+
+    // The next deploy points two routes it does not own at intended (script, pattern) pairs,
+    // moves its own route between two intended pairs, and adds a new intended route.
+    const second = issued((await mint()).result);
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-own', pattern: 'watch.example.invalid/*', script: 'bouncer-watch' },
+      { id: 'route-other', pattern: 'bouncer.example.invalid/*', script: 'bouncer' },
+      { id: 'route-off', pattern: 'watch.example.invalid/*', script: 'bouncer-watch' },
+      { id: 'route-new', pattern: 'bouncer.example.invalid/*', script: 'bouncer' },
+    ]);
+    expect((await revoke(second.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const flagged = (await deployTokenEvents('unexpected_route')).map(
+      event => event.data.attributes
+    );
+    expect(flagged.slice(2)).toEqual([
+      expect.objectContaining({
+        routeId: 'route-off',
+        pattern: 'watch.example.invalid/*',
+        script: 'bouncer-watch',
+        tokenIds: [second.tokenId],
+      }),
+      expect.objectContaining({
+        routeId: 'route-other',
+        pattern: 'bouncer.example.invalid/*',
+        script: 'bouncer',
+        previousScript: 'site-worker',
+        tokenIds: [second.tokenId],
+      }),
+    ]);
+  });
+
+  it('audits crossing two live tokens’ grants to update a route to an intended pair', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-alpha', pattern: 'alpha.example.invalid/*', script: 'alpha' },
+      { id: 'route-beta', pattern: 'beta.example.invalid/*', script: 'beta' },
+    ]);
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+
+    const grant = bouncerGrant();
+    const stub = getDeployTokenStub(env, config);
+    const tokenIds = await runInDurableObject(stub, async instance => {
+      const ids: string[] = [];
+      for (const name of ['alpha', 'beta']) {
+        const tweaked = {
+          ...grant,
+          intendedScripts: [name],
+          intendedRoutes: [`${name}.example.invalid/*`],
+          intendedRoutesByScript: { [name]: [`${name}.example.invalid/*`] },
+        };
+        DeployTokenDO.policyIndexOverride = grantIndex(tweaked);
+        const minted = await instance.mint({
+          environment: 'development',
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            'development',
+            CALLER.workload
+          ),
+          caller: CALLER,
+          grant: tweaked,
+          requestedAt: Date.now(),
+        });
+        if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+        ids.push(minted.tokenId);
+      }
+      DeployTokenDO.policyIndexOverride = authority.policies;
+      return ids;
+    });
+    // Alpha intends the new pair and beta the prior one, but no single token intends both.
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-alpha', pattern: 'alpha.example.invalid/*', script: 'alpha' },
+      { id: 'route-beta', pattern: 'alpha.example.invalid/*', script: 'alpha' },
+    ]);
+    await runInDurableObject(stub, async instance => {
+      for (const tokenId of tokenIds) {
+        await instance.revoke({ environment: 'development', caller: CALLER, tokenId });
+      }
+    });
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const flagged = (await deployTokenEvents('unexpected_route')).map(
+      event => event.data.attributes
+    );
+    expect(flagged.slice(2)).toEqual([
+      expect.objectContaining({
+        routeId: 'route-beta',
+        pattern: 'alpha.example.invalid/*',
+        script: 'alpha',
+        previousScript: 'beta',
+      }),
+    ]);
+  });
+
+  it('audits clearing a route’s script to null while changing its pattern, but not at the same pattern', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-own', pattern: 'bouncer.example.invalid/*', script: 'bouncer' },
+      { id: 'route-watch', pattern: 'watch.example.invalid/*', script: 'bouncer-watch' },
+    ]);
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_route')).toEqual([]);
+
+    const second = issued((await mint()).result);
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-own', pattern: 'www.example.invalid/*' },
+      // Clearing script at the same pattern is a legitimate teardown of the token's own route.
+      { id: 'route-watch', pattern: 'watch.example.invalid/*' },
+    ]);
+    expect((await revoke(second.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(
+      (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes)
+    ).toEqual([
+      expect.objectContaining({
+        routeId: 'route-own',
+        pattern: 'www.example.invalid/*',
+        previousScript: 'bouncer',
+        tokenIds: [second.tokenId],
+      }),
+    ]);
+  });
+
   it('writes a bounded number of route rows per check, and fails a check on a zone with too many routes', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});

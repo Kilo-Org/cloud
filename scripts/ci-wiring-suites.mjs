@@ -39,6 +39,8 @@ export const wiringSuites = [
   'scripts/ci/resolve-base-sha.test.mjs',
   'scripts/ci/verify-main-tree-reuse.test.mjs',
   'scripts/ci/match-path-filters.test.mjs',
+  'scripts/pnpm-store-node-cache.test.mjs',
+  'scripts/ci/check-cache-key.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

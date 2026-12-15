@@ -58,21 +58,26 @@ describe('gitBrowserResourceMetadata', () => {
 describe('Git token service admission', () => {
   const GITLAB_PATH = '/internal/gitlab/credentials' as const;
 
-  it('requires an STS service token in production', async () => {
-    const request = new Request(`https://git-token-service.test${GITLAB_PATH}`, { method: 'POST' });
-    const admission = await admitGitAssertion(
-      request,
-      {
-        WORKER_ENV: 'production',
-        STS_ENVIRONMENT: 'production',
-        STS_RESOURCE_ORIGIN: 'https://git-token-service.kilosessions.ai',
-      },
-      GITLAB_PATH
-    );
-    expect(admission.kind).toBe('refused');
-  });
+  it.each(['production', 'staging', undefined])(
+    'requires an STS service token with WORKER_ENV=%j',
+    async workerEnv => {
+      const request = new Request(`https://git-token-service.test${GITLAB_PATH}`, {
+        method: 'POST',
+      });
+      const admission = await admitGitAssertion(
+        request,
+        {
+          WORKER_ENV: workerEnv,
+          STS_ENVIRONMENT: 'production',
+          STS_RESOURCE_ORIGIN: 'https://git-token-service.kilosessions.ai',
+        },
+        GITLAB_PATH
+      );
+      expect(admission.kind).toBe('refused');
+    }
+  );
 
-  it('keeps the legacy arm outside production', async () => {
+  it('keeps the legacy arm in development', async () => {
     const request = new Request(`https://git-token-service.test${GITLAB_PATH}`, {
       method: 'POST',
     });

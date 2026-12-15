@@ -240,7 +240,7 @@ export async function admitGitAssertion(
   const assertion = request.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
   const utsRoute = UTS_ASSERTION_ROUTES[path];
   if (
-    env.WORKER_ENV !== 'production' &&
+    env.WORKER_ENV === 'development' &&
     !request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)
   ) {
     return assertion === null ? legacy : refused(401, 'unauthorized');

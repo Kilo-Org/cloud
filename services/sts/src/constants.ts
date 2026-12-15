@@ -594,6 +594,9 @@ export const DEPLOY_TOKEN_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
 /** Row-expiry pruning coalesces onto this cadence, so a wave of same-age rows fires one alarm. */
 export const DEPLOY_TOKEN_PRUNE_INTERVAL_MS = 15 * 60 * 1000;
 
+/** While an active deploy token exists, the alarm re-checks revocation at most this long apart. */
+export const DEPLOY_TOKEN_REVOKE_CHECK_MS = 60 * 1000;
+
 /** Request body limit for DB migration lease issue/revoke endpoints. */
 export const DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES = 1024;
 

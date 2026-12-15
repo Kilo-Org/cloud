@@ -28,6 +28,7 @@ import {
   DEPLOY_TOKEN_MINT_BUDGET_MS,
   DEPLOY_TOKEN_PRUNE_INTERVAL_MS,
   DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+  DEPLOY_TOKEN_REVOKE_CHECK_MS,
   DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX,
   DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK,
   DEPLOY_TOKEN_ROW_RETENTION_MS,
@@ -826,6 +827,24 @@ function cloudflareIso(epochMs: number): string {
 /** Everything the console received, as one string, for the no-credential-in-logs checks. */
 function consoleText(spies: MockInstance[]): string {
   return JSON.stringify(spies.flatMap(spy => spy.mock.calls));
+}
+
+/** A policy index whose bouncer identity is narrowed (environment changed), grant unchanged. */
+function identityNarrowedIndex(): PolicyIndex {
+  return {
+    ...authority.policies,
+    get: (environment, workload) => {
+      const policy = authority.policies.get(environment, workload);
+      if (
+        policy === null ||
+        workload !== 'ci-deploy-bouncer' ||
+        policy.identity.kind !== 'github-oidc'
+      ) {
+        return policy;
+      }
+      return { ...policy, identity: { ...policy.identity, environment: 'staging' } };
+    },
+  };
 }
 
 /** A policy index whose bouncer grant is `grant`, for direct-object tests of one tweaked grant. */
@@ -2552,6 +2571,72 @@ describe('reaper', () => {
       event => event.type === 'ai.kilo.sts.deploy_token.revoked'
     );
     expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
+  });
+
+  it('deletes an outstanding token on the next alarm when policy identity is narrowed', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    DeployTokenDO.policyIndexOverride = identityNarrowedIndex();
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+    const revoked = (await tokenEvents()).filter(
+      event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+    );
+    expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
+  });
+
+  it('grandfathers a token with no stored identity digest when policy identity narrows', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    // Simulate a row minted before identity digests were stored.
+    await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ slot: number }>(`SELECT slot FROM deploy_token WHERE token_id = '${token.tokenId}'`)
+        .one();
+      state.storage.kv.delete(`slot_identity_digest:${row.slot}`);
+    });
+    DeployTokenDO.policyIndexOverride = identityNarrowedIndex();
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    const revoked = (await tokenEvents()).filter(
+      event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+    );
+    expect(revoked).toEqual([]);
+  });
+
+  it('schedules a periodic revocation-check alarm while active tokens exist and not after', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    await alarmNow();
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    const whileActive = await currentAlarm();
+    expect(whileActive).not.toBeNull();
+    expect(whileActive as number).toBeLessThanOrEqual(Date.now() + DEPLOY_TOKEN_REVOKE_CHECK_MS);
+    DeployTokenDO.policyIndexOverride = identityNarrowedIndex();
+    try {
+      await alarmNow();
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+    // The revocation wrote an audit event, whose relay legitimately re-arms the alarm at
+    // RELAY_DELAY_MS; run one more alarm to relay it, then no periodic revocation check
+    // remains scheduled within DEPLOY_TOKEN_REVOKE_CHECK_MS.
+    await alarmNow();
+    const afterGone = await currentAlarm();
+    expect(afterGone === null || afterGone > Date.now() + DEPLOY_TOKEN_REVOKE_CHECK_MS).toBe(true);
   });
 
   it('encodes permission groups as JSON tuples so an embedding name cannot alias two groups', () => {

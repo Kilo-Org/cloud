@@ -64,7 +64,7 @@ export function computeModelAllowList(
   catalogModelIds: Iterable<string>,
   modelDenyList: readonly string[] | undefined
 ): string[] {
-  const denied = new Set((modelDenyList ?? []).map(normalizeModelId));
+  const denied = normalizedSet(modelDenyList);
   return [...new Set(catalogModelIds)].filter(modelId => !denied.has(modelId)).toSorted();
 }
 
@@ -84,27 +84,17 @@ export function classifyModelAccessLists(params: {
   catalog: ReadonlySet<string>;
   disablesNewModels: boolean;
 }): { modelAllowList: string[]; modelDenyList: string[] } {
-  const { catalog } = params;
-  const modelDenyList = params.modelDenyList ?? [];
-  const denied = normalizedSet(modelDenyList);
-  const allowed = new Set(
-    [...params.modelAllowList]
-      .map(normalizeModelId)
-      .filter(modelId => catalog.has(modelId) && !denied.has(modelId))
-  );
-  const unseen = [...catalog]
-    .filter(modelId => !allowed.has(modelId) && !denied.has(modelId))
-    .toSorted();
-  if (!params.disablesNewModels) {
-    return {
-      modelAllowList: [...allowed, ...unseen].toSorted(),
-      modelDenyList: [...modelDenyList],
-    };
+  const eligible = computeModelAllowList(params.catalog, params.modelDenyList);
+  const modelDenyList = [...(params.modelDenyList ?? [])];
+  if (!params.disablesNewModels) return { modelAllowList: eligible, modelDenyList };
+
+  const allowed = normalizedSet([...params.modelAllowList]);
+  const modelAllowList: string[] = [];
+  for (const id of eligible) {
+    if (allowed.has(id)) modelAllowList.push(id);
+    else modelDenyList.push(id);
   }
-  return {
-    modelAllowList: [...allowed].toSorted(),
-    modelDenyList: [...modelDenyList, ...unseen],
-  };
+  return { modelAllowList, modelDenyList };
 }
 
 /**
@@ -134,11 +124,8 @@ export function modelAccessListsAfterSync(params: {
       modelDenyList,
     };
   }
-  const initialModelAllowList = disablesNewModels
-    ? [...currentCatalog].filter(modelId => previousCatalog.has(modelId))
-    : currentCatalog;
   return classifyModelAccessLists({
-    modelAllowList: modelAllowList ?? initialModelAllowList,
+    modelAllowList: modelAllowList ?? previousCatalog,
     modelDenyList,
     catalog: currentCatalog,
     disablesNewModels,
@@ -158,7 +145,7 @@ export type ModelAccessRequest =
   | { kind: 'deny'; modelDenyList: readonly string[] };
 
 /**
- * The obsolete deny list after `request`, for an organization without a snapshot to compute the
+ * The deny list after `request`, for an organization without a snapshot to compute the
  * allow list from, or `undefined` when the request needs one.
  */
 export function modelDenyListForUpdateWithoutCatalog(
@@ -196,34 +183,22 @@ export function modelAccessListsForUpdate(params: {
 }): { modelAllowList: string[]; modelDenyList: string[] } {
   const { settings, catalog, request } = params;
   const storedDenyList = settings.model_deny_list ?? [];
-  const storedDenied = normalizedSet(storedDenyList);
-  const current = new Set(
-    readModelAllowList(settings) ?? computeModelAllowList(catalog, storedDenyList)
-  );
-
-  let allowed: string[];
+  const current = readModelAllowList(settings) ?? computeModelAllowList(catalog, storedDenyList);
+  // A full replacement can re-enable previously denied models, but only an explicit
+  // change can enable an unseen model. Classification subtracts the resulting denials.
+  const seen = [...current, ...storedDenyList];
   let modelDenyList: string[];
-  if (request.kind === 'changes') {
-    const enabled = normalizedSet(request.enable);
-    const disabled = normalizedSet(request.disable);
-    allowed = [...current, ...enabled].filter(modelId => !disabled.has(modelId));
-    modelDenyList = modelDenyListForUpdateWithoutCatalog(settings, request) ?? [];
-  } else if (request.kind === 'allow') {
+  if (request.kind === 'allow') {
     const requestedAllowed = normalizedSet(request.modelAllowList);
-    allowed = [...requestedAllowed].filter(
-      modelId => current.has(modelId) || storedDenied.has(modelId)
-    );
     modelDenyList = dedupeModelIds([
       ...storedDenyList.filter(modelId => !requestedAllowed.has(normalizeModelId(modelId))),
-      ...[...current].filter(modelId => !requestedAllowed.has(modelId)).toSorted(),
+      ...current.filter(modelId => !requestedAllowed.has(modelId)).toSorted(),
     ]);
   } else {
-    const stillDenied = normalizedSet(request.modelDenyList);
-    allowed = [...current, ...[...storedDenied].filter(modelId => !stillDenied.has(modelId))];
-    modelDenyList = dedupeModelIds(request.modelDenyList);
+    modelDenyList = modelDenyListForUpdateWithoutCatalog(settings, request) ?? [];
   }
   return classifyModelAccessLists({
-    modelAllowList: allowed,
+    modelAllowList: request.kind === 'changes' ? [...seen, ...request.enable] : seen,
     modelDenyList,
     catalog,
     disablesNewModels: settings.disable_new_models === true,
@@ -232,7 +207,7 @@ export function modelAccessListsForUpdate(params: {
 
 /** Normalized model ids without duplicates, in their first-seen order. */
 function dedupeModelIds(modelIds: readonly string[]): string[] {
-  return [...new Set(modelIds.map(normalizeModelId))];
+  return [...normalizedSet(modelIds)];
 }
 
 export function modelIdListsEqual(
@@ -329,55 +304,30 @@ const LOCK_NOT_AVAILABLE = '55P03';
 function reconcileSql(settings: SQL) {
   const modelDenyList = sql`${settings}->'model_deny_list'`;
   const storedModelAllowList = sql`${settings}->'model_allow_list'`;
-  const hasModelAllowList = sql`coalesce(jsonb_typeof(${storedModelAllowList}) = 'array', false)`;
   const disablesNewModels = sql`coalesce(${settings}->>'disable_new_models' = 'true', false)`;
-  const keepsStoredModelAllowList = sql`(${disablesNewModels} AND ${hasModelAllowList})`;
   const modelDenyArray = sql`(CASE WHEN jsonb_typeof(${modelDenyList}) = 'array' THEN ${modelDenyList} ELSE '[]'::jsonb END)`;
-  /** Deny list entries are normalized like `normalizeModelId`. */
-  const isDenied = (modelId: SQL) => sql`EXISTS (
-    SELECT 1
-    FROM jsonb_array_elements_text(${modelDenyArray}) AS denied_model(id)
-    WHERE split_part(denied_model.id, ':', 1) = ${modelId}
-  )`;
+  const onSourceList = sql`(CASE WHEN jsonb_typeof(${storedModelAllowList}) = 'array'
+    THEN ${storedModelAllowList} ELSE params.policy_catalog END) @> jsonb_build_array(catalog_model.id)`;
 
-  /**
-   * The allow list. Without `disable_new_models` it keeps the catalog models on the stored list and
-   * adds the ones the organization has not seen, so it is every catalog model that is not denied,
-   * whatever the stored list holds; with the policy it keeps only the catalog models on its source
-   * list (the stored one, or `policy_catalog` for a missing one) that are not denied. `COLLATE
-   * "C"` sorts these ASCII ids in the same order as `toSorted()`. Without a deny list or the policy
-   * the presorted catalog is the result, which keeps the pass cheap for most organizations.
-   */
-  const target = sql`(CASE
-    WHEN NOT ${disablesNewModels} AND jsonb_array_length(${modelDenyArray}) = 0 THEN params.catalog
-    ELSE coalesce((
-      SELECT jsonb_agg(catalog_model.id ORDER BY catalog_model.id COLLATE "C")
-      FROM jsonb_array_elements_text(
-        CASE WHEN ${disablesNewModels} AND NOT ${hasModelAllowList}
-          THEN params.policy_catalog ELSE params.catalog END
-      ) AS catalog_model(id)
-      WHERE NOT ${isDenied(sql`catalog_model.id`)}
-        AND (
-          NOT ${keepsStoredModelAllowList}
-          OR ${storedModelAllowList} @> jsonb_build_array(catalog_model.id)
-        )
-    ), '[]'::jsonb)
-  END)`;
-
-  /**
-   * For an organization with `disable_new_models`, the catalog models that neither the target
-   * list nor the deny list holds, sorted, which are appended to the deny list. A model is on the
-   * target list when it is not denied and its source list holds it, so this does not evaluate
-   * `target` once per catalog model. Without the policy such models go on the allow list instead.
-   */
-  const policySource = sql`(CASE WHEN ${hasModelAllowList}
-    THEN ${storedModelAllowList} ELSE params.policy_catalog END)`;
-  const unseenDenials = sql`(CASE WHEN ${disablesNewModels} THEN coalesce((
+  // Split the eligible catalog by membership in the source list. Normalize denials like
+  // normalizeModelId; COLLATE "C" matches toSorted() for ASCII model ids.
+  const eligibleWhere = (condition: SQL) => sql`coalesce((
     SELECT jsonb_agg(catalog_model.id ORDER BY catalog_model.id COLLATE "C")
     FROM jsonb_array_elements_text(params.catalog) AS catalog_model(id)
-    WHERE NOT ${policySource} @> jsonb_build_array(catalog_model.id)
-      AND NOT ${isDenied(sql`catalog_model.id`)}
-  ), '[]'::jsonb) ELSE '[]'::jsonb END)`;
+    WHERE (${condition}) AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(${modelDenyArray}) AS denied_model(id)
+      WHERE split_part(denied_model.id, ':', 1) = catalog_model.id
+    )
+  ), '[]'::jsonb)`;
+
+  // Most organizations can use the presorted catalog without expanding either array.
+  const target = sql`(CASE
+    WHEN NOT ${disablesNewModels} AND jsonb_array_length(${modelDenyArray}) = 0 THEN params.catalog
+    ELSE ${eligibleWhere(sql`NOT ${disablesNewModels} OR ${onSourceList}`)}
+  END)`;
+  const unseenDenials = sql`(CASE WHEN ${disablesNewModels}
+    THEN ${eligibleWhere(sql`NOT ${onSourceList}`)} ELSE '[]'::jsonb
+  END)`;
 
   return {
     owned: sql`(

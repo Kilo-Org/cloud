@@ -34,8 +34,8 @@ import { captureException } from '@sentry/nextjs';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
+import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import {
-  getCatalogModelIds,
   lockSnapshotPublication,
   MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
   reconcileModelAllowLists,
@@ -517,28 +517,21 @@ export async function applySnapshotChangesAndAudit(params: {
   // reconcile pass computes catalog minus deny list, so a model this cycle disabled stays off the
   // allow list of an organization the pass initializes.
   try {
-    await logAutoModelChangesForAllOrgs(previousSnapshot, providers, row.id);
-  } catch (err) {
-    console.error('[sync-providers] auto-change audit logging failed', err);
-    captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
-  }
+    const diff = computeSnapshotDiff(previousSnapshot, providers);
+    await logAutoModelChangesForAllOrgs(diff, row.id).catch(err => {
+      console.error('[sync-providers] auto-change audit logging failed', err);
+      captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
+    });
 
-  const reconcileDeadline = Math.min(
-    Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
-    modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
-  );
-  try {
-    const catalogModelIds = getCatalogModelIds(providers);
-    const previousCatalogModelIds = previousSnapshot
-      ? getCatalogModelIds(previousSnapshot)
-      : catalogModelIds;
+    const catalogModelIds = new Set(diff.newModelProvidersIndex.keys());
     const result = await reconcileModelAllowLists({
       snapshotId: row.id,
       catalogModelIds,
-      newModelIds: new Set(
-        [...catalogModelIds].filter(modelId => !previousCatalogModelIds.has(modelId))
+      newModelIds: catalogModelIds.difference(diff.oldModelProvidersIndex),
+      deadline: Math.min(
+        Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
+        modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
       ),
-      deadline: reconcileDeadline,
       batchSize: modelAllowListReconcile?.batchSize,
     });
     if (result.status !== 'complete') {

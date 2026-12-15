@@ -60,6 +60,11 @@ on:
         required: false
         default: ''
         type: string
+      deploy_audit_relay:
+        description: 'Deploy audit-relay through its own workflow and STS policy'
+        required: false
+        default: ''
+        type: string
       deploy_sts_first:
         description: 'Deploy sts ahead of every Worker that reads its secret bundle'
         required: false
@@ -100,6 +105,8 @@ on:
         value: ${{ jobs.detect-changes.outputs.deploy-uts }}
       deploy-uts-feed:
         value: ${{ jobs.detect-changes.outputs.deploy-uts-feed }}
+      deploy-audit-relay:
+        value: ${{ jobs.detect-changes.outputs.deploy-audit-relay }}
       deploy-sts-first:
         value: ${{ jobs.detect-changes.outputs.deploy-sts-first }}
       deploy-o11y:
@@ -124,7 +131,8 @@ jobs:
       inputs.pinned_worker != 'o11y' &&
       inputs.pinned_worker != 'sts' &&
       inputs.pinned_worker != 'uts' &&
-      inputs.pinned_worker != 'uts-feed'
+      inputs.pinned_worker != 'uts-feed' &&
+      inputs.pinned_worker != 'audit-relay'
     name: Deploy pinned ${{ inputs.pinned_worker }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
@@ -267,6 +275,7 @@ jobs:
       deploy-cloud-agent-after-session-sync: ${{ steps.set-matrix.outputs.deploy-cloud-agent-after-session-sync }}
       deploy-uts: ${{ steps.set-matrix.outputs.deploy-uts }}
       deploy-uts-feed: ${{ steps.set-matrix.outputs.deploy-uts-feed }}
+      deploy-audit-relay: ${{ steps.set-matrix.outputs.deploy-audit-relay }}
       deploy-sts-first: ${{ steps.set-matrix.outputs.deploy-sts-first }}
       deploy-o11y: ${{ steps.set-matrix.outputs.deploy-o11y }}
     steps:
@@ -394,10 +403,11 @@ jobs:
           fi
           echo "deploy-cloud-agent-after-session-sync=$DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC" >> "$GITHUB_OUTPUT"
 
-          # uts and uts-feed deploy through their own workflows (deploy-uts.yml, deploy-uts-feed.yml)
+          # uts, uts-feed and audit-relay deploy through their own workflows (deploy-uts.yml,
+          # deploy-uts-feed.yml, deploy-audit-relay.yml)
           # and STS policies. The feed Worker binds the uts mint Worker, so the feed job waits for
           # uts when both are selected (the job dependency in the deploy call); detection only has
-          # to publish which of the two changed.
+          # to publish which of them changed.
           DEPLOY_UTS=false
           if [[ " ${CHANGED[*]} " == *" services/uts "* ]]; then
             DEPLOY_UTS=true
@@ -410,6 +420,12 @@ jobs:
           fi
           echo "deploy-uts-feed=$DEPLOY_UTS_FEED" >> "$GITHUB_OUTPUT"
 
+          DEPLOY_AUDIT_RELAY=false
+          if [[ " ${CHANGED[*]} " == *" services/audit-relay "* ]]; then
+            DEPLOY_AUDIT_RELAY=true
+          fi
+          echo "deploy-audit-relay=$DEPLOY_AUDIT_RELAY" >> "$GITHUB_OUTPUT"
+
           # The STS Worker serves every dependent Worker's secret bundle, so when it changes it
           # deploys first and the dependent jobs only after it succeeds. A dependent Worker that
           # ran first would cache STS's `denied` answer for the isolate's lifetime.
@@ -420,8 +436,9 @@ jobs:
           echo "deploy-sts-first=$DEPLOY_STS_FIRST" >> "$GITHUB_OUTPUT"
 
           # o11y deploys through its own reusable workflow and STS policy (ci-deploy-o11y), the one
-          # token with account-wide Workers Scripts Write for its Pipelines bindings; uts and
-          # uts-feed deploy through their own workflows and script-tag-scoped policies. Decide
+          # token with account-wide Workers Scripts Write for its Pipelines bindings; uts,
+          # uts-feed and audit-relay deploy through their own workflows and script-tag-scoped
+          # policies. Decide
           # from the unfiltered set, then keep them out of the parallel matrix below.
           DEPLOY_O11Y=false
           if [[ " ${CHANGED[*]} " == *" services/o11y "* ]]; then
@@ -432,11 +449,11 @@ jobs:
           # Each ordered or dedicated deployment path owns all of its workers: each prerequisite
           # runs as its own job and the dependent Worker needs those jobs, so none may also sit in
           # the parallel matrix. cloud-agent-next waits for every selected prerequisite in one job.
-          # sts, uts, uts-feed and o11y deploy from their own workflows.
+          # sts, uts, uts-feed, audit-relay and o11y deploy from their own workflows.
           FILTERED=()
           for dir in "${CHANGED[@]}"; do
             case "$dir" in
-              services/sts | services/uts | services/uts-feed | services/o11y) continue ;;
+              services/sts | services/uts | services/uts-feed | services/audit-relay | services/o11y) continue ;;
             esac
             if [ "$DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST" = true ] \
               && { [ "$dir" = services/session-ingest ] || [ "$dir" = services/cloud-agent-next ]; }; then
@@ -494,7 +511,8 @@ jobs:
       source_sha: ${{ inputs.source_sha || github.sha }}
 
   # Every deploy job below mints its own deploy token from STS over GitHub OIDC (policy
-  # ci-deploy-cloud, which counts limits per run; the dedicated sts, uts, uts-feed and o11y jobs
+  # ci-deploy-cloud, which counts limits per run; the dedicated sts, uts, uts-feed, audit-relay
+  # and o11y jobs
   # hand off to their own workflows and script-tag-scoped policies), deploys Secrets Store
   # bindings as inherited ones, takes temporary R2 credentials from the token for the Cloud
   # Agent runtime, and revokes the token at the end. No job reads a stored Cloudflare deploy token.
@@ -509,6 +527,7 @@ jobs:
       inputs.worker != 'services/sts' &&
       inputs.worker != 'services/uts' &&
       inputs.worker != 'services/uts-feed' &&
+      inputs.worker != 'services/audit-relay' &&
       github.repository == 'Kilo-Org/cloud'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
@@ -1692,3 +1711,23 @@ jobs:
       target_environment: ${{ inputs.target_environment }}
       source_sha: ${{ inputs.source_sha || github.sha }}
       manual: ${{ inputs.worker == 'services/uts-feed' }}
+
+  deploy-audit-relay-sts:
+    needs: deploy-sts-first-sts
+    # Guard: this reusable workflow can be invoked from a fork, and the job deploys to the target
+    # environment with an STS deploy token. Only the canonical repo may run it. The selection comes
+    # from the detection call, because a deploy call does not run detection.
+    if: >-
+      !cancelled() &&
+      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
+      (inputs.deploy_audit_relay == 'true' || inputs.worker == 'services/audit-relay') &&
+      github.repository == 'Kilo-Org/cloud'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/deploy-audit-relay.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/audit-relay' }}

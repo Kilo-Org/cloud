@@ -2266,9 +2266,9 @@ production deploy policy (step 5) follows the proof.
    `sts-minting-<env>` (`sts-minting-production`) with exactly these
    permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
    Tokens` Edit, `Workers Scripts` Edit and `Containers` Edit; on every zone the environment's
-   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Workers Routes` Edit:
-   `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai` and `kilousercontent.com` for
-   production. No other permission, zone or account; no IP filter (Workers have no fixed egress
+   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Workers Routes` Edit (and `Zone` Read):
+   `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai`, `kilousercontent.com` and
+   `kilo-sts.dev` (reserved for `ci-deploy-sts`) for production. No other permission, zone or account; no IP filter (Workers have no fixed egress
    address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
    policy replaces the member role: it is what the deploy rights of every minted token are
    expected to stay within, and setup check 6 confirms Cloudflare enforces it.
@@ -2279,8 +2279,9 @@ production deploy policy (step 5) follows the proof.
    Write`, `Workers Containers Write` (the dashboard's "Containers"), `Workers Routes Write`) into
    the policy. Fill `CLOUDFLARE_DEPLOY_PINS` (`src/constants.ts`): `allowedGroups` with those three
    ids and their scopes (account, account, zone); `allowedZones` with
-   the five production zone ids (`kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`,
-   `kilosessions.ai`, `kilousercontent.com`); and `forbiddenGroupIds` with the ids of every group
+   the six production zone ids (`kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`,
+   `kilosessions.ai`, `kilousercontent.com`, `kilo-sts.dev` — `kilo-sts.dev` reserved for
+   `ci-deploy-sts`); and `forbiddenGroupIds` with the ids of every group
    that reads or writes API tokens, members, roles or account settings (`Account API Tokens Read`
    and `Write`, `Account Settings Read` and `Write`, and from `GET /user/tokens/permission_groups`
    the user-level `API Tokens Read` and `Write` and `Memberships Read` and `Write`). Then deploy.

@@ -612,6 +612,9 @@ describe('AccountCredentialsCard create panel', () => {
           })
         )
       );
+      expect(mounted.container.textContent).toContain(
+        'Your selected organization is no longer available.'
+      );
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();

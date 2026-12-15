@@ -715,7 +715,7 @@ export function AccountCredentialsCard({
                     </Label>
                     <Select
                       disabled={pending}
-                      value={accountValid ? tokenAccount : 'personal'}
+                      value={accountValid ? tokenAccount : ''}
                       onValueChange={handleAccountChange}
                     >
                       <SelectTrigger
@@ -734,8 +734,9 @@ export function AccountCredentialsCard({
                       </SelectContent>
                     </Select>
                     <p className="text-muted-foreground text-xs">
-                      Personal tokens act only on your personal account. Organization tokens act
-                      only on the selected organization.
+                      {accountValid
+                        ? 'Personal tokens act only on your personal account. Organization tokens act only on the selected organization.'
+                        : 'Your selected organization is no longer available. Select an account or organization to continue.'}
                     </p>
                   </div>
                 )}

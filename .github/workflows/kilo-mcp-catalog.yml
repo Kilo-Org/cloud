@@ -266,12 +266,14 @@ jobs:
       checksum: ${{ steps.package.outputs.checksum }}
     steps:
       # Keep catalog-prepare mirror-free end to end: its artifact feeds the
-      # OIDC-holding catalog-merge job.
+      # OIDC-holding catalog-merge job. Two commits carry HEAD and HEAD^1; the
+      # blobless filter skips unrelated file contents, and the detection step
+      # fetches the pre-push commit only when it is not already present.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
 
       # Only catalog-relevant pushes pay for the dump and Vectorize upsert. The pattern is the
@@ -283,14 +285,21 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          # If the pushed commit's parent is unavailable (first push, forced
-          # push, unknown `before`), run the catalog work rather than skip it: a
-          # false "no changes" would break the required check's promise, while a
+          # A multi-commit push can place `before` outside the two-commit
+          # checkout; fetch that commit's trees lazily (same blobless filter).
+          # If it is still unavailable (first push, forced push, unknown
+          # `before`), run the catalog work rather than skip it: a false
+          # "no changes" would break the required check's promise, while a
           # redundant dump is harmless.
           before="$BEFORE_SHA"
           if ! git rev-parse --verify "${before}^{commit}" > /dev/null 2>&1; then
-            echo "catalog=true" >> "$GITHUB_OUTPUT"
-            exit 0
+            if ! git fetch --no-tags --filter=blob:none --depth=1 origin "$before" > /dev/null 2>&1; then
+              echo "::warning::Could not fetch base commit $before for catalog change detection"
+            fi
+            if ! git rev-parse --verify "${before}^{commit}" > /dev/null 2>&1; then
+              echo "catalog=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           if git diff --name-only "$before" HEAD \
             | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
@@ -544,7 +553,7 @@ jobs:
     name: catalog Vectorize index (main)
     needs: catalog-merge
     if: needs.catalog-merge.outputs.catalog == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.
     environment: production
@@ -552,12 +561,15 @@ jobs:
       contents: read
       id-token: write
     steps:
-      # Full history: the id collection walks every version of the catalog.
+      # Full commit history for the id walk, but blobless so checkout skips the
+      # 50,000 unrelated file versions; the id collection fetches only the
+      # historical catalog.json blobs in one batch.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
+          filter: blob:none
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -575,11 +587,88 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/catalog-ever-ids.txt"
-          : > "$out"
-          for sha in $(git log --format=%H -- services/kilo-mcp/catalog.json); do
-            git show "${sha}:services/kilo-mcp/catalog.json" 2>/dev/null | jq -r 'keys[]' >> "$out" || true
-          done
-          sort -u "$out" -o "$out"
+          OUT="$out" node <<'NODE'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+
+          const catalogPath = 'services/kilo-mcp/catalog.json';
+          // The blobless checkout carries every commit and tree but no
+          // historical file contents. Read the blob each commit recorded for
+          // catalog.json, fetch only those blobs in one request, then parse
+          // every version in one `git cat-file --batch` process instead of
+          // spawning git per commit.
+          const rawLog = execFileSync(
+            'git',
+            ['log', '--format=', '--raw', '--no-abbrev', '--no-renames', '-m', '--', catalogPath],
+            { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+          );
+          const blobs = new Set();
+          for (const line of rawLog.split('\n')) {
+            if (!line.startsWith(':')) continue;
+            const match = /^:[0-7]+ [0-7]+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\t(.+)$/.exec(line);
+            if (!match || match[2] !== catalogPath || /^0+$/.test(match[1])) continue;
+            blobs.add(match[1]);
+          }
+
+          const ids = new Set();
+          if (blobs.size > 0) {
+            const list = [...blobs];
+            // Fetch every catalog blob in one request rather than probing with
+            // `cat-file --batch-check` (which lazy-fetches each missing blob
+            // individually in a partial clone).
+            execFileSync(
+              'git',
+              [
+                'fetch',
+                'origin',
+                '--no-tags',
+                '--no-write-fetch-head',
+                '--recurse-submodules=no',
+                '--filter=blob:none',
+                '--stdin',
+              ],
+              { input: list.map(blob => `${blob}\n`).join('') }
+            );
+            // Process bounded chunks so `git cat-file --batch` never hits a
+            // maxBuffer limit as catalog history grows.
+            const CHUNK_SIZE = 32;
+            for (let start = 0; start < list.length; start += CHUNK_SIZE) {
+              const chunk = list.slice(start, start + CHUNK_SIZE);
+              const batch = execFileSync('git', ['cat-file', '--batch'], {
+                input: chunk.map(blob => `${blob}\n`).join(''),
+                maxBuffer: 256 * 1024 * 1024,
+              });
+              let offset = 0;
+              for (const blob of chunk) {
+                const headerEnd = batch.indexOf(0x0a, offset);
+                if (headerEnd === -1) throw Error(`Missing git cat-file header for ${blob}`);
+                const header = batch.subarray(offset, headerEnd).toString('utf8');
+                offset = headerEnd + 1;
+                const [object, type, sizeText] = header.split(' ');
+                if (type === 'missing') {
+                  throw Error(`Historical catalog blob ${object} is unavailable`);
+                }
+                const size = Number(sizeText);
+                if (type !== 'blob' || !Number.isInteger(size) || size < 0) {
+                  throw Error(`Unexpected git cat-file header for ${blob}: ${header}`);
+                }
+                let catalog;
+                try {
+                  catalog = JSON.parse(batch.subarray(offset, offset + size).toString('utf8'));
+                } catch {
+                  offset += size + 1;
+                  continue;
+                }
+                offset += size + 1;
+                if (catalog === null || typeof catalog !== 'object' || Array.isArray(catalog)) {
+                  continue;
+                }
+                for (const id of Object.keys(catalog)) ids.add(id);
+              }
+            }
+          }
+          fs.writeFileSync(process.env.OUT, ids.size > 0 ? `${[...ids].sort().join('\n')}\n` : '');
+          NODE
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
       # Masks the token and hands it on only as a step output. A refusal fails the job: there is

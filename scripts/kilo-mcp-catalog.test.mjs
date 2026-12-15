@@ -434,6 +434,18 @@ function validate(workflow) {
   assert.deepEqual(pr.permissions, { contents: 'read' });
   const prCheckout = findStep(pr, step => /\/checkout@/.test(step.uses ?? ''), 'PR checkout');
   assert.equal(prCheckout.with['persist-credentials'], false);
+  const prepareCheckout = findStep(
+    prepare,
+    step => /\/checkout@/.test(step.uses ?? ''),
+    'preparation checkout'
+  );
+  assert.equal(prepareCheckout.env?.BLACKSMITH_VM_ID, '', 'preparation checkout stays mirror-free');
+  assert.equal(
+    prepareCheckout.with?.['fetch-depth'],
+    2,
+    'preparation needs only HEAD and its parent'
+  );
+  assert.equal(prepareCheckout.with?.filter, 'blob:none', 'preparation skips unrelated blobs');
   assert.equal(prepare.if, mergeGate, 'only main pushes prepare a catalog workspace');
   assert.equal(
     merge.if,
@@ -767,17 +779,29 @@ function validate(workflow) {
   );
   assert.match(
     ids.run ?? '',
-    /git log --format=%H -- services\/kilo-mcp\/catalog\.json/,
+    /'log'[\s\S]*?'--raw'[\s\S]*?catalogPath/,
     'the ids come from every version of the committed catalog'
   );
-  assert.match(ids.run ?? '', /keys\[\]/, 'each version contributes its procedure paths');
-  assert.match(ids.run ?? '', /sort -u/, 'the union is deduped');
-  // `git log` and `git show` need both the history and every catalog blob.
+  assert.match(ids.run ?? '', /Object\.keys\(/, 'each version contributes its procedure paths');
+  assert.match(ids.run ?? '', /\.sort\(\)/, 'the union is deduped');
+  assert.match(ids.run ?? '', /'cat-file',\s*'--batch'/, 'versions are parsed in one batch');
+  // The history walk needs commit and tree objects, not unrelated historical
+  // blobs; the collection fetches the catalog blobs in one batch.
   const checkout = indexJob.steps.find(
     step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
   );
-  assert.equal(checkout?.with?.['fetch-depth'], 0, 'the history walk needs the full clone');
-  assert.equal(checkout.with.filter, undefined, 'load historical catalogs before pruning');
+  assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '', 'index checkout stays mirror-free');
+  assert.equal(
+    checkout?.with?.['fetch-depth'],
+    0,
+    'the history walk needs the full commit history'
+  );
+  assert.equal(checkout.with.filter, 'blob:none', 'skip unrelated blobs, not history');
+  assert.equal(
+    indexJob['runs-on'],
+    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}",
+    `${stsIndexJobName} embeds the catalog on a larger runner`
+  );
   assert.match(
     ids.run ?? '',
     /out="\$RUNNER_TEMP\/catalog-ever-ids\.txt"/,

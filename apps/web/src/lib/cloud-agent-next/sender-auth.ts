@@ -35,7 +35,7 @@ export const CLOUD_AGENT_NEXT_CANONICAL_URL = 'https://cloud-agent-next.kilosess
 
 const localWorkerOrigin = resourceOriginOf('development', 'cloud-agent-next');
 
-function resolveSender(url: string): ResolvedSender {
+function resolveSender(url: string, route: 'trpc' | 'internal'): ResolvedSender {
   const production = isConfirmedProductionRuntime();
   if (production) {
     if (!isWebStsWorkload() || url !== CLOUD_AGENT_NEXT_CANONICAL_URL) {
@@ -45,11 +45,9 @@ function resolveSender(url: string): ResolvedSender {
     }
     return 'sts';
   }
-  // Local development: the receiver requires Web STS there too, so allow the
-  // exact pinned loopback Worker with the pinned local STS issuer, and
-  // nothing else. Local means outside Vercel with both Vercel env labels
-  // unset, matching the Web receiver's own local-deployment gate.
+  // The local profile admits STS on tRPC, but internal HTTP still requires the shared key.
   if (
+    route === 'trpc' &&
     isOutsideVercel(process.env) &&
     localWorkerOrigin !== null &&
     url === localWorkerOrigin &&
@@ -134,7 +132,7 @@ export async function cloudAgentTrpcHeaders(
   skipBalanceCheck: boolean,
   delegatedAuthority: boolean
 ): Promise<Record<string, string>> {
-  const resolved = resolveSender(url);
+  const resolved = resolveSender(url, 'trpc');
   if (resolved === 'legacy') {
     return skipBalanceCheck
       ? { 'x-skip-balance-check': 'true', ...(await legacyHeaders()) }
@@ -165,7 +163,10 @@ export async function cloudAgentTrpcHeaders(
 }
 
 export function cloudAgentTrpcFetch(url: string, input: RequestInfo | URL, init?: RequestInit) {
-  return fetch(input, resolveSender(url) !== 'legacy' ? { ...init, redirect: 'error' } : init);
+  return fetch(
+    input,
+    resolveSender(url, 'trpc') !== 'legacy' ? { ...init, redirect: 'error' } : init
+  );
 }
 
 export async function cloudAgentInternalAuth(
@@ -174,7 +175,7 @@ export async function cloudAgentInternalAuth(
   json = false
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
   const contentHeaders: Record<string, string> = json ? { 'content-type': 'application/json' } : {};
-  const resolved = resolveSender(url);
+  const resolved = resolveSender(url, 'internal');
   if (resolved === 'legacy') {
     return { headers: { ...contentHeaders, ...(await legacyHeaders()) } };
   }
@@ -193,7 +194,7 @@ export async function readCloudAgentBillingJson(
   scope: CloudAgentScope
 ): Promise<unknown> {
   const url = `${baseUrl}${path}`;
-  const resolved = resolveSender(baseUrl);
+  const resolved = resolveSender(baseUrl, 'internal');
   const sts = resolved !== 'legacy';
   const budget = CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const deadline = sts ? performance.now() + budget : 0;

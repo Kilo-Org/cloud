@@ -239,27 +239,6 @@ describe('Cloud Agent Next Web sender', () => {
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
-  it('keeps the base local STS error for an internal caller', async () => {
-    const { mint, credentialFailure, legacyRead, fetch, internal } = harness({
-      VERCEL: undefined,
-      VERCEL_ENV: undefined,
-      VERCEL_TARGET_ENV: undefined,
-      STS_URL: 'http://localhost:8825',
-      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
-    });
-    mint.mockRejectedValueOnce(new Error('fixture local mint failure'));
-    credentialFailure.mockReturnValueOnce({
-      errorName: 'ServiceTokenError',
-      reason: 'unavailable',
-    });
-
-    await expect(internal.closeCloudAgentOrgStreams('user-fixture', 'org-fixture')).rejects.toThrow(
-      'No STS service token for cloud-agent-next:streams.close; try again'
-    );
-    expect(fetch).not.toHaveBeenCalled();
-    expect(legacyRead).not.toHaveBeenCalled();
-  });
-
   it('answers an unavailable local send mint as retryable without contacting the Worker', async () => {
     const { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient } = harness({
       VERCEL: undefined,
@@ -410,11 +389,17 @@ describe('Cloud Agent Next Web sender', () => {
     expect(mint).not.toHaveBeenCalled();
   });
 
-  it('keeps legacy HTTP headers in preview', async () => {
-    const { mint, fetch, internal } = harness({
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'preview',
-    });
+  it.each([
+    { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' },
+    {
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    },
+  ])('keeps legacy HTTP headers outside production (%j)', async overrides => {
+    const { mint, fetch, internal } = harness(overrides);
     fetch.mockResolvedValue(new Response(null, { status: 204 }));
     await internal.closeCloudAgentOrgStreams('user-fixture', 'org-fixture');
     const request = wireRequest(fetch);
@@ -623,11 +608,14 @@ describe.each(billingReads)('%s billing deadline', (_label, read, data, value) =
     await pending;
   });
 
-  it('keeps the legacy body behavior and does not mint a credential', async () => {
+  it('keeps the legacy billing credential and body behavior on the local stack', async () => {
     jest.useFakeTimers();
     const { mint, fetch } = harness({
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'preview',
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
     });
     let body!: ReadableStreamDefaultController<Uint8Array>;
     fetch.mockResolvedValue(
@@ -644,7 +632,10 @@ describe.each(billingReads)('%s billing deadline', (_label, read, data, value) =
     body.enqueue(new TextEncoder().encode(JSON.stringify(data)));
     body.close();
     await expect(pending).resolves.toBe(value);
-    expect(wireRequest(fetch).redirect).toBe('follow');
+    const request = wireRequest(fetch);
+    expect(request.redirect).toBe('follow');
+    expect(request.headers.get('x-internal-api-key')).toBe('legacy-fixture');
+    expect(request.headers.get(actionHeader)).toBeNull();
     expect(mint).not.toHaveBeenCalled();
   });
 });

@@ -754,8 +754,8 @@ The tRPC sender covers session preparation, cleanup, and eligible balance bypass
 delegated bearer stays in `Authorization`. Internal HTTP uses route-scoped tokens for billing,
 BYOC, stream close, widget approval keys, and AWS setup.
 
-The local tRPC and internal HTTP clients use development STS only with the registered local issuer
-and canonical loopback Worker. Other non-production requests keep the legacy credential.
+Local tRPC uses development STS with the registered local issuer and canonical loopback Worker.
+Internal HTTP and other non-production requests keep the legacy credential.
 
 #### Running
 

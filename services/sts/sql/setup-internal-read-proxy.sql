@@ -326,7 +326,9 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('security_remediation_attempts', 'validation_evidence'),
   ('security_remediation_attempts', 'risk_notes'),
   ('agent_briefing_snapshots', 'facts'),
-  ('agent_briefing_snapshots', 'summary');
+  ('agent_briefing_snapshots', 'summary'),
+  ('github_custom_apps', 'private_key_encrypted'),
+  ('github_custom_apps', 'private_key_fingerprint');
 -- 1. Validate caller, owner role, password, and create/update the read-only proxy role.
 DO $$
 DECLARE

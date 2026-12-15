@@ -847,7 +847,11 @@ const graphReferences = [
   ],
   ['services/sts/test/worker/policy.test.ts', 'apps/web/src/production-secret-names', false],
   ['services/sts/test/worker/uts-policy.test.ts', 'services/uts/src/secret-names', false],
-  ['services/uts/test/repo/worker-configs.test.ts', 'apps/web/src/lib/auth/webauthn-related-origins', false],
+  [
+    'services/uts/test/repo/worker-configs.test.ts',
+    'apps/web/src/lib/auth/webauthn-related-origins',
+    false,
+  ],
   ['services/cloud-agent-next/vitest.config.ts', 'apps/web/src', true],
   [
     'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts',
@@ -946,11 +950,7 @@ test('a cloud-agent-next shared change reaches web and trpc readers', () => {
   for (const dir of ['apps/web', 'packages/trpc', 'services/cloud-agent-next']) {
     assert.ok(result.dirs.includes(dir), dir);
   }
-  assert.deepEqual(result.deploy_dirs, [
-    'apps/web',
-    'packages/trpc',
-    'services/cloud-agent-next',
-  ]);
+  assert.deepEqual(result.deploy_dirs, ['apps/web', 'packages/trpc', 'services/cloud-agent-next']);
 });
 
 test('an unrelated cloud-agent-next file does not reach its shared readers', () => {
@@ -965,9 +965,7 @@ test('an unresolved target closure fails closed to the whole workspace edge', ()
     workspace('consumer', 'services/consumer'),
     workspace('consumer-reader', 'services/consumer-reader', { consumer: 'workspace:*' }),
   ];
-  const failReferences = [
-    ['services/consumer/src/index.ts', 'services/provider/src/entry', false],
-  ];
+  const failReferences = [['services/consumer/src/index.ts', 'services/provider/src/entry', false]];
   const resolved = selectAffected({
     items: failItems,
     changedFiles: ['services/provider/src/unrelated.ts'],
@@ -1003,9 +1001,7 @@ test('an unresolved test-only reference keeps its workspace narrow', () => {
     workspace('specs', 'services/specs'),
     workspace('specs-reader', 'services/specs-reader', { specs: 'workspace:*' }),
   ];
-  const failReferences = [
-    ['services/specs/src/dep.test.ts', 'services/provider/src/entry', false],
-  ];
+  const failReferences = [['services/specs/src/dep.test.ts', 'services/provider/src/entry', false]];
   const result = selectAffected({
     items: failItems,
     changedFiles: ['services/provider/src/unrelated.ts'],

@@ -85,7 +85,9 @@ const wordsOf: Readonly<Record<RemoteMcpFailure, string>> = {
  */
 const explain = (error: RemoteMcpError): string => {
   if (error.kind === 'protocol') {
-    if (typeof error.cause === 'string' && error.cause.length > 0) return error.cause;
+    if (typeof error.cause === 'string' && error.cause.length > 0) {
+      return error.cause;
+    }
     if (error.cause instanceof McpError && error.cause.message.length > 0) {
       return error.cause.message;
     }

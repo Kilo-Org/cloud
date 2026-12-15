@@ -252,7 +252,9 @@ describe('reporting a call that did not reach the server', () => {
     await run(Effect.flip(only(offered).run(callOf('mcp_work_deny', '{}'))));
     expect(failures).toEqual([]);
   });
+});
 
+describe('explaining a remote failure to the model', () => {
   it('surfaces the server message when a remote tool fails with a JSON-RPC McpError', () => {
     const mcpError = new McpError(-32000, 'KiloClaw access requires an active subscription');
     const error = new RemoteMcpErrorClass({

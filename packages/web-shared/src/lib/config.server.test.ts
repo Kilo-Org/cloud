@@ -288,6 +288,12 @@ describe('isAdminStepUpEnabled', () => {
     });
   });
 
+  it('enforces step-up when USE_PRODUCTION_DB is true', () => {
+    withEnv({ USE_PRODUCTION_DB: 'true' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(true);
+    });
+  });
+
   it('leaves step-up off outside the confirmed production deployment', () => {
     withEnv({}, () => {
       expect(isAdminStepUpEnabled()).toBe(false);

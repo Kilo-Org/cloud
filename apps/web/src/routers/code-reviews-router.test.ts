@@ -1217,19 +1217,6 @@ describe('review agent config REVIEW.md setting', () => {
     });
   }
 
-  async function insertCodeReviewerBot() {
-    const codeReviewerBot = await insertTestUser({
-      id: generateBotUserId(organization.id, 'code-review'),
-      is_bot: true,
-    });
-    await db.insert(organization_memberships).values({
-      organization_id: organization.id,
-      kilo_user_id: codeReviewerBot.id,
-      role: 'member',
-    });
-    return codeReviewerBot;
-  }
-
   async function expectEnablementRaceRejected(
     mutateAfterEnsure: (integrationId: string) => Promise<void>,
     expectedCode: string

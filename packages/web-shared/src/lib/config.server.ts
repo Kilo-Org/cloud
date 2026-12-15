@@ -487,6 +487,6 @@ export function setAdminStepUpEnabledForTest(enabled: boolean | undefined): void
  * do not require a passkey.
  */
 export function isAdminStepUpEnabled(): boolean {
-  if (isConfirmedProductionRuntime()) return true;
+  if (isConfirmedProductionRuntime() || process.env.USE_PRODUCTION_DB === 'true') return true;
   return adminStepUpOverrideForTest ?? false;
 }

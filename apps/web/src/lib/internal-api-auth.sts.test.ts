@@ -169,6 +169,8 @@ const SWITCHES = [
   ...PRODUCTION_STRICT_SELECTORS,
   'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH',
+  'KILOCLAW_INSTANCE_READY_RECEIVER_AUTH',
+  'KILOCLAW_SCHEDULED_ACTIONS_RECEIVER_AUTH',
   'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'KILO_API_BEARER_ACCEPT',
   'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
@@ -1104,6 +1106,114 @@ describe('kiloclaw billing side effects dual-accept (expand phase)', () => {
       keySetUp = true;
     }
   });
+});
+
+describe('kiloclaw web routes dual-accept (expand phase)', () => {
+  const edges = [
+    {
+      edge: 'kiloclaw_instance_ready',
+      scope: 'web:kiloclaw.instance-ready.write',
+      otherScope: 'web:kiloclaw.scheduled-actions.write',
+    },
+    {
+      edge: 'kiloclaw_scheduled_action_side_effects',
+      scope: 'web:kiloclaw.scheduled-actions.write',
+      otherScope: 'web:kiloclaw.instance-ready.write',
+    },
+  ] as const;
+
+  beforeEach(() => {
+    // Production reads these dual-phase edges as `dual`, whatever the switch says.
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mockStsConfig.STS_URL = STS_ISSUERS.production;
+  });
+
+  for (const { edge, scope, otherScope } of edges) {
+    const grant = {
+      workload: 'kiloclaw',
+      scope,
+      env: 'production',
+      issuer: STS_ISSUERS.production,
+    };
+
+    it(`${edge}: admits a scoped STS token from kiloclaw without the legacy check`, async () => {
+      const outcome = await authorize(edge, await bearer(grant), edge);
+      expect(outcome).toEqual({
+        result: { credential: 'sts', scope },
+        legacyCalls: 0,
+      });
+      expect(observations()).toEqual([
+        expect.objectContaining({ route: edge, auth: 'sts', caller: 'kiloclaw' }),
+      ]);
+    });
+
+    it(`${edge}: still admits the legacy shared secret alone`, async () => {
+      const outcome = await authorize(edge, secret, edge);
+      expect(outcome).toEqual({ result: { credential: 'legacy' }, legacyCalls: 1 });
+      expect(observations()).toEqual([
+        expect.objectContaining({ route: edge, auth: 'legacy_shared_secret' }),
+      ]);
+    });
+
+    it(`${edge}: refuses a scoped token from the wrong workload with 403`, async () => {
+      const outcome = await authorize(
+        edge,
+        await bearer({ ...grant, workload: 'kiloclaw-billing' }),
+        edge
+      );
+      await expectRefused(outcome, 403, { error: 'insufficient_scope' });
+      expect(outcome.legacyCalls).toBe(0);
+    });
+
+    it(`${edge}: refuses a kiloclaw token with the sibling route scope with 403`, async () => {
+      const outcome = await authorize(edge, await bearer({ ...grant, scope: otherScope }), edge);
+      await expectRefused(outcome, 403, { error: 'insufficient_scope' });
+      expect(outcome.legacyCalls).toBe(0);
+    });
+
+    it(`${edge}: refuses a request with neither credential with 401`, async () => {
+      const outcome = await authorize(edge, {}, edge);
+      await expectRefused(outcome, 401);
+    });
+
+    it(`${edge}: refuses a forged bearer with 401 and no legacy fallback`, async () => {
+      const outcome = await authorize(edge, await bearer({ ...grant, key: otherKey }), edge);
+      await expectRefused(outcome, 401, { error: 'invalid_token' });
+      expect(outcome.legacyCalls).toBe(0);
+    });
+
+    it(`${edge}: refuses mixed STS and legacy credentials with 400`, async () => {
+      const outcome = await authorize(edge, { ...(await bearer(grant)), ...secret }, edge);
+      await expectRefused(outcome, 400, { error: 'invalid_request' });
+      expect(outcome.legacyCalls).toBe(0);
+    });
+
+    it(`${edge}: answers 503 while the STS key set is unavailable and never runs the legacy check`, async () => {
+      keySetUp = false;
+      try {
+        let load: typeof authorizeInternalServiceRequest | undefined;
+        await jest.isolateModulesAsync(async () => {
+          load = (await import('./internal-api-auth')).authorizeInternalServiceRequest;
+        });
+        if (load === undefined) throw new Error('module did not load');
+        const request = new Request(`${ORIGIN}/api/internal/kiloclaw/test`, {
+          method: 'POST',
+          headers: await bearer(grant),
+        });
+        let legacyCalls = 0;
+        const refused = await load(request, edge, edge, async () => {
+          legacyCalls += 1;
+          return null;
+        });
+        expect(refused).toBeInstanceOf(Response);
+        expect((refused as Response).status).toBe(503);
+        expect(legacyCalls).toBe(0);
+      } finally {
+        keySetUp = true;
+      }
+    });
+  }
 });
 
 describe('one verifier for every edge', () => {

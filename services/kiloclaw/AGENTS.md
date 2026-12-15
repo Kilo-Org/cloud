@@ -167,9 +167,10 @@ The alarm runs for ALL statuses (not just `running`). `destroying` short-circuit
 
 ### Shared core secrets and their exit path
 
-`kiloclaw` holds no STS policy, so these two values arrive as plain `wrangler secret put` copies of
-the core Kilo Cloud secrets. Both are live production readers, so neither can be dropped without a
-cutover. The exact paths:
+`kiloclaw` binds the STS `SecretsBroker` (`services/sts/policy/kiloclaw.yaml`) only to mint its web
+internal scopes; that policy grants no secrets (`secrets: []`), so these two values still arrive as
+plain `wrangler secret put` copies of the core Kilo Cloud secrets. Both are live production
+readers, so neither can be dropped without a cutover. The exact paths:
 
 | Secret | Production readers |
 |---|---|

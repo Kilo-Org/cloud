@@ -278,6 +278,8 @@ describe('STS scope registry', () => {
           'web:pages-auth.organization-members.read',
           'web:internal-read-proxy.eligibility.read',
           'web:kiloclaw.billing-side-effects.write',
+          'web:kiloclaw.instance-ready.write',
+          'web:kiloclaw.scheduled-actions.write',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },

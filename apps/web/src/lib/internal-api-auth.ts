@@ -29,6 +29,8 @@ import {
   STS_WEB_USAGE_RECEIPTS_READ,
   STS_WEB_USER_DATA_EXPORT_READY,
   STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
+  STS_WEB_KILOCLAW_INSTANCE_READY_WRITE,
+  STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -508,6 +510,30 @@ const RECEIVER_EDGES = {
         scope: STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE.scope,
         workload: 'kiloclaw-billing',
         caller: 'kiloclaw-billing',
+      },
+    ],
+  },
+  kiloclaw_instance_ready: {
+    nonProductionSwitch: 'KILOCLAW_INSTANCE_READY_RECEIVER_AUTH',
+    legacyHeaders: SECRET_HEADERS,
+    dualPhase: true,
+    grants: [
+      {
+        scope: STS_WEB_KILOCLAW_INSTANCE_READY_WRITE.scope,
+        workload: 'kiloclaw',
+        caller: 'kiloclaw',
+      },
+    ],
+  },
+  kiloclaw_scheduled_action_side_effects: {
+    nonProductionSwitch: 'KILOCLAW_SCHEDULED_ACTIONS_RECEIVER_AUTH',
+    legacyHeaders: SECRET_HEADERS,
+    dualPhase: true,
+    grants: [
+      {
+        scope: STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE.scope,
+        workload: 'kiloclaw',
+        caller: 'kiloclaw',
       },
     ],
   },

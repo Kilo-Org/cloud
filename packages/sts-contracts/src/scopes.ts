@@ -404,6 +404,24 @@ export const STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE = stsScope(
   'kiloclaw.billing-side-effects.write'
 );
 
+/**
+ * KiloClaw reports an instance ready at the web app
+ * (`POST /api/internal/kiloclaw/instance-ready`). Only `kiloclaw` may send it.
+ */
+export const STS_WEB_KILOCLAW_INSTANCE_READY_WRITE = stsScope(
+  'web',
+  'kiloclaw.instance-ready.write'
+);
+
+/**
+ * KiloClaw writes scheduled-action side effects at the web app
+ * (`POST /api/internal/kiloclaw/scheduled-action-side-effects`). Only `kiloclaw` may send it.
+ */
+export const STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE = stsScope(
+  'web',
+  'kiloclaw.scheduled-actions.write'
+);
+
 /** The web app dispatches a user data export; the user assertion is verified separately. */
 export const STS_USER_DATA_EXPORT_DISPATCH = stsScope('user-data-export', 'internal.dispatch');
 
@@ -1005,6 +1023,8 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_KILOCLAW_PLATFORM_INBOUND_EMAIL_DELIVER,
   STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE,
   STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
+  STS_WEB_KILOCLAW_INSTANCE_READY_WRITE,
+  STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE,
   ...Object.values(STS_GIT_TOKEN_SERVICE_ROUTES),
   STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,

@@ -4,6 +4,7 @@ import type { KiloClawRegistry } from './durable-objects/kiloclaw-registry';
 import type { SnapshotRestoreMessage } from './schemas/snapshot-restore';
 import type { KiloClawBillingBinding } from './kiloclaw-billing-binding';
 import type { KiloChatBinding } from './kilo-chat-binding';
+import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 
 /**
  * Environment bindings for the KiloClaw Worker
@@ -21,6 +22,11 @@ export type KiloClawEnv = {
 
   // Backend app origin for internal API calls (e.g. instance-ready email)
   BACKEND_API_URL?: string;
+
+  // STS SecretsBroker binding (caller `kiloclaw`): mints scoped tokens for web internal calls.
+  STS?: StsBinding;
+  // Web internal sender switch: absent/`legacy` = INTERNAL_API_SECRET, `sts` = STS bearer.
+  WEB_INTERNAL_AUTH?: string;
 
   // Auth secrets
   NEXTAUTH_SECRET?: string;

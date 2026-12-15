@@ -1,5 +1,11 @@
-import { describe, it, expect } from 'vitest';
-import { dispatchOne, runSweepWithIO, type SweepIO } from './scheduled-action-notices';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import {
+  dispatchOne,
+  runSweepWithIO,
+  type DispatchResult,
+  type SweepIO,
+} from './scheduled-action-notices';
+import { hasWebInternalCredential } from '../web-internal-auth';
 import type { KiloClawEnv } from '../types';
 
 type DueRow = Awaited<ReturnType<SweepIO['selectDue']>>[number];
@@ -41,6 +47,7 @@ type FakeIO = SweepIO & {
     claim: string[];
     sent: string[];
     failed: Array<{ id: string; err: string }>;
+    released: string[];
     dispatched: string[];
   };
 };
@@ -50,7 +57,7 @@ function fakeIO(opts: {
   recovered?: number;
   voidedStale?: number;
   claim?: (row: DueRow) => Promise<boolean>;
-  dispatch?: (row: DueRow) => Promise<{ ok: true } | { ok: false; error: string }>;
+  dispatch?: (row: DueRow) => Promise<DispatchResult>;
   markSent?: (row: DueRow) => Promise<void>;
   markFailed?: (id: string, err: string) => Promise<void>;
 }): FakeIO {
@@ -61,6 +68,7 @@ function fakeIO(opts: {
     claim: [] as string[],
     sent: [] as string[],
     failed: [] as Array<{ id: string; err: string }>,
+    released: [] as string[],
     dispatched: [] as string[],
   };
   return {
@@ -97,6 +105,9 @@ function fakeIO(opts: {
       }
       calls.failed.push({ id, err });
     },
+    releaseClaim: async id => {
+      calls.released.push(id);
+    },
   };
 }
 
@@ -104,7 +115,14 @@ describe('runSweepWithIO', () => {
   it('returns zeros and skips dispatch when no rows are due, but still runs recovery + voidStale', async () => {
     const io = fakeIO({ due: [], recovered: 3, voidedStale: 2 });
     const result = await runSweepWithIO(io);
-    expect(result).toEqual({ processed: 0, sent: 0, failed: 0, recovered: 3, voidedStale: 2 });
+    expect(result).toEqual({
+      processed: 0,
+      sent: 0,
+      failed: 0,
+      deferred: 0,
+      recovered: 3,
+      voidedStale: 2,
+    });
     expect(io.calls.recover).toBe(1);
     expect(io.calls.voidStale).toBe(1);
     expect(io.calls.select).toBe(1);
@@ -116,7 +134,14 @@ describe('runSweepWithIO', () => {
     const due = [makeRow({ notification_id: 'n-1' }), makeRow({ notification_id: 'n-2' })];
     const io = fakeIO({ due });
     const result = await runSweepWithIO(io);
-    expect(result).toEqual({ processed: 2, sent: 2, failed: 0, recovered: 0, voidedStale: 0 });
+    expect(result).toEqual({
+      processed: 2,
+      sent: 2,
+      failed: 0,
+      deferred: 0,
+      recovered: 0,
+      voidedStale: 0,
+    });
     expect(io.calls.claim).toEqual(['n-1', 'n-2']);
     expect(io.calls.dispatched).toEqual(['n-1', 'n-2']);
     expect(io.calls.sent).toEqual(['n-1', 'n-2']);
@@ -130,7 +155,14 @@ describe('runSweepWithIO', () => {
       claim: async () => false,
     });
     const result = await runSweepWithIO(io);
-    expect(result).toEqual({ processed: 1, sent: 0, failed: 0, recovered: 0, voidedStale: 0 });
+    expect(result).toEqual({
+      processed: 1,
+      sent: 0,
+      failed: 0,
+      deferred: 0,
+      recovered: 0,
+      voidedStale: 0,
+    });
     expect(io.calls.dispatched).toEqual([]); // never dispatched
     expect(io.calls.sent).toEqual([]);
     expect(io.calls.failed).toEqual([]);
@@ -150,7 +182,14 @@ describe('runSweepWithIO', () => {
       },
     });
     const result = await runSweepWithIO(io);
-    expect(result).toEqual({ processed: 1, sent: 0, failed: 0, recovered: 0, voidedStale: 0 });
+    expect(result).toEqual({
+      processed: 1,
+      sent: 0,
+      failed: 0,
+      deferred: 0,
+      recovered: 0,
+      voidedStale: 0,
+    });
     expect(io.calls.dispatched).toEqual([]);
     expect(io.calls.sent).toEqual([]);
     expect(io.calls.failed).toEqual([]);
@@ -171,7 +210,14 @@ describe('runSweepWithIO', () => {
       claim: async row => row.notification_kind === 'cancelled',
     });
     const result = await runSweepWithIO(io);
-    expect(result).toEqual({ processed: 2, sent: 1, failed: 0, recovered: 0, voidedStale: 0 });
+    expect(result).toEqual({
+      processed: 2,
+      sent: 1,
+      failed: 0,
+      deferred: 0,
+      recovered: 0,
+      voidedStale: 0,
+    });
     expect(io.calls.dispatched).toEqual(['cancel-fires']);
     expect(io.calls.sent).toEqual(['cancel-fires']);
   });
@@ -183,7 +229,14 @@ describe('runSweepWithIO', () => {
       dispatch: async () => ({ ok: false, error: 'agent channel not implemented' }),
     });
     const result = await runSweepWithIO(io);
-    expect(result).toEqual({ processed: 1, sent: 0, failed: 1, recovered: 0, voidedStale: 0 });
+    expect(result).toEqual({
+      processed: 1,
+      sent: 0,
+      failed: 1,
+      deferred: 0,
+      recovered: 0,
+      voidedStale: 0,
+    });
     expect(io.calls.failed).toEqual([{ id: 'bad', err: 'agent channel not implemented' }]);
     expect(io.calls.sent).toEqual([]);
   });
@@ -221,16 +274,54 @@ describe('runSweepWithIO', () => {
       },
     });
     const result = await runSweepWithIO(io);
-    expect(result).toEqual({ processed: 3, sent: 2, failed: 1, recovered: 0, voidedStale: 0 });
+    expect(result).toEqual({
+      processed: 3,
+      sent: 2,
+      failed: 1,
+      deferred: 0,
+      recovered: 0,
+      voidedStale: 0,
+    });
     expect(io.calls.sent).toEqual(['good-1', 'good-2']);
     expect(io.calls.failed.map(f => f.id)).toEqual(['bad']);
+  });
+
+  it('releases the claim back to pending when dispatch defers, without marking failed', async () => {
+    const due = [makeRow({ notification_id: 'deferred-1' })];
+    const io = fakeIO({
+      due,
+      dispatch: async () => ({
+        ok: false,
+        defer: true,
+        error: 'web internal credential unavailable: token_unavailable',
+      }),
+    });
+    const result = await runSweepWithIO(io);
+    expect(result).toEqual({
+      processed: 1,
+      sent: 0,
+      failed: 0,
+      deferred: 1,
+      recovered: 0,
+      voidedStale: 0,
+    });
+    expect(io.calls.released).toEqual(['deferred-1']);
+    expect(io.calls.failed).toEqual([]);
+    expect(io.calls.sent).toEqual([]);
   });
 
   it('reports recovered + voidedStale counts even when due rows process normally', async () => {
     const due = [makeRow({ notification_id: 'n-1' })];
     const io = fakeIO({ due, recovered: 2, voidedStale: 1 });
     const result = await runSweepWithIO(io);
-    expect(result).toEqual({ processed: 1, sent: 1, failed: 0, recovered: 2, voidedStale: 1 });
+    expect(result).toEqual({
+      processed: 1,
+      sent: 1,
+      failed: 0,
+      deferred: 0,
+      recovered: 2,
+      voidedStale: 1,
+    });
   });
 });
 
@@ -339,5 +430,186 @@ describe('dispatchOne orphan-user guard', () => {
     // No notification binding is bound: a push attempt would throw.
     const result = await dispatchOne(fakeEnv, row);
     expect(result).toEqual({ ok: true });
+  });
+});
+
+describe('dispatchOne email web internal auth', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function mintStub() {
+    return vi.fn(async (request: { tokens: { audience: string; scope: string }[] }) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'fixture-sts-token',
+        jti: 'fixture-jti',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+  }
+
+  it('sends an STS bearer and no internal secret when WEB_INTERNAL_AUTH is sts', async () => {
+    const mintTokens = mintStub();
+    const env = {
+      BACKEND_API_URL: 'https://app.kilo.ai',
+      WEB_INTERNAL_AUTH: 'sts',
+      STS: { mintTokens },
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toEqual({ ok: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [
+      string,
+      { headers: Record<string, string> },
+    ];
+    expect(url).toBe('https://app.kilo.ai/api/internal/kiloclaw/scheduled-action-side-effects');
+    expect(init.headers).toEqual({
+      'Content-Type': 'application/json',
+      authorization: 'Bearer fixture-sts-token',
+    });
+    expect(mintTokens).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tokens: [{ audience: 'web', scope: 'web:kiloclaw.scheduled-actions.write' }],
+      })
+    );
+  });
+
+  it('defers without fetching or falling back to the secret when STS is unavailable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const env = {
+      BACKEND_API_URL: 'https://app.kilo.ai',
+      WEB_INTERNAL_AUTH: 'sts',
+      INTERNAL_API_SECRET: 'internal-secret',
+      STS: {
+        mintTokens: vi.fn(async () => ({ status: 'unavailable' as const, retryAfterSeconds: 0 })),
+      },
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toEqual({
+      ok: false,
+      defer: true,
+      error: 'web internal credential unavailable: token_unavailable',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('defers without fetching or falling back to the secret when STS denies the token', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const env = {
+      BACKEND_API_URL: 'https://app.kilo.ai',
+      WEB_INTERNAL_AUTH: 'sts',
+      INTERNAL_API_SECRET: 'internal-secret',
+      STS: {
+        mintTokens: vi.fn(async () => ({
+          status: 'ok' as const,
+          tokens: [
+            {
+              status: 'denied' as const,
+              audience: 'web',
+              scope: 'web:kiloclaw.scheduled-actions.write',
+              reason: 'unknown_scope',
+            },
+          ],
+        })),
+      },
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toEqual({
+      ok: false,
+      defer: true,
+      error: 'web internal credential unavailable: token_denied',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('defers in sts mode without an STS binding', async () => {
+    const env = {
+      BACKEND_API_URL: 'https://app.kilo.ai',
+      WEB_INTERNAL_AUTH: 'sts',
+      INTERNAL_API_SECRET: 'internal-secret',
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    expect(hasWebInternalCredential(env)).toBe(false);
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toMatchObject({ ok: false, defer: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('defers for an invalid WEB_INTERNAL_AUTH value', async () => {
+    const env = {
+      BACKEND_API_URL: 'https://app.kilo.ai',
+      WEB_INTERNAL_AUTH: 'dual',
+      INTERNAL_API_SECRET: 'internal-secret',
+      STS: { mintTokens: mintStub() },
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    expect(hasWebInternalCredential(env)).toBe(false);
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toMatchObject({ ok: false, defer: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('defers with origin_mismatch for a non-production BACKEND_API_URL in sts mode', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mintTokens = mintStub();
+    const env = {
+      BACKEND_API_URL: 'https://kilo.test',
+      WEB_INTERNAL_AUTH: 'sts',
+      INTERNAL_API_SECRET: 'internal-secret',
+      STS: { mintTokens },
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toEqual({
+      ok: false,
+      defer: true,
+      error: 'web internal credential unavailable: origin_mismatch',
+    });
+    expect(mintTokens).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('sends the legacy internal secret while WEB_INTERNAL_AUTH is unset', async () => {
+    const env = {
+      BACKEND_API_URL: 'https://kilo.test',
+      INTERNAL_API_SECRET: 'internal-secret',
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toEqual({ ok: true });
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [
+      string,
+      { headers: Record<string, string> },
+    ];
+    expect(url).toBe('https://kilo.test/api/internal/kiloclaw/scheduled-action-side-effects');
+    expect(init.headers).toEqual({
+      'Content-Type': 'application/json',
+      'X-Internal-Secret': 'internal-secret',
+    });
   });
 });

@@ -756,7 +756,7 @@ The separate Session Ingest runtime-token mint is not covered by this switch. Cl
 - `BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS` - The same release period for a stopped AWS EC2 workspace that ever had an interactive session (`cloud-agent-web`, `desktop`, `agent-manager`), in milliseconds. Unset or invalid keeps 14 days. The workspace records the classification when an interactive route attaches, so retiring routes on stop cannot shorten the period. `wrangler.jsonc` does not set it, so the code default applies. [SERVER]
 - `AWS_BYOC_KILO_ROLE_ARN` - Fixed Kilo role assumed before the customer role. [SERVER]
 - `AWS_BYOC_CREDENTIALS` - Private bootstrap credentials that can only assume the Kilo role. [SERVER]
-- `AWS_EC2_BYOC_RELEASE` - Operator JSON manifest for the private EC2 template, approved host AMI, and authorized AWS accounts. A missing manifest disables EC2 setup. [SERVER]
+- `AWS_EC2_BYOC_RELEASE` - Operator JSON manifest for the private EC2 template and approved host AMI. A missing manifest disables EC2 setup. [SERVER]
 - `AWS_EC2_HOST_AMI_IDS` - Comma-separated EC2 host AMI IDs approved for setup and runtime launch. [SERVER]
 - `HOME` - Reserved in `RESERVED_ENV_VARS` for cloud-agent-next session home management. [SYSTEM]
 

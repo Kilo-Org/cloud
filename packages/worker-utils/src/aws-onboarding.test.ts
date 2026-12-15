@@ -36,20 +36,29 @@ describe('EC2 onboarding contract', () => {
       awsEc2ByocReleaseSchema.safeParse({ ...value.release, imageId: undefined }).success
     ).toBe(false);
   });
-  it.each([
-    'mutable-template',
-    'old-template',
-    'mutable-runtime',
-    'duplicate-account',
-    'unapproved-account',
-  ])('rejects %s', change => {
+  it.each(['mutable-template', 'old-template', 'mutable-runtime', 'duplicate-account'])(
+    'rejects %s',
+    change => {
+      const value = intent();
+      if (change === 'mutable-template') value.release.template.key = 'aws/latest.json';
+      if (change === 'old-template') value.release.templateVersion = 0;
+      if (change === 'mutable-runtime') value.release.imageId = 'latest';
+      if (change === 'duplicate-account') value.release.customerAccounts.push(value.accountId);
+      expect(awsEc2SetupIntentSchema.safeParse(value).success).toBe(false);
+    }
+  );
+  it('accepts a release with or without the legacy customerAccounts field', () => {
+    const withAccounts = intent().release;
+    expect(awsEc2ByocReleaseSchema.parse(withAccounts)).toEqual(withAccounts);
+    const { customerAccounts: _legacy, ...withoutAccounts } = withAccounts;
+    const parsed = awsEc2ByocReleaseSchema.parse(withoutAccounts);
+    expect(parsed).toEqual(withoutAccounts);
+    expect(parsed).not.toHaveProperty('customerAccounts');
+  });
+  it('accepts a setup intent for an account not in the legacy customerAccounts list', () => {
     const value = intent();
-    if (change === 'mutable-template') value.release.template.key = 'aws/latest.json';
-    if (change === 'old-template') value.release.templateVersion = 0;
-    if (change === 'mutable-runtime') value.release.imageId = 'latest';
-    if (change === 'duplicate-account') value.release.customerAccounts.push(value.accountId);
-    if (change === 'unapproved-account') value.accountId = '888888888888';
-    expect(awsEc2SetupIntentSchema.safeParse(value).success).toBe(false);
+    value.accountId = '888888888888';
+    expect(awsEc2SetupIntentSchema.parse(value)).toEqual(value);
   });
   it('accepts only EC2 setup requests and rejects a missing or retired provider', () => {
     const request = {

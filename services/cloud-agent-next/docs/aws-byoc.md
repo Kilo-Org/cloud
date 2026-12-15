@@ -160,7 +160,24 @@ for 60 seconds.
    manifests with `deploy/aws/ec2-image/sign-proxy-release.mjs`.
 3. Bake the release image: `deploy/aws/ec2-image/bake.sh release <base-ami> <bundle>`.
    The builder powers off only after every step and check passed.
-4. Share the approved AMI and its encrypted root snapshot with the authorized customer accounts.
+4. Make the approved host and proxy AMIs public in the release account. The images must be
+   unencrypted: AWS cannot make an AMI with encrypted snapshots public, and `CopyImage` cannot
+   decrypt an encrypted AMI. The customer disks stay encrypted because the template sets
+   `Encrypted: true` on both root volumes, so EC2 encrypts each new volume with the customer's
+   EBS key. Image block public access blocks public AMIs by default for each Region. Check it and
+   disable it for `us-east-1`, then add the public launch permission to each AMI:
+
+   ```sh
+   aws ec2 get-image-block-public-access-state --region us-east-1
+   aws ec2 disable-image-block-public-access --region us-east-1
+   aws ec2 modify-image-attribute --region us-east-1 --image-id <host-ami> \
+     --launch-permission 'Add=[{Group=all}]'
+   aws ec2 modify-image-attribute --region us-east-1 --image-id <proxy-ami> \
+     --launch-permission 'Add=[{Group=all}]'
+   ```
+
+   `bake.sh` fails when EBS encryption by default is on in the bake account and Region, and when
+   the new image has an encrypted EBS mapping, because such an image cannot be public.
 5. Publish `deploy/aws/template.ec2.json` in the release bucket, and set the EC2 release manifest
    and AMI allowlist. CloudFormation reads the template with the customer's console session, so
    allow public `s3:GetObject` on the template prefix only. Keep all other release objects private.
@@ -170,11 +187,12 @@ for 60 seconds.
 6. Enable the owner in `BYOC_AWS_IDS`. `org:*` enables every organization while keeping personal
    accounts gated; list a user ID to enable that personal account. In Cloud Agent Compute settings,
    launch and verify the customer CloudFormation stack.
-Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`,
-`proxyImageId`, and `customerAccounts`. The `template` field contains `bucket`, `key`, and
-`sha256`. `proxyImageId` is required when `templateVersion` is 2; the legacy Template v1 manifest
-has no proxy fields. Populate `Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the
-published `HostAmiId` and `ProxyAmiId` before uploading the template, and add the `HostAmiId` to
+Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`, and
+`proxyImageId`. The `template` field contains `bucket`, `key`, and `sha256`. `proxyImageId` is
+required when `templateVersion` is 2; the legacy Template v1 manifest has no proxy fields.
+`customerAccounts` is optional and ignored, and is kept only so old manifests parse. Populate
+`Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the published `HostAmiId` and
+`ProxyAmiId` before uploading the template, and add the `HostAmiId` to
 `AWS_EC2_HOST_AMI_IDS`. The controller resolves live `HostAmiId` and numbered
 `LaunchTemplateVersion` from settled `DescribeStacks` outputs on every launch.
 

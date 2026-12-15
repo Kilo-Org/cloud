@@ -142,8 +142,6 @@ export async function createAwsEc2SetupIntent(
 ) {
   requireAwsSetupEnrollment(env, binding.owner);
   const selected = await release(env, ctx);
-  if (!selected.customerAccounts.includes(accountId))
-    throw new AwsSetupError('byoc_aws_account_not_enabled');
   const roleArn = await readAwsKiloRoleArn(env, ctx);
   return awsEc2SetupIntentSchema.parse({
     format: 1,
@@ -608,10 +606,6 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       } catch (error) {
         throw awsEc2StackVerificationFailure(error);
       }
-      // The release names the customer accounts its AMIs are shared with. Updating a stack for an
-      // account outside that list would fail when CloudFormation launches the new proxy or host.
-      if (!latest.customerAccounts.includes(resolved.roleArn.split(':')[4]))
-        throw new AwsSetupError('byoc_aws_account_not_enabled');
       if (!liveAllocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
       const client = createAwsEc2Client({ credentials, region: resolved.region });
       const address = await client.describeAddressDetails(liveAllocation.data, signal);

@@ -634,11 +634,15 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     expect(result.changeSetCommand).toBeUndefined();
   });
 
-  it('refuses an update when the release does not include the connected account', async () => {
+  it('updates a stack whose account is not in the legacy release customerAccounts list', async () => {
     const f = sealedConnectedFixture(2, { releaseCustomers: ['999999999999'] });
-    await expect(
-      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
-    ).rejects.toMatchObject({ code: 'byoc_aws_account_not_enabled' });
+    const result = await createAwsEc2SetupService(f.env).updateInstructions(
+      f.binding,
+      f.envelope,
+      f.roleArn
+    );
+    expect(awsUpdateInstructionsSchema.safeParse(result).success).toBe(true);
+    expect(result.accountId).toBe('123456789012');
   });
 
   it('reports a drifted pinned egress allocation with the actionable error', async () => {

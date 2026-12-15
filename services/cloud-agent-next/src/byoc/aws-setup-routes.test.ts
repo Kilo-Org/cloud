@@ -83,6 +83,22 @@ describe('internal AWS setup authority boundary', () => {
     expect(value.externalId).toMatch(/^[a-f0-9]{64}$/);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
+  it('prepares an enrolled organization whose account is not in the legacy customerAccounts list', async () => {
+    const response = await request(
+      {
+        action: 'prepare',
+        provider: 'aws-ec2',
+        owner: { organizationId: crypto.randomUUID() },
+        credentialId: crypto.randomUUID(),
+        generation: crypto.randomUUID(),
+        accountId: '123456789012',
+      },
+      true,
+      { ...env, BYOC_AWS_IDS: 'org:*' }
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ accountId: '123456789012' });
+  });
   it.each([
     '{',
     'x'.repeat(65 * 1024),

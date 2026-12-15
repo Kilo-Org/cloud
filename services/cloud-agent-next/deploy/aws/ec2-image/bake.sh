@@ -21,6 +21,14 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 aws() { command aws --region "$region" --output text "$@"; }
 
+default_encryption=$(aws ec2 get-ebs-encryption-by-default --query EbsEncryptionByDefault)
+case "$default_encryption" in
+True|true)
+	echo 'Bake failed: EBS encryption by default is enabled in this account and Region. The image would be encrypted and cannot be made public. Disable EBS encryption by default, then run the bake again.' >&2
+	exit 1
+	;;
+esac
+
 {
 	printf '#!/bin/sh\nset -eu\nexec >/dev/console 2>&1\n'
 	printf 'trap '\''echo KILO-BAKE-FAILED'\'' EXIT\n'
@@ -64,7 +72,7 @@ test "$(wc -c <"$work/user-data")" -lt 16000
 builder=$(aws ec2 run-instances --image-id "$source_ami" --instance-type m7i.large \
 	--subnet-id "$KILO_BAKE_SUBNET_ID" --associate-public-ip-address \
 	--metadata-options HttpTokens=required,HttpEndpoint=enabled \
-	--block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=16,VolumeType=gp3,Encrypted=true}' \
+	--block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=16,VolumeType=gp3}' \
 	--user-data "file://$work/user-data" \
 	--tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=kilo-image-bake-$layer}]" \
 	--query 'Instances[0].InstanceId')
@@ -97,4 +105,10 @@ image=$(aws ec2 create-image --instance-id "$builder" \
 	--tag-specifications "ResourceType=image,Tags=[{Key=kilo:image-layer,Value=$layer}]" \
 	--query ImageId)
 aws ec2 wait image-available --image-ids "$image"
+encrypted=$(aws ec2 describe-images --image-ids "$image" \
+	--query 'Images[0].BlockDeviceMappings[?Ebs.Encrypted==`true`].DeviceName')
+if [ -n "$encrypted" ] && [ "$encrypted" != None ]; then
+	echo "Bake failed: image $image has encrypted EBS mappings ($encrypted) and cannot be made public." >&2
+	exit 1
+fi
 echo "Image $image"

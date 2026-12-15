@@ -13,6 +13,7 @@ export const wiringSuites = [
   'scripts/changes-filter-retry.test.mjs',
   'scripts/typecheck-ci.test.mjs',
   'scripts/deploy-bundle.test.mjs',
+  'scripts/deploy-prebuilt-worker.test.mjs',
   'scripts/deployment-workflows.test.mjs',
   'scripts/preserve-kiloclaw-image.test.mjs',
   'scripts/vercel-live-commit.test.mjs',

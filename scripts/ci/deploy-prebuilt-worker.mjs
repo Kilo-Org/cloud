@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { jsoncToJson } from '../jsonc.mjs';
 
@@ -46,7 +46,7 @@ export function runWranglerDeployWithRetry(
   } = {}
 ) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const result = spawn(wranglerBin, args, { encoding: 'utf8' });
+    const result = spawn(wranglerBin, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
     if (result.stdout) writeStdout(result.stdout);
     if (result.stderr) writeStderr(result.stderr);
     if (result.error) throw result.error;
@@ -66,7 +66,10 @@ export function runWranglerDeployWithRetry(
   return 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const isMain =
+  Boolean(process.argv[1]) &&
+  realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+if (isMain) {
   const { BUNDLE_TAG, CLOUDFLARE_API_TOKEN, RUNNER_TEMP, SOURCE_SHA, TARGET_ENVIRONMENT, WORKER } =
     process.env;
   if (!CLOUDFLARE_API_TOKEN) throw new Error('STS did not return a deploy token');

@@ -1,5 +1,34 @@
 import type { AutoRouter } from '@kilocode/auto-routing-contracts';
-import type { SavingsEstimate } from './savings-estimate';
+import type { SavingsBaseline } from '@/lib/usage-analytics/savings-baseline';
+import {
+  estimateDailySavings,
+  savingsRouter,
+  type SavingsAnswerRow,
+  type SavingsDayCoverage,
+  type SavingsEstimate,
+} from './savings-estimate';
+
+/** Classifier charges of one Auto alias, from the savings row source. */
+export type ClassifierChargeRow = {
+  autoModel: string | null;
+  chargesMicrodollars: number;
+  /** The part of the charges missing a task or subtask label. */
+  unlabelledChargesMicrodollars: number;
+};
+
+export type ClassifierCharges = {
+  chargesMicrodollars: number;
+  unlabelledChargesMicrodollars: number;
+};
+
+/**
+ * Classifier charges per router, by the same alias rule as the answers (`savingsRouter`).
+ * Charges whose alias has no router are reported once as `unattributed`, never split.
+ */
+export type PeriodClassifierCharges = {
+  routers: Record<AutoRouter, ClassifierCharges>;
+  unattributed: ClassifierCharges;
+};
 
 /** One UTC day of the period. Money is integer microdollars; null means unknown, never zero. */
 export type PeriodSavingsDay = {
@@ -150,4 +179,56 @@ function buildRouterSavings(input: {
     },
     days,
   };
+}
+
+export function classifierChargesByRouter(
+  rows: readonly ClassifierChargeRow[]
+): PeriodClassifierCharges {
+  const empty = () => ({ chargesMicrodollars: 0, unlabelledChargesMicrodollars: 0 });
+  const charges: PeriodClassifierCharges = {
+    routers: { efficient: empty(), frontier: empty() },
+    unattributed: empty(),
+  };
+  for (const row of rows) {
+    const router = savingsRouter(row.autoModel);
+    const total = router === null ? charges.unattributed : charges.routers[router];
+    total.chargesMicrodollars += row.chargesMicrodollars;
+    total.unlabelledChargesMicrodollars += row.unlabelledChargesMicrodollars;
+  }
+  return charges;
+}
+
+/**
+ * The period savings of one `savingsRead` result. A router's baseline is unavailable exactly when
+ * the baseline passed to `estimateDailySavings` for it is null, so the flag can never disagree
+ * with the estimate. Its attributable classifier charges are its `classifierChargesByRouter` total.
+ */
+export function estimatePeriodSavings(input: {
+  answers: readonly SavingsAnswerRow[];
+  coverage: readonly SavingsDayCoverage[];
+  classifierCharges: readonly ClassifierChargeRow[];
+  baselines: Readonly<Record<AutoRouter, SavingsBaseline | null>>;
+  dataAvailableSince: string | null;
+}): { period: PeriodSavings; classifierCharges: PeriodClassifierCharges } {
+  const { baselines, dataAvailableSince } = input;
+  const estimate = estimateDailySavings({
+    answers: input.answers,
+    coverage: input.coverage,
+    baselines,
+    dataAvailableSince,
+  });
+  const classifierCharges = classifierChargesByRouter(input.classifierCharges);
+  const period = buildPeriodSavings({
+    estimate,
+    dataAvailableSince,
+    attributableClassifierChargesMicrodollars: {
+      efficient: classifierCharges.routers.efficient.chargesMicrodollars,
+      frontier: classifierCharges.routers.frontier.chargesMicrodollars,
+    },
+    baselineUnavailable: {
+      efficient: baselines.efficient === null,
+      frontier: baselines.frontier === null,
+    },
+  });
+  return { period, classifierCharges };
 }

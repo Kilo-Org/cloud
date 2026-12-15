@@ -1,9 +1,11 @@
 name: pnpm store
 description: >-
   Mount node_modules on a Blacksmith sticky disk so pnpm's content store and
-  virtual store share one filesystem. Before each install, remove every cached
-  installed link and metadata file while preserving only the content-addressed
-  store, so full and filtered installs always rebuild their own graph.
+  virtual store share one filesystem. Before each install, reuse the cached
+  installed graph when its dependency-graph stamp matches; otherwise remove
+  every cached installed link and metadata file while preserving only the
+  content-addressed store, so full and filtered installs always rebuild their
+  own graph.
 
   Each job mounts its own clone of the disk, so parallel jobs do not wait on
   each other. Keep Branch Protection for sticky disks on in the Blacksmith

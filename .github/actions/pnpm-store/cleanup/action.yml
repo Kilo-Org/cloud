@@ -1,5 +1,5 @@
 name: Reset pnpm installed graph
-description: Remove pnpm's generated dependency graph before install and sticky-disk commit
+description: Reset pnpm's generated dependency graph when the dependency-graph stamp mismatches, preserving a matching pre-linked tree
 
 runs:
   using: node24

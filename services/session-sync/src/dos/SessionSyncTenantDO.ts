@@ -1,5 +1,11 @@
 import { bytesToBase64url, base64urlToBytes } from '@kilocode/worker-utils/base64url';
-import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
+import type {
+  ResolvedSessionScope,
+  SessionIdentityLookupResponse,
+  SessionIdentityLineage,
+  SessionScopesResponse,
+  SessionSummary,
+} from '@kilocode/worker-utils/session-sync-internal-contract';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
@@ -56,6 +62,20 @@ const lookupInputSchema = z
     message: 'One of sessionID or cloudAgentSessionId is required',
   });
 
+const identityInputSchema = z
+  .strictObject({
+    sessionID: sessionIDSchema.optional(),
+    cloudAgentSessionId: z.string().min(1).max(256).optional(),
+    tenant: tenantSchema.optional(),
+  })
+  .refine(value => value.sessionID !== undefined || value.cloudAgentSessionId !== undefined, {
+    message: 'One of sessionID or cloudAgentSessionId is required',
+  });
+
+const scopesInputSchema = z.strictObject({
+  sessionIds: z.array(sessionIDSchema).min(1).max(200),
+});
+
 const LIST_DEFAULT_LIMIT = 50;
 /** Statuses that keep a waiting session visible in an active/recent list. */
 const ACTIVE_SESSION_STATUSES = ['busy', 'question', 'permission', 'retry'] as const;
@@ -94,6 +114,8 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
     retryable(this.prototype.getSessionSummaries);
     retryable(this.prototype.listSessionSummaries);
     retryable(this.prototype.lookupSession);
+    retryable(this.prototype.lookupSessionIdentity);
+    retryable(this.prototype.resolveSessionScopes);
   }
   /* oxlint-enable typescript/unbound-method */
 
@@ -409,6 +431,108 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
       .limit(1)
       .get();
     return ok(row === undefined ? null : toSessionSummary(row));
+  }
+
+  /**
+   * Identity lookup that keeps tombstones and identifier conflicts visible. One creator index can
+   * hold the same session in one tenant only; two matching rows, or a requested identifier that
+   * the matched row does not carry, is a conflict rather than an arbitrary pick.
+   */
+  async lookupSessionIdentity(input: unknown): Promise<Result<SessionIdentityLookupResponse>> {
+    const parsed = identityInputSchema.safeParse(input);
+    if (!parsed.success) return fail('invalid_request', 'Invalid session identity lookup');
+    if (this.db.select().from(userErasure).get()) return ok({ outcome: 'absent' });
+    const { sessionID, cloudAgentSessionId, tenant } = parsed.data;
+    const matches = [
+      ...(sessionID === undefined ? [] : [eq(createdSessions.session_id, sessionID)]),
+      ...(cloudAgentSessionId === undefined
+        ? []
+        : [eq(createdSessions.cloud_agent_session_id, cloudAgentSessionId)]),
+    ];
+    const rows = this.db
+      .select()
+      .from(createdSessions)
+      .where(or(...matches))
+      .limit(2)
+      .all();
+    if (rows.length === 0) return ok({ outcome: 'absent' });
+    if (rows.length > 1) return ok({ outcome: 'conflict' });
+    const row = rows[0];
+    if (row === undefined) return ok({ outcome: 'absent' });
+    if (
+      (sessionID !== undefined && row.session_id !== sessionID) ||
+      (cloudAgentSessionId !== undefined && row.cloud_agent_session_id !== cloudAgentSessionId)
+    ) {
+      return ok({ outcome: 'conflict' });
+    }
+    const rowTenant: Tenant =
+      row.tenant_type === 'user'
+        ? { type: 'user', id: row.tenant_id }
+        : { type: 'organization', id: row.tenant_id };
+    if (tenant !== undefined && (tenant.type !== rowTenant.type || tenant.id !== rowTenant.id)) {
+      return ok({ outcome: 'tenant_mismatch' });
+    }
+    if (row.deleted_at !== null) {
+      return ok({
+        outcome: 'deleted',
+        sessionID: row.session_id,
+        tenant: rowTenant,
+        deletedAt: row.deleted_at,
+      });
+    }
+    return ok({
+      outcome: 'live',
+      summary: toSessionSummary(row),
+      lineage: { kind: row.cloud_agent_session_id === null ? 'unknown' : 'hosted' },
+    });
+  }
+
+  /**
+   * Exact tenant resolution for a batch of session ids in one creator's index. Deleted tombstones
+   * stay visible as `deleted`, unknown ids are `absent`, and duplicate rows are `conflict`; the
+   * caller never defaults an unknown session to the personal scope.
+   */
+  async resolveSessionScopes(input: unknown): Promise<Result<SessionScopesResponse>> {
+    const parsed = scopesInputSchema.safeParse(input);
+    if (!parsed.success) return fail('invalid_request', 'Invalid session scope request');
+    const ids = [...new Set(parsed.data.sessionIds)];
+    if (this.db.select().from(userErasure).get()) {
+      return ok({
+        sessions: ids.map(sessionID => ({ outcome: 'absent' as const, sessionID })),
+      });
+    }
+    const byId = new Map<string, Array<typeof createdSessions.$inferSelect>>();
+    for (let index = 0; index < ids.length; index += SUMMARY_QUERY_CHUNK) {
+      const chunk = ids.slice(index, index + SUMMARY_QUERY_CHUNK);
+      const rows = this.db
+        .select()
+        .from(createdSessions)
+        .where(inArray(createdSessions.session_id, chunk))
+        .all();
+      for (const row of rows) {
+        const list = byId.get(row.session_id) ?? [];
+        list.push(row);
+        byId.set(row.session_id, list);
+      }
+    }
+    const sessions: ResolvedSessionScope[] = ids.map(sessionID => {
+      const rows = byId.get(sessionID) ?? [];
+      if (rows.length === 0) return { outcome: 'absent', sessionID };
+      if (rows.length > 1) return { outcome: 'conflict', sessionID };
+      const row = rows[0];
+      if (row === undefined) return { outcome: 'absent', sessionID };
+      const tenant: Tenant =
+        row.tenant_type === 'user'
+          ? { type: 'user', id: row.tenant_id }
+          : { type: 'organization', id: row.tenant_id };
+      if (row.deleted_at !== null) {
+        return { outcome: 'deleted', sessionID, tenant, deletedAt: row.deleted_at };
+      }
+      const lineage: SessionIdentityLineage =
+        row.cloud_agent_session_id === null ? { kind: 'unknown' } : { kind: 'hosted' };
+      return { outcome: 'live', sessionID, summary: toSessionSummary(row), lineage };
+    });
+    return ok({ sessions });
   }
 
   async eraseUser(input: unknown): Promise<Result<null>> {

@@ -1,5 +1,6 @@
 import { readBoundedStream } from './bounded-stream-reader';
 import {
+  botReviewSessionLookupRequestSchema,
   hostedDeleteRequestSchema,
   hostedLeaseAdvanceRequestSchema,
   hostedLeaseAdvanceResponseSchema,
@@ -7,6 +8,12 @@ import {
   hostedPrecreateRequestSchema,
   hostedPrecreateResponseSchema,
   hostedSessionResponseSchema,
+  revocationCleanupSessionsRequestSchema,
+  revocationCleanupSessionsResponseSchema,
+  sessionIdentityLookupRequestSchema,
+  sessionIdentityLookupResponseSchema,
+  sessionScopesRequestSchema,
+  sessionScopesResponseSchema,
   sessionSummariesRequestSchema,
   sessionSummariesResponseSchema,
   sessionListRequestSchema,
@@ -15,6 +22,7 @@ import {
   sessionLookupResponseSchema,
   sessionSyncErrorBodySchema,
   sessionSyncInternalRoutes,
+  type BotReviewSessionLookupRequest,
   type HostedDeleteRequest,
   type HostedLeaseAdvanceRequest,
   type HostedLeaseAdvanceResponse,
@@ -22,10 +30,16 @@ import {
   type HostedPrecreateRequest,
   type HostedPrecreateResponse,
   type HostedSessionResponse,
+  type RevocationCleanupSessionsRequest,
+  type RevocationCleanupSessionsResponse,
+  type SessionIdentityLookupRequest,
+  type SessionIdentityLookupResponse,
   type SessionListRequest,
   type SessionListResponse,
   type SessionLookupRequest,
   type SessionLookupResponse,
+  type SessionScopesRequest,
+  type SessionScopesResponse,
   type SessionSummariesRequest,
   type SessionSummariesResponse,
 } from './session-sync-internal-contract';
@@ -178,7 +192,7 @@ async function call<T>(
 }
 
 /**
- * The typed client of Session Sync's seven internal endpoints. The token is the caller's
+ * The typed client of Session Sync's internal endpoints. The token is the caller's
  * responsibility: `cloud-agent-next` mints `session-sync:hosted-lifecycle.write` and `web` mints
  * `session-sync:summaries.read` for exactly the call it makes.
  */
@@ -272,6 +286,57 @@ export function createSessionSyncInternalClient(config: SessionSyncInternalClien
         sessionSyncInternalRoutes.lookup(userID),
         sessionLookupRequestSchema.parse(request),
         parsedBy(sessionLookupResponseSchema)
+      );
+    },
+
+    lookupSessionIdentity(
+      userID: string,
+      request: SessionIdentityLookupRequest
+    ): Promise<SessionSyncInternalResult<SessionIdentityLookupResponse>> {
+      return call(
+        config,
+        'POST',
+        sessionSyncInternalRoutes.identity(userID),
+        sessionIdentityLookupRequestSchema.parse(request),
+        parsedBy(sessionIdentityLookupResponseSchema)
+      );
+    },
+
+    lookupBotReviewSession(
+      request: BotReviewSessionLookupRequest
+    ): Promise<SessionSyncInternalResult<SessionIdentityLookupResponse>> {
+      return call(
+        config,
+        'POST',
+        sessionSyncInternalRoutes.botReview(),
+        botReviewSessionLookupRequestSchema.parse(request),
+        parsedBy(sessionIdentityLookupResponseSchema)
+      );
+    },
+
+    resolveSessionScopes(
+      userID: string,
+      request: SessionScopesRequest
+    ): Promise<SessionSyncInternalResult<SessionScopesResponse>> {
+      return call(
+        config,
+        'POST',
+        sessionSyncInternalRoutes.scopes(userID),
+        sessionScopesRequestSchema.parse(request),
+        parsedBy(sessionScopesResponseSchema)
+      );
+    },
+
+    listRevocationCleanupSessions(
+      userID: string,
+      request: RevocationCleanupSessionsRequest
+    ): Promise<SessionSyncInternalResult<RevocationCleanupSessionsResponse>> {
+      return call(
+        config,
+        'POST',
+        sessionSyncInternalRoutes.revocationCleanup(userID),
+        revocationCleanupSessionsRequestSchema.parse(request),
+        parsedBy(revocationCleanupSessionsResponseSchema)
       );
     },
   };

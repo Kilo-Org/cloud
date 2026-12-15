@@ -84,8 +84,15 @@ export function requestRoute(request: Request): string {
   if (/^\/internal\/sessions\/[^/]+$/.test(path)) {
     return `${request.method} /internal/sessions/:id`;
   }
-  const summary = /^\/internal\/users\/[^/]+\/sessions\/(summaries|list|lookup)$/.exec(path);
+  const summary =
+    /^\/internal\/users\/[^/]+\/sessions\/(summaries|list|lookup|identity|scopes)$/.exec(path);
   if (summary) return `${request.method} /internal/users/:id/sessions/${summary[1]}`;
+  if (path === '/internal/bot-reviews/sessions/lookup') {
+    return `${request.method} /internal/bot-reviews/sessions/lookup`;
+  }
+  if (/^\/internal\/organization-member-removal\/users\/[^/]+\/sessions$/.test(path)) {
+    return `${request.method} /internal/organization-member-removal/users/:id/sessions`;
+  }
   const match = /^\/v1\/sessions\/[^/]+(?:\/(entities|batches|blobs|status)(?:\/[^/]+)?)?$/.exec(
     path
   );

@@ -161,6 +161,57 @@ describe('Session Sync internal client', () => {
     ).resolves.toEqual({ ok: true, value: null });
   });
 
+  it('maps the identity, bot-review, scope and revocation-cleanup routes', async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const responses = [
+      Response.json({ outcome: 'live', summary, lineage: { kind: 'hosted' } }),
+      Response.json({ outcome: 'absent' }),
+      Response.json({ sessions: [{ outcome: 'absent', sessionID: 'ses_1' }] }),
+      Response.json({
+        sessions: [{ sessionID: 'ses_1', cloudAgentSessionId: 'workspace_1' }],
+        nextCursor: null,
+      }),
+    ];
+    const internal = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        calls.push({ url, method: init?.method ?? 'GET', body: JSON.parse(init?.body as string) });
+        return responses.shift() ?? Response.json(null);
+      }) as unknown as typeof fetch,
+    });
+
+    await expect(
+      internal.lookupSessionIdentity('user-1', { version: 1, sessionID: 'ses_1' })
+    ).resolves.toMatchObject({ ok: true, value: { outcome: 'live' } });
+    await expect(
+      internal.lookupBotReviewSession({
+        version: 1,
+        creatorUserID: 'bot-1',
+        organizationID: '11111111-1111-4111-8111-111111111111',
+        cloudAgentSessionId: 'workspace_1',
+      })
+    ).resolves.toEqual({ ok: true, value: { outcome: 'absent' } });
+    await expect(
+      internal.resolveSessionScopes('user-1', { version: 1, sessionIds: ['ses_1'] })
+    ).resolves.toMatchObject({ ok: true, value: { sessions: [{ outcome: 'absent' }] } });
+    await expect(
+      internal.listRevocationCleanupSessions('user-1', {
+        version: 1,
+        organizationID: '11111111-1111-4111-8111-111111111111',
+      })
+    ).resolves.toMatchObject({ ok: true, value: { sessions: [{ sessionID: 'ses_1' }] } });
+
+    expect(calls.map(call => `${call.method} ${call.url}`)).toEqual([
+      `POST ${ORIGIN}/internal/users/user-1/sessions/identity`,
+      `POST ${ORIGIN}/internal/bot-reviews/sessions/lookup`,
+      `POST ${ORIGIN}/internal/users/user-1/sessions/scopes`,
+      `POST ${ORIGIN}/internal/organization-member-removal/users/user-1/sessions`,
+    ]);
+  });
+
   it('accepts a worst-case 200-summary page above the old 512 KiB bound', async () => {
     // 512 three-byte CJK characters plus 512 JSON-escaped control characters per title: the
     // encoded page is well above 512 KiB and below the 2 MiB bound.

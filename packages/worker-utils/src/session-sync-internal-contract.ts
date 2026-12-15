@@ -232,6 +232,148 @@ export type SessionLookupRequest = z.infer<typeof sessionLookupRequestSchema>;
 export const sessionLookupResponseSchema = sessionSummarySchema.nullable();
 export type SessionLookupResponse = z.infer<typeof sessionLookupResponseSchema>;
 
+/* ------------------------------------------------- session identity resolution contracts */
+
+/**
+ * These responses feed the shared strict fallback truth table. Only `absent` can become an
+ * unknown-session legacy fallback (and only with independent evidence); `deleted`, a tenant
+ * mismatch, `revoked`, `conflict` and any service error fail closed and never fall back.
+ *
+ * The lineage a Session Sync identity lookup can prove without another authority: a hosted chat,
+ * a native child session whose session entity names its parent, or a local CLI session. `unknown`
+ * means the summary exists but the lineage is not yet derivable (used by batch scope reads).
+ */
+export const sessionIdentityLineageSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('hosted') }),
+  z.strictObject({ kind: z.literal('descendant'), parentSessionId: sessionIdSchema }),
+  z.strictObject({ kind: z.literal('local_cli'), parentSessionId: sessionIdSchema.nullable() }),
+  z.strictObject({ kind: z.literal('unknown') }),
+]);
+export type SessionIdentityLineage = z.infer<typeof sessionIdentityLineageSchema>;
+
+/**
+ * Creator-scoped identity lookup. The creator is the `:userID` path owner and the Session Sync
+ * summary index lives in that user's personal tenant Durable Object; `tenant` narrows the
+ * expected tenant and a different stored tenant is reported as `tenant_mismatch`, never as data.
+ * Deleted rows answer `deleted` instead of disappearing, so a reader can fail closed.
+ */
+export const sessionIdentityLookupRequestSchema = z
+  .strictObject({
+    version: z.literal(1),
+    sessionID: sessionIdSchema.optional(),
+    cloudAgentSessionId: idSchema.optional(),
+    tenant: sessionSyncTenantSchema.optional(),
+  })
+  .refine(value => value.sessionID !== undefined || value.cloudAgentSessionId !== undefined, {
+    message: 'One of sessionID or cloudAgentSessionId is required',
+  });
+export type SessionIdentityLookupRequest = z.infer<typeof sessionIdentityLookupRequestSchema>;
+
+export const sessionIdentityLookupResponseSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    outcome: z.literal('live'),
+    summary: sessionSummarySchema,
+    lineage: sessionIdentityLineageSchema,
+  }),
+  z.strictObject({
+    outcome: z.literal('deleted'),
+    sessionID: sessionIdSchema,
+    tenant: sessionSyncTenantSchema,
+    deletedAt: z.number().int(),
+  }),
+  z.strictObject({ outcome: z.literal('tenant_mismatch') }),
+  z.strictObject({ outcome: z.literal('conflict') }),
+  z.strictObject({ outcome: z.literal('revoked') }),
+  z.strictObject({ outcome: z.literal('absent') }),
+]);
+export type SessionIdentityLookupResponse = z.infer<typeof sessionIdentityLookupResponseSchema>;
+
+/**
+ * Trusted bot-review creator binding. Only the `web` workload may call this route, and Session
+ * Sync refuses a creator that is not a bot account. It resolves the bot's own creator index for
+ * exactly one review organization, so a human viewer's access never narrows to a caller-supplied
+ * `(userId, orgId)` lookup.
+ */
+export const botReviewSessionLookupRequestSchema = z
+  .strictObject({
+    version: z.literal(1),
+    creatorUserID: idSchema,
+    organizationID: z.uuid(),
+    sessionID: sessionIdSchema.optional(),
+    cloudAgentSessionId: idSchema.optional(),
+  })
+  .refine(value => value.sessionID !== undefined || value.cloudAgentSessionId !== undefined, {
+    message: 'One of sessionID or cloudAgentSessionId is required',
+  });
+export type BotReviewSessionLookupRequest = z.infer<typeof botReviewSessionLookupRequestSchema>;
+
+/**
+ * Notification scope resolution. Given a creator's session ids, returns each session's exact
+ * tenant (or deleted/revoked/absent); an unknown id is never defaulted to the personal scope.
+ */
+export const sessionScopesRequestSchema = z.strictObject({
+  version: z.literal(1),
+  sessionIds: z.array(sessionIdSchema).min(1).max(SESSION_SYNC_SUMMARY_IDS_MAX),
+});
+export type SessionScopesRequest = z.infer<typeof sessionScopesRequestSchema>;
+
+export const resolvedSessionScopeSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    outcome: z.literal('live'),
+    sessionID: sessionIdSchema,
+    summary: sessionSummarySchema,
+    lineage: sessionIdentityLineageSchema,
+  }),
+  z.strictObject({
+    outcome: z.literal('deleted'),
+    sessionID: sessionIdSchema,
+    tenant: sessionSyncTenantSchema,
+    deletedAt: z.number().int(),
+  }),
+  z.strictObject({
+    outcome: z.literal('revoked'),
+    sessionID: sessionIdSchema,
+    tenant: sessionSyncTenantSchema,
+  }),
+  z.strictObject({ outcome: z.literal('conflict'), sessionID: sessionIdSchema }),
+  z.strictObject({ outcome: z.literal('absent'), sessionID: sessionIdSchema }),
+]);
+export type ResolvedSessionScope = z.infer<typeof resolvedSessionScopeSchema>;
+
+export const sessionScopesResponseSchema = z.strictObject({
+  sessions: z.array(resolvedSessionScopeSchema),
+});
+export type SessionScopesResponse = z.infer<typeof sessionScopesResponseSchema>;
+
+/**
+ * Post-revocation stream cleanup for one removed organization member. The dedicated route
+ * returns only bound session identifiers in that organization tenant, without consulting the
+ * removed member's live membership. It exposes no titles, statuses or personal sessions.
+ */
+export const revocationCleanupSessionsRequestSchema = z.strictObject({
+  version: z.literal(1),
+  organizationID: z.uuid(),
+  cursor: z.string().min(1).max(4096).optional(),
+  limit: z.number().int().min(1).max(SESSION_SYNC_LIST_MAX_LIMIT).optional(),
+});
+export type RevocationCleanupSessionsRequest = z.infer<
+  typeof revocationCleanupSessionsRequestSchema
+>;
+
+export const revokedMemberSessionSchema = z.strictObject({
+  sessionID: sessionIdSchema,
+  cloudAgentSessionId: z.string().min(1).max(256),
+});
+export type RevokedMemberSession = z.infer<typeof revokedMemberSessionSchema>;
+
+export const revocationCleanupSessionsResponseSchema = z.strictObject({
+  sessions: z.array(revokedMemberSessionSchema),
+  nextCursor: z.string().nullable(),
+});
+export type RevocationCleanupSessionsResponse = z.infer<
+  typeof revocationCleanupSessionsResponseSchema
+>;
+
 /* ------------------------------------------------------------------------------- route paths */
 
 export const sessionSyncInternalRoutes = {
@@ -249,4 +391,11 @@ export const sessionSyncInternalRoutes = {
     `${SESSION_SYNC_INTERNAL_PREFIX}/users/${encodeURIComponent(userID)}/sessions/list`,
   lookup: (userID: string) =>
     `${SESSION_SYNC_INTERNAL_PREFIX}/users/${encodeURIComponent(userID)}/sessions/lookup`,
+  identity: (userID: string) =>
+    `${SESSION_SYNC_INTERNAL_PREFIX}/users/${encodeURIComponent(userID)}/sessions/identity`,
+  botReview: () => `${SESSION_SYNC_INTERNAL_PREFIX}/bot-reviews/sessions/lookup`,
+  scopes: (userID: string) =>
+    `${SESSION_SYNC_INTERNAL_PREFIX}/users/${encodeURIComponent(userID)}/sessions/scopes`,
+  revocationCleanup: (userID: string) =>
+    `${SESSION_SYNC_INTERNAL_PREFIX}/organization-member-removal/users/${encodeURIComponent(userID)}/sessions`,
 } as const;

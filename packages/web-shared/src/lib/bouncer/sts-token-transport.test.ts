@@ -399,6 +399,16 @@ describe('createBouncerTransportFor', () => {
     skipJitter: () => {},
   }));
 
+  it('connects to the current primary when stsUrl still carries the pre-flip production issuer', () => {
+    connect.mockClear();
+    createBouncerTransportFor({
+      runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      stsUrl: 'https://sts.kiloapps.io',
+      connect,
+    });
+    expect(connect).toHaveBeenLastCalledWith(STS_ISSUERS.production);
+  });
+
   it('connects to production STS for a production deployment', () => {
     createBouncerTransportFor({
       runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },

@@ -72,15 +72,9 @@ const PREVIOUS_PRODUCTION_STS_ISSUER = 'https://sts.kiloapps.io';
  * the previous production issuer, so new pods accept its draining tokens beside old pods. Any
  * other value keeps the strict `cleanOriginBeside` check, so an unclean secondary fails closed.
  */
-function productionAdditionalIssuers(
-  secondary: string | undefined
-): readonly string[] | null {
+function productionAdditionalIssuers(secondary: string | undefined): readonly string[] | null {
   const primary = STS_ISSUERS.production;
-  if (
-    secondary !== undefined &&
-    secondary !== '' &&
-    secondary.replace(/\/+$/, '') === primary
-  ) {
+  if (secondary !== undefined && secondary !== '' && secondary.replace(/\/+$/, '') === primary) {
     return stsAdditionalIssuers('production', primary, PREVIOUS_PRODUCTION_STS_ISSUER);
   }
   return stsAdditionalIssuers('production', primary, secondary);

@@ -111,6 +111,15 @@ describe('UTS deployment selection', () => {
     expect(kiloApiUtsTransport(config, 'not an origin').status).toBe('unconfigured');
   });
 
+  test('configures production from a pre-flip STS_URL during the step-3 rolling release', () => {
+    const production = utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io');
+    expect(production.status).toBe('configured');
+    expect(kiloApiUtsTransport(production, 'https://app.kilo.ai')).toMatchObject({
+      status: 'configured',
+      transport: { resource: 'https://app.kilo.ai', issuer: UTS_ENDPOINTS.production.issuer },
+    });
+  });
+
   test('configures the production Web resource without minting a workload token', () => {
     const production = utsEnvironmentTransportFor('production', STS_ISSUERS.production);
     expect(kiloApiUtsTransport(production, 'https://app.kilo.ai')).toMatchObject({

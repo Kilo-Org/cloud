@@ -755,6 +755,28 @@ describe('stsCanaryConfiguration', () => {
     ).toBeNull();
   });
 
+  it('resolves a pre-flip production STS_URL to the current primary during the step-3 rolling release', () => {
+    expect(
+      stsCanaryConfiguration(
+        productionRuntime,
+        productionAppUrl,
+        'https://sts.kiloapps.io',
+        productionUsageUrl
+      )
+    ).toEqual({
+      environment: 'production',
+      metadataUrl:
+        'https://app.kilo.ai/.well-known/oauth-protected-resource/api/internal/sts-canary',
+      verifyUrl: 'https://usage-ingest.engineering-e11.workers.dev/sts-canary/verify',
+      document: {
+        resource: 'https://app.kilo.ai/api/internal/sts-canary',
+        authorization_servers: ['https://sts.kilo-sts.dev'],
+        scopes_supported: ['web:sts.canary'],
+        bearer_methods_supported: ['header'],
+      },
+    });
+  });
+
   it('refuses production canary configuration with a foreign issuer', () => {
     expect(
       stsCanaryConfiguration(

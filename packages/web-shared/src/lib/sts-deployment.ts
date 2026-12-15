@@ -64,13 +64,15 @@ export function isLoopbackStsUrl(url: string): boolean {
   return LOOPBACK_STS_URL.test(url);
 }
 
+/** The production STS issuer before the step-3 primary flip, accepted while its tokens drain. */
+export const PREVIOUS_PRODUCTION_STS_ISSUER = 'https://sts.kiloapps.io';
+
 /**
  * The STS issuer this deployment presents its identity to. `STS_URL` must exactly match the
- * deployment's issuer: production on Vercel or `sts-local` outside Vercel.
+ * deployment's issuer: production on Vercel or `sts-local` outside Vercel. In confirmed Vercel
+ * production the pre-flip production issuer maps to the current primary, so a rolling release
+ * whose shared env still carries the old `STS_URL` resolves instead of failing closed.
  */
-/** The production STS issuer before the step-3 primary flip, accepted while its tokens drain. */
-const PREVIOUS_PRODUCTION_STS_ISSUER = 'https://sts.kiloapps.io';
-
 export function stsIssuerOfDeployment(
   runtime: StsDeploymentRuntime,
   stsUrl: string

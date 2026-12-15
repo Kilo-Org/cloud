@@ -1,5 +1,6 @@
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  PREVIOUS_PRODUCTION_STS_ISSUER,
   isLocalStsIssuer,
   isLoopbackStsUrl,
   matchesUtsEnvironment,
@@ -39,6 +40,17 @@ describe('stsIssuerOfDeployment', () => {
     expect(stsIssuerOfDeployment(PRODUCTION, STS_ISSUERS.production)).toBe(STS_ISSUERS.production);
     expect(stsIssuerOfDeployment(PRODUCTION, LOCAL_STS_ISSUER)).toBeNull();
     expect(stsIssuerOfDeployment(PRODUCTION, FOREIGN_ISSUER)).toBeNull();
+  });
+
+  it('maps the pre-flip production issuer to the current primary in confirmed production (step-3 rolling release)', () => {
+    expect(PREVIOUS_PRODUCTION_STS_ISSUER).toBe('https://sts.kiloapps.io');
+    expect(stsIssuerOfDeployment(PRODUCTION, PREVIOUS_PRODUCTION_STS_ISSUER)).toBe(
+      STS_ISSUERS.production
+    );
+    expect(STS_ISSUERS.production).toBe('https://sts.kilo-sts.dev');
+    expect(stsIssuerOfDeployment(PRODUCTION, 'https://sts.evil.example')).toBeNull();
+    expect(stsIssuerOfDeployment(LOCAL, PREVIOUS_PRODUCTION_STS_ISSUER)).toBeNull();
+    expect(stsIssuerOfDeployment(STAGING, PREVIOUS_PRODUCTION_STS_ISSUER)).toBeNull();
   });
 
   it('admits only the loopback issuer outside Vercel', () => {

@@ -11,6 +11,7 @@ import {
   ORGANIZATION_ROLE_PRIORITY,
 } from '@kilocode/app-shared/organizations';
 import { baseProcedure, requireStaffAuthority } from '@kilocode/web-shared/lib/trpc/init';
+
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type {
   StaffAdmission,
@@ -22,16 +23,14 @@ import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
 import type { NextResponse } from 'next/server';
 import {
-  elevateViaKiloAdmin,
   organizationTarget,
-  organizationsTarget,
   recordKiloAdminElevation,
   type KiloAdminElevationReason,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
+
 import { runOrganizationMutationAudit } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   findSupportAllowEntry,
-  isSupportAccessEnabled,
   supportStandInRole,
   type OrganizationAccess,
   type SupportDecision,
@@ -481,7 +480,6 @@ async function resolveAccess(
   // credential bound elsewhere never reads or acts in this organization through any resolver.
   assertSignedOrganizationTarget(ctx, organizationId);
   let rows: { role: OrganizationRole }[];
-  let membershipObserved = true;
   if (options.membershipRows) {
     rows = options.membershipRows;
   } else {
@@ -489,14 +487,9 @@ async function resolveAccess(
       rows = await loadEffectiveMembershipRows(ctx.user.id, organizationId);
     } catch (membershipError) {
       if (!ctx.user.is_admin) throw membershipError;
-      if (isSupportAccessEnabled()) {
-        // ON must fail closed: an unreadable membership could otherwise look
-        // like a non-member and produce a misleading grant-required denial.
-        throw supportLookupFailedError();
-      }
-      // OFF: the staff admission below authorizes without the membership.
-      membershipObserved = false;
-      rows = [];
+      // An unreadable membership could otherwise look like a non-member and
+      // produce a misleading grant-required denial.
+      throw supportLookupFailedError();
     }
   }
   const role = effectiveMembershipRole(rows, options.roles);
@@ -509,8 +502,7 @@ async function resolveAccess(
     throw await organizationRoleDeniedError(rows, organizationId);
   }
 
-  const enabled = isSupportAccessEnabled();
-  if (enabled && rows.length > 0) {
+  if (rows.length > 0) {
     // A real member without the required role keeps the role-specific error;
     // a support grant cannot elevate over an existing membership.
     throw new TRPCError({
@@ -523,9 +515,10 @@ async function resolveAccess(
   const auditReason = options.auditReason ?? 'organization_access';
   const target = organizationTarget(organizationId);
   const observation = {
-    membershipRole: membershipObserved ? effectiveMembershipRole(rows) : null,
-    wouldPassWithoutAdmin: membershipObserved ? false : null,
+    membershipRole: effectiveMembershipRole(rows),
+    wouldPassWithoutAdmin: false,
   };
+
   const { surface, key } = supportKeyFor(ctx, options);
   const supportActionId = supportActionIdFor(ctx, options, key);
   // The grant this request's admission approved, set by `authorize` below.
@@ -544,19 +537,6 @@ async function resolveAccess(
     requiredActionClass,
     async actor => {
       const actorCtx = { ...ctx, user: actor };
-      if (!enabled) {
-        const result = await settle(isLive());
-        if (!result.ok) {
-          // Parent ordering: a lookup failure is attributed before rethrowing.
-          await recordKiloAdminElevation(actorCtx, { reason: auditReason, target, ...observation });
-          throw result.error;
-        }
-        if (!result.value) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-        }
-        return;
-      }
-
       if (!(await isLive())) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
@@ -613,12 +593,8 @@ async function resolveAccess(
     organization: loaded.organization,
   });
 
-  if (!enabled) {
-    await recordKiloAdminElevation(actorCtx, { reason: auditReason, target, ...observation });
-    return resolved({ kind: 'legacy_admin', role: 'owner' });
-  }
-
   const resolution = approved.resolution;
+
   const access = resolution?.access;
   if (!resolution || !access) {
     throw new Error('A staff admission returned without an approved support grant');
@@ -856,50 +832,10 @@ export async function getOrganizationsAccessRoles(
   const rolesByOrg = groupRolesByOrganization(
     await selectCallerRoleRows(ctx.user.id, column => inArray(column, uniqueIds), callerRoleFields)
   );
-  const membershipAllowsAll = uniqueIds.every(
-    id => highestOrganizationRole(rolesByOrg.get(id) ?? [], roles) !== null
-  );
-  if (isSupportAccessEnabled() || !ctx.user.is_admin || membershipAllowsAll) {
-    for (const [organizationId, memberRoles] of rolesByOrg) {
-      const best = highestOrganizationRole(memberRoles);
-      if (best) result.set(organizationId, best);
-    }
-    return result;
+  for (const [organizationId, memberRoles] of rolesByOrg) {
+    const best = highestOrganizationRole(memberRoles);
+    if (best) result.set(organizationId, best);
   }
-
-  if (ctx.trpcType !== 'query') {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin access required' });
-  }
-  // Only organizations that exist and are live are elevated, matching
-  // getOrganizationById. The read runs after the network and session checks.
-  let liveIds: string[] = [];
-  const staff = await requireStaffAuthority(ctx, {
-    actionClass: 'support_read',
-    target: { kind: 'organization', id: null },
-    authorize: async () => {
-      const liveOrgRows = await db
-        .select({ id: organizations.id })
-        .from(organizations)
-        .where(and(inArray(organizations.id, uniqueIds), isNull(organizations.deleted_at)));
-      liveIds = liveOrgRows.map(row => row.id);
-    },
-  });
-  if (liveIds.length === 0) {
-    return result;
-  }
-  const grant = await elevateViaKiloAdmin(
-    { ...ctx, user: staff.user },
-    {
-      reason: 'organization_access_batch',
-      target: organizationsTarget(liveIds),
-      grant: 'owner',
-      membershipRole: null,
-      wouldPassWithoutAdmin: liveIds.every(
-        id => highestOrganizationRole(rolesByOrg.get(id) ?? [], roles) !== null
-      ),
-    }
-  );
-  for (const id of liveIds) result.set(id, grant);
   return result;
 }
 

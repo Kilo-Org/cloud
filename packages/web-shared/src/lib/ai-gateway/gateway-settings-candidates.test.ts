@@ -288,6 +288,10 @@ beforeEach(() => {
   jest.mocked(createDirectByokReferenceResolver).mockReset();
   jest.mocked(getOpenAiChatGptByokModelIds).mockReset().mockResolvedValue(null);
   jest.mocked(claudeBillingLinkTakesRequests).mockReset().mockResolvedValue(false);
+  jest
+    .mocked(tagClaudeBillingByokModels)
+    .mockReset()
+    .mockImplementation(async (_owner, models) => models);
   jest.mocked(getEffectiveModelDecision).mockReset().mockResolvedValue({ allowed: true });
   jest.mocked(isModelAllowedForProviderKey).mockReset().mockResolvedValue(true);
   memoizedKeys = undefined;
@@ -377,17 +381,42 @@ describe('BYOK-only candidates with OpenRouter enabled', () => {
     ).resolves.toEqual([GPT]);
   });
 
-  it('keeps usable billing connections for their supported API', async () => {
-    jest.mocked(getOpenAiChatGptByokModelIds).mockResolvedValue(new Set([GPT]));
+  it.each([
+    { apiKind: 'responses', denied: [CLAUDE] },
+    { apiKind: 'messages', denied: [GPT] },
+    { apiKind: 'chat_completions', denied: [GPT, CLAUDE] },
+    { apiKind: null, denied: [] },
+  ] as const)(
+    'keeps only billing connections that can serve $apiKind',
+    async ({ apiKind, denied }) => {
+      jest.mocked(getOpenAiChatGptByokModelIds).mockResolvedValue(new Set([GPT]));
+      jest
+        .mocked(tagClaudeBillingByokModels)
+        .mockImplementationOnce(async (_owner, models) =>
+          models.map(model => ({ ...model, hasUserByokAvailable: model.id === CLAUDE }))
+        );
+      await expect(
+        byokOnlyIneligibleCandidates({ ...personal, apiKind }, async () => [GPT, CLAUDE])
+      ).resolves.toEqual(denied);
+    }
+  );
+
+  it('applies organization privacy to a CLI gateway key without a request provider', async () => {
+    useKeys({ providerId: 'vercel-ai-gateway' });
+    jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['vercel-ai-gateway']);
     jest
-      .mocked(tagClaudeBillingByokModels)
-      .mockImplementationOnce(async (_owner, models) =>
-        models.map(model => ({ ...model, hasUserByokAvailable: model.id === CLAUDE }))
-      );
+      .mocked(getCachedVercelLanguageModelEndpointsForModel)
+      .mockResolvedValue([
+        { providerId: 'bedrock', hasNoTraining: false, hasZdr: false, regions: new Set() },
+      ]);
+    const cli = routing({ apiKind: null, policy, loadStoredByokKeys, region: null });
+    await expect(byokOnlyIneligibleCandidates(cli, async () => [GPT])).resolves.toEqual([]);
     await expect(
-      byokOnlyIneligibleCandidates({ ...personal, apiKind: 'responses' }, async () => [GPT, CLAUDE])
-    ).resolves.toEqual([]);
-    await expect(byokOnlyIneligibleCandidates(personal, async () => [GPT])).resolves.toEqual([GPT]);
+      byokOnlyIneligibleCandidates(
+        { ...cli, effectivePrivacy: { data_collection: 'deny' } },
+        async () => [GPT]
+      )
+    ).resolves.toEqual([GPT]);
   });
 
   it('checks a partner on the served alias target against the request settings', async () => {

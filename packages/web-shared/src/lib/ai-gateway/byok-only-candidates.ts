@@ -1,6 +1,7 @@
 import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
 import { createByokOnlyModelCheck } from './catalog-visibility';
 import { tagClaudeBillingByokModels } from './claude-billing/byok-models';
+import { claudeBillingSupportsApiKind } from './claude-billing/routing';
 import {
   catalogKeyServes,
   chatGptCandidateIds,
@@ -38,7 +39,9 @@ export async function byokOnlyIneligibleCandidates(
   if (!ids.length) return [];
 
   const targets = await Promise.all(ids.map(id => resolveOpenRouterModelAlias(id)));
-  const { caller, policy, effectivePrivacy, requestProvider } = routing;
+  const { caller, policy, effectivePrivacy } = routing;
+  // CLI decisions have no request provider, but gateway keys still inherit organization privacy.
+  const requestProvider = { ...routing.requestProvider, ...effectivePrivacy };
   const preferences = autoProviderPreferences(requestProvider);
   const [providers, nonTraining] = await Promise.all([
     getProviderSlugsForModels(targets),
@@ -80,12 +83,12 @@ export async function byokOnlyIneligibleCandidates(
         : {
             servedModelId,
             apiKind: routing.apiKind,
-            requestProvider: { ...requestProvider, ...effectivePrivacy },
+            requestProvider,
           };
       // An empty intersection cannot prove a BYOK-only denial. Still check the known providers
       // so preferences cannot re-admit a model already excluded from the catalog.
       if (!(await requiresKey(id, routes.length ? routes : known, partner))) return false;
-      return !(await catalogKeyServes(routing, id, access));
+      return !(await catalogKeyServes({ ...routing, requestProvider }, id, access));
     })
   );
   const ineligible = ids.filter((_, index) => denied[index]);
@@ -93,14 +96,16 @@ export async function byokOnlyIneligibleCandidates(
   if (!ineligible.length || !caller || !routing.loadStoredByokKeys) return ineligible;
   const [chatGpt, claude] = await Promise.all([
     chatGptCandidateIds(caller, routing.apiKind, ineligible),
-    tagClaudeBillingByokModels(
-      organizationId
-        ? { kind: 'organization', organizationId }
-        : { kind: 'personal', kiloUserId: caller.userId },
-      ineligible.map(id => ({ id, hasUserByokAvailable: false }))
-    ),
+    routing.apiKind === null || claudeBillingSupportsApiKind(routing.apiKind)
+      ? tagClaudeBillingByokModels(
+          organizationId
+            ? { kind: 'organization', organizationId }
+            : { kind: 'personal', kiloUserId: caller.userId },
+          ineligible.map(id => ({ id, hasUserByokAvailable: false }))
+        )
+      : null,
   ]);
   return ineligible.filter(
-    (id, index) => !chatGpt.includes(id) && !claude[index].hasUserByokAvailable
+    (id, index) => !chatGpt.includes(id) && !claude?.[index].hasUserByokAvailable
   );
 }

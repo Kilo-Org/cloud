@@ -1,5 +1,9 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { user_github_app_tokens, user_github_forge_grants } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  user_github_app_tokens,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
 import {
   GitHubIdentityConflictError,
   isExpiredProvidedToken,
@@ -22,6 +26,7 @@ import {
   type GitCommitValidationFailureReason,
   type ParsedOpenSshEd25519PrivateKey,
 } from '@kilocode/encryption/ssh-signing';
+import { availableAccountCondition } from './account-availability.js';
 
 export type GitAuthorConfig = {
   name: string;
@@ -95,6 +100,17 @@ const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 const RepositoryAccessSchema = z.object({ permissions: z.object({ push: z.boolean() }) });
 
+type WorkerDb = ReturnType<typeof getWorkerDb>;
+
+function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
+  return exists(
+    db
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(and(eq(kilocode_users.id, userId), availableAccountCondition()))
+  );
+}
+
 export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle {
   async selectUserAuthorization(params: {
     userId: string;
@@ -113,7 +129,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       .where(
         and(
           eq(user_github_app_tokens.kilo_user_id, params.userId),
-          eq(user_github_app_tokens.github_app_type, 'standard')
+          eq(user_github_app_tokens.github_app_type, 'standard'),
+          availableKiloAccount(db, params.userId)
         )
       )
       .limit(1);
@@ -142,7 +159,12 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         const [reloaded] = await db
           .select()
           .from(user_github_app_tokens)
-          .where(eq(user_github_app_tokens.id, authorization.id))
+          .where(
+            and(
+              eq(user_github_app_tokens.id, authorization.id),
+              availableKiloAccount(db, params.userId)
+            )
+          )
           .limit(1);
         if (!reloaded || reloaded.revoked_at) {
           return { selected: false, reason: 'no_user_authorization' };
@@ -289,7 +311,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       .where(
         and(
           eq(user_github_app_tokens.kilo_user_id, params.kiloUserId),
-          eq(user_github_app_tokens.github_app_type, 'standard')
+          eq(user_github_app_tokens.github_app_type, 'standard'),
+          availableKiloAccount(database, params.kiloUserId)
         )
       )
       .limit(1);
@@ -360,6 +383,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     const connection = and(
       eq(user_github_app_tokens.kilo_user_id, kiloUserId),
       eq(user_github_app_tokens.github_app_type, 'standard'),
+      availableKiloAccount(db, kiloUserId),
       grantId === undefined
         ? undefined
         : exists(
@@ -459,7 +483,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         .where(
           and(
             eq(user_github_app_tokens.id, authorization.id),
-            grantId === undefined ? undefined : connection
+            grantId === undefined ? availableKiloAccount(db, kiloUserId) : connection
           )
         )
         .limit(1);

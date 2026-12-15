@@ -607,7 +607,8 @@ registry says: no policy may grant them (see [Alerts on token denials](#alerts-o
 grant ([GitHub App installation tokens](#github-app-installation-tokens)); it defaults to empty,
 so a policy without it requests nothing. No policy may name a minting credential
 (`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`,
-`KWF_READONLY_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`) in `secrets`, whatever its
+`KWF_READONLY_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
+`KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`) in `secrets`, whatever its
 identity.
 
 ```yaml
@@ -1258,8 +1259,9 @@ STS) and gets a GitHub App installation token for the repositories and permissio
 grants. A Vercel production deployment presents its exchanged Vercel identity instead and receives
 the same kind of token under a read-only grant. STS reads the App private key from
 `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` as the `minting` identity (the read-only KWF
-App's from `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY` and the KWF publisher App's from
-`/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, each key signing only its own App's JWT), signs the RS256 App
+App's from `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the KWF publisher App's from
+`/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, and the kilocode release-committer App's from
+`/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, each key signing only its own App's JWT), signs the RS256 App
 JWT itself (GitHub allows at most 10 minutes), resolves the App's installation id from a cache in
 the object's DO KV storage (kept up to 24h under `(owner, slug, clientId, keyThumbprint)`), and
 calls `POST /app/installations/<id>/access_tokens` with the grant's exact
@@ -1345,8 +1347,10 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
 1. Store the Kilo Maintainer App's PEM private key at
    `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, readable by the `minting` identity. It is
    the same value as `/shared/KILOCODE_MAINTAINER_APP_KEY`, which stays until step 6. Likewise
-   store the read-only KWF App's PEM key at `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY` and the
-   KWF publisher App's PEM key at `/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, readable by the
+   store the read-only KWF App's PEM key at `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the
+   KWF publisher App's PEM key at `/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, and the kilocode
+   release-committer App's PEM key at `/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`,
+   readable by the
    `minting` identity alone; rotating any App key is replacing its `/ci/minting` value, and no
    policy may name any of them as a bundle secret.
 2. On merge to `main`, `deploy-production.yml` runs `deploy-github-app-relay` strictly before

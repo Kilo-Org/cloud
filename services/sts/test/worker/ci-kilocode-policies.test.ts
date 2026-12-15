@@ -403,6 +403,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
       for (const environment of [
         'release',
         'release-keys',
+        'release-commit-push',
         'release-macos',
         'release-jetbrains',
         'automation',

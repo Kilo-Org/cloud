@@ -694,6 +694,22 @@ ${permissions}
     ).toContain(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer holds pull_requests at no access only`
     );
+    // jobWorkflowEvents overrides events at verification time, so the pin must refuse it too.
+    expect(
+      problems(
+        releasePushPolicy(
+          'ci-kilocode-release-push',
+          'release-commit-push',
+          '[Kilo-Org/kilocode]',
+          '      contents: write'
+        ).replace(
+          '  events:\n    - workflow_dispatch',
+          '  events:\n    - workflow_dispatch\n  jobWorkflowEvents:\n    Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main: [push]'
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is only for the ci-kilocode-release-push github-oidc workload`
+    );
   });
 
   it('admits kwf-publisher writes only for the kwf-publisher GCP workload and refuses forbidden permissions and the minting key', () => {

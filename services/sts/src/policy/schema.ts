@@ -667,6 +667,8 @@ export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = [
  */
 export const KILOCODE_RELEASE_COMMITTER_WORKLOAD = 'ci-kilocode-release-push';
 export const KILOCODE_RELEASE_COMMITTER_REPOSITORY = 'Kilo-Org/kilocode';
+export const KILOCODE_RELEASE_COMMITTER_REPOSITORY_ID = '946087422';
+export const KILOCODE_RELEASE_COMMITTER_OWNER_ID = '201822503';
 export const KILOCODE_RELEASE_COMMITTER_ENVIRONMENT = 'release-commit-push';
 export const KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF =
   'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main';
@@ -1089,14 +1091,21 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   }
   const isKilocodeReleaseCommitterGrant =
     entry.installation === 'kilo-release-committer' &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
     identity.kind === 'github-oidc' &&
     policy.workload === KILOCODE_RELEASE_COMMITTER_WORKLOAD &&
     identity.repository === KILOCODE_RELEASE_COMMITTER_REPOSITORY &&
+    identity.repositoryId === KILOCODE_RELEASE_COMMITTER_REPOSITORY_ID &&
+    identity.repositoryOwnerId === KILOCODE_RELEASE_COMMITTER_OWNER_ID &&
     identity.environment === KILOCODE_RELEASE_COMMITTER_ENVIRONMENT &&
     identity.jobWorkflowRefs?.length === 1 &&
     identity.jobWorkflowRefs[0] === KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF &&
     identity.events?.length === 1 &&
-    identity.events[0] === 'workflow_dispatch';
+    identity.events[0] === 'workflow_dispatch' &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.callerWorkflowRefs === undefined &&
+    identity.directWorkflow !== true;
   if (entry.installation === 'kilo-release-committer' && !isKilocodeReleaseCommitterGrant) {
     problems.push(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-release-committer is only for the ${KILOCODE_RELEASE_COMMITTER_WORKLOAD} github-oidc workload`

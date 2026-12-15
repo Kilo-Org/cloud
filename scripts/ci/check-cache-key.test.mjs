@@ -285,18 +285,18 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   repo.write('services/sts/src/index.ts', 'export const s = 1;\n');
   repo.commit('initial');
 
-  // Direct roots vs transitive closure: @t/a and @t/unrelated are both in packages-1;
-  // selecting only @t/a vs both @t/a and @t/unrelated must both be cacheable and distinct.
+  // Direct roots vs transitive closure: @t/a and @t/peer are both in packages-1;
+  // selecting only @t/a vs both @t/a and @t/peer must both be cacheable and distinct.
   const onlyA = run(repo.root, argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a"]']));
-  const bothAUnrel = run(
+  const bothAPeer = run(
     repo.root,
-    argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a","packages/unrelated"]'])
+    argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a","packages/peer"]'])
   );
   assert.equal(onlyA.cacheable, 'true');
-  assert.equal(bothAUnrel.cacheable, 'true');
+  assert.equal(bothAPeer.cacheable, 'true');
   assert.notEqual(
     onlyA.key,
-    bothAUnrel.key,
+    bothAPeer.key,
     'direct root selection changes key even within same group'
   );
 

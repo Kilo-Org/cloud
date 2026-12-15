@@ -251,12 +251,16 @@ vars:
     production: "${fakeQuotedPassDb}"
     targets: [github:repo]
   BENIGN_URI_WITH_EMAIL:
-    description: "Connect to redis://localhost then contact ops@kilo.ai for support."
+    description: "Connect to redis://localhost:6379 then contact ops@kilo.ai for support.\\nEmail support@kilo.ai if down."
     production: benign
+    targets: [github:repo]
+  LEAKED_QUOTED_USER_DB:
+    description: "Quoted username before @."
+    production: "postgres://user'name@db.prod.example:5432/app"
     targets: [github:repo]
   LEAKED_NEWLINE_SPLIT_DB:
     description: "Split DB credentials across newline."
-    production: "postgres://app:pass\\n@db.prod.example:5432/app"
+    production: "postgres://app:1234\\n@db.prod.example:5432/app"
     targets: [github:repo]
   LEAKED_SECOND_URI_ON_LINE:
     description: "Benign postgres://db.local/app followed by ${fakeRemoteDb} on the same line."
@@ -288,6 +292,7 @@ vars:
       'LEAKED_PROD_DB:secret_value_pattern',
       'LEAKED_PROD_LOOPBACK_DB:secret_value_pattern',
       'LEAKED_QUOTED_PASS_DB:secret_value_pattern',
+      'LEAKED_QUOTED_USER_DB:secret_value_pattern',
       'LEAKED_SECOND_URI_ON_LINE:secret_value_pattern',
       'MANUAL_SECRET_KEY:forbidden_secret_key_name',
     ]);

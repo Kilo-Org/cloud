@@ -203,10 +203,6 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
     const tokenEnd = tail.search(/[\s"'<>]/);
     const candidate = tokenEnd === -1 ? tail : tail.slice(0, tokenEnd);
 
-    // Detect `user:pass@host` across quotes/spaces/newlines without tripping on prose like
-    // `Connect to redis://localhost then email ops@kilo.ai` (which has no `user:pass@` authority).
-    const rawHasUserPass = /^[^/?#\s"'<>:]+:[^/?#]*@[A-Za-z0-9._:[\]-]+/.test(rawAuthority);
-
     let parsed: URL;
     try {
       parsed = new URL(candidate);
@@ -214,13 +210,26 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
       return true;
     }
 
-    const hasCreds = rawHasUserPass || parsed.username !== '' || parsed.password !== '';
-    if (!hasCreds) continue;
+    // Check whether credentials were truncated out of `candidate` by a quote, angle bracket, or
+    // line break (e.g. `postgres://user'name@db`, `postgres://app:1234'ss@db`,
+    // `postgres://app:1234\npass@db`) without flagging prose emails after a port-qualified URL
+    // (e.g. `Connect to redis://localhost:6379 then contact ops@kilo.ai`).
+    const candidateAuthorityLen = Math.min(
+      rawAuthority.length,
+      Math.max(0, candidate.length - match[0].length)
+    );
+    const truncatedRemainder = rawAuthority.slice(candidateAuthorityLen);
+    const hasTruncatedCreds =
+      /^["'<>][^/?#]*@/.test(truncatedRemainder) ||
+      /^\s+@/.test(truncatedRemainder) ||
+      /^[\r\n]+[^/?#\s"'<>]*@/.test(truncatedRemainder);
 
-    // If `user:pass@host` existed in rawAuthority but got truncated out of `candidate`, fail closed.
-    if (rawHasUserPass && parsed.username === '' && parsed.password === '') {
+    if (hasTruncatedCreds) {
       return true;
     }
+
+    const hasCreds = parsed.username !== '' || parsed.password !== '';
+    if (!hasCreds) continue;
     const host = parsed.hostname.toLowerCase();
     if (allowDevLoopback && Object.hasOwn(ALLOWED_DEV_DB_HOSTS, host)) {
       continue;

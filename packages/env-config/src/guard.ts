@@ -196,7 +196,7 @@ function isKnownPublicKeyName(key: string): boolean {
  * For every database/cache URI scheme (`postgres://`, `redis://`, etc.), any `@` appearing before
  * the first path/query/fragment delimiter (`/`, `?`, `#`) is treated as embedded credentials
  * regardless of embedded quotes, backticks, spaces, tabs, or newlines. Only cleanly parsed `dev`
- * loopback URLs (`localhost`, `127.0.0.1`, `::1`, `host.docker.internal`) with no trailing `@`
+ * loopback/local URLs (`localhost`, `127.0.0.1`, `[::1]`, `::1`, `postgres`, `redis`) with no trailing `@`
  * after the URL token are permitted. Descriptions that mention both a credential-free DB URL and
  * a contact email can terminate the URL with `/` (e.g. `redis://localhost:6379/`).
  */

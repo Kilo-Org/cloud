@@ -265,24 +265,6 @@ describe('Vercel adapter', () => {
         body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
       });
 
-      if ((init?.method ?? 'GET') === 'GET' && parsedUrl.pathname.endsWith('/env_exclusive')) {
-        return Response.json({
-          id: 'env_exclusive',
-          key: 'PROD_ONLY',
-          value: 'old',
-          type: 'plain',
-          target: ['production'],
-        });
-      }
-      if ((init?.method ?? 'GET') === 'GET' && parsedUrl.pathname.endsWith('/env_delete_me')) {
-        return Response.json({
-          id: 'env_delete_me',
-          key: 'DELETE_ME',
-          value: 'stale',
-          type: 'plain',
-          target: ['production'],
-        });
-      }
       if ((init?.method ?? 'GET') === 'GET') {
         return Response.json({
           envs: [
@@ -402,7 +384,7 @@ describe('Vercel adapter', () => {
     expect(calls).toEqual([
       {
         method: 'GET',
-        path: '/v9/projects/prj_123/env/env_exclusive?teamId=team_abc',
+        path: '/v9/projects/prj_123/env?teamId=team_abc',
         body: undefined,
       },
       {
@@ -412,7 +394,7 @@ describe('Vercel adapter', () => {
       },
       {
         method: 'GET',
-        path: '/v9/projects/prj_123/env/env_delete_me?teamId=team_abc',
+        path: '/v9/projects/prj_123/env?teamId=team_abc',
         body: undefined,
       },
       {

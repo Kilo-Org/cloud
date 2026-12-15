@@ -23,6 +23,8 @@ const previewCredentialSchema = z.discriminatedUnion('kind', [
       kind: z.literal('pat'),
       patId: z.string().min(1),
       exp: z.number().int().positive(),
+      /** The WorkOS organization verified when this PAT was minted under SSO. */
+      ssoOrg: z.string().min(1).max(255).optional(),
     })
     .strict(),
 ]);
@@ -185,20 +187,29 @@ export function validateStreamTicket(
 
 export const PREVIEW_SESSION_LIFETIME_SECONDS = 3600;
 
+export function previewSessionExpirySeconds(
+  claims: Pick<PreviewClaims, 'credential'>,
+  nowSeconds = Math.floor(Date.now() / 1000)
+): number {
+  const defaultExp = nowSeconds + PREVIEW_SESSION_LIFETIME_SECONDS;
+  return claims.credential !== undefined ? Math.min(defaultExp, claims.credential.exp) : defaultExp;
+}
+
 export function mintPreviewSessionToken(
   claims: PreviewClaims,
   secret: string,
   nowSeconds = Math.floor(Date.now() / 1000)
 ): string {
-  return jwt.sign(
-    { ...claims, type: 'preview_session', exp: nowSeconds + PREVIEW_SESSION_LIFETIME_SECONDS },
-    secret,
-    { algorithm: 'HS256', noTimestamp: true, audience: PREVIEW_SESSION_AUDIENCE }
-  );
+  const exp = previewSessionExpirySeconds(claims, nowSeconds);
+  return jwt.sign({ ...claims, type: 'preview_session', exp }, secret, {
+    algorithm: 'HS256',
+    noTimestamp: true,
+    audience: PREVIEW_SESSION_AUDIENCE,
+  });
 }
 
 export type PreviewTokenValidation =
-  | { success: true; claims: PreviewClaims }
+  | { success: true; claims: PreviewClaims; expiresAt: number }
   | { success: false; error: string };
 
 const INVALID_PREVIEW_CLAIMS = { success: false, error: 'Invalid preview claims' } as const;
@@ -207,8 +218,8 @@ const INVALID_PREVIEW_CLAIMS = { success: false, error: 'Invalid preview claims'
 function previewClaimsFrom(payload: unknown): PreviewTokenValidation {
   const parsed = previewTokenPayloadSchema.safeParse(payload);
   if (!parsed.success) return INVALID_PREVIEW_CLAIMS;
-  const { exp: _exp, ...claims } = parsed.data;
-  return { success: true, claims };
+  const { exp, ...claims } = parsed.data;
+  return { success: true, claims, expiresAt: exp };
 }
 
 export type PreviewEntryTicketValidation =

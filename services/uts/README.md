@@ -929,8 +929,10 @@ blocked account fails at once, with no feed lookup.
 
 **The profile API key and released clients (decision D54).** The released CLI, extension and mobile
 app send one profile API key to the gateway for inference, and to the kilo-api (reads and writes)
-and Session Ingest. A UTS PAT holds one audience and one scope, so the PAT the profile page creates
-serves gateway inference only (a product choice; other PAT-eligible scopes exist). Released clients
+and Session Ingest. A UTS PAT is an immutable credential with one or more PAT-eligible scopes and
+one immutable context (`personal` or an organization, carrying verified WorkOS SSO provenance when
+minted for an SSO-required organization), resolved by every workload through the single
+STS-authenticated `POST /internal/pats/lookup` route. Released clients
 keep their legacy profile key for kilo-api and Session Ingest calls until the phase 5 client
 releases; no compatibility credential exists. The criterion 4 measure counts legacy profile-key
 issuance as a released-app path, labelled separately from UTS-issued credentials.

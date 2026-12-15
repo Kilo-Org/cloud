@@ -3,8 +3,8 @@ import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
 import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
 import {
-  PREVIEW_SESSION_LIFETIME_SECONDS,
   mintPreviewSessionToken,
+  previewSessionExpirySeconds,
   validatePreviewEntryTicket,
   validatePreviewSessionToken,
   type PreviewClaims,
@@ -428,17 +428,22 @@ async function handleEntry(
       logger.withFields({ error: errorMessage(error) }).warn('Preview ticket nonce consume failed');
       return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
     }
-    const { credential: _credential, ...cookieClaims } = claims;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const cookieExp = previewSessionExpirySeconds(claims, nowSeconds);
+    maxAge = cookieExp - nowSeconds;
+    if (maxAge <= 0) return entryResponse(401, 'Preview ticket is missing or invalid');
+    // Keep `credential` on the signed preview cookie so every subsequent proxied HTTP request and
+    // WebSocket upgrade revalidates parent PAT/token revocation, expiry, and live org SSO policy.
     sessionToken = mintPreviewSessionToken(
       {
-        ...cookieClaims,
+        ...claims,
         provider: coordinates.provider,
         logicalSandboxId: coordinates.logicalSandboxId,
         allocationRef: coordinates.allocationRef,
       },
-      legacy.secret
+      legacy.secret,
+      nowSeconds
     );
-    maxAge = PREVIEW_SESSION_LIFETIME_SECONDS;
   } else {
     if (rawTicket === null) return entryResponse(401, 'Preview ticket is missing or invalid');
     const result = await issueUtsPreviewSession(env, rawTicket, url.host, claims, coordinates, ctx);
@@ -617,6 +622,46 @@ async function handleProxy(
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
     claims = session.claims;
+    expiresAtMs = session.expiresAt * 1000;
+    if (claims.allocationGeneration !== undefined && claims.credential === undefined) {
+      return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    }
+    if (claims.credential !== undefined) {
+      const boundExpiresAtMs = Math.min(session.expiresAt, claims.credential.exp) * 1000;
+      if (boundExpiresAtMs <= Date.now()) {
+        return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+      }
+      expiresAtMs = boundExpiresAtMs;
+      if (websocket && claims.credential.kind === 'access_token') {
+        parentSession = {
+          sub: claims.userId,
+          sid: claims.credential.sid,
+          issuedAt: claims.credential.issuedAt,
+          expiresAt: Math.min(session.expiresAt, claims.credential.exp),
+          kid: claims.credential.kid,
+        };
+      }
+      try {
+        if (
+          !(await revalidatePreviewCredential(
+            env,
+            {
+              userId: claims.userId,
+              orgId: claims.organizationId ?? null,
+            },
+            claims.credential,
+            ctx
+          ))
+        ) {
+          return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+        }
+      } catch (error) {
+        if (error instanceof V1Failure && error.status === 403) {
+          return fixed(403, 'Preview access denied');
+        }
+        return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
+      }
+    }
   }
 
   try {

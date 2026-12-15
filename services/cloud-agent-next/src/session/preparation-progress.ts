@@ -21,6 +21,12 @@ export type PreparationProgressRecorder = {
   /** Translate a legacy (step, message) progress callback into v2 events. */
   onProgress(step: string, message: string, snapshotCapturedAt?: number): boolean;
   /**
+   * Records one completed informational step, even on a completed attempt. A
+   * branch operation can prepare the runtime before the first user turn, so the
+   * notice for that turn arrives after its attempt already completed.
+   */
+  recordNotice(step: PreparingStep, message: string): void;
+  /**
    * Drive the attempt to a terminal state if it is still running. A no-op
    * when no preparation happened or the wrapper already finished the attempt.
    */
@@ -72,6 +78,20 @@ export function createPreparationProgressRecorder(options: {
       timestamp: data.timestamp,
     };
     if (materializePreparationEvent(eventQueries, stored, data)) broadcast(stored);
+  }
+
+  function recordNotice(step: PreparingStep, message: string): void {
+    if (readPreparationAttempt(eventQueries, attemptId) === null)
+      emit('workspace_setup', 'Preparing environment', { action: 'attempt_started' });
+    const stepId = `phase:${step}`;
+    emit(step, message, {
+      action: 'step_started',
+      stepId,
+      kind: 'phase',
+      label: step.replaceAll('_', ' '),
+    });
+    emit(step, message, { action: 'step_progress', stepId, detail: message });
+    emit(step, message, { action: 'step_completed', stepId });
   }
 
   function onProgress(step: string, message: string, snapshotCapturedAt?: number): boolean {
@@ -154,5 +174,5 @@ export function createPreparationProgressRecorder(options: {
     }
   }
 
-  return { attemptId, onProgress, finalize };
+  return { attemptId, onProgress, recordNotice, finalize };
 }

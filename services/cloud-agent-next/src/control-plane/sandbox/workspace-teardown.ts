@@ -19,6 +19,11 @@ import type { AllocationState } from './allocation.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import { deleteNetworkSecretSnapshot } from './network-secret-snapshot.js';
 import type { Platform } from './platform.js';
+import {
+  retainedWorkspaceGrace,
+  retainedWorkspaceReleaseBlocker,
+  type RetainedWorkspaceReleaseBlocker,
+} from './retained-workspace-release.js';
 import { deleteRoute, listRoutes } from './routes.js';
 import { abandonSandboxProcesses } from './sandbox-processes.js';
 import {
@@ -26,12 +31,13 @@ import {
   type WorkspaceArtifactIndex,
 } from './workspace-artifacts.js';
 import { dropWorkspacePrepareGrants } from './workspace-prepare.js';
-import { deleteWorkspaceSnapshot } from './workspace-snapshot.js';
+import { deleteWorkspaceSnapshot, readWorkspaceSnapshotAllocation } from './workspace-snapshot.js';
 import {
   isSandboxV1Workspace,
   markWorkspaceDeleted,
   type WorkspaceSpecRecord,
   readWorkspaceSpec,
+  workspaceIdleTimeoutMs,
 } from './workspace-spec.js';
 import {
   beginWorktreeDeletion,
@@ -46,12 +52,54 @@ import {
 } from './worktree-deletion.js';
 
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
+const RETAINED_WORKSPACE_RELEASE_KEY = 'retained_workspace_release';
+const WORKSPACE_INTERACTIVE_KEY = 'workspace_interactive';
+const WORKSPACE_RESET_KEY = 'workspace_reset';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
+/** Bounded retry of an unattended release: 15 s, doubling to 5 minutes. */
+const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
+const RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS = 5 * 60_000;
 const retainedWorkspaceDeletionSchema = z.object({
   generation: z.string(),
   allocationId: z.string().nullable(),
   retryAt: z.number(),
 });
+/**
+ * The unattended release. It is separate from the deletion record so the grace
+ * period never blocks a create: a resume before expiry cancels this timer and
+ * reuses the retained disk. `allocationId` is the provider's allocation that
+ * used the disk, so a newer allocation with the same generation keeps it.
+ */
+const retainedWorkspaceReleaseSchema = z.object({
+  generation: z.string(),
+  allocationId: z.string(),
+  scheduledAt: z.number(),
+  dueAt: z.number(),
+  /** The next attempt instant: `dueAt` until the first attempt starts. */
+  retryAt: z.number(),
+  /** Set once a destroy attempt starts; the release is no longer cancellable. */
+  startedAt: z.number().optional(),
+  /** Attempts made, which bound the retry backoff. */
+  attempts: z.number().optional(),
+  /**
+   * The grace that selected this deadline. Optional: a record written before
+   * the kind existed reads as unattended.
+   */
+  graceKind: z.enum(['unattended', 'interactive']).optional(),
+  /**
+   * The grace in milliseconds when this release was scheduled. Optional: an
+   * older record derives it from `dueAt - scheduledAt`.
+   */
+  graceMs: z.number().int().nonnegative().optional(),
+});
+/**
+ * A confirmed release of an interactive workspace's disk, kept until the first
+ * interactive resume reports it. The grace period is stored so the notice names
+ * the period that applied, not a compile-time default.
+ */
+const workspaceResetSchema = z.object({ graceMs: z.number().int().nonnegative() });
+type WorkspaceResetMarker = z.infer<typeof workspaceResetSchema>;
+type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
 
 /**
  * The workspace teardown: the one deletion in flight, when a deletion that has not finished is
@@ -103,6 +151,47 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
     },
     forgetRetained(): void {
       kv.delete(RETAINED_WORKSPACE_DELETION_KEY);
+    },
+    /** The unattended release of a retained disk, or undefined. */
+    release: (): RetainedWorkspaceRelease | undefined =>
+      retainedWorkspaceReleaseSchema.optional().parse(kv.get(RETAINED_WORKSPACE_RELEASE_KEY)),
+    /**
+     * True once a release attempt has started. The provider teardown owns the disk, so a create
+     * must not reuse it and a wake reports the retryable pending state.
+     */
+    releaseStarted(): boolean {
+      return (
+        retainedWorkspaceReleaseSchema.optional().parse(kv.get(RETAINED_WORKSPACE_RELEASE_KEY))
+          ?.startedAt !== undefined
+      );
+    },
+    putRelease(release: RetainedWorkspaceRelease): void {
+      kv.put(RETAINED_WORKSPACE_RELEASE_KEY, release);
+    },
+    forgetRelease(): void {
+      kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+    },
+    /**
+     * True once an interactive route attached to this workspace. It survives
+     * the stop that retires that route, and the workspace deletion clears it.
+     */
+    interactive(): boolean {
+      return kv.get<boolean>(WORKSPACE_INTERACTIVE_KEY) === true;
+    },
+    markInteractive(): void {
+      kv.put(WORKSPACE_INTERACTIVE_KEY, true);
+    },
+    forgetInteractive(): void {
+      kv.delete(WORKSPACE_INTERACTIVE_KEY);
+    },
+    /** The one-time reset notice for the first interactive resume after a release. */
+    resetMarker: (): WorkspaceResetMarker | undefined =>
+      workspaceResetSchema.optional().parse(kv.get(WORKSPACE_RESET_KEY)),
+    writeResetMarker(marker: WorkspaceResetMarker): void {
+      kv.put(WORKSPACE_RESET_KEY, marker);
+    },
+    forgetResetMarker(): void {
+      kv.delete(WORKSPACE_RESET_KEY);
     },
   };
 }
@@ -173,6 +262,10 @@ export async function deleteWorkspace(
       abandonSandboxProcesses(db);
       dropWorkspacePrepareGrants(db, workspace.workspaceId);
     });
+    // The deletion owns the disk now, so a scheduled release stops tracking it.
+    await cancelRetainedWorkspaceRelease(platform, owners, 'workspace_deleted');
+    owners.teardown.forgetInteractive();
+    owners.teardown.forgetResetMarker();
     owners.snapshots.fence('workspace_deleted');
     logControlDiagnostic('sandbox_v1_workspace_delete_started', {
       sandboxId: platform.sandboxId,
@@ -320,7 +413,7 @@ export async function deleteWorktree(
       allocation: state,
       hasConnection: owners.wrapper.bound(state) !== null,
       ...(retainedWorkspace
-        ? { retainedGeneration: (await retainedWorkspace.generation()) ?? null }
+        ? { retainedGeneration: (await retainedWorkspace.target())?.generation ?? null }
         : {}),
     });
     // A create still waiting on preflight may reserve a generation after we
@@ -524,11 +617,13 @@ async function confirmWorktreeRemoval(
     const provider = owners.provider.adapter().retainedWorkspace;
     if (!generation || !provider) return false;
     return await withTimeout(
-      provider.destroy(generation),
+      provider.destroy({ generation }),
       platform.timers().providerStopAttemptMs,
       'Worktree provider deletion timed out'
     ).then(
-      result => result === 'terminal',
+      // The journal pins the generation. A refusal means a newer disk now owns
+      // it (or it is gone), which completes the deletion and leaves that disk.
+      result => result === 'destroyed' || result === 'refused',
       () => false
     );
   }
@@ -572,14 +667,272 @@ export async function scheduleRetainedWorkspaceDeletion(
   state: AllocationState
 ): Promise<void> {
   if (owners.teardown.retained()) return;
-  const generation = await owners.provider.adapter().retainedWorkspace?.generation();
-  if (generation) {
-    owners.teardown.retain({
-      generation,
-      allocationId: state.allocationId,
-      retryAt: Date.now(),
+  const disk = await owners.provider.adapter().retainedWorkspace?.target();
+  if (!disk) return;
+  // The immediate deletion wins over a scheduled release for the same disk.
+  owners.teardown.forgetRelease();
+  owners.teardown.retain({
+    generation: disk.generation,
+    allocationId: state.allocationId,
+    retryAt: Date.now(),
+  });
+}
+
+/** The release record's operations, as the release flows and their callers use them. */
+export type RetainedWorkspaceReleaseState = Pick<
+  WorkspaceTeardownState,
+  | 'interactive'
+  | 'markInteractive'
+  | 'release'
+  | 'releaseStarted'
+  | 'putRelease'
+  | 'forgetRelease'
+  | 'retained'
+  | 'resetMarker'
+  | 'writeResetMarker'
+  | 'forgetResetMarker'
+>;
+
+/** The owners the retained-disk release asks: its record, the allocation and the provider disk. */
+export type RetainedWorkspaceReleaseOwners = {
+  allocation: { read(): Promise<AllocationState> };
+  teardown: RetainedWorkspaceReleaseState;
+  provider: { adapter(): ProviderAdapter };
+};
+
+/** Why the retained disk must stay now, or undefined when it may be released. */
+export async function retainedWorkspaceReleaseBlockerFor(
+  db: TeardownDatabase,
+  state: AllocationState
+): Promise<RetainedWorkspaceReleaseBlocker | undefined> {
+  const workspace = readWorkspaceSpec(db);
+  return retainedWorkspaceReleaseBlocker({
+    allocationKind: state.kind,
+    unconfirmedStop: state.unconfirmedProviderRef !== null,
+    workspace:
+      workspace === null
+        ? null
+        : {
+            contract: workspace.contract,
+            desiredState: workspace.desiredState,
+            // The canonical lifetime: a legacy record keeps it in the spec.
+            idleTimeoutMs: workspaceIdleTimeoutMs(workspace),
+          },
+    routes: await listRoutes(db),
+    disk: readWorkspaceSnapshotAllocation(db),
+  });
+}
+
+/**
+ * Schedules the unattended release after the grace period. This is the only
+ * place that creates one: every caller reads the same policy, so a stale route
+ * cannot schedule it and a warm workspace cannot cancel another.
+ */
+export async function scheduleRetainedWorkspaceRelease(
+  platform: Platform,
+  db: TeardownDatabase,
+  owners: RetainedWorkspaceReleaseOwners,
+  state: AllocationState
+): Promise<void> {
+  const provider = owners.provider.adapter().retainedWorkspace;
+  if (provider === undefined) return;
+  if (owners.teardown.retained() !== undefined) return;
+  if (owners.teardown.release() !== undefined) return;
+  if ((await retainedWorkspaceReleaseBlockerFor(db, state)) !== undefined) return;
+  const disk = await provider.target();
+  // A first release only targets a disk the provider holds for a resume. A
+  // reserved or live disk belongs to an allocation that is still starting.
+  if (!disk?.retained) return;
+  const now = Date.now();
+  const grace = retainedWorkspaceGrace(platform.env(), owners.teardown.interactive());
+  owners.teardown.putRelease({
+    generation: disk.generation,
+    allocationId: disk.allocationId,
+    scheduledAt: now,
+    dueAt: now + grace.ms,
+    retryAt: now + grace.ms,
+    graceKind: grace.kind,
+    graceMs: grace.ms,
+  });
+  logControlDiagnostic('retained_workspace_release_scheduled', {
+    sandboxId: platform.sandboxId,
+    graceKind: grace.kind,
+    graceMs: grace.ms,
+    diskSizeGiB: provider.diskSizeGiB,
+  });
+}
+
+/**
+ * Drops a release that has not started, because the workspace is in use again
+ * or the policy blocker returned. A started release is not cancellable.
+ */
+export async function cancelRetainedWorkspaceRelease(
+  platform: Platform,
+  owners: RetainedWorkspaceReleaseOwners,
+  reason: string
+): Promise<boolean> {
+  const release = owners.teardown.release();
+  if (release === undefined || release.startedAt !== undefined) return false;
+  owners.teardown.forgetRelease();
+  logControlDiagnostic('retained_workspace_release_cancelled', {
+    sandboxId: platform.sandboxId,
+    reason,
+    idleMs: Math.max(0, Date.now() - release.scheduledAt),
+    diskSizeGiB: owners.provider.adapter().retainedWorkspace?.diskSizeGiB,
+  });
+  await platform.reschedule();
+  return true;
+}
+
+/**
+ * One attempt of the unattended release. The policy is re-read and the attempt
+ * persisted inside the serial queue, so a create that cancels the timer and a
+ * destroy that starts can never both win. Once an attempt starts, the record is
+ * committed: a wake cannot cancel it, and only the provider's own teardown or an
+ * explicit deletion ends it. Every attempt, including a continuation after a
+ * restart, advances the backoff.
+ */
+export async function reconcileRetainedWorkspaceRelease(
+  platform: Platform,
+  db: TeardownDatabase,
+  owners: RetainedWorkspaceReleaseOwners
+): Promise<void> {
+  const release = owners.teardown.release();
+  if (!release || release.retryAt > Date.now()) return;
+  const provider = owners.provider.adapter().retainedWorkspace;
+  if (!provider) throw new Error('Retained workspace provider is unavailable');
+  const claim = await platform.enqueue(async () => {
+    const current = owners.teardown.release();
+    // The record must still be the one read outside. A replacement for another
+    // allocation is a different release, not this attempt.
+    if (current?.generation !== release.generation || current.allocationId !== release.allocationId)
+      return 'lost';
+    // A concurrent pass may have claimed this attempt after the outer read.
+    if (current.retryAt > Date.now()) return 'not_due';
+    const attempts = (current.attempts ?? 0) + 1;
+    // Persist the backoff before any provider read. A throw then leaves a
+    // future retryAt, so the alarm never re-arms at the past deadline.
+    const paced = {
+      ...current,
+      attempts,
+      retryAt:
+        Date.now() +
+        Math.min(
+          RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS * 2 ** (attempts - 1),
+          RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS
+        ),
+    };
+    owners.teardown.putRelease(paced);
+    if (current.startedAt === undefined) {
+      const blocker = await retainedWorkspaceReleaseBlockerFor(db, await owners.allocation.read());
+      if (blocker !== undefined) {
+        owners.teardown.forgetRelease();
+        logControlDiagnostic('retained_workspace_release_cancelled', {
+          sandboxId: platform.sandboxId,
+          reason: blocker,
+          idleMs: Math.max(0, Date.now() - current.scheduledAt),
+          diskSizeGiB: provider.diskSizeGiB,
+        });
+        return 'cancelled';
+      }
+      // A first release needs the disk the provider still holds for a resume
+      // under the allocation that retained it. A newer allocation keeps it,
+      // and a disk already under another teardown is not ours to take.
+      const disk = await provider.target();
+      if (
+        !disk?.retained ||
+        disk.generation !== current.generation ||
+        disk.allocationId !== current.allocationId
+      ) {
+        owners.teardown.forgetRelease();
+        logControlDiagnostic('retained_workspace_release_cancelled', {
+          sandboxId: platform.sandboxId,
+          reason:
+            disk === undefined
+              ? 'disk_gone'
+              : disk.retained
+                ? 'allocation_changed'
+                : 'disk_not_retained',
+          idleMs: Math.max(0, Date.now() - current.scheduledAt),
+          diskSizeGiB: provider.diskSizeGiB,
+        });
+        return 'cancelled';
+      }
+    }
+    // A started release does not re-read the target: the provider's teardown
+    // fence decides, so a record can never be cancelled after it committed.
+    const claimed = { ...paced, startedAt: current.startedAt ?? Date.now() };
+    owners.teardown.putRelease(claimed);
+    return { claimed };
+  });
+  if (claim === 'lost' || claim === 'not_due' || claim === 'cancelled') return;
+  const claimed = claim.claimed;
+  try {
+    const destroyed = await provider.destroy({
+      generation: claimed.generation,
+      allocationId: claimed.allocationId,
     });
+    if (destroyed !== 'retryable') {
+      await platform.enqueue(async () =>
+        finishRetainedWorkspaceRelease(platform, owners, claimed, destroyed)
+      );
+      return;
+    }
+  } catch (error) {
+    logControlDiagnostic(
+      'retained_workspace_release_failed',
+      {
+        sandboxId: platform.sandboxId,
+        idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
+        diskSizeGiB: provider.diskSizeGiB,
+        errorName: error instanceof Error ? error.name : 'unknown',
+      },
+      'error'
+    );
+    return;
   }
+  if (claimed.attempts === 1) {
+    // A retryable attempt is normal progress; report only the first one.
+    logControlDiagnostic(
+      'retained_workspace_release_failed',
+      {
+        sandboxId: platform.sandboxId,
+        idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
+        diskSizeGiB: provider.diskSizeGiB,
+        reason: 'retryable',
+      },
+      'warn'
+    );
+  }
+}
+
+/**
+ * Removes the release once its disk is gone, and reports the outcome. Only a
+ * teardown the provider confirmed writes the reset notice: a refusal means a
+ * newer allocation owns the disk, so nothing was deleted and nothing was reset.
+ */
+function finishRetainedWorkspaceRelease(
+  platform: Platform,
+  owners: RetainedWorkspaceReleaseOwners,
+  release: RetainedWorkspaceRelease,
+  outcome: 'destroyed' | 'refused'
+): void {
+  const record = owners.teardown.release();
+  if (record?.generation !== release.generation || record.allocationId !== release.allocationId)
+    return;
+  owners.teardown.forgetRelease();
+  if (outcome === 'destroyed' && (record.graceKind ?? 'unattended') === 'interactive')
+    owners.teardown.writeResetMarker({
+      graceMs: record.graceMs ?? Math.max(0, record.dueAt - record.scheduledAt),
+    });
+  logControlDiagnostic('retained_workspace_release_succeeded', {
+    sandboxId: platform.sandboxId,
+    idleMs: Math.max(0, Date.now() - record.scheduledAt),
+    attempts: record.attempts ?? 1,
+    graceKind: record.graceKind ?? 'unattended',
+    outcome,
+    diskSizeGiB: owners.provider.adapter().retainedWorkspace?.diskSizeGiB,
+  });
 }
 
 async function reconcileRetainedWorkspaceDeletion(
@@ -591,7 +944,7 @@ async function reconcileRetainedWorkspaceDeletion(
   const provider = owners.provider.adapter().retainedWorkspace;
   if (!provider) throw new Error('Retained workspace provider is unavailable');
   owners.teardown.retain({ ...deletion, retryAt: Date.now() + 15_000 });
-  if ((await provider.destroy(deletion.generation)) !== 'terminal') return;
+  if ((await provider.destroy({ generation: deletion.generation })) === 'retryable') return;
   await platform.enqueue(async () => {
     if (owners.teardown.retained()?.generation !== deletion.generation) return;
     owners.teardown.forgetRetained();
@@ -620,6 +973,18 @@ export async function resumeWorkspaceTeardown(
       reconcileRetainedWorkspaceDeletion(platform, owners)
         .catch(error => {
           logControlDiagnostic('retained_workspace_deletion_failed', {
+            sandboxId: platform.sandboxId,
+            error: error instanceof Error ? error.name : 'unknown',
+          });
+        })
+        .finally(() => platform.enqueue(async () => platform.reschedule()))
+    );
+  }
+  if (owners.teardown.release() !== undefined) {
+    platform.waitUntil(
+      reconcileRetainedWorkspaceRelease(platform, db, owners)
+        .catch(error => {
+          logControlDiagnostic('retained_workspace_release_failed', {
             sandboxId: platform.sandboxId,
             error: error instanceof Error ? error.name : 'unknown',
           });

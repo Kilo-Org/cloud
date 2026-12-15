@@ -379,6 +379,9 @@ export async function startWorkspacePrepare(
     v1: isSandboxV1Workspace(readWorkspaceSpec(db)),
   });
   if (refused !== null) return answerRefusal(platform, workspace, refused);
+  // A started release owns the retained disk. Report the retryable pending state before the disk
+  // question, whose provider read must not advance the teardown outside the alarm's retry backoff.
+  if (owners.teardown.releaseStarted()) return { error: DISK_RECOVERY_PENDING };
   // Only a stopped workspace without a Git credential to clone with asks the provider about its
   // disk. Its refusal comes before the placement is read, which throws on a retired binding.
   if (
@@ -421,6 +424,9 @@ export async function startWorkspacePrepare(
           current.prepareSpecJson !== persisted)
       )
         return { error: PREPARE_SUPERSEDED };
+      // The release can commit between the early check and this admission. Report the retryable
+      // disk state instead of recording an attempt that the create gate is about to refuse.
+      if (owners.teardown.releaseStarted()) return { error: DISK_RECOVERY_PENDING };
       owners.snapshots.fence('preparation');
       if (credentials !== undefined) {
         const now = Date.now();
@@ -806,6 +812,9 @@ export async function wakeWorkspace(
   });
   const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
   const allocation = await owners.allocation.read();
+  // A started release owns the retained disk: report the retryable pending state before any disk
+  // read can advance the provider teardown outside the alarm's retry backoff.
+  if (owners.teardown.releaseStarted()) return refused(DISK_RECOVERY_PENDING);
   const decision = wakeDecision({
     durable: owners.provider.durable(),
     allocation,
@@ -848,12 +857,16 @@ export async function wakeWorkspace(
   return { generation: started.generation, preparing: true };
 }
 
-async function workspaceDiskCanRestore(
+export async function workspaceDiskCanRestore(
   platform: Platform,
   db: PrepareDatabase,
   owners: PrepareOwners,
   workspace: WorkspaceSpecRecord
 ): Promise<boolean> {
+  // A started release owns the disk. Do not ask the provider: its answer can advance the teardown
+  // outside the alarm's retry backoff. The retryable pending state is not "no disk": callers
+  // translate `stopping`.
+  if (owners.teardown.releaseStarted()) throw new ProviderCreationError('stopping');
   const stop = isSandboxV1Workspace(readWorkspaceSpec(db)) ? await owners.stop.read() : undefined;
   const snapshot = readWorkspaceSnapshot(db, workspace.workspaceId);
   if (

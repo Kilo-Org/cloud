@@ -27,6 +27,56 @@ New workspaces of that environment boot from the image. Start fresh and permanen
 the exact workspace generation. Images can contain private files, so keep them in the enrolled
 AWS account.
 
+A retained disk is the fast resume point, not a permanent allocation. The Worker releases a stopped
+workspace's disk after one of two grace periods:
+
+- `BYOC_RETAINED_DISK_IDLE_MS` (default 10 minutes) for a workspace with no interactive session.
+  Webhook, code-review and scheduled work rarely resumes its disk, and every retained disk is a paid
+  EBS volume. A production account filled its gp3 quota with one-off workspaces that were held for a
+  full day.
+- `BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS` (default 14 days) for a workspace that ever had an
+  interactive session (`cloud-agent-web`, `desktop`, `agent-manager`). The user may return, so the
+  disk is worth keeping longer.
+
+The workspace records the interactive classification when such a route attaches and keeps it until
+the workspace is deleted. The stop path retires routes before the release is scheduled, so the
+persisted mark, not a live route, selects the grace period. Deleting the last session of a stopped
+workspace starts the same grace period for that workspace, and an interactive origin no longer
+blocks the release.
+
+The release waits while any of these is true:
+
+- the workspace is a `sandbox_v1` workspace, whose preserved disk is part of its resume contract;
+- a route or the workspace is preparing, so a create, prepare, restore or wake is in flight;
+- a restore from the retained disk has not reported success, or its failure still offers recovery;
+- the workspace has an explicit `idle_timeout_ms`, whose owner asked for that lifetime;
+- the stop was never confirmed, so the VM may still run.
+
+The Worker calls `retainedWorkspace.destroy({ generation, allocationId })` for a release, and
+`destroy({ generation })` for Start fresh and permanent deletion. The provider checks the
+generation and allocation id, and the retained-or-destroying phase, inside its workspace lock, so
+a newer allocation that reserved the same generation keeps its disk. A resumed workspace
+cancels a pending release and keeps its disk; a workspace that resumes after the release cold-starts
+on a new disk. Deleting the whole workspace keeps its immediate path and destroys the disk at
+once.
+
+A release of an interactive workspace leaves one notice for its first interactive resume, written
+only after the provider confirms the disk is gone. That resume starts a fresh VM and its preparation
+row reports that the workspace files were reset and the period the workspace was unused. The notice
+is recorded once per workspace, dropped after that resume, and cleared with the workspace. A warm
+resume, a refused teardown or an unattended release leaves no notice.
+
+Each release is logged as `retained_workspace_release_scheduled`, `_cancelled`, `_succeeded` or
+`_failed`, and a scheduling failure is logged as `retained_workspace_release_schedule_failed`:
+
+- `_scheduled` carries `graceKind` (`unattended` or `interactive`), `graceMs` and `diskSizeGiB`.
+- `_cancelled` carries `reason`, `idleMs` and `diskSizeGiB`.
+- `_succeeded` carries `outcome` (`destroyed` or `refused`), `graceKind`, `idleMs`, `attempts` and
+  `diskSizeGiB`.
+- `_failed` from a teardown attempt carries `idleMs`, `diskSizeGiB` and either
+  `reason: 'retryable'` or `errorName`. The alarm catch logs only `errorName`.
+- `retained_workspace_release_schedule_failed` logs only `errorName`.
+
 ## Stack proxy
 
 One proxy VM per stack applies the egress policy of every sandbox in the stack. It proves its

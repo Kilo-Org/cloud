@@ -19,6 +19,7 @@ const deps: ProviderAdapterDeps = {
     throw new Error('not used at construction');
   },
   operationStorage: { get: unused, transaction: unused, delete: unused },
+  serializeWorkspaceStorage: run => run(),
 };
 
 const vercelPin = {

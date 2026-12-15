@@ -217,7 +217,7 @@ To go from a log line to the code, search the folder for the `diagnosticEvent` v
 
 | Module | Owns | Diagnostic events and messages |
 |---|---|---|
-| `allocation-events.ts`, `allocation-store.ts`, `allocation.ts` | The allocation row, its transitions and effects | `allocation_transition`, `native_startup_exhausted`, `runtime_startup_exhausted` |
+| `allocation-events.ts`, `allocation-store.ts`, `allocation.ts` | The allocation row, its transitions and effects | `allocation_transition`, `native_startup_exhausted`, `runtime_startup_exhausted`, `retained_workspace_release_schedule_failed` |
 | `provider-pin.ts`, `provider-runtime.ts` | The provider pin, the provider binding, lease renewal, provider stop | `lease_renewal_failed`, `stop_origin` |
 | `launch.ts`, `snapshot-start.ts` | One container launch, snapshot starts and their retry | `container_launch_identity`, `create_failed`, `launch_interrupted`, `provider_launch_reconciliation_failed`, `snapshot_launch`, `snapshot_launch_failed`, `snapshot_launch_retry`, `snapshot_restore_attempt_finished`, `snapshot_start`, `snapshot_start_blocked`, `workspace_snapshot_launch`, `workspace_snapshot_restore` |
 | `wrapper-link.ts` | Wrapper socket admission, hello and socket attachments | `hello_admission`, `preview_tunnel_admission` |
@@ -225,7 +225,7 @@ To go from a log line to the code, search the folder for the `diagnosticEvent` v
 | `control-requests.ts` | Pending control requests and uploads to the wrapper | (none; timeouts surface to the caller) |
 | `routes.ts`, `route-prepare.ts` | Session routes, `session.prepare` and delivery | `route_attempt`, `route_progress`, `route_ready`, `route_failed`, `route_prepare_refused`, `allocation_stopped`, `sandbox_v1_chat_pin_conflict`, `MCP materialization failed before session.prepare`, `Materialized session.prepare secrets` |
 | `route-credentials.ts` | Route grants, scope handles, credential renewal and retry, workspace Git signing | `session.prepare dispatch failed`, `session.prepare frame materialization failed`, `Control-plane scope handle maintenance` |
-| `sandbox-do.ts` | Commit signing admission, credential admission, adoption | `cloud_agent_git_commit_sign_denied`, `runtime_proxy_origin_unverified`, `runtime_startup_failed`, `sandbox_v1_adopt_refused`, `sandbox_v1_workspace_adopted` |
+| `sandbox-do.ts` | Commit signing admission, credential admission, adoption, session release | `cloud_agent_git_commit_sign_denied`, `runtime_proxy_origin_unverified`, `runtime_startup_failed`, `sandbox_v1_adopt_refused`, `sandbox_v1_workspace_adopted`, `retained_workspace_release_schedule_failed` |
 | `session-peers.ts` | Session DO peers, notifications, Session Sync leases, review publication | `session_sync_lease_advance_failed`, `session_sync_lease_bind_deadline`, `Sandbox notification retry`, `Sandbox notification loss`, `GitHub review publication *` |
 | `status-sockets.ts` | Status sockets and their snapshots | `Sandbox status recheck failed` |
 | `workspace-snapshot.ts` | Workspace snapshot eligibility, capture and selection | `workspace_snapshot_*` |
@@ -233,7 +233,7 @@ To go from a log line to the code, search the folder for the `diagnosticEvent` v
 | `workspace-prepare.ts` | Sandbox v1 prepare and wake | `sandbox_v1_prepare_started`, `sandbox_v1_prepare_finished`, `sandbox_v1_prepare_failed`, `sandbox_v1_prepare_error`, `sandbox_v1_prepare_refused`, `sandbox_v1_layers_required`, `workspace_credential_expired` |
 | `workspace-lease.ts` | Sandbox v1 compute admission and its lease | `sandbox_v1_compute_refused`, `sandbox_v1_compute_stop_requested`, `lease_renewal_failed` |
 | `workspace-stop.ts` | Sandbox v1 stop, reconnect and idle stop | `sandbox_v1_stop_requested`, `sandbox_v1_stop_capture_failed`, `sandbox_v1_reconnect_disk_unverified` |
-| `workspace-teardown.ts` | Sandbox v1 delete and worktree deletion | `sandbox_v1_workspace_delete_started`, `sandbox_v1_workspace_delete_pending`, `retained_workspace_deletion_failed`, `worktree_deletion_refused` |
+| `workspace-teardown.ts` | Sandbox v1 delete, worktree deletion, the retained-disk release and its reset notice | `sandbox_v1_workspace_delete_started`, `sandbox_v1_workspace_delete_pending`, `retained_workspace_deletion_failed`, `retained_workspace_release_scheduled`, `retained_workspace_release_cancelled`, `retained_workspace_release_succeeded`, `retained_workspace_release_failed`, `worktree_deletion_refused` |
 | `workspace-processes.ts`, `workspace-io.ts`, `workspace-placement.ts` | Sandbox v1 processes, files and paths | `sandbox_v1_process_*`, `sandbox_v1_exec_*`, `sandbox_v1_signal_*`, `sandbox_v1_file_refused`, `sandbox_v1_placement_conflict` |
 
 Helper modules such as `notifications.ts`, `accepted-handles.ts` and `scope-handle-*.ts` are not in the table. Search the folder for their messages. Tests that need the DO's private fields use `test/integration/helpers/sandbox-seams.ts`.

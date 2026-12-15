@@ -153,6 +153,7 @@ export type PreparingStep =
   | 'snapshot_fallback'
   | 'kilo_server'
   | 'kilo_session'
+  | 'workspace_reset'
   | 'restore_incomplete'
   | 'ready'
   | 'failed';

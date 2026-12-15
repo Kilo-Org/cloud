@@ -77,14 +77,15 @@ jobs:
       # `scripts/affected-workspaces.mjs` reads (rename-detected paths, the base
       # lockfile) come from the public repository on demand.
       # Direct checkout leaves out the Blacksmith mirror's post step.
+      # Shallow blobless checkout (fetch-depth: 2) already carries HEAD^1 and
+      # HEAD^2 for pull_request merge commits; non-PR bases are fetched lazily
+      # below instead of cloning full history on every run.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
-          # Nothing here pushes, and the repository is public: the lazy blob
-          # fetches below need no token.
           persist-credentials: false
 
       - name: Setup pnpm
@@ -130,9 +131,20 @@ jobs:
           # required checks' promise, while a redundant run is harmless.
           # A merge queue entry diffs against the group's base: the PRs in the
           # group passed the suite on their own branches.
-          base="$PR_OR_GROUP_BASE_SHA"
-          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
-            base="$PUSH_BEFORE_SHA"
+          # On a pull_request merge commit, HEAD^1 is the exact target commit
+          # merged into HEAD, avoiding stale pull_request.base.sha drift.
+          base=""
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && git rev-parse --verify HEAD^2 > /dev/null 2>&1; then
+            base=$(git rev-parse HEAD^1)
+          else
+            candidate="${PR_OR_GROUP_BASE_SHA:-$PUSH_BEFORE_SHA}"
+            if [ -n "$candidate" ] && [ "$candidate" != "0000000000000000000000000000000000000000" ] && ! git rev-parse --verify "${candidate}^{commit}" > /dev/null 2>&1; then
+              git fetch --no-tags --filter=blob:none --depth=1 origin "$candidate" 2>/dev/null || true
+            fi
+            base="$PR_OR_GROUP_BASE_SHA"
+            if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
+              base="$PUSH_BEFORE_SHA"
+            fi
           fi
           if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
             # i18n-leftover runs the audit when mobile=true.
@@ -208,7 +220,7 @@ jobs:
   prepare-harness-sdk:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -252,7 +264,7 @@ jobs:
   prepare-trpc:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -298,7 +310,7 @@ jobs:
   mobile-typecheck:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -360,7 +372,7 @@ jobs:
   mobile-lint:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -405,7 +417,7 @@ jobs:
   i18n-leftover:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -491,7 +503,7 @@ jobs:
   check-unused:
     needs: [mobile-changes, prepare-harness-sdk]
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -548,7 +560,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3

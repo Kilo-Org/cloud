@@ -439,12 +439,25 @@ secret, never an Infisical bundle value, so no workload can read it. Provision i
 exists, calls run the pre-rollout legacy path with or without a token. Once it exists it enforces
 by default: an absent or present-but-invalid token is refused before any state mutation, fetch or
 signing, and a key that is set but malformed refuses every call instead of silently disabling the
-check. `wrangler secret put` ships one atomic Worker version whose caller and object isolates all
-hold the key, so enforcement needs no soak; an operator who wants one anyway sets
-`STS_DO_CAPABILITY_MODE=dual-accept` first (an absent token then still runs and logs
-`sts.do_rpc.capability_legacy`), provisions the key, and removes the mode. To rotate: set
-`STS_DO_CAPABILITY_KEY_PREVIOUS` to the old key, replace `STS_DO_CAPABILITY_KEY`, and remove the
-previous key once every isolate mints under the new one.
+check.
+
+A secret write is not atomic across isolates. Each write ships a new Worker version, and for
+several minutes callers and Durable Object instances can run different versions. A caller can then
+present a token (or no token) that an object on the other version refuses. Every key change
+therefore follows the steps below. Each "wait" means: wait until `cloudflare-logpush` shows only
+the new `ScriptVersion.ID` for `ScriptName == 'sts'` and no `sts.do_rpc.capability_refused`.
+
+- Provision: set `STS_DO_CAPABILITY_MODE=dual-accept` (an absent token then still runs and logs
+  `sts.do_rpc.capability_legacy`), wait, put the key, wait, then remove the mode.
+- Rotate: set `STS_DO_CAPABILITY_KEY_PREVIOUS` to the new key (objects verify it, callers still
+  mint under the old key), wait, swap the two values (new key current, old key previous) in one
+  `wrangler secret bulk` write, wait, then remove the previous key. Two separate writes for the
+  swap ship a version that holds only one of the keys, and that version refuses tokens from the
+  other side.
+
+Any tool that writes the secret (an Infisical Secret Sync, the dashboard) makes a key change.
+Worker secrets cannot be read back, so if such a tool writes a value it generated, follow the rotate
+steps. Do the swap only with a tool that writes both secrets in one version.
 
 ### Broker caller proofs
 

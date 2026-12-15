@@ -77,4 +77,6 @@ export type Env = ProductionBindings &
     SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT?: string;
     /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
     STS_ISSUER?: string;
+    /** The hosted-share transcript credential switch (`hosted-share.ts`); default `legacy`. */
+    TRANSCRIPT_AUTH?: string;
   };

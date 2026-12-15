@@ -110,6 +110,8 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
  */
 export function isDenylistedPath(path: string): boolean {
   if (Object.hasOwn(NATIVE_ONLY_PATHS, path)) return true;
+  // Code indexing is disabled (all procedures return 404 NOT_FOUND); withhold from the MCP catalog.
+  if (path.startsWith('codeIndexing.')) return true;
   return path.split('.').some(segment => {
     const lower = segment.toLowerCase();
     return lower === 'test' || lower.startsWith('admin') || lower.startsWith('dev');

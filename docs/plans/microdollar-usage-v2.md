@@ -737,12 +737,20 @@ the old table, by a scheduled job, not a migration or a manual script.
 
 - It runs every few minutes, under `withCronRunLock`, and stops starting work
   when its time budget, below `maxDuration`, runs out. The next run continues.
-- A flag, off by default, enables it, so it can be paused at any time without a
-  deploy.
-- Its state lives in a small progress table added by a Phase 5 migration: the
-  month in progress, its step, the last loaded `created_at` range, and the
-  verification results. Every step commits its progress in the same
-  transaction as its work, so a killed run loses nothing.
+- Its state lives in a small progress table added by a Phase 5 migration: an
+  `enabled` switch, off by default, the month in progress, its step, the last
+  loaded `created_at` range, the old tables' write counters and row counts when
+  the month started, and the verification results.
+- Each run reads `enabled` from the table, so an operator can pause or resume
+  the job with one `UPDATE`, without a deploy.
+- **Serialization.** `withCronRunLock` runs unlocked when Redis is unreachable,
+  so it is not the only guard. Every step locks the progress row
+  (`SELECT ... FOR UPDATE`) in the transaction that does its work and commits
+  its progress there, so overlapping runs serialize, a second run sees the
+  first run's progress, and a killed run loses nothing. Each step is also safe
+  to repeat: the table is created only when absent, a batch's range comes from
+  the locked row, and the attach is skipped when `pg_inherits` already lists
+  the table.
 - Every statement is bounded so it finishes well inside one run. A run skips
   its work while replica replay lag is above a threshold.
 - It stops at the attach. Lowering `B` stays a deploy, after the post-attach
@@ -762,12 +770,18 @@ the old table, by a scheduled job, not a migration or a manual script.
      index, and `LEFT JOIN` metadata on `id` alone.
    - The old tables are frozen, so the reads can also go to a caught-up
      replica.
-   - The job records the old tables' `pg_stat_user_tables` write counters on
-     the primary (a replica counts only its local activity) when it starts a
-     month and before it attaches, and stops if they changed.
-3. **Statistics.** `ANALYZE` the loaded table, which samples a bounded number
-   of pages. Autovacuum freezes its pages as it goes, with
-   `autovacuum_freeze_min_age = 0` from the storage parameters.
+   - The job records the old tables' `pg_stat_user_tables` write counters and
+     row counts on the primary (a replica counts only its local activity) in
+     the progress row, in the transaction that starts the month, compares them
+     again before it attaches, and stops if they changed.
+3. **Freeze and statistics.** Every few batches, and once after the last one,
+   the job runs `VACUUM (FREEZE)` on the standalone table. Each run visits only
+   the pages loaded since the previous one, because the visibility map lets it
+   skip all-frozen pages, so it stays bounded and the month is fully frozen
+   before it is attached. Insert-triggered autovacuum alone would leave a month
+   below its threshold, or the tail after the last trigger, for a later
+   aggressive vacuum. Then `ANALYZE` the table, which samples a bounded number
+   of pages.
 4. **Verification.** Run the [pre-attach checks](#verification-per-month), one
    day per statement.
 5. **Attach.** `ALTER TABLE microdollar_usage_v2 ATTACH PARTITION ... FOR
@@ -916,8 +930,8 @@ copy of them until the copy finishes.
   - `autovacuum_vacuum_cost_delay = 20`
 
   Extend `schema.test.ts` to assert them on every partition. Historic
-  partitions get the same parameters, so the assertion has no exception;
-  autovacuum freezes them as they load, and they then barely change.
+  partitions get the same parameters, so the assertion has no exception; the
+  copy job freezes them while it loads them, and they then barely change.
 - **Ownership.** `harden-runtime-db-roles.sql` grants by relation kind, and the
   default privileges cover the migration-created parent. Partitions the runtime
   login creates, by the cron or the history copy job, have the same ownership
@@ -1059,7 +1073,7 @@ See [History copy](#history-copy).
 | PR | Content |
 |---|---|
 | 5a: boundary | Add `B = month(C)` to the shared source module, so every reader splits at it and skips the old branch for windows entirely at or after `B`. After a rollback, first ship the [split months](#split-months) `NOT EXISTS` branch and copy those months. Nothing is attached until no release without `B` is serving (see [Deploy barriers](#deploy-barriers)). |
-| 5b: copy job | The progress table migration and the `microdollar-usage-v2-history-copy` cron, behind a flag: standalone table with indexes and matching `CHECK`, throttled batches with replica-lag checks, the pre-attach verification queries, and `ATTACH`. Re-estimate the `ANALYZE` cost and apply a mitigation if needed. |
+| 5b: copy job | The progress table migration and the `microdollar-usage-v2-history-copy` cron, off until its `enabled` switch is set: standalone table with indexes and matching `CHECK`, throttled batches with replica-lag checks, periodic `VACUUM (FREEZE)`, the pre-attach verification queries, and `ATTACH`. Re-estimate the `ANALYZE` cost and apply a mitigation if needed. |
 | 5c: lower `B` | One deploy per verified month or group of months, newest first, each after every serving replica has replayed the attach. |
 | 5d: v2 only | Once `B` reaches the oldest month, remove the old branch and `B` from the module, and remove the remaining two-table code (balance recomputation merge, admin raw usage, `hasGatewayUsage`). Update `packages/db/AGENTS.md`: v2 holds the full history and the old tables are a read-only archive. |
 

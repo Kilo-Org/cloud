@@ -379,9 +379,9 @@ export function AccountCredentialsCard({
           ? orgId
           : change.action === 'create'
             ? (change.org ?? '')
-            : (load.status === 'ready'
-                ? (load.keys.find(item => item.id === change.id)?.org ?? '')
-                : '');
+            : load.status === 'ready'
+              ? (load.keys.find(item => item.id === change.id)?.org ?? '')
+              : '';
         const refusedOrgName =
           memberOrganizations.find(org => org.id === refusedOrgId)?.name ?? 'this organization';
         setChangeState({

@@ -441,10 +441,7 @@ export async function manageAccountCredential(
     // Live membership already passed above, so if the bound organization requires SSO we surface
     // `org_sso_required` for the card's SSO re-authentication CTA (covers both org PATs and org
     // bot keys).
-    if (
-      expectedOrg !== null &&
-      (mint.error === 'access_denied' || mint.error === 'org_denied')
-    ) {
+    if (expectedOrg !== null && (mint.error === 'access_denied' || mint.error === 'org_denied')) {
       const ssoStatus = await findEffectiveOrganizationSsoStatus(readDb, expectedOrg).catch(
         () => null
       );

@@ -557,7 +557,9 @@ describe('AccountCredentialsCard create panel', () => {
           })
         )
       );
-      expect(mounted.container.textContent).not.toContain('Sign in with SSO for First organization');
+      expect(mounted.container.textContent).not.toContain(
+        'Sign in with SSO for First organization'
+      );
       // Restoring the organization list and changing context also clears the refusal state.
       act(() =>
         mounted.root.render(
@@ -568,7 +570,9 @@ describe('AccountCredentialsCard create panel', () => {
         )
       );
       select(mounted.container, 'Context (personal or organization)', orgs[1].id);
-      expect(mounted.container.textContent).not.toContain('Sign in with SSO for First organization');
+      expect(mounted.container.textContent).not.toContain(
+        'Sign in with SSO for First organization'
+      );
     } finally {
       Object.defineProperty(globalThis, 'location', {
         configurable: true,

@@ -23,7 +23,43 @@ const SUITES = [
   ['test:validate', ['pnpm', 'run', 'test:validate']],
 ];
 
-const concurrency = Math.max(2, Math.min(SUITES.length, availableParallelism()));
+function parseShard(argv) {
+  let value;
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (arg === '--') {
+      continue;
+    } else if (arg === '--shard') {
+      value = argv[++index];
+    } else if (arg.startsWith('--shard=')) {
+      value = arg.slice('--shard='.length);
+    } else {
+      throw new Error(`unknown argument: ${arg}`);
+    }
+  }
+  if (value === undefined) return null;
+  const match = /^(\d+)\/(\d+)$/.exec(value);
+  if (!match) throw new Error(`invalid --shard value: ${value}`);
+  const shard = Number(match[1]);
+  const total = Number(match[2]);
+  if (total < 1 || shard < 1 || shard > total) {
+    throw new Error(`invalid --shard value: ${value}`);
+  }
+  return { shard, total };
+}
+
+const shard = parseShard(process.argv.slice(2));
+const selected = shard
+  ? [...SUITES]
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .filter((_, index) => index % shard.total === shard.shard - 1)
+  : SUITES;
+if (shard && selected.length === 0 && SUITES.length > 0) {
+  process.stderr.write(`[test:scripts] shard ${shard.shard}/${shard.total} matched no suites\n`);
+  process.exit(1);
+}
+
+const concurrency = Math.max(2, Math.min(selected.length, availableParallelism()));
 let nextIndex = 0;
 const failures = [];
 
@@ -51,9 +87,9 @@ function runOne([name, [cmd, ...args]]) {
 
 await Promise.all(
   Array.from({ length: concurrency }, async () => {
-    while (nextIndex < SUITES.length) {
+    while (nextIndex < selected.length) {
       const idx = nextIndex++;
-      await runOne(SUITES[idx]);
+      await runOne(selected[idx]);
     }
   })
 );

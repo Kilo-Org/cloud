@@ -18,7 +18,7 @@
     "screen:candidates": "tsx scripts/screen-candidates.ts",
     "smoke:scheduler": "tsx scripts/scheduler-smoke.ts",
     "test": "vitest run && pnpm run test:deploy && pnpm run test:python",
-    "test:python": "tmp=$(mktemp -d) && python3 -m venv \"$tmp/venv\" && \"$tmp/venv/bin/pip\" install --quiet -r repo-study/requirements.txt && (cd scripts && \"$tmp/venv/bin/python\" -m unittest test_router_ledger test_router_study test_router_proof test_router_replay.ReplayInvariants) && (cd repo-study && \"$tmp/venv/bin/python\" -m unittest test_text_tariffs); status=$?; rm -rf \"$tmp\"; exit $status",
+    "test:python": "venv=\"${AUTO_ROUTING_PYTHON_VENV:-}\"; tmp=\"\"; if [ -z \"$venv\" ] || [ ! -x \"$venv/bin/python\" ]; then tmp=$(mktemp -d); venv=\"$tmp/venv\"; python3 -m venv \"$venv\" && \"$venv/bin/pip\" install --quiet -r repo-study/requirements.txt || { status=$?; rm -rf \"$tmp\"; exit $status; }; fi; (cd scripts && \"$venv/bin/python\" -m unittest test_router_ledger test_router_study test_router_proof test_router_replay.ReplayInvariants); status=$?; if [ $status -eq 0 ]; then (cd repo-study && \"$venv/bin/python\" -m unittest test_text_tariffs); status=$?; fi; if [ -n \"$tmp\" ]; then rm -rf \"$tmp\"; fi; exit $status",
     "test:deploy": "tsx --test scripts/deploy.test.mjs scripts/legacy-cancel.test.mjs"
   },
   "dependencies": {

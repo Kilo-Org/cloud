@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
-import { relativeReferences } from '../affected-workspaces.mjs';
+import { packageTypecheckGroups, relativeReferences } from '../affected-workspaces.mjs';
 
 const SCHEMA = 'ci-check-cache-v1';
 const KEY_PREFIX = 'ci-check-v1';
@@ -225,15 +225,12 @@ function groupTarget(kind, target, workspaces) {
       const roots = dirsWhere(info => ['web', '@kilocode/storybook'].includes(info.name));
       return roots.length > 0 ? { roots, extras: ['dev'] } : null;
     }
-    if (target === 'packages') {
-      const excluded = new Set([
-        'web',
-        '@kilocode/trpc',
-        '@kilocode/storybook',
-        'kilo-app',
-        'kilo-extension',
-      ]);
-      const roots = dirsWhere(info => !excluded.has(info.name));
+    if (target === 'packages-1' || target === 'packages-2') {
+      const groups = packageTypecheckGroups(
+        workspaces.allDirs.map(dir => workspaces.byDir.get(dir).name)
+      );
+      const members = new Set(groups[target]);
+      const roots = dirsWhere(info => members.has(info.name));
       return roots.length > 0 ? { roots, extras: [] } : null;
     }
     if (target === 'trpc') {
@@ -263,6 +260,7 @@ function groupTarget(kind, target, workspaces) {
 }
 
 function resolveTarget(kind, target, workspaces, explicitDirs) {
+  const group = groupTarget(kind, target, workspaces);
   if (explicitDirs !== undefined) {
     const roots = [];
     for (const entry of explicitDirs) {
@@ -271,11 +269,13 @@ function resolveTarget(kind, target, workspaces, explicitDirs) {
       roots.push(dir);
     }
     if (roots.length === 0) return null;
-    const uniqueRoots = [...new Set(roots)];
+    const uniqueRoots = group
+      ? [...new Set(roots)].filter(dir => group.roots.includes(dir))
+      : [...new Set(roots)];
+    if (uniqueRoots.length === 0) return null;
     const extras = kind === 'typecheck' && uniqueRoots.includes('apps/web') ? ['dev'] : [];
     return { roots: uniqueRoots, extras };
   }
-  const group = groupTarget(kind, target, workspaces);
   if (group) return group;
   const dir = resolveWorkspace(workspaces, target);
   return dir ? { roots: [dir], extras: [] } : null;

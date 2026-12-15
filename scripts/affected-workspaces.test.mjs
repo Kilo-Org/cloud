@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import {
   isModuleSpecifier,
   isNeutral,
+  packageTypecheckGroups,
+  packageTypecheckGroupsForRepository,
   selectAffected,
   selectGroups,
 } from './affected-workspaces.mjs';
@@ -350,13 +352,16 @@ test('a full check keeps every group, including both trpc rows', () => {
       dirs: ['apps/extension', 'apps/mobile', 'apps/web'],
       packages: ['kilo-app', 'kilo-extension', 'web'],
     }),
-    { typecheck_groups: ['web', 'trpc', 'packages'], lint_groups: ['trpc', 'rest'] }
+    {
+      typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
+      lint_groups: ['trpc', 'rest'],
+    }
   );
 });
 
 test('a check-script change keeps that check full and leaves the other quiet', () => {
   assert.deepEqual(groups({ full_checks: ['typecheck'] }), {
-    typecheck_groups: ['web', 'trpc', 'packages'],
+    typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
     lint_groups: [],
   });
   assert.deepEqual(groups({ full_checks: ['lint'] }), {
@@ -374,8 +379,11 @@ test('a partial selection keeps only the groups its workspaces need', () => {
     typecheck_groups: ['web'],
     lint_groups: ['rest'],
   });
+  const dbGroup = packageTypecheckGroupsForRepository()['packages-1'].includes('@kilocode/db')
+    ? 'packages-1'
+    : 'packages-2';
   assert.deepEqual(groups({ packages: ['@kilocode/db'], dirs: ['packages/db'] }), {
-    typecheck_groups: ['packages'],
+    typecheck_groups: [dbGroup],
     lint_groups: ['rest'],
   });
   // @kilocode/trpc is built by the trpc-declarations producer, and kilo-app
@@ -407,8 +415,26 @@ test('the groups mode prints the groups for a selection on standard input', () =
     encoding: 'utf8',
   });
   assert.deepEqual(JSON.parse(full), {
-    typecheck_groups: ['web', 'trpc', 'packages'],
+    typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
     lint_groups: ['trpc', 'rest'],
+  });
+});
+
+test('the packages typecheck groups partition sorted package names alternately', () => {
+  const partitioned = packageTypecheckGroups([
+    'z-package',
+    'web',
+    'b-package',
+    'a-package',
+    '@kilocode/trpc',
+    'kilo-extension',
+    'kilo-app',
+    '@kilocode/storybook',
+    'c-package',
+  ]);
+  assert.deepEqual(partitioned, {
+    'packages-1': ['a-package', 'c-package'],
+    'packages-2': ['b-package', 'z-package'],
   });
 });
 

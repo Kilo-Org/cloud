@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 import { load } from 'js-yaml';
 
-import { DEPENDENCY_INPUTS } from './affected-workspaces.mjs';
+import { DEPENDENCY_INPUTS, packageTypecheckGroupsForRepository } from './affected-workspaces.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -1707,6 +1707,11 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   const dbJob = ciJobs['test-scripts-db'];
   assert.equal(scriptJob.if, "needs.changes.outputs.test_scripts == 'true'");
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
+  assert.deepEqual(scriptJob.strategy, {
+    'fail-fast': false,
+    matrix: { shard: [1, 2] },
+  });
+  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/2)');
   assert.match(dbJob.if, /needs\.changes\.outputs\.test_scripts_db == 'true'/);
   assert.match(dbJob.if, /needs\.changes\.outputs\.data_meter == 'true'/);
   assert.match(dbJob.if, /needs\.changes\.outputs\.data_session_ingest == 'true'/);
@@ -1732,10 +1737,10 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     assert.ok(found, `test-scripts-db: the ${name} step is missing`);
     return found;
   };
-  assert.ok(
-    scriptJob.steps.find(candidate => candidate.name === 'Run script tests'),
-    'test-scripts runs script tests'
-  );
+  const scriptRun = scriptJob.steps.find(candidate => candidate.name === 'Run script tests');
+  assert.ok(scriptRun, 'test-scripts runs script tests');
+  assert.equal(scriptRun.env.SHARD, '${{ matrix.shard }}');
+  assert.equal(scriptRun.run, 'pnpm run test:scripts --shard="$SHARD/2"');
   assert.equal(
     dbStep('Run container usage Postgres tests').if,
     "needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true'",
@@ -1902,21 +1907,21 @@ test('the extension verify job installs the closure its steps read', () => {
 });
 
 // The Chrome bundle resolves the extension and the workspace packages it
-// imports, so each shard installs that closure and the root project. Six
+// imports, so each shard installs that closure and the root project. Ten
 // shards cut the single-worker suite's wall time; the shard count must match
-// the `--shard=$SHARD/6` command.
-test('the Chrome e2e shards install the extension closure and run six shards', () => {
+// the `--shard=$SHARD/10` command.
+test('the Chrome e2e shards install the extension closure and run ten shards', () => {
   const job = workflows['extension-ci.yml'].jobs['e2e-chrome-shard'];
   assert.equal(
     job.steps.find(step => step.name === 'Install dependencies').run,
     "pnpm install --frozen-lockfile --filter 'kilo-extension...' --filter kilocode-monorepo",
     'a shard installs the extension closure and the root project'
   );
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6], 'six shards run');
-  assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/6)');
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'ten shards run');
+  assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/10)');
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
-  assert.match(run.run, /"--shard=\$SHARD\/6"/);
+  assert.match(run.run, /"--shard=\$SHARD\/10"/);
 });
 
 // The account database job runs the root `drizzle` script, which executes
@@ -2254,7 +2259,7 @@ test('the local checks restore and save a content-addressed check cache', () => 
       );
       assert.equal(
         key.env.CHECK_SHARD,
-        "${{ matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && 'with-heartbeat' || matrix.workspace.suite || '' }}"
+        "${{ matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && 'with-heartbeat' || (matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'python' && format('python-{0}', steps.python_version.outputs.version)) || matrix.workspace.suite || '' }}"
       );
       assert.match(key.run, /--shard "\$CHECK_SHARD"/);
     } else if (name === 'typecheck-groups' || name === 'lint-groups') {
@@ -2462,6 +2467,8 @@ const fullWorkspaceTypecheck = `pnpm -r ${workspaceFilters} run typecheck`;
 const trpcBuild = 'pnpm --filter @kilocode/trpc run build';
 const selectedTypecheck = names =>
   `pnpm -r ${names.map(name => `--filter ${name}`).join(' ')} ${workspaceFilters} run typecheck`;
+const packageGroupCommand = names =>
+  `pnpm -r --no-sort --workspace-concurrency=8 ${names.map(name => `--filter ${name}`).join(' ')} run typecheck`;
 const detectorCall = 'node scripts/affected-workspaces.mjs base --worktree';
 const workspaceRuns = result => result.commands.filter(command => command.startsWith('pnpm -r'));
 
@@ -2633,6 +2640,53 @@ test('a changes-only run rebuilds the harness SDK when its build config changed'
 // The groups read the same document: `full` decides a check of every workspace,
 // and a package name decides which packages a group checks.
 test('a group checks every workspace when the selection is a full check', t => {
+  const packageGroups = packageTypecheckGroupsForRepository();
+  for (const group of ['packages-1', 'packages-2']) {
+    const result = runTypecheck(t, {
+      root: true,
+      group,
+      affected: selection({ full: true }),
+    });
+    assert.equal(result.status, 0);
+    assert.deepEqual(workspaceRuns(result), [packageGroupCommand(packageGroups[group])], group);
+  }
+});
+
+test('a group typechecks the packages the selection names', t => {
+  const packageGroups = packageTypecheckGroupsForRepository();
+  const group = packageGroups['packages-1'].includes('ai-gateway') ? 'packages-1' : 'packages-2';
+  const otherGroup = group === 'packages-1' ? 'packages-2' : 'packages-1';
+  const result = runTypecheck(t, {
+    root: true,
+    group,
+    affected: selection({ packages: ['ai-gateway', 'web', '@kilocode/storybook'] }),
+  });
+  assert.equal(result.status, 0);
+  assert.deepEqual(workspaceRuns(result), [
+    'pnpm -r --no-sort --workspace-concurrency=8 --filter ai-gateway run typecheck',
+  ]);
+  const other = runTypecheck(t, {
+    root: true,
+    group: otherGroup,
+    affected: selection({ packages: ['ai-gateway', 'web', '@kilocode/storybook'] }),
+  });
+  assert.equal(other.status, 0);
+  assert.deepEqual(workspaceRuns(other), [], 'the other package group stays out');
+});
+
+// A document that names no package leaves the group with nothing to check; an
+// empty filter name would select every workspace instead.
+test('a group with an empty selection checks nothing', t => {
+  const result = runTypecheck(t, {
+    root: true,
+    group: 'packages-1',
+    affected: selection({ packages: [] }),
+  });
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.commands, []);
+});
+
+test('the local packages group keeps checking every other workspace', t => {
   const result = runTypecheck(t, {
     root: true,
     group: 'packages',
@@ -2642,30 +2696,6 @@ test('a group checks every workspace when the selection is a full check', t => {
   assert.deepEqual(workspaceRuns(result), [
     `pnpm -r --no-sort --workspace-concurrency=8 ${workspaceFilters} --filter !@kilocode/storybook --filter !kilo-app --filter !kilo-extension run typecheck`,
   ]);
-});
-
-test('a group typechecks the packages the selection names', t => {
-  const result = runTypecheck(t, {
-    root: true,
-    group: 'packages',
-    affected: selection({ packages: ['ai-gateway', 'web', '@kilocode/storybook'] }),
-  });
-  assert.equal(result.status, 0);
-  assert.deepEqual(workspaceRuns(result), [
-    'pnpm -r --no-sort --workspace-concurrency=8 --filter ai-gateway run typecheck',
-  ]);
-});
-
-// A document that names no package leaves the group with nothing to check; an
-// empty filter name would select every workspace instead.
-test('a group with an empty selection checks nothing', t => {
-  const result = runTypecheck(t, {
-    root: true,
-    group: 'packages',
-    affected: selection({ packages: [] }),
-  });
-  assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, []);
 });
 
 test('the web group checks its programs when the selection names them', t => {

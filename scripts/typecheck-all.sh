@@ -9,9 +9,11 @@ set -euo pipefail
 #   scripts/typecheck-all.sh --group <name>   # CI: one group of KILO_AFFECTED
 #
 # Groups split the work across parallel CI jobs:
-#   web       apps/web, dev and storybook
-#   trpc      the tRPC build and the apps that compile against it
-#   packages  every other workspace package
+#   web         apps/web, dev and storybook
+#   trpc        the tRPC build and the apps that compile against it
+#   packages-1  one half of the other workspace packages
+#   packages-2  the other half
+#   packages    every other workspace package (local convenience)
 #
 # The incremental run and the groups read one selection document from
 # scripts/affected-workspaces.mjs, which owns which workspaces a revision
@@ -25,10 +27,11 @@ changes_only=false
 group=""
 case "${1:-}" in
   --changes-only) changes_only=true ;;
-  --group) group="${2:?--group needs web, trpc or packages}" ;;
+  --group) group="${2:?--group needs web, trpc, packages-1, packages-2 or packages}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
+script_dir=$(cd "$(dirname "$0")" && pwd)
 
 # Exclude the root package so the recursive workspace typecheck does not invoke
 # this script again.
@@ -179,6 +182,33 @@ if [ -n "$group" ]; then
           *) filters+=(--filter "$name") ;;
         esac
       done <<< "$selected_packages"
+      if [ ${#filters[@]} -gt 0 ]; then
+        pnpm -r --no-sort --workspace-concurrency=8 "${filters[@]}" run typecheck
+      fi
+      ;;
+    packages-1 | packages-2)
+      # The partition comes from the same rule the detector and the cache key
+      # read: sorted package names dealt alternately across the two groups.
+      package_group_members=$(node "$script_dir/affected-workspaces.mjs" --package-group "$group")
+      filters=()
+      if [ "$full" = true ]; then
+        while IFS= read -r name; do
+          [ -z "$name" ] && continue
+          filters+=(--filter "$name")
+        done <<< "$package_group_members"
+      else
+        while IFS= read -r name; do
+          [ -z "$name" ] && continue
+          case "$name" in
+            web | @kilocode/trpc | @kilocode/storybook | kilo-app | kilo-extension) ;;
+            *)
+              if grep -Fxq -- "$name" <<< "$package_group_members"; then
+                filters+=(--filter "$name")
+              fi
+              ;;
+          esac
+        done <<< "$selected_packages"
+      fi
       if [ ${#filters[@]} -gt 0 ]; then
         pnpm -r --no-sort --workspace-concurrency=8 "${filters[@]}" run typecheck
       fi

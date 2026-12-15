@@ -18,10 +18,7 @@ test('pull_request prefers HEAD^1 when HEAD is the PR merge commit', () => {
     [`rev-parse --verify ${B}^{commit}`]: B,
     [`rev-parse --verify ${A}^{commit}`]: A,
   });
-  assert.equal(
-    resolveBaseSha({ eventName: 'pull_request', prBaseSha: A, prHeadSha: C }, git),
-    B
-  );
+  assert.equal(resolveBaseSha({ eventName: 'pull_request', prBaseSha: A, prHeadSha: C }, git), B);
 });
 
 test('pull_request falls back to merge-base when HEAD is not a PR merge commit', () => {
@@ -31,10 +28,7 @@ test('pull_request falls back to merge-base when HEAD is not a PR merge commit',
     [`merge-base ${B} HEAD`]: A,
     [`rev-parse --verify ${A}^{commit}`]: A,
   });
-  assert.equal(
-    resolveBaseSha({ eventName: 'pull_request', prBaseSha: B, prHeadSha: C }, git),
-    A
-  );
+  assert.equal(resolveBaseSha({ eventName: 'pull_request', prBaseSha: B, prHeadSha: C }, git), A);
 });
 
 test('merge_group uses mergeGroupBaseSha when valid and fails closed when absent', () => {

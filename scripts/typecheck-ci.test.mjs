@@ -1501,7 +1501,10 @@ test('the extension changes job carries the dependency-input install gate', () =
   assert.match(base.run, /module\.isDependencyInput/);
 
   const install = steps.find(candidate => candidate.name === 'Install root dependencies');
-  assert.equal(install.run, 'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts');
+  assert.equal(
+    install.run,
+    'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts'
+  );
   assert.ok(
     steps.indexOf(install) > steps.indexOf(retry) && steps.indexOf(install) > steps.indexOf(base),
     'the install reads answers both detections already wrote'
@@ -1685,7 +1688,11 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   assert.match(dbJob.if, /needs\.changes\.outputs\.test_scripts_db == 'true'/);
   assert.match(dbJob.if, /needs\.changes\.outputs\.data_meter == 'true'/);
   assert.match(dbJob.if, /needs\.changes\.outputs\.data_session_ingest == 'true'/);
-  assert.doesNotMatch(scriptJob.if, /kilocode_backend/, 'the web filter starts no part of this job');
+  assert.doesNotMatch(
+    scriptJob.if,
+    /kilocode_backend/,
+    'the web filter starts no part of this job'
+  );
   assert.doesNotMatch(dbJob.if, /kilocode_backend/, 'the web filter starts no part of this job');
   for (const service of ['container-usage-meter', 'cloudflare-session-ingest']) {
     const output = service === 'container-usage-meter' ? 'data_meter' : 'data_session_ingest';

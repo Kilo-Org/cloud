@@ -7,7 +7,10 @@ import { availableParallelism } from 'node:os';
 // time from the sum (~97s) to the slowest single suite.
 const SUITES = [
   ['test:web-rewrites', ['pnpm', 'run', 'test:web-rewrites']],
-  ['check-permission-policy-etag', ['node', '--test', 'scripts/check-permission-policy-etag.test.mjs']],
+  [
+    'check-permission-policy-etag',
+    ['node', '--test', 'scripts/check-permission-policy-etag.test.mjs'],
+  ],
   ['test:firewall-rules', ['pnpm', 'run', 'test:firewall-rules']],
   ['test:dev-local', ['pnpm', 'run', 'test:dev-local']],
   ['test:oxlint-plugins', ['pnpm', 'run', 'test:oxlint-plugins']],
@@ -35,7 +38,9 @@ function runOne([name, [cmd, ...args]]) {
       const elapsedMs = Date.now() - started;
       const ok = code === 0 && signal === null;
       const status = ok ? 'PASS' : `FAIL (${signal ?? code})`;
-      process.stdout.write(`[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`);
+      process.stdout.write(
+        `[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`
+      );
       if (!ok) {
         failures.push({ name, output: Buffer.concat(chunks).toString('utf8') });
       }

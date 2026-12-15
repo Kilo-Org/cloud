@@ -1,9 +1,5 @@
 {
-  "resources": [
-    "pnpm-lock.yaml",
-    "pnpm-workspace.yaml",
-    "patches/**"
-  ],
+  "resources": ["pnpm-lock.yaml", "pnpm-workspace.yaml", "patches/**"],
   "kilocode_backend": [
     "apps/web/src/**",
     "apps/web/.env",
@@ -45,9 +41,7 @@
     "package.json",
     "pnpm-lock.yaml"
   ],
-  "harness_sdk": [
-    "packages/harness-sdk/**"
-  ],
+  "harness_sdk": ["packages/harness-sdk/**"],
   "ai_gateway_secure_proxy": [
     "apps/ai-gateway-secure-proxy/**",
     "packages/ai-gateway-secure-proxy-contracts/**",

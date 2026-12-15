@@ -59,7 +59,12 @@ test('fails closed on non-main push, pull_request, fork repo, or missing token',
   ]) {
     const result = await verifyMainTreeReuse(
       { ...baseEnv, ...overrides },
-      { localTreeSha: () => TREE, fetchImpl: async () => { throw new Error('must not fetch'); } }
+      {
+        localTreeSha: () => TREE,
+        fetchImpl: async () => {
+          throw new Error('must not fetch');
+        },
+      }
     );
     assert.equal(result.reused, false);
   }

@@ -10,7 +10,11 @@ test('resources filter matches DEPENDENCY_INPUTS exactly', () => {
 });
 
 test('mainReused disables every filter cleanly', () => {
-  const out = evaluateFilters({ changedFiles: ['package.json'], baseValid: true, mainReused: true });
+  const out = evaluateFilters({
+    changedFiles: ['package.json'],
+    baseValid: true,
+    mainReused: true,
+  });
   for (const name of Object.keys(loadFilters())) {
     assert.equal(out[name], 'false', name);
   }
@@ -70,6 +74,12 @@ test('PR web source change selects related web test mode while merge_group selec
 test('matchesFilterPattern handles root and nested ** globs', () => {
   assert.equal(matchesFilterPattern('package.json', '**/package.json'), true);
   assert.equal(matchesFilterPattern('apps/web/package.json', '**/package.json'), true);
-  assert.equal(matchesFilterPattern('services/uts/wrangler.jsonc', 'services/**/wrangler*.json*'), true);
-  assert.equal(matchesFilterPattern('apps/web/src/app/api/foo/route.ts', 'apps/web/src/app/**/route.ts'), true);
+  assert.equal(
+    matchesFilterPattern('services/uts/wrangler.jsonc', 'services/**/wrangler*.json*'),
+    true
+  );
+  assert.equal(
+    matchesFilterPattern('apps/web/src/app/api/foo/route.ts', 'apps/web/src/app/**/route.ts'),
+    true
+  );
 });

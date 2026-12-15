@@ -6,7 +6,11 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 
 function runGit(args, cwd) {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
   } catch {
     return '';
   }
@@ -44,7 +48,12 @@ export function resolveBaseSha(
 ) {
   if (eventName === 'pull_request') {
     const parents = git(['rev-list', '--parents', '-n', '1', 'HEAD']).split(/\s+/).filter(Boolean);
-    if (parents.length === 3 && SHA_RE.test(prHeadSha) && parents[2] === prHeadSha && isValidCommit(parents[1], git)) {
+    if (
+      parents.length === 3 &&
+      SHA_RE.test(prHeadSha) &&
+      parents[2] === prHeadSha &&
+      isValidCommit(parents[1], git)
+    ) {
       return parents[1];
     }
     if (isValidCommit(prBaseSha, git)) {

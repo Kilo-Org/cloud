@@ -53,27 +53,27 @@ jobs:
         run: node scripts/ci/check-uts-migrations-needed.mjs >> "$GITHUB_OUTPUT"
 
       - name: Setup pnpm
-        if: steps.detect.outputs.run_migrate == 'true'
+        if: steps.detect.outputs.run_migrate != 'false'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Setup Node
-        if: steps.detect.outputs.run_migrate == 'true'
+        if: steps.detect.outputs.run_migrate != 'false'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
       - name: Install the launcher's packages
-        if: steps.detect.outputs.run_migrate == 'true'
+        if: steps.detect.outputs.run_migrate != 'false'
         run: pnpm install --frozen-lockfile --ignore-scripts --filter 'cloudflare-uts...'
 
       # Only the node_modules trees: the migrate job checks out the same SHA. Symlinks into
       # node_modules/.pnpm survive only inside an archive.
       - name: Pack the installed trees
-        if: steps.detect.outputs.run_migrate == 'true'
+        if: steps.detect.outputs.run_migrate != 'false'
         run: find . -path ./.git -prune -o -type d -name node_modules -prune -print | tar -czf "$RUNNER_TEMP/uts-migrate-workspace.tgz" -T -
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: steps.detect.outputs.run_migrate == 'true'
+        if: steps.detect.outputs.run_migrate != 'false'
         with:
           name: uts-migrate-workspace
           path: ${{ runner.temp }}/uts-migrate-workspace.tgz
@@ -102,28 +102,28 @@ jobs:
           echo "No UTS migration inputs changed and the previous main commit already migrated; skipping."
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        if: needs.build.outputs.run_migrate == 'true'
+        if: needs.build.outputs.run_migrate != 'false'
         env:
           BLACKSMITH_VM_ID: ''
         with:
           persist-credentials: false
 
       - name: Setup Node
-        if: needs.build.outputs.run_migrate == 'true'
+        if: needs.build.outputs.run_migrate != 'false'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
       # The launcher runs only this root-owned copy of the pinned Node release.
       - name: Install the migration runner
-        if: needs.build.outputs.run_migrate == 'true'
+        if: needs.build.outputs.run_migrate != 'false'
         run: |
           sudo install -d -m 0755 /usr/local/libexec/kilo
           sudo install -m 0755 "$(command -v node)" /usr/local/libexec/kilo/uts-migration-node
 
       # Fails before the lease is issued when this runner cannot reach the direct database host.
       - name: Check the identity-store database host
-        if: needs.build.outputs.run_migrate == 'true'
+        if: needs.build.outputs.run_migrate != 'false'
         run: |
           ref=$(jq -er .projectRef services/uts/production-migration-target.json)
           host="db.$ref.supabase.co"
@@ -131,7 +131,7 @@ jobs:
             { echo "::error::$host:5432 is not reachable from this runner"; exit 1; }
 
       - name: Issue UTS migration lease from STS
-        if: needs.build.outputs.run_migrate == 'true'
+        if: needs.build.outputs.run_migrate != 'false'
         id: db-lease
         uses: ./.github/actions/sts-db-lease
         with:
@@ -139,17 +139,17 @@ jobs:
           sts-url: https://sts.kilo-sts.dev
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: needs.build.outputs.run_migrate == 'true'
+        if: needs.build.outputs.run_migrate != 'false'
         with:
           name: uts-migrate-workspace
           path: ${{ runner.temp }}
 
       - name: Unpack the workspace
-        if: needs.build.outputs.run_migrate == 'true'
+        if: needs.build.outputs.run_migrate != 'false'
         run: tar -xzf "$RUNNER_TEMP/uts-migrate-workspace.tgz" -C "$GITHUB_WORKSPACE"
 
       - name: Run the migration launcher
-        if: needs.build.outputs.run_migrate == 'true'
+        if: needs.build.outputs.run_migrate != 'false'
         env:
           MODE: ${{ inputs.mode || 'apply' }}
           UTS_MIGRATION_TARGET: services/uts/production-migration-target.json
@@ -161,7 +161,7 @@ jobs:
         run: services/uts/scripts/ci-migrate.sh "$MODE"
 
       - name: Revoke UTS migration lease
-        if: always() && needs.build.outputs.run_migrate == 'true' && steps.db-lease.outputs.LEASE_ID != ''
+        if: always() && needs.build.outputs.run_migrate != 'false' && steps.db-lease.outputs.LEASE_ID != ''
         uses: ./.github/actions/sts-db-lease
         with:
           mode: revoke

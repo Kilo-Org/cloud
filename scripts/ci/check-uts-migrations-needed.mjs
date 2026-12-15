@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const ZERO_SHA = '0000000000000000000000000000000000000000';
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -21,6 +23,7 @@ const MIGRATION_INPUT_PATTERNS = [
   /^\.github\/workflows\/uts-production-migrations\.yml$/,
   /^\.github\/actions\/sts-db-lease\//,
   /^pnpm-lock\.yaml$/,
+  /^\.nvmrc$/,
 ];
 
 function runGit(args, cwd) {
@@ -229,7 +232,16 @@ function sanitizeOutputValue(value) {
   return String(value).replace(/\s+/g, ' ').trim();
 }
 
-if (import.meta.main) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   const outcome = checkUtsMigrationsNeeded();
   process.stdout.write(
     `run_migrate=${outcome.runMigrate}\nreason=${sanitizeOutputValue(outcome.reason)}\n`

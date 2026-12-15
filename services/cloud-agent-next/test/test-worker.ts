@@ -114,6 +114,7 @@ export {
   SentrySandboxControlProbe,
   SentrySandboxContainerProbe,
   SentryDisabledProbe,
+  SentryDownFeedProbe,
 } from './integration/helpers/sentry-durable-object.js';
 export { PreviewTunnel } from '../src/preview-tunnel/preview-tunnel-do.js';
 export { AwsStackProxy } from '../src/aws-stack-proxy/aws-stack-proxy-do.js';
@@ -150,8 +151,9 @@ export class SentrySessionStreamProbe extends InstrumentedSessionStreamProbe {
 /** The same Durable Object over the outage probe feed, for the unavailable recheck. */
 export class SentrySessionStreamDownProbe extends InstrumentedSessionStreamProbe {
   constructor(ctx: DurableObjectState, env: Env) {
-    const probes = env as Env & { UTS_FEED_DOWN?: Env['UTS_FEED'] };
-    super(ctx, { ...env, ...STREAM_PROBE_TELEMETRY, UTS_FEED: probes.UTS_FEED_DOWN });
+    const feed = (env as Env & { UTS_FEED_DOWN?: Env['UTS_FEED'] }).UTS_FEED_DOWN;
+    if (feed === undefined) throw new Error('the UTS feed down probe binding is missing');
+    super(ctx, { ...env, ...STREAM_PROBE_TELEMETRY, UTS_FEED: feed });
   }
 }
 

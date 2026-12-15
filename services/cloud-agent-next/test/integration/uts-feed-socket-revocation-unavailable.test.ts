@@ -20,9 +20,12 @@ type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 const probes = env as typeof env & {
   SENTRY_SESSION_PROBE: ProbeNamespace;
   SENTRY_SESSION_STREAM_DOWN_PROBE: SessionNamespace;
+  SENTRY_DOWN_FEED_PROBE: ProbeNamespace;
 };
 
-const probesStub = () => probes.SENTRY_SESSION_PROBE.getByName('uts-feed-probe-down');
+// The down probe swaps the outage reader into the plain-forwarded `UTS_FEED` slot before
+// instrumentation, so its answers are the reader's outage answers, not malformed-auth refusals.
+const probesStub = () => probes.SENTRY_DOWN_FEED_PROBE.getByName('uts-feed-probe-down');
 
 const downFeed = (env as typeof env & UtsFeedProbeEnv).UTS_FEED_DOWN;
 
@@ -121,8 +124,12 @@ function fakeSocket() {
 }
 
 describe('UTS socket recheck when the feed answers unavailable', () => {
+  it('reaches the outage read rather than a malformed-auth refusal', async () => {
+    await expect(probesStub().feedBootstrap()).resolves.toMatchObject({ status: 'unavailable' });
+  });
+
   it('reports no live answer from a cold verifier bootstrap', async () => {
-    await expect(probesStub().utsSocketRevocation('down')).resolves.toBe('unavailable');
+    await expect(probesStub().utsSocketRevocation()).resolves.toBe('unavailable');
   });
 
   it('closes an open stream with the retryable code on a due recheck', async () => {

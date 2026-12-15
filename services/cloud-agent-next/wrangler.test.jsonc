@@ -66,6 +66,7 @@
         "name": "SENTRY_BILLING_ADMISSION_CONTAINER",
       },
       { "class_name": "SentryDisabledProbe", "name": "SENTRY_DISABLED_PROBE" },
+      { "class_name": "SentryDownFeedProbe", "name": "SENTRY_DOWN_FEED_PROBE" },
       {
         "class_name": "PreviewTunnel",
         "name": "PREVIEW_TUNNEL",
@@ -145,6 +146,10 @@
     {
       "new_sqlite_classes": ["SentrySessionStreamProbe", "SentrySessionStreamDownProbe"],
       "tag": "sentry-stream-probes",
+    },
+    {
+      "new_sqlite_classes": ["SentryDownFeedProbe"],
+      "tag": "sentry-down-feed-probe",
     },
   ],
   "r2_buckets": [

@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import type { FeedReaderHead } from '@kilocode/uts-contracts';
 import { FeedReader } from '../../../../uts-feed/src/reader.js';
 import type { Env as FeedReaderEnv } from '../../../../uts-feed/src/env.js';
 import type { Env as CloudAgentEnv } from '../../../src/types.js';
@@ -33,7 +34,7 @@ async function signingKey(kind: 'token' | 'feed', index: number): Promise<Signin
   const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, [
     'sign',
     'verify',
-  ])) as CryptoKeyPair;
+  ])) as unknown as CryptoKeyPair;
   const exported = await crypto.subtle.exportKey('jwk', pair.publicKey);
   if (!('x' in exported) || typeof exported.x !== 'string') {
     throw new Error('Ed25519 public key exported without x');
@@ -151,7 +152,7 @@ export class ProductionFeedReader extends FeedReader {
     return { ...READER_CALLS };
   }
 
-  async head(options?: unknown, auth?: unknown): Promise<unknown> {
+  async head(options?: unknown, auth?: unknown): Promise<FeedReaderHead> {
     READER_CALLS.head += 1;
     return await super.head(options, auth);
   }
@@ -165,8 +166,10 @@ export class ProductionFeedReaderDown extends FeedReader {
   ) {
     super(ctx, {
       ...env,
-      // A distinct cache segment keeps the outage reader from serving the live reader's held
-      // head when both run in one isolate.
+      // A distinct cache segment separates the segment-keyed state only: the head and list caches.
+      // Failure timestamps, the held key set and the content-addressed list key stay shared with
+      // the live reader when both run in one isolate; the head fails first in these flows, so a
+      // shared list entry is never served past it.
       CF_VERSION_METADATA: { ...env.CF_VERSION_METADATA, id: 'feed-reader-down-probe' },
       UTS_FEED_READS: env.UTS_FEED_READS_DOWN,
     } as unknown as FeedReaderEnv);

@@ -152,13 +152,13 @@ describe('UTS socket recheck over a real feed binding', () => {
   });
 
   it('reports a live grant from a cold verifier bootstrap', async () => {
-    await expect(probesStub().utsSocketRevocation('live')).resolves.toBe('live');
+    await expect(probesStub().utsSocketRevocation()).resolves.toBe('live');
   });
 
   it('answers a warm session check and refreshes the feed over the binding', async () => {
-    await expect(probesStub().utsSessionCheck('live', false)).resolves.toMatchObject({ ok: true });
+    await expect(probesStub().utsSessionCheck(false)).resolves.toMatchObject({ ok: true });
     const before = await readerReads();
-    await expect(probesStub().utsSessionCheck('live', true)).resolves.toMatchObject({ ok: true });
+    await expect(probesStub().utsSessionCheck(true)).resolves.toMatchObject({ ok: true });
     const after = await readerReads();
     // The refresh reads a head from the feed Worker; a held copy alone would leave this flat.
     expect(after.head).toBeGreaterThan(before.head);

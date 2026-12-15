@@ -269,6 +269,82 @@ export async function removeManagedGitLabWebhooks(
   return { deletedProjectIds, failedProjectIds };
 }
 
+async function restoreDeletedGitLabWebhooks(input: {
+  integration: { id: string; metadata: unknown };
+  userId: string;
+  organizationId?: string;
+  projectIds: readonly number[];
+}): Promise<void> {
+  const uniqueProjectIds = [...new Set(input.projectIds)];
+  if (uniqueProjectIds.length === 0) return;
+
+  const metadata =
+    input.integration.metadata !== null && typeof input.integration.metadata === 'object'
+      ? (input.integration.metadata as Record<string, unknown>)
+      : {};
+  const webhookSecret = metadata.webhook_secret;
+  if (typeof webhookSecret !== 'string' || webhookSecret.length === 0) return;
+
+  const instanceUrl =
+    typeof metadata.gitlab_instance_url === 'string'
+      ? metadata.gitlab_instance_url
+      : 'https://gitlab.com';
+  const existingWebhooks =
+    metadata.configured_webhooks !== null &&
+    typeof metadata.configured_webhooks === 'object' &&
+    !Array.isArray(metadata.configured_webhooks)
+      ? (metadata.configured_webhooks as Record<string, ConfiguredWebhook | undefined>)
+      : {};
+
+  // Pass only the affected project IDs as both current and previous selection and scoped
+  // existing map: syncWebhooksForRepositories can then ONLY create/update these hooks and can
+  // never delete an unrelated project's webhook added by a concurrent save.
+  const scopedExistingWebhooks: Record<string, ConfiguredWebhook> = {};
+  for (const projectId of uniqueProjectIds) {
+    const entry = existingWebhooks[String(projectId)];
+    if (entry) scopedExistingWebhooks[String(projectId)] = entry;
+  }
+
+  const accessToken = await getValidGitLabToken(input.integration, {
+    userId: input.userId,
+    organizationId: input.organizationId,
+  });
+  const { updatedWebhooks } = await syncWebhooksForRepositories(
+    accessToken,
+    { secret: webhookSecret, integrationId: input.integration.id },
+    uniqueProjectIds,
+    uniqueProjectIds,
+    scopedExistingWebhooks,
+    instanceUrl
+  );
+
+  const restoredEntries: Record<string, ConfiguredWebhook> = {};
+  for (const projectId of uniqueProjectIds) {
+    const entry = updatedWebhooks[String(projectId)];
+    if (entry) restoredEntries[String(projectId)] = entry;
+  }
+  if (Object.keys(restoredEntries).length === 0) return;
+
+  // Merge only the restored project keys under the integration metadata lock so unrelated
+  // hooks recorded concurrently are never overwritten or dropped.
+  await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+    const currentWebhooks =
+      currentMetadata.configured_webhooks !== null &&
+      typeof currentMetadata.configured_webhooks === 'object' &&
+      !Array.isArray(currentMetadata.configured_webhooks)
+        ? (currentMetadata.configured_webhooks as Record<string, ConfiguredWebhook>)
+        : {};
+    return {
+      set: {
+        configured_webhooks: {
+          ...currentWebhooks,
+          ...restoredEntries,
+        },
+      },
+    };
+  });
+}
+
 function readSelectedGitLabProjectIds(config: unknown): number[] {
   if (
     config === null ||
@@ -324,8 +400,8 @@ export async function cleanupManagedGitLabWebhooksForOwner(input: {
   // `agent_configs.config_revision` increments on every GitLab repository-selection or enable-state
   // write before that write syncs webhooks. Checking it after reading `integration.metadata` and
   // before every provider DELETE avoids targeting hooks from newer saves, and the post-DELETE
-  // revision check below re-syncs webhooks if a concurrent save re-selected a project while a
-  // DELETE was in flight (closing the kept-hook TOCTOU window without holding a DB lock across HTTP).
+  // revision check below restores only deleted projects that are now selected (create/update only,
+  // merging only those keys, never deleting unrelated hooks).
   const isSelectionRevisionCurrent = async (): Promise<boolean> => {
     const [current] = await db
       .select({ configRevision: agent_configs.config_revision })
@@ -386,19 +462,15 @@ export async function cleanupManagedGitLabWebhooksForOwner(input: {
       if (liveConfig && liveConfig.configRevision !== input.expectedConfigRevision) {
         const liveSelectedIds = readSelectedGitLabProjectIds(liveConfig.config);
         const deletedSet = new Set(result.deletedProjectIds);
-        if (liveSelectedIds.some(id => deletedSet.has(id))) {
+        const projectsToRestore = liveSelectedIds.filter(id => deletedSet.has(id));
+        if (projectsToRestore.length > 0) {
           const liveIntegration = await getIntegrationForOwner(input.owner, 'gitlab', 'active');
           if (liveIntegration) {
-            await reconcileStoredGitLabWebhooks({
+            await restoreDeletedGitLabWebhooks({
               integration: liveIntegration,
               userId: input.userId,
               organizationId: input.owner.type === 'org' ? input.owner.id : undefined,
-              storedSelectedRepositoryIds: liveSelectedIds,
-              persistConfiguredWebhooks: async updated => {
-                await mutateGitLabMetadata(liveIntegration.id, {
-                  set: { configured_webhooks: updated },
-                });
-              },
+              projectIds: projectsToRestore,
             });
           }
         }

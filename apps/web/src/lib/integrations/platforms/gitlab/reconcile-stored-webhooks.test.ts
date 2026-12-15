@@ -2,7 +2,7 @@ import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   createProjectWebhook,
   deleteProjectWebhook,
@@ -561,8 +561,11 @@ describe('removeManagedGitLabWebhooks', () => {
       })
       .returning({ id: platform_integrations.id });
 
-    // During in-flight DELETE of project 202's hook 8, a concurrent save re-selects [101, 202]
-    // and keeps the same hook_id 8 in place. DELETE removes hook 8; post-DELETE recheck must restore it.
+    // During in-flight DELETE of project 202's hook 8:
+    // 1. A concurrent save re-selects [101, 202] keeping the same hook_id 8 in place.
+    // 2. Another concurrent save records an unrelated project 404's live hook in integration
+    //    metadata BEFORE recovery reads liveIntegration (so 404 is absent from liveConfig's
+    //    older [101, 202] selection).
     mockDeleteProjectWebhook.mockImplementationOnce(async () => {
       await db
         .update(agent_configs)
@@ -571,12 +574,52 @@ describe('removeManagedGitLabWebhooks', () => {
           config: { repository_selection_mode: 'selected', selected_repository_ids: [101, 202] },
         })
         .where(eq(agent_configs.id, configRow.id));
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            webhook_secret: 'webhook-secret',
+            configured_webhooks: {
+              '101': {
+                hook_id: 7,
+                created_at: '2026-01-01T00:00:00.000Z',
+                signing_key_version: currentSigningKeyVersion,
+              },
+              '202': {
+                hook_id: 8,
+                created_at: '2026-01-01T00:00:00.000Z',
+                signing_key_version: currentSigningKeyVersion,
+              },
+              '404': {
+                hook_id: 55,
+                created_at: '2026-01-02T00:00:00.000Z',
+                signing_key_version: currentSigningKeyVersion,
+              },
+            },
+          },
+        })
+        .where(eq(platform_integrations.id, integration.id));
     });
-    // Post-DELETE reconcile lists hooks for project 202 (missing after DELETE) and creates a new hook.
+    // Recovery lists hooks ONLY for project 202 and recreates it. Simulate yet another unrelated
+    // hook 505 being persisted during createProjectWebhook before metadata merge runs.
     mockFetch.mockResolvedValueOnce(hookListResponse([]));
-    mockCreateProjectWebhook.mockResolvedValueOnce(
-      makeWebhook(108, 202, projectUrl(integration.id, 202))
-    );
+    mockCreateProjectWebhook.mockImplementationOnce(async () => {
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: sql`jsonb_set(
+            ${platform_integrations.metadata},
+            '{configured_webhooks,505}',
+            ${JSON.stringify({
+              hook_id: 66,
+              created_at: '2026-01-02T00:00:01.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            })}::jsonb
+          )`,
+        })
+        .where(eq(platform_integrations.id, integration.id));
+      return makeWebhook(108, 202, projectUrl(integration.id, 202));
+    });
 
     const result = await cleanupManagedGitLabWebhooksForOwner({
       owner: { type: 'user', id: user.id },
@@ -587,6 +630,8 @@ describe('removeManagedGitLabWebhooks', () => {
     });
 
     expect(result).toEqual({ deletedProjectIds: [202], failedProjectIds: [] });
+    // Only the original DELETE of project 202 ran — recovery NEVER deletes unrelated hook 404 or 505.
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
     expect(mockCreateProjectWebhook).toHaveBeenCalledTimes(1);
     expect(mockCreateProjectWebhook.mock.calls[0]?.[1]).toBe(202);
     const [stored] = await db
@@ -597,6 +642,8 @@ describe('removeManagedGitLabWebhooks', () => {
       configured_webhooks: {
         '101': { hook_id: 7 },
         '202': { hook_id: 108 },
+        '404': { hook_id: 55 },
+        '505': { hook_id: 66 },
       },
     });
   });

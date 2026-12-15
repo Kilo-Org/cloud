@@ -376,4 +376,81 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     const lines = error.mock.calls.map(([line]) => String(line));
     expect(lines.some(line => line.includes('uts.do_rpc.mint_unavailable'))).toBe(true);
   });
+
+  it('mints and verifies from the direct Worker secret without calling STS.getBundle', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const binding = stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: WRONG }));
+    const directEnv = { STS: binding, UTS_DO_RPC_HMAC_KEY: PRIMARY };
+    const now = midBucketNow();
+    const minted = await mintDoRpcAuth(directEnv, dual, undefined, prodTarget, now);
+    expect(minted).toEqual({ status: 'token', token: token(PRIMARY, prodTarget, 0, now) });
+    await expect(
+      verifyDoRpcAuth(
+        directEnv,
+        dual,
+        undefined,
+        prodTarget,
+        token(PRIMARY, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'verified' });
+    expect(binding.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('verifies a rotation token under the direct previous Worker secret without the bundle', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const binding = stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: WRONG }));
+    const directEnv = {
+      STS: binding,
+      UTS_DO_RPC_HMAC_KEY: PRIMARY,
+      UTS_DO_RPC_HMAC_KEY_PREVIOUS: PREVIOUS,
+    };
+    const now = midBucketNow();
+    await expect(
+      verifyDoRpcAuth(
+        directEnv,
+        dual,
+        undefined,
+        prodTarget,
+        token(PREVIOUS, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'verified' });
+    expect(binding.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on a malformed direct Worker secret even when the bundle holds a valid key', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const binding = stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: PRIMARY }));
+    const badPrimary = { STS: binding, UTS_DO_RPC_HMAC_KEY: 'too-short' };
+    await expect(mintDoRpcAuth(badPrimary, dual, undefined, prodTarget)).resolves.toEqual({
+      status: 'misconfigured',
+    });
+    await expect(
+      verifyDoRpcAuth(badPrimary, dual, undefined, prodTarget, token(PRIMARY, prodTarget))
+    ).resolves.toEqual({ mode: 'unavailable' });
+    const badPrevious = {
+      STS: binding,
+      UTS_DO_RPC_HMAC_KEY: PRIMARY,
+      UTS_DO_RPC_HMAC_KEY_PREVIOUS: 'too-short',
+    };
+    await expect(mintDoRpcAuth(badPrevious, dual, undefined, prodTarget)).resolves.toEqual({
+      status: 'misconfigured',
+    });
+    expect(binding.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the STS bundle when no direct Worker secret is set', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const binding = stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: PRIMARY }));
+    const now = midBucketNow();
+    await expect(
+      mintDoRpcAuth({ STS: binding }, dual, undefined, prodTarget, now)
+    ).resolves.toEqual({ status: 'token', token: token(PRIMARY, prodTarget, 0, now) });
+    expect(binding.getBundle).toHaveBeenCalled();
+  });
 });

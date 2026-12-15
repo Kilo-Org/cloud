@@ -32,6 +32,13 @@ import { readUtsSecrets, type SecretsEnv } from '../secrets';
  * A present-but-malformed key (under 32 or over 512 characters) is a hard misconfiguration,
  * never "absent": it logs `uts.do_rpc.misconfigured_key` at error level and fails closed
  * (`unavailable` to the caller, never a legacy pass) until the provisioned value is fixed.
+ *
+ * Key source: the plain Worker secrets `UTS_DO_RPC_HMAC_KEY` / `_PREVIOUS` win over the STS
+ * bundle values of the same names and answer synchronously with no bundle read, so a cold
+ * isolate never waits on its first `BundleDO` fetch (`KEYS_READ_TIMEOUT_MS`). Direct rotation
+ * sets both Worker secrets together, so a valid direct primary needs no bundle previous. Only
+ * with no direct key at all does the read fall back to the bundle, which keeps the bundle-only
+ * provisioning working until `wrangler secret put UTS_DO_RPC_HMAC_KEY --name uts` lands.
  */
 
 export type DoRpcAuthResult =
@@ -137,6 +144,21 @@ async function readRpcKeys(
   config: Pick<UtsConfig, 'environment'>,
   ctx: SecretsExecutionContext | undefined
 ): Promise<RpcKeys> {
+  // Direct Worker secrets first, synchronously: a valid direct key answers with zero STS hops,
+  // and a malformed direct key fails closed instead of falling back to the bundle. Only a fully
+  // absent direct pair falls through to the bundle read below.
+  const directPrimary = keyValue('UTS_DO_RPC_HMAC_KEY', env.UTS_DO_RPC_HMAC_KEY);
+  const directPrevious = keyValue('UTS_DO_RPC_HMAC_KEY_PREVIOUS', env.UTS_DO_RPC_HMAC_KEY_PREVIOUS);
+  if (directPrimary.state === 'malformed' || directPrevious.state === 'malformed') {
+    return { status: 'misconfigured' };
+  }
+  if (directPrimary.state === 'valid' || directPrevious.state === 'valid') {
+    return {
+      status: 'read',
+      primary: directPrimary.state === 'valid' ? directPrimary.value : undefined,
+      previous: directPrevious.state === 'valid' ? directPrevious.value : undefined,
+    };
+  }
   const pending = readUtsSecrets(env, config, ctx ?? NO_WAIT_UNTIL);
   // A read the timeout abandons must never surface as an unhandled rejection.
   void pending.catch(() => undefined);

@@ -280,6 +280,13 @@ export type Env = {
    * Worker secret. Absent until provisioned; broker calls then carry no caller proof.
    */
   STS_BROKER_CALLER_HMAC_KEY?: string;
+  /**
+   * The DO RPC HMAC keys (`src/dos/rpc-auth.ts`) as plain Worker secrets. A valid direct value
+   * wins over the STS bundle and needs no bundle read; a malformed direct value fails closed.
+   * Absent until provisioned with `wrangler secret put`; the bundle then stays the source.
+   */
+  UTS_DO_RPC_HMAC_KEY?: string;
+  UTS_DO_RPC_HMAC_KEY_PREVIOUS?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */

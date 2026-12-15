@@ -41,6 +41,13 @@ export type SecretsEnv = {
    */
   STS_BROKER_CALLER_HMAC_KEY?: string;
   /**
+   * The DO RPC HMAC keys (`src/dos/rpc-auth.ts`) as plain Worker secrets. A valid direct value
+   * wins over the STS bundle and needs no bundle read; a malformed direct value fails closed.
+   * Absent until provisioned with `wrangler secret put`; the bundle then stays the source.
+   */
+  UTS_DO_RPC_HMAC_KEY?: string;
+  UTS_DO_RPC_HMAC_KEY_PREVIOUS?: string;
+  /**
    * Development only: the local bundle as a JSON object of secret names to values, read in place
    * of an unbound `STS` (`bundleBinding`). Production never reads it.
    */

@@ -307,6 +307,7 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'byoc_credential_missing',
   'byoc_aws_not_ready',
   'byoc_aws_forbidden',
+  'byoc_aws_quota_exceeded',
   'byoc_aws_stack_outdated',
   'byoc_aws_stack_unavailable',
   'byoc_aws_proxy_unavailable',

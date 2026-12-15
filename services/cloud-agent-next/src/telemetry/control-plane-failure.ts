@@ -113,6 +113,11 @@ export function classifyControlPlaneFailure(
       return { stage: 'pre_dispatch', code: 'payment_required' };
     case 'container_limit_reached':
       return { stage: 'pre_dispatch', code: 'container_limit_reached' };
+    // The customer's own EC2 account quota is a confirmed account limit, not a platform
+    // fault: report it with the account-capacity code so triage separates it from
+    // sandbox connectivity.
+    case 'byoc_aws_quota_exceeded':
+      return { stage: 'pre_dispatch', code: 'container_limit_reached' };
     case 'account_blocked':
       return { stage: 'pre_dispatch', code: 'account_blocked' };
     case 'billing_unavailable':

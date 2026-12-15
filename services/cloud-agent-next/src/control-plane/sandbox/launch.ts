@@ -1,6 +1,7 @@
 import { withTimeout } from '@kilocode/worker-utils';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
+import { awsRequestCode } from '../../byoc/aws-errors.js';
 import { ByocVercelProviderError } from '../../byoc/vercel-provider.js';
 import { assertContainerAccountAvailable } from '../../container-account-admission.js';
 import { getContainerCapacityFailureReason } from '../../container-concurrency.js';
@@ -761,6 +762,9 @@ export async function runCreate(
       // launch, so it keeps the ordinary create budget.
       const transientStorage =
         error instanceof RuntimeReleaseStorageError && error.transient && createdRef === null;
+      // This is the one owner of permanence for the log and the branch below, so a permanent
+      // provider failure is never logged as retryable.
+      const providerFailure = providerFailureReason(error);
       logControlDiagnostic(
         'create_failed',
         {
@@ -772,9 +776,11 @@ export async function runCreate(
           launchFailure,
           transientStorage,
           permanentReason:
-            error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none',
+            providerFailure ??
+            (error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none'),
           errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
           cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+          awsCode: awsRequestCode(error),
         },
         'warn'
       );
@@ -793,7 +799,6 @@ export async function runCreate(
         await owners.routes.failCreation(allocationId, false, 'billing_unavailable');
         return;
       }
-      const providerFailure = providerFailureReason(error);
       if (providerFailure) {
         await owners.routes.failCreation(
           allocationId,
@@ -807,11 +812,20 @@ export async function runCreate(
       // Only clean up a container the reducer still owns. If a `hello`
       // was accepted during a slow launch, the sandbox has an owner and must
       // not be destroyed here.
+      let cleanupConfirmed = true;
       if (createdRef !== null) {
         const latest = await owners.allocation.read();
         if (latest.kind === 'creating' && latest.allocationId === allocationId) {
-          await owners.provider.stopRef(createdRef, allocationId);
+          cleanupConfirmed = (await owners.provider.stopRef(createdRef, allocationId)).confirmed;
         }
+      }
+      // A retained-workspace provider keeps the failed attempt's workspace record until that
+      // teardown is confirmed, so it cannot create again while it runs: the retry would report
+      // the teardown as its own cause. Fail with this attempt's failure and leave the teardown to
+      // the stop ladder.
+      if (!cleanupConfirmed && owners.provider.adapter().retainedWorkspace !== undefined) {
+        await owners.routes.failCreation(allocationId, false, 'sandbox_create_failed');
+        return;
       }
       willRetrySnapshotCreate = await dispatchCreateFailed(
         platform,

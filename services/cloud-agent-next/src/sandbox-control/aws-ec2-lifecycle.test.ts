@@ -276,6 +276,41 @@ describe('EC2 retained workspace lifecycle', () => {
     );
   });
 
+  it('clears the submission marker when AWS rejects RunInstances, so the retry creates again', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    f.ec2.runInstance.mockRejectedValueOnce(
+      new AwsRequestError(400, 'InsufficientInstanceCapacity')
+    );
+    await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
+      status: 400,
+      code: 'InsufficientInstanceCapacity',
+    });
+    // A rejection created nothing, so the workspace must not wait out the recovery window for an
+    // instance that cannot exist.
+    expect(f.workspace().submittedAt).toBeUndefined();
+    expect(await f.controller.retireAllocation(firstAllocation)).toBe('ready');
+    // The bounded create retry starts a fresh generation instead of reporting 'stopping'.
+    const retryRef = await f.controller.reserve(nextAllocation);
+    expect(retryRef).not.toBe(ref);
+    await expect(f.controller.launch(retryRef, startup, 5000)).resolves.toEqual({
+      startSource: 'image',
+    });
+    expect(f.ec2.runInstance).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the submission marker when the RunInstances answer was lost', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    f.ec2.runInstance.mockRejectedValueOnce(new AwsRequestError(0, 'TransportError'));
+    await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
+      code: 'TransportError',
+    });
+    // The request may have created an instance, so the cleanup waits out the recovery window.
+    expect(f.workspace().submittedAt).toBeDefined();
+    expect(await f.controller.retireAllocation(firstAllocation)).toBe('pending');
+  });
+
   it('keeps the pinned size for a retained workspace across a controller restart', async () => {
     const f = fixture(undefined, { instanceType: 'c7i.xlarge' });
     const ref = await f.controller.reserve(firstAllocation);

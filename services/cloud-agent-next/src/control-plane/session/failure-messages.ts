@@ -66,6 +66,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   byoc_aws_not_ready: 'AWS compute setup is not ready',
   byoc_aws_forbidden:
     'AWS rejected access to your compute account. Check the customer role and ExternalId.',
+  byoc_aws_quota_exceeded:
+    'The AWS account reached an EC2 quota limit (volumes, vCPU, instances, IP addresses or Spot capacity). Free unused resources or request a quota increase in the AWS account, then try again.',
   byoc_aws_stack_outdated:
     'The AWS stack needs an update before this sandbox can start. Update the existing CloudFormation stack, then try again.',
   byoc_aws_stack_unavailable:
@@ -96,6 +98,7 @@ export function isControlPlaneFailureReason(value: string): value is ControlPlan
  * Other reasons keep their legacy raw code until settlement, which maps it.
  */
 const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
+  'byoc_aws_quota_exceeded',
   'byoc_aws_stack_outdated',
   'github_installation_token_rejected',
   'github_ip_allow_list',

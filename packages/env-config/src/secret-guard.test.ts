@@ -250,6 +250,10 @@ vars:
     description: Password containing single quote truncating match before @ must still fail closed.
     production: "${fakeQuotedPassDb}"
     targets: [github:repo]
+  LEAKED_SECOND_URI_ON_LINE:
+    description: "Benign postgres://db.local/app followed by ${fakeRemoteDb} on the same line."
+    production: benign
+    targets: [github:repo]
   MANUAL_SECRET_KEY:
     description: Manual entries must still pass key-name guard checks.
     manual: true
@@ -275,6 +279,7 @@ vars:
       'LEAKED_PROD_DB:secret_value_pattern',
       'LEAKED_PROD_LOOPBACK_DB:secret_value_pattern',
       'LEAKED_QUOTED_PASS_DB:secret_value_pattern',
+      'LEAKED_SECOND_URI_ON_LINE:secret_value_pattern',
       'MANUAL_SECRET_KEY:forbidden_secret_key_name',
     ]);
   });

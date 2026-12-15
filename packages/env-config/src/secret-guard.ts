@@ -108,8 +108,8 @@ const SECRET_VALUE_PATTERNS: readonly ValuePattern[] = [
   },
 ];
 
-const DB_CREDENTIAL_URI_CANDIDATE =
-  /\b(?:postgres|postgresql|mysql|redis|rediss|mongodb|mongodb\+srv|amqp|amqps):\/\/[^\r\n]+/gi;
+const DB_URI_SCHEME_PREFIX =
+  /\b(?:postgres|postgresql|mysql|redis|rediss|mongodb|mongodb\+srv|amqp|amqps):\/\//gi;
 
 const StsPolicySubsetSchema = z.object({
   secrets: z.array(z.string()).optional(),
@@ -191,11 +191,14 @@ function isKnownPublicKeyName(key: string): boolean {
 }
 
 function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: boolean): boolean {
-  DB_CREDENTIAL_URI_CANDIDATE.lastIndex = 0;
+  DB_URI_SCHEME_PREFIX.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = DB_CREDENTIAL_URI_CANDIDATE.exec(value)) !== null) {
-    const restOfLine = match[0];
-    const schemeEnd = restOfLine.indexOf('://') + 3;
+  while ((match = DB_URI_SCHEME_PREFIX.exec(value)) !== null) {
+    const start = match.index;
+    const lineEndIdx = value.slice(start).search(/[\r\n]/);
+    const restOfLine =
+      lineEndIdx === -1 ? value.slice(start) : value.slice(start, start + lineEndIdx);
+    const schemeEnd = match[0].length;
     const afterScheme = restOfLine.slice(schemeEnd);
     const firstSlash = afterScheme.search(/[/?#]/);
     const rawAuthority = firstSlash === -1 ? afterScheme : afterScheme.slice(0, firstSlash);

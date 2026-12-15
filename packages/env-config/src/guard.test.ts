@@ -215,6 +215,16 @@ vars:
       'db.prod.example',
       ':5432/app',
     ].join('');
+    const fakeSpaceSplitDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      '1234',
+      ' pa ss@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
     const fakePrefixBypassDb = [
       'postgres',
       '://',
@@ -280,8 +290,12 @@ vars:
     production: "${fakeQuotedPassDb}"
     targets: [github:repo]
   BENIGN_URI_WITH_EMAIL:
-    description: "Connect to redis://localhost:6379 then contact ops@kilo.ai for support.\\nEmail support@kilo.ai if down."
+    description: "Connect to \\"redis://localhost:6379\\" then contact ops@kilo.ai for support.\\nEmail support@kilo.ai if down."
     production: benign
+    targets: [github:repo]
+  LEAKED_SPACE_SPLIT_DB:
+    description: "Split DB credentials across spaces."
+    production: "${fakeSpaceSplitDb}"
     targets: [github:repo]
   LEAKED_QUOTED_USER_DB:
     description: "Quoted username before @."
@@ -327,6 +341,7 @@ vars:
       'LEAKED_QUOTED_PASS_DB:secret_value_pattern',
       'LEAKED_QUOTED_USER_DB:secret_value_pattern',
       'LEAKED_SECOND_URI_ON_LINE:secret_value_pattern',
+      'LEAKED_SPACE_SPLIT_DB:secret_value_pattern',
       'LEAKED_TAB_SPLIT_DB:secret_value_pattern',
       'MANUAL_SECRET_KEY:forbidden_secret_key_name',
     ]);

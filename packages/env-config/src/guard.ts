@@ -190,7 +190,11 @@ function isKnownPublicKeyName(key: string): boolean {
   return false;
 }
 
-function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: boolean): boolean {
+function hasForbiddenDatabaseCredentialUri(
+  value: string,
+  allowDevLoopback: boolean,
+  isProse: boolean
+): boolean {
   DB_URI_SCHEME_PREFIX.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = DB_URI_SCHEME_PREFIX.exec(value)) !== null) {
@@ -210,18 +214,21 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
       return true;
     }
 
-    // Check whether credentials were truncated out of `candidate` by a quote, angle bracket, tab,
-    // or line break before `@` without flagging prose emails after a port-qualified URL
-    // (e.g. `Connect to redis://localhost:6379 then contact ops@kilo.ai`).
     const candidateAuthorityLen = Math.min(
       rawAuthority.length,
       Math.max(0, candidate.length - match[0].length)
     );
     const truncatedRemainder = rawAuthority.slice(candidateAuthorityLen);
-    const hasTruncatedCreds =
-      /^["'<>][^/?#]*@/.test(truncatedRemainder) ||
-      /^\s+@/.test(truncatedRemainder) ||
-      /^[\t\r\n]+[^/?# "'<>]*@/.test(truncatedRemainder);
+
+    // Env var values are never prose: any `@` left in the truncated authority remainder fails
+    // closed immediately (catches space/quote/tab/newline-split passwords with zero bypasses).
+    // Descriptions can contain quoted URLs followed by prose emails, so only flag continuations
+    // that stay attached to the authority token without crossing ASCII spaces into prose.
+    const hasTruncatedCreds = !isProse
+      ? truncatedRemainder.includes('@')
+      : /^["'<>][^/?#\s]*@/.test(truncatedRemainder) ||
+        /^\s+@/.test(truncatedRemainder) ||
+        /^[\t\r\n]+[^/?# "'<>]*@/.test(truncatedRemainder);
 
     if (hasTruncatedCreds) {
       return true;
@@ -245,7 +252,8 @@ function checkValueContent(
   sourceFile: string,
   value: string,
   allowDevLoopback: boolean,
-  violations: SecretGuardViolation[]
+  violations: SecretGuardViolation[],
+  isProse = false
 ): void {
   for (const pattern of SECRET_VALUE_PATTERNS) {
     if (pattern.regex.test(value)) {
@@ -259,7 +267,7 @@ function checkValueContent(
       });
     }
   }
-  if (hasForbiddenDatabaseCredentialUri(value, allowDevLoopback)) {
+  if (hasForbiddenDatabaseCredentialUri(value, allowDevLoopback, isProse)) {
     violations.push({
       kind: 'secret_value_pattern',
       target: targetId,
@@ -384,7 +392,8 @@ function checkCatalogEntry(
     entry.sourceFile,
     entry.description,
     false,
-    violations
+    violations,
+    true
   );
 
   const allKeys = new Set<string>([entry.canonicalKey]);

@@ -2577,15 +2577,23 @@ restoring its previous var values.
    receiver (`STS_ISSUER_SECONDARY` for `@kilocode/worker-utils` receivers,
    `sts.additionalIssuers` from `acceptedStsIssuers` elsewhere), so a service token naming either
    `iss` verifies against the one published key set. Confirm the old origin still mints and
-   verifies end to end.
+   verifies end to end. The AWS `github-egress` receiver is not on a merge deploy: its bundle is
+   baked into an AMI and its CloudFormation stack is applied by hand. For this step, bake an AMI
+   from the merged commit and apply `services/github-egress/deploy/aws/template.egress.json` with
+   that `AmiId` in one stack deploy
+   ([procedure](../github-egress/deploy/aws/README.md#change-the-service-or-the-sts-issuer)).
+   Confirm its logs accept tokens with the new issuer before you continue.
 3. **Move the issuer.** First merge the code change that updates `STS_ISSUERS.production` in
    `@kilocode/sts-contracts` (and the `STS_ISSUER` defaults the repo pins against it) to the new
    origin: a receiver derives its primary through `stsIssuerOf`, which accepts only that canonical
    entry, so no var-only swap can move a receiver's primary. Deploy that code, point client and
    provider audience configuration at the new origin, then swap the pair on STS and every
    receiver: `STS_ISSUER` becomes the new origin and `STS_ISSUER_SECONDARY` becomes the old
-   origin. STS and the receivers validate the secondary as a clean origin beside the actual
-   primary (`cleanOriginBeside`), so the old origin stays a valid secondary after the swap. Wait
+   origin. Workers and Vercel apps pick up code and variables from their normal deploys;
+   `github-egress` needs a second AMI bake and stack deploy here, with the template's
+   `STS_ISSUER_SECONDARY` set to the old origin. STS and the receivers validate the secondary as
+   a clean origin beside the actual primary (`cleanOriginBeside`), so the old origin stays a
+   valid secondary after the swap. Wait
    past the longest token lifetime plus skew
    (service tokens live five minutes) so every token minted under the old `iss` has expired.
 4. **Retire the old hostname.** Clear `STS_ISSUER_SECONDARY` on STS and every receiver, then

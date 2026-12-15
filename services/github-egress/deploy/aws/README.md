@@ -168,6 +168,27 @@ the port at boot.
    addresses, so a stack delete or a replacement does not release them; see
    [Retained addresses](#retained-addresses).
 
+## Change the service or the STS issuer
+
+The service bundle is baked into the AMI. A merged code change does not update the running
+receiver, and a template-only update starts instances with the old bundle.
+
+1. Build the bundle from the commit to deploy and bake a new AMI with [Bake the AMI](#bake-the-ami).
+2. In `template.egress.json`, check that `STS_ISSUER_SECONDARY` matches the current cutover state.
+   It names the old production issuer while old tokens drain, and is empty after the cutover.
+3. Apply the stack with the new `AmiId` and the current template in one deploy (the command in
+   [Apply](#apply)). The stack writes the new environment file and rolls one instance at a time in
+   each group. Wait for the stack update to complete.
+4. In the `/kilo/github-egress` log group, confirm both instances run the new bundle and requests
+   with tokens from the new issuer do not emit `github_egress_denied` with
+   `reason: egress_auth_rejected` and `code: issuer`. While old tokens drain, confirm a request
+   with the old issuer is still accepted.
+
+The dedicated STS zone cutover uses this procedure at steps 2 and 3 in
+[`services/sts/README.md`](../../../sts/README.md#dedicated-sts-zone-cutover-runbook). `AmiId`
+must change in both steps because `STS_ISSUERS` and the accepted secondary issuer are in the
+bundle. Confirm both Auto Scaling groups run the new image before you continue.
+
 ## Verify the denial filter after the first apply
 
 The stack creates the denial metric filter from a pattern that must match the CloudWatch agent's
@@ -342,9 +363,11 @@ aws ec2 release-address --region us-east-1 --allocation-id eipalloc-0123456789ab
   after the apply. The metric filter and alarm read the same group and work without that step.
 - **Alarm action:** when `AlarmTopicArn` is empty, attach the topic that your operations team uses
   to the `DenialAlarm` action. The alarm records its state without an action.
-- **Service changes:** an `AmiId` change rolls one instance at a time in each group. The stack
-  writes only `GITHUB_EGRESS_PUBLIC_URL` and `GITHUB_EGRESS_PORT`; every other service setting is
-  the image default, so a different limit needs a new AMI.
+- **Service changes:** the service bundle is baked into the image, so a code change needs a new
+  AMI, then a stack deploy with the new `AmiId`. The stack writes `GITHUB_EGRESS_PUBLIC_URL`,
+  `GITHUB_EGRESS_PORT` and `STS_ISSUER_SECONDARY`; every other service setting is the image
+  default, so a different limit needs a new AMI. A template or `AmiId` change rolls one instance
+  at a time in each group.
 - **No shell:** the instance role grants only log writes, the security group accepts only the load
   balancer, and there is no key pair. Diagnose from the log group, the alarm and flow logs.
 - **Stack deletion:** the service log group is deleted with the stack. Both Elastic IPs and the

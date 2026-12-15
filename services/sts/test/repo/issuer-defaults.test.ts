@@ -83,6 +83,33 @@ const receiverManifest = (path: string) =>
     experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig
   );
 
+const GitHubEgressTemplateSchema = z.looseObject({
+  Resources: z.looseObject({
+    LaunchTemplate: z.looseObject({
+      Properties: z.looseObject({
+        LaunchTemplateData: z.looseObject({
+          UserData: z.looseObject({
+            'Fn::Base64': z.looseObject({
+              'Fn::Sub': z.string(),
+            }),
+          }),
+        }),
+      }),
+    }),
+  }),
+});
+
+function githubEgressUserData(): string {
+  const template = GitHubEgressTemplateSchema.parse(
+    JSON.parse(
+      readFileSync(join(repoRoot, 'services/github-egress/deploy/aws/template.egress.json'), 'utf8')
+    ) as unknown
+  );
+  return template.Resources.LaunchTemplate.Properties.LaunchTemplateData.UserData['Fn::Base64'][
+    'Fn::Sub'
+  ];
+}
+
 const ActionSchema = z.looseObject({
   inputs: z.looseObject({
     'sts-url': z.looseObject({ default: z.string() }),
@@ -128,6 +155,12 @@ describe('checked-in issuer and development-port defaults', () => {
       }
     }
   );
+
+  it('dual-accepts the previous production issuer in the AWS GitHub egress stack', () => {
+    const userData = githubEgressUserData();
+    expect(userData).toContain(`STS_ISSUER_SECONDARY=${PREVIOUS_STS_ISSUER}\n`);
+    expect(userData).not.toContain(`STS_ISSUER_SECONDARY=${STS_ISSUERS.production}\n`);
+  });
 
   it('serves the local STS issuer on the manifest dev port', () => {
     expect(stsManifest().dev.port).toBe(Number(new URL(LOCAL_STS_ISSUER).port));

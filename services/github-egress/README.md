@@ -4,7 +4,9 @@ A Node service for the Kilo-owned GitHub egress on AWS. It listens on a private 
 the load balancer, which terminates TLS. It authenticates the caller with a short-lived STS service
 token, checks the destination against a fixed allowlist, forwards the GitHub request, and streams
 the answer back. The code is deployed by the egress CloudFormation stack; this package does not
-create AWS resources. The stack, its parameters and the AMI bake step are in
+create AWS resources. The bundle is baked into the AMI, so a code change needs a
+new AMI and a stack deploy, not a template update alone. The stack, its
+parameters, the AMI bake step and the upgrade procedure are in
 [deploy/aws](deploy/aws/README.md).
 
 Customer and operator steps for a GitHub organization IP allow list, including the two

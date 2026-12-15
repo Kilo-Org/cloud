@@ -163,6 +163,7 @@ beforeEach(() => {
   mockBrowserAuthority.mockResolvedValue(fixtureGeneration);
   mockOrgMembership.mockResolvedValue([]);
   mockUserMemberships.mockResolvedValue([]);
+  mockFindOrgSsoStatus.mockResolvedValue('not_required');
   jest.spyOn(globalThis, 'fetch');
 });
 
@@ -603,13 +604,14 @@ it('creates a multi-scope org PAT and forwards org_sso_required refusal from UTS
     expect(ssoBlocked.status).toBe(403);
     expect(await ssoBlocked.json()).toEqual({ error: 'org_sso_required' });
 
-    // UTS `/token` returns `org_denied` when minting an org-bound management bearer without SSO
-    // proof for an SSO-required org; live membership passed, so the BFF surfaces org_sso_required.
+    // UTS `/token` maps internal `org_denied` to wire `access_denied` (403) when minting an
+    // org-bound management bearer without SSO proof; live membership passed, so the BFF surfaces
+    // `org_sso_required`.
     mockFindOrgSsoStatus.mockResolvedValueOnce('required');
     mockMint.mockResolvedValueOnce({
       kind: 'failed',
       reason: 'refused',
-      error: 'org_denied',
+      error: 'access_denied',
       httpStatus: 403,
     });
     const mintSsoBlocked = await manage(

@@ -437,10 +437,14 @@ export async function manageAccountCredential(
     if (mint.error === 'org_sso_required' || mint.error === 'sso_required') {
       return credentialError(403, 'org_sso_required');
     }
-    // UTS `/token` collapses missing organization SSO proof on an org-bound `uts:pats.manage`
-    // mint into `org_denied`. Live membership already passed above, so if the organization
-    // requires SSO we surface `org_sso_required` for the card's SSO re-authentication CTA.
-    if (target.kind === 'pat' && expectedOrg !== null && mint.error === 'org_denied') {
+    // UTS `/token` maps its internal `org_denied` outcome to HTTP 403 `access_denied` on the wire.
+    // Live membership already passed above, so if the bound organization requires SSO we surface
+    // `org_sso_required` for the card's SSO re-authentication CTA (covers both org PATs and org
+    // bot keys).
+    if (
+      expectedOrg !== null &&
+      (mint.error === 'access_denied' || mint.error === 'org_denied')
+    ) {
       const ssoStatus = await findEffectiveOrganizationSsoStatus(readDb, expectedOrg).catch(
         () => null
       );

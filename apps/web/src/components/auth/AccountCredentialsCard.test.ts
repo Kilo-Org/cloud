@@ -542,22 +542,53 @@ describe('AccountCredentialsCard create panel', () => {
       select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       await submit(mounted.container);
       expect(mounted.container.textContent).toContain(
-        'Sign in with SSO for First organization to create an organization token.'
+        'Sign in with SSO for First organization to manage keys for this organization.'
       );
       act(() => button(mounted.container, 'Sign in with SSO').click());
       expect(assign).toHaveBeenCalledWith(
         '/api/auth/uts/start?callbackPath=%2Fprofile&sso=true&reauth=session-reference'
       );
-      // Changing the selected context clears the stale SSO prompt for the previous organization.
-      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
-      expect(mounted.container.textContent).not.toContain(
-        'Sign in with SSO for First organization'
+      // Removing the refused organization via prop refresh hides the stale SSO prompt immediately.
+      act(() =>
+        mounted.root.render(
+          createElement(AccountCredentialsCard, {
+            ...BASE,
+            sandboxAccess: { personal: false, organizations: [orgs[1]] },
+          })
+        )
       );
+      expect(mounted.container.textContent).not.toContain('Sign in with SSO for First organization');
+      // Restoring the organization list and changing context also clears the refusal state.
+      act(() =>
+        mounted.root.render(
+          createElement(AccountCredentialsCard, {
+            ...BASE,
+            sandboxAccess: { personal: false, organizations: orgs },
+          })
+        )
+      );
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
+      expect(mounted.container.textContent).not.toContain('Sign in with SSO for First organization');
     } finally {
       Object.defineProperty(globalThis, 'location', {
         configurable: true,
         value: originalLocation,
       });
+      mounted.cleanup();
+    }
+  });
+
+  it('shows SSO recovery on an organization bot-key card when UTS returns org_sso_required', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'org_sso_required' }),
+    });
+    const mounted = mountCard({ orgId: orgs[0].id });
+    try {
+      await submit(mounted.container);
+      expect(mounted.container.textContent).toContain('Sign in with SSO');
+    } finally {
       mounted.cleanup();
     }
   });

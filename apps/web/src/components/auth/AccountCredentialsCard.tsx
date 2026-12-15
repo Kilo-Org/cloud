@@ -76,7 +76,12 @@ type Load =
 
 type ChangeState =
   | { status: 'idle' | 'pending' | 'reauth' }
-  | { status: 'sso_required'; orgId: string; orgName: string }
+  | {
+      status: 'sso_required';
+      action: 'create' | 'revoke' | 'keep';
+      orgId: string;
+      orgName: string;
+    }
   | { status: 'failed'; message: string };
 
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
@@ -370,10 +375,21 @@ export function AccountCredentialsCard({
         return;
       }
       if (refusal === 'org_sso_required') {
-        const refusedOrgId = change.action === 'create' ? (change.org ?? '') : '';
+        const refusedOrgId = organization
+          ? orgId
+          : change.action === 'create'
+            ? (change.org ?? '')
+            : (load.status === 'ready'
+                ? (load.keys.find(item => item.id === change.id)?.org ?? '')
+                : '');
         const refusedOrgName =
           memberOrganizations.find(org => org.id === refusedOrgId)?.name ?? 'this organization';
-        setChangeState({ status: 'sso_required', orgId: refusedOrgId, orgName: refusedOrgName });
+        setChangeState({
+          status: 'sso_required',
+          action: change.action,
+          orgId: refusedOrgId,
+          orgName: refusedOrgName,
+        });
         return;
       }
       if (!response.ok) {
@@ -510,12 +526,16 @@ export function AccountCredentialsCard({
         {(load.status === 'sign_in' ||
           (load.status === 'ready' &&
             (changeState.status === 'reauth' ||
-              (changeState.status === 'sso_required' && changeState.orgId === tokenAccount)))) && (
+              (changeState.status === 'sso_required' &&
+                (organization
+                  ? changeState.orgId === orgId
+                  : changeState.action !== 'create' ||
+                    (selectedOrg !== undefined && changeState.orgId === selectedOrg.id)))))) && (
           <div className="space-y-2">
             <p role="status">
               {canSignIn
                 ? changeState.status === 'sso_required'
-                  ? `Sign in with SSO for ${changeState.orgName} to create an organization token.`
+                  ? `Sign in with SSO for ${changeState.orgName} to manage keys for this organization.`
                   : changeState.status === 'reauth'
                     ? 'Sign in again before continuing.'
                     : 'Sign in with Kilo to manage these keys.'

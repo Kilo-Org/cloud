@@ -622,6 +622,7 @@ async function handleProxy(
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
     claims = session.claims;
+    expiresAtMs = session.expiresAt * 1000;
     if (claims.allocationGeneration !== undefined && claims.credential === undefined) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
@@ -631,6 +632,15 @@ async function handleProxy(
         return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
       }
       expiresAtMs = boundExpiresAtMs;
+      if (websocket && claims.credential.kind === 'access_token') {
+        parentSession = {
+          sub: claims.userId,
+          sid: claims.credential.sid,
+          issuedAt: claims.credential.issuedAt,
+          expiresAt: Math.min(session.expiresAt, claims.credential.exp),
+          kid: claims.credential.kid,
+        };
+      }
       try {
         if (
           !(await revalidatePreviewCredential(

@@ -964,7 +964,7 @@ describe('sandbox v1 preview entry', () => {
       expect(liveRes.status).toBe(200);
       expect(proof).toHaveBeenLastCalledWith(env, { userId: 'user-1', orgId }, shortPat, undefined);
 
-      // Revoked PAT / lost org SSO: subsequent HTTP request and WebSocket upgrade fail closed.
+      // Revoked PAT: subsequent HTTP request and WebSocket upgrade fail closed with 401.
       proof.mockResolvedValue(false);
       fetchUpstream.mockClear();
       const revokedHttp = await handlePreviewRequest(
@@ -986,6 +986,15 @@ describe('sandbox v1 preview entry', () => {
         deps
       );
       expect(revokedWs.status).toBe(401);
+
+      // Lost org SSO / membership denial: revalidatePreviewCredential throws V1Failure(403) -> 403.
+      proof.mockRejectedValueOnce(new V1Failure(403, 'sso_required', 'SSO required'));
+      const ssoDeniedHttp = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+        env,
+        deps
+      );
+      expect(ssoDeniedHttp.status).toBe(403);
       expect(fetchUpstream).not.toHaveBeenCalled();
     } finally {
       proof.mockRestore();

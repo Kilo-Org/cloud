@@ -42,6 +42,7 @@ import {
   workloadMemorySampler,
   type KiloMemorySample,
 } from './kilo-memory-hold.js';
+import { assertReplaySandboxBoundary } from './replay-sandbox.js';
 
 import {
   createRuntimeActivity,
@@ -993,6 +994,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
     // Spec §7 pre-spawn filesystem: Kilo reads auth.json from disk, and a route
     // with no git and no setup commands never created the worktree directory.
     const env = options.env;
+    assertReplaySandboxBoundary(env);
     await prepareFilesystem(env, options.directory, options.sandboxProvider, options.artifacts);
     if (currentPhase() === 'stopped') throw new Error('Kilo runtime is shutting down');
     const controller = new AbortController();

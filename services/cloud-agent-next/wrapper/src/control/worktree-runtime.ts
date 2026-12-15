@@ -34,6 +34,11 @@ import {
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
 import { isCodeReviewReplayOrigin } from '../../../src/shared/review-origin.js';
 import {
+  REPLAY_SANDBOX_SHELL_ENV,
+  REPLAY_SANDBOX_WORKSPACE_ENV,
+} from '../../../src/shared/replay-sandbox.js';
+import { REPLAY_SANDBOX_SHELL_PATH } from '../../../src/shared/runtime-distribution.js';
+import {
   EVAL_REVIEW_MCP_BINARY,
   EVAL_REVIEW_MCP_SERVER_NAME,
   EVAL_REVIEW_MCP_TIMEOUT_MS,
@@ -190,6 +195,7 @@ export function buildWorktreeKiloEnvironment(
   let config = JSON.stringify({
     autoupdate: false,
     snapshot: false,
+    ...(replayReview ? { shell: REPLAY_SANDBOX_SHELL_PATH } : {}),
     permission: {
       ...CONTROL_PLANE_SANDBOX_PERMISSION,
       ...runtimeConfig?.permission,
@@ -266,6 +272,17 @@ export function buildWorktreeKiloEnvironment(
     KILO_SESSION_INGEST_URL: kilo.targets.sessionIngestBaseUrl,
     KILO_CONFIG_CONTENT: config,
     OPENCODE_CONFIG_CONTENT: config,
+    // Replay sessions run bash only through the wrapper-owned launcher, which
+    // enforces the workspace boundary and scrubs credentials. The wrapper also
+    // verifies this launcher before starting the runtime; it never falls back
+    // to an unrestricted shell.
+    ...(replayReview
+      ? {
+          [REPLAY_SANDBOX_WORKSPACE_ENV]: directory,
+          [REPLAY_SANDBOX_SHELL_ENV]: REPLAY_SANDBOX_SHELL_PATH,
+          SHELL: REPLAY_SANDBOX_SHELL_PATH,
+        }
+      : {}),
     // Every process in the sandbox authenticates git through the platform's
     // read-only helper: the wrapper's own clone/fetch, the Kilo CLI and the
     // workspace terminal. The credential itself lives in the per-session record,

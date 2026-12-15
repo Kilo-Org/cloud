@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 
+import {
+  REPLAY_SANDBOX_SHELL_ENV,
+  REPLAY_SANDBOX_WORKSPACE_ENV,
+} from '../../../src/shared/replay-sandbox.js';
+import { REPLAY_SANDBOX_SHELL_PATH } from '../../../src/shared/runtime-distribution.js';
 import { buildWorktreeKiloEnvironment } from './worktree-runtime.js';
 
 function kilo() {
@@ -103,6 +108,38 @@ describe('buildWorktreeKiloEnvironment code-review-replay capture MCP', () => {
       );
       expect(other.mcp).toBeUndefined();
       expect(other.permission.eval_review_submit_eval_review).toBeUndefined();
+    }
+  });
+
+  it('wires the replay sandbox shell and workspace only for replay', () => {
+    const replay = buildWorktreeKiloEnvironment(
+      '/workspace/a',
+      '/home/worktree-a',
+      kilo(),
+      { SHELL: '/bin/zsh' },
+      {},
+      undefined,
+      { createdOnPlatform: 'code-review-replay' }
+    );
+    expect(configOf(replay).shell).toBe(REPLAY_SANDBOX_SHELL_PATH);
+    expect(replay[REPLAY_SANDBOX_WORKSPACE_ENV]).toBe('/workspace/a');
+    expect(replay[REPLAY_SANDBOX_SHELL_ENV]).toBe(REPLAY_SANDBOX_SHELL_PATH);
+    expect(replay.SHELL).toBe(REPLAY_SANDBOX_SHELL_PATH);
+
+    for (const createdOnPlatform of ['code-review', 'cloud-agent-web', undefined]) {
+      const other = buildWorktreeKiloEnvironment(
+        '/workspace/a',
+        '/home/worktree-a',
+        kilo(),
+        {},
+        {},
+        undefined,
+        { ...(createdOnPlatform === undefined ? {} : { createdOnPlatform }) }
+      );
+      expect(configOf(other).shell).toBeUndefined();
+      expect(other[REPLAY_SANDBOX_WORKSPACE_ENV]).toBeUndefined();
+      expect(other[REPLAY_SANDBOX_SHELL_ENV]).toBeUndefined();
+      expect(other.SHELL).toBeUndefined();
     }
   });
 

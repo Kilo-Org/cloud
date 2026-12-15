@@ -1,3 +1,5 @@
+import { REPLAY_SANDBOX_SHELL_INSTALL_NAME } from './replay-sandbox.js';
+
 export const RUNTIME_DISTRIBUTION = {
   nodeMajor: '24',
   bun: '1.4.4',
@@ -49,6 +51,12 @@ export const WRAPPER_BUNDLES: readonly WrapperBundle[] = [
     entry: 'src/eval-review-capture-mcp.ts',
     distName: 'eval-review-capture-mcp',
     installName: 'eval-review-capture-mcp',
+    executable: true,
+  },
+  {
+    entry: 'src/replay-sandbox-shell.ts',
+    distName: 'replay-sandbox-shell',
+    installName: REPLAY_SANDBOX_SHELL_INSTALL_NAME,
     executable: true,
   },
   {
@@ -107,6 +115,9 @@ export const CONTROL_WRAPPER_LOG_PATH = `${SANDBOX_LOG_DIRECTORY}/kilocode-contr
 export function runtimeInstallPath(installName: string): string {
   return `${RUNTIME_INSTALL_DIR}/${installName}`;
 }
+
+/** Replay-only shell launcher that enforces the workspace execution boundary. */
+export const REPLAY_SANDBOX_SHELL_PATH = runtimeInstallPath(REPLAY_SANDBOX_SHELL_INSTALL_NAME);
 
 export function wrapperBundle(entry: string): WrapperBundle {
   const bundle = WRAPPER_BUNDLES.find(item => item.entry === entry);

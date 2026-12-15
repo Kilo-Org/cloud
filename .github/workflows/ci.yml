@@ -231,7 +231,8 @@ jobs:
                 (. + {suite:"rest-2", runner:$large}),
                 (. + {suite:"rest-3", runner:$large}),
                 (. + {suite:"rest-4", runner:$large}),
-                (. + {suite:"node", runner:$large})
+                (. + {suite:"node-1", runner:$large}),
+                (. + {suite:"node-2", runner:$large})
               elif $n == "cloudflare-uts" then
                 (. + {suite:"shard-1", runner:$large}),
                 (. + {suite:"shard-2", runner:$large}),
@@ -1743,7 +1744,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [identity-store, migration-gate]
+        suite: [identity-store-1, identity-store-2, migration-gate, issuance-receipts]
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
@@ -1805,8 +1806,10 @@ jobs:
         run: pnpm --filter cloudflare-uts db:up
 
       - name: Run UTS identity-store tests
-        if: matrix.suite == 'identity-store'
-        run: pnpm --filter cloudflare-uts test:postgres
+        if: matrix.suite == 'identity-store-1' || matrix.suite == 'identity-store-2'
+        env:
+          SHARD: ${{ matrix.suite == 'identity-store-1' && '1' || '2' }}
+        run: pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/2"
 
       - name: Exercise the UTS migration gate over local TLS
         if: matrix.suite == 'migration-gate'
@@ -1819,7 +1822,7 @@ jobs:
           pnpm --filter cloudflare-uts test:migration-gate
 
       - name: Exercise UTS issuance receipts over local HTTP
-        if: matrix.suite == 'migration-gate'
+        if: matrix.suite == 'issuance-receipts'
         env:
           UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
           UTS_E2E_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
@@ -2084,8 +2087,10 @@ jobs:
           pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/4"
 
       - name: Run STS repo and runtime tests
-        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node' && steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm --filter cloudflare-sts run test:node
+        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SHARD: ${{ matrix.workspace.suite == 'node-1' && '1' || '2' }}
+        run: pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"
 
       - name: Run UTS Worker test shards
         if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'

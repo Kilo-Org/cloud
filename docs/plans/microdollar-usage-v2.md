@@ -744,6 +744,8 @@ by the same role that owns the v2 parent:
      resumes there after a stop.
    - The old tables are frozen, so the reads can also go to a caught-up
      replica.
+   - The script records the old tables' `pg_stat_user_tables` write counters
+     before and after each month and stops if they changed.
 3. **Indexes after loading.** Build a unique index on `(id, created_at)` and
    turn it into the primary key with `ADD PRIMARY KEY USING INDEX`. Then build
    the other v2 indexes, one at a time, with identical definitions and
@@ -927,7 +929,6 @@ Every step follows `packages/db/AGENTS.md`.
 | Create the v2 parent, partitions and indexes | Only new objects | Negligible (empty tables) | One transaction, so it applies atomically. Plain `CREATE INDEX` on the empty parent (a partitioned parent cannot build indexes concurrently). Partition DDL is hand-written as in `0437`. |
 | Monthly partition creation | `ACCESS EXCLUSIVE` on the parent, briefly | Negligible | `SET LOCAL lock_timeout` in a transaction with retry, or standalone table plus `ATTACH`. |
 | `has_usage` backfill | Row locks on `kilocode_users` | Proportional to the number of users | Batches keyed by user id, sleeps between batches, watch `pg_stat_replication` replay lag, resumable. |
-| Freeze trigger on the old tables | `SHARE ROW EXCLUSIVE` on each old table, briefly | None | One transaction per table with `SET LOCAL lock_timeout` and bounded retry, guarded on `pg_trigger` so a retry skips it. |
 | History copy: load a month into a standalone table | Only the new, unattached table; `ACCESS SHARE` on the old tables | Proportional to the month's rows: WAL for the heap now and for each index later | Small `created_at`-range batches in their own transactions, sleeps between them, pause on `pg_stat_replication` replay lag, resumable. Reads can go to a replica. |
 | History copy: build indexes on the loaded table | `SHARE` on the unattached table only | One burst of WAL per index | Plain `CREATE INDEX`, one index at a time, wait for replay to catch up between builds. |
 | History copy: `CHECK` and `ATTACH PARTITION` | `ACCESS EXCLUSIVE` on the loaded table, `SHARE UPDATE EXCLUSIVE` on the parent | Negligible: the matching `CHECK` skips the validation scan, and the matching indexes are adopted | Own transaction with `SET LOCAL lock_timeout` and bounded retry. |
@@ -1006,15 +1007,11 @@ Wait until `C + W`. The steps run in this order, each as its own PR:
    `sales-demo.ts`), so their demo rows stay in the old tables. That is
    acceptable: the history copy carries them like any other row, and the
    rollup builders exclude them as they do today.
-2. **Freeze.** A migration adds a statement-level trigger on both old tables
-   that raises on `INSERT`, `UPDATE`, `DELETE` and `TRUNCATE`, each in its own
-   transaction with `SET LOCAL lock_timeout` and bounded retries. Revoking
-   privileges alone does not freeze them yet: until STS Stage 2, runtime
-   connections act as the owner role
-   (`services/sts/sql/harden-runtime-db-roles.sql`). Stage 2 grants and then
-   verifies `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every table, so both
-   loops need an exception for the archived tables, which keep `SELECT` until
-   Phase 5d because readers still read them.
+2. **Freeze.** No code path writes the old tables any more: the writers route
+   by `created_at`, the age bound stops late records after `C + W`, and step 1
+   removed the last delete. Confirm it with `pg_stat_user_tables`: the old
+   tables' insert, update and delete counters stop changing. No trigger or
+   privilege change is needed.
 3. **First-usage flag.** The flag is set only by personal writes, so
    organization usage written to the old tables after the Phase 2 backfill is
    not reflected in it. The probe keeps its old-table branch until here; rerun
@@ -1026,8 +1023,8 @@ Wait until `C + W`. The steps run in this order, each as its own PR:
    tables are read-only history, and new code writes and reads v2.
 
 - **Verification.** `pg_stat_user_tables` shows no inserts, updates or deletes
-  on the old tables after the freeze. A test write as the runtime role fails.
-- **Rollback.** Drop the trigger; the code branches are revertible.
+  on the old tables after the freeze.
+- **Rollback.** The code branches are revertible.
 
 ### Phase 5: history copy
 

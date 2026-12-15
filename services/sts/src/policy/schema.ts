@@ -1205,7 +1205,7 @@ const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
 };
 const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
-const KILO_STS_DEV_ZONE_ID = 'c5947a436270e5e46a72844b487019f6';
+const KILO_STS_DEV_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
 
 function matchesCustomDomainZones(policy: Policy, zones: readonly string[]): boolean {
   if (!matchesCustomDomainDeployIdentity(policy)) return false;

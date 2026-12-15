@@ -2209,8 +2209,7 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
 
 The minting token's `Workers Scripts Write` covers the script list. Its `Workers Routes Write`
 must be on **every** zone `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists for the environment, so a
-route list of any zone a grant may name can be read: the five
-production zones for production.
+route list of any zone a grant may name can be read: the six production zones for production.
 
 **Minting credential.** Only `DeployTokenDO` reads `/ci/minting`, and that read logs in as its own
 `minting` identity (`MINTING_MANAGER_IDENTITY_ID`; subject `sts:<environment>:minting`, audience

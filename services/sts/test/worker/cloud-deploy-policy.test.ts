@@ -295,7 +295,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         tag: '1c85818c62ee49379f27b2592db9330a',
         permissionSet: 'cloud-sts-deploy',
         queues: true,
-        zones: [KILOAPPS_ZONE, 'c5947a436270e5e46a72844b487019f6'],
+        zones: [KILOAPPS_ZONE, '9015982a6cbafaed20fc9ed84b5fdaca'],
         ttlSeconds: 1800,
         maxActive: 2,
       },
@@ -933,7 +933,7 @@ describe('deploy-workers.yml caller pins', () => {
       dynamic: [
         {
           ...grant,
-          zones: [...grant.zones, 'c5947a436270e5e46a72844b487019f6'],
+          zones: [...grant.zones, '9015982a6cbafaed20fc9ed84b5fdaca'],
         },
       ],
     });

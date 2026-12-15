@@ -198,13 +198,15 @@ test('group targets hash every workspace in the group', t => {
   const webArgs = argsFor('web', 'typecheck');
   const packagesOneArgs = argsFor('packages-1', 'typecheck');
   const packagesTwoArgs = argsFor('packages-2', 'typecheck');
-  const restArgs = argsFor('rest', 'lint');
+  const packagesLintArgs = argsFor('packages', 'lint');
+  const servicesLintArgs = argsFor('services', 'lint');
   const webLintArgs = argsFor('web', 'lint');
   const trpcLintArgs = argsFor('trpc', 'lint');
   const webBase = run(repo.root, webArgs).key;
   const packagesOneBase = run(repo.root, packagesOneArgs).key;
   const packagesTwoBase = run(repo.root, packagesTwoArgs).key;
-  const restBase = run(repo.root, restArgs).key;
+  const packagesLintBase = run(repo.root, packagesLintArgs).key;
+  const servicesLintBase = run(repo.root, servicesLintArgs).key;
   const webLintBase = run(repo.root, webLintArgs).key;
   const trpcLintBase = run(repo.root, trpcLintArgs).key;
 
@@ -222,19 +224,40 @@ test('group targets hash every workspace in the group', t => {
     packagesTwoBase,
     'packages-2 excludes apps/web'
   );
-  const restAfterWeb = run(repo.root, restArgs).key;
+  const packagesAfterWeb = run(repo.root, packagesLintArgs).key;
+  const servicesAfterWeb = run(repo.root, servicesLintArgs).key;
   const webLintAfterWeb = run(repo.root, webLintArgs).key;
-  assert.equal(restAfterWeb, restBase, 'rest lint excludes apps/web');
+  assert.equal(packagesAfterWeb, packagesLintBase, 'packages lint excludes apps/web');
+  assert.equal(servicesAfterWeb, servicesLintBase, 'services lint excludes apps/web');
 
   repo.write('apps/mobile/src/index.ts', 'export const mobile = 2;\n');
   repo.commit('mobile');
-  assert.equal(run(repo.root, restArgs).key, restAfterWeb, 'rest lint excludes apps/mobile');
+  assert.equal(
+    run(repo.root, packagesLintArgs).key,
+    packagesAfterWeb,
+    'packages lint excludes apps/mobile'
+  );
+  assert.equal(
+    run(repo.root, servicesLintArgs).key,
+    servicesAfterWeb,
+    'services lint excludes apps/mobile'
+  );
   assert.equal(run(repo.root, webLintArgs).key, webLintAfterWeb, 'web lint excludes apps/mobile');
   assert.notEqual(run(repo.root, trpcLintArgs).key, trpcLintBase, 'trpc lint includes apps/mobile');
 
   repo.write('packages/unrelated/src/index.ts', 'export const unrelated = 4;\n');
   repo.commit('unrelated');
-  assert.notEqual(run(repo.root, restArgs).key, restAfterWeb, 'rest lint hashes its workspaces');
+  const packagesAfterUnrelated = run(repo.root, packagesLintArgs).key;
+  assert.notEqual(
+    packagesAfterUnrelated,
+    packagesAfterWeb,
+    'packages lint hashes its package workspace edits'
+  );
+  assert.equal(
+    run(repo.root, servicesLintArgs).key,
+    servicesAfterWeb,
+    'services lint excludes package workspaces'
+  );
   const packagesTwoAfterUnrelated = run(repo.root, packagesTwoArgs).key;
   assert.notEqual(
     packagesTwoAfterUnrelated,
@@ -245,6 +268,35 @@ test('group targets hash every workspace in the group', t => {
     run(repo.root, packagesOneArgs).key,
     packagesOneBase,
     'packages-1 leaves packages-2 workspaces out'
+  );
+
+  repo.write(
+    'services/reader/src/index.ts',
+    "import { peer } from '../../../packages/peer/src/shared';\nimport root from '../../../root-input.txt';\nexport const value = [peer, root, 1];\n"
+  );
+  repo.commit('service edit');
+  assert.notEqual(
+    run(repo.root, servicesLintArgs).key,
+    servicesAfterWeb,
+    'services lint hashes service workspace edits'
+  );
+  assert.equal(
+    run(repo.root, packagesLintArgs).key,
+    packagesAfterUnrelated,
+    'packages lint excludes service workspaces'
+  );
+
+  // A service directory is outside the packages group and the packages
+  // workspace is outside the services group: each group owns one side.
+  assert.equal(
+    run(repo.root, argsFor('packages', 'lint', ['--dirs', '["services/reader"]'])).cacheable,
+    'false',
+    'packages lint excludes service workspaces'
+  );
+  assert.equal(
+    run(repo.root, argsFor('services', 'lint', ['--dirs', '["packages/peer"]'])).cacheable,
+    'false',
+    'services lint excludes package workspaces'
   );
 
   repo.write('packages/peer/src/shared.ts', 'export const peer = 5;\n');

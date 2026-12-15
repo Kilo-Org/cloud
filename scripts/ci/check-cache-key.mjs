@@ -18,7 +18,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
-import { packageTypecheckGroups, relativeReferences } from '../affected-workspaces.mjs';
+import {
+  lintGroupForWorkspace,
+  packageTypecheckGroups,
+  relativeReferences,
+} from '../affected-workspaces.mjs';
 
 const SCHEMA = 'ci-check-cache-v1';
 const KEY_PREFIX = 'ci-check-v1';
@@ -245,12 +249,10 @@ function groupTarget(kind, target, workspaces) {
       const roots = dirsWhere(info => info.dir === 'apps/web');
       return roots.length > 0 ? { roots, extras: [] } : null;
     }
-    if (target === 'rest') {
+    if (target === 'packages' || target === 'services') {
       const roots = dirsWhere(
         info =>
-          info.dir !== 'apps/web' &&
-          info.dir !== 'apps/mobile' &&
-          info.dir !== 'apps/extension' &&
+          lintGroupForWorkspace(info.dir) === target &&
           info.dir !== 'services/kiloclaw/controller' &&
           !info.dir.startsWith('services/kiloclaw/plugins/')
       );

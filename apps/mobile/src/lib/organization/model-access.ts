@@ -79,6 +79,10 @@ export function providerRows(params: {
 
 export type ModelRow = Readonly<{ id: string; name: string; retiresOn?: string; exempt?: boolean }>;
 
+function isVirtualRouter(id: string): boolean {
+  return id.trim().toLowerCase().startsWith('kilo-auto/');
+}
+
 /**
  * The row's localized retirement note — `Retires Nov 20` alone, worded in the
  * app language from `retires_on` — and absent when the entry carries no date.
@@ -113,7 +117,7 @@ export function modelRows(params: {
       return;
     }
     const exempt =
-      id.startsWith('kilo-auto/') ||
+      isVirtualRouter(id) ||
       (organizationOnly && (model.isCustomLlm === true || model.hasUserByokAvailable === true));
     rowById.set(id, {
       id,
@@ -126,7 +130,9 @@ export function modelRows(params: {
     add(model, false);
   }
   for (const model of params.available) {
-    add(model, params.catalog.length > 0);
+    // A matching public row already won by bare id. A catalog outage must
+    // not turn dedicated routes into editable policy entries.
+    add(model, true);
   }
   for (const id of params.configuredIds) {
     add({ id, name: normalizeModelId(id) }, false);
@@ -221,12 +227,13 @@ export function draftsEqual(a: ModelAccessDraft, b: ModelAccessDraft): boolean {
 }
 
 /**
- * Enabled models served by a permitted provider. A model with no inference
- * provider is not gated by the provider allow list.
+ * Dedicated routes bypass both policy lists. A virtual router still needs a
+ * target, so it cannot keep a route open by itself, even when explicitly listed.
  */
 export function usableModelIds(params: {
   models: readonly CatalogModel[];
   draft: ModelAccessDraft;
+  exemptModelIds?: ReadonlySet<string>;
 }): string[] {
   const allowedProviders = new Set(normalizeInferenceProviderIds(params.draft.providerAllowList));
   const allowed = new Set(params.draft.modelAllowList.map(normalizeModelId));
@@ -236,7 +243,9 @@ export function usableModelIds(params: {
     const providers = normalizeInferenceProviderIds(model.inference_provider_ids ?? []);
     const servedByAllowedProvider =
       providers.length === 0 || providers.some(slug => allowedProviders.has(slug));
-    if (allowed.has(id) && servedByAllowedProvider) {
+    const permitted =
+      params.exemptModelIds?.has(id) === true || (allowed.has(id) && servedByAllowedProvider);
+    if (permitted && !isVirtualRouter(id)) {
       usable.add(id);
     }
   }
@@ -303,12 +312,10 @@ export function modelAccessSave(params: {
    * are a policy-filtered subset, so no save may write them.
    */
   providerCatalogLoaded: boolean;
-  /**
-   * Every model the form knows: the gateway catalog plus the organization's own
-   * list. Empty while the catalog is unavailable, which leaves the model guard
-   * inert instead of refusing a save it cannot judge.
-   */
+  /** The gateway catalog plus the organization's available models. */
   models: readonly CatalogModel[];
+  /** Bare ids classified by modelRows, where public catalog rows take precedence. */
+  exemptModelIds: ReadonlySet<string>;
 }): ModelAccessSave {
   const providersChanged =
     params.draft.providerAllowList.join('\n') !== params.baseline.providerAllowList.join('\n');
@@ -326,8 +333,8 @@ export function modelAccessSave(params: {
     return { kind: 'empty-provider-list' };
   }
   if (
-    usableModelIds({ models: params.models, draft: params.draft }).length === 0 &&
-    usableModelIds({ models: params.models, draft: params.baseline }).length > 0
+    usableModelIds(params).length === 0 &&
+    usableModelIds({ ...params, draft: params.baseline }).length > 0
   ) {
     return { kind: 'empty-model-list' };
   }

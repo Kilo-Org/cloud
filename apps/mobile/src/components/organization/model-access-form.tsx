@@ -133,12 +133,13 @@ export function ModelAccessForm({
       configuredIds: modelAllowList ?? modelDenyList ?? [],
     });
     const modelIds = rows.filter(row => !row.exempt).map(row => row.id);
+    const exemptModelIds = new Set(rows.filter(row => row.exempt).map(row => row.id));
     const serverDraft = initialDraft(settings, providers, modelIds);
     const syncedKey = JSON.stringify([
       serverDraft,
       modelAllowList === undefined ? (modelDenyList ?? []) : null,
     ]);
-    return { syncedKey, settings, providers, modelIds, serverDraft, rows };
+    return { syncedKey, settings, providers, modelIds, exemptModelIds, serverDraft, rows };
   }, [catalog, models, providerAllowList, modelAllowList, modelDenyList]);
   const { syncedKey: serverKey, providers, modelIds, serverDraft, rows } = source;
   // The providers the gateway catalog itself names: the phone's only provider
@@ -233,6 +234,7 @@ export function ModelAccessForm({
     // A provider list the rows cannot stand for is not a policy of no providers.
     providerCatalogLoaded: !providerRowsIncomplete,
     models: [...catalog, ...models],
+    exemptModelIds: source.exemptModelIds,
   });
   const blockingIssue =
     savePayload.kind === 'ready' ? null : t(BLOCKING_ISSUE_KEYS[savePayload.kind]);

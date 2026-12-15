@@ -427,6 +427,37 @@ describe('ModelAccessForm save', () => {
     expect(String(statusMessage(root))).toContain('Allow at least one provider');
   });
 
+  it.each(['hasUserByokAvailable', 'isCustomLlm'] as const)(
+    'allows disabling the last catalog model while a dedicated %s route remains',
+    async flag => {
+      const root = render(undefined, {
+        models: [{ ...availableModel('dedicated/one:free', []), [flag]: true }],
+        modelAllowList: ['openai/gpt'],
+      });
+      changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt:exacto', false));
+      await pressSave(root);
+      expect(saved.mutateAsync).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+        model_changes: { enable: [], disable: ['openai/gpt'] },
+      });
+    }
+  );
+
+  it('does not count a virtual router or a disabled public BYOK-capable row as a remaining route', async () => {
+    const root = render(undefined, {
+      models: [
+        availableModel('kilo-auto/free', []),
+        { ...availableModel('anthropic/claude:free', ['anthropic']), hasUserByokAvailable: true },
+      ],
+      modelAllowList: ['openai/gpt', 'kilo-auto/free'],
+    });
+    changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt', false));
+    const save = await pressSave(root);
+    expect(save.props.disabled).toBe(true);
+    expect(saved.mutateAsync).not.toHaveBeenCalled();
+    expect(String(statusMessage(root))).toContain('Leave at least one model on');
+  });
+
   it('refuses two taps that would deny every model', async () => {
     const root = render(undefined);
     const draft = modelDraft(root);

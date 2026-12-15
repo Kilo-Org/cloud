@@ -77,6 +77,23 @@ describe('providerRows', () => {
 });
 
 describe('modelRows', () => {
+  it('keeps dedicated routes exempt without the gateway catalog, even for configured variants', () => {
+    const rows = modelRows({
+      catalog: [],
+      available: [
+        { id: 'private/one:free', name: 'Private', isCustomLlm: true },
+        { id: 'direct/one:exacto', name: 'Direct', hasUserByokAvailable: true },
+        { id: 'ordinary/one', name: 'Ordinary' },
+      ],
+      configuredIds: ['direct/one', 'private/one'],
+    });
+    expect(rows).toEqual([
+      { id: 'direct/one', name: 'Direct', exempt: true },
+      { id: 'ordinary/one', name: 'Ordinary' },
+      { id: 'private/one', name: 'Private', exempt: true },
+    ]);
+  });
+
   it('keeps public custom and BYOK-capable rows in policy and exempts dedicated entries', () => {
     const rows = modelRows({
       catalog: [
@@ -87,7 +104,8 @@ describe('modelRows', () => {
       available: [
         { id: 'private/one', name: 'Private One', isCustomLlm: true },
         { id: 'direct/one', name: 'Direct One', hasUserByokAvailable: true },
-        { id: 'public/two', name: 'Two', hasUserByokAvailable: true },
+        { id: 'public/one', name: 'One', isCustomLlm: true },
+        { id: 'public/two:exacto', name: 'Two', hasUserByokAvailable: true },
       ],
       configuredIds: [],
     });
@@ -278,6 +296,7 @@ describe('modelAccessSave', () => {
     modelAccessSave({
       savedAllowList: undefined,
       providerCatalogLoaded: true,
+      exemptModelIds: new Set(),
       models: MODELS,
       ...params,
     });

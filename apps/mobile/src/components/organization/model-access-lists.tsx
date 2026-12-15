@@ -252,7 +252,9 @@ export function ModelAllowList({
           value={item.exempt === true || enabled.has(item.id)}
           disabled={disabled || item.exempt === true}
           onValueChange={next => {
-            onChange(toggleModel(draft, item.id, next));
+            if (!disabled && !item.exempt) {
+              onChange(toggleModel(draft, item.id, next));
+            }
           }}
         />
       </RowGroupItem>

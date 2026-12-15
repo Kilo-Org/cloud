@@ -1,5 +1,5 @@
 import { createElement, Fragment } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -96,8 +96,8 @@ vi.mock('@/components/centered-state-surface', () => ({ StateSurface: 'StateSurf
 
 const DRAFT = { providerAllowList: [], modelAllowList: [] };
 
-/** The props every mount shares: an empty draft, enabled rows, a no-op save. */
-const LIST_PROPS = { draft: DRAFT, onChange: () => undefined, disabled: false };
+const onChange = vi.fn<() => void>();
+const LIST_PROPS = { draft: DRAFT, onChange, disabled: false };
 
 let renderer: ReactTestRenderer | undefined = undefined;
 
@@ -170,10 +170,7 @@ function listContentStyles(root: ReactTestRenderer['root']) {
 }
 
 function typeQuery(root: ReactTestRenderer['root'], text: string) {
-  const [field] = root.findAll(node => Object.is(node.type, 'SearchField'));
-  if (!field) {
-    throw new Error('missing provider search field');
-  }
+  const field = root.findByType('SearchField' as never);
   act(() => {
     (field.props.onChangeText as (next: string) => void)(text);
   });
@@ -195,14 +192,8 @@ function rows(root: ReactTestRenderer['root']) {
     }));
 }
 
-/** Each rendered row's note, in order, which `rows` leaves out on purpose. */
-function rowNotes(root: ReactTestRenderer['root']) {
-  return root
-    .findAll(node => Object.is(node.type, 'PreferenceRow'))
-    .map(node => node.props.note as unknown);
-}
-
 beforeEach(() => {
+  onChange.mockClear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 });
 
@@ -315,8 +306,16 @@ describe('ModelAllowList rows', () => {
       { id: 'kilo-auto/free', name: 'Auto', exempt: true },
     ]);
     const [model, auto] = root.findAllByType('PreferenceRow' as never);
+    const [allowAll] = root.findAllByType('Button' as never);
+    assert.isDefined(auto);
+    assert.isDefined(allowAll);
     expect(model?.props).toMatchObject({ value: false, disabled: false });
-    expect(auto?.props).toMatchObject({ value: true, disabled: true });
+    expect(auto.props).toMatchObject({ value: true, disabled: true });
+    act(() => {
+      (auto.props.onValueChange as (next: boolean) => void)(false);
+      (allowAll.props.onPress as () => void)();
+    });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...DRAFT, modelAllowList: [MODELS[0]?.id] });
     act(() => {
       (root.findByType('FilterChip' as never).props.onPress as () => void)();
     });
@@ -350,7 +349,7 @@ describe('ModelAllowList rows', () => {
     // The note is a fact of its own, so dropping the duplicate subtitle must
     // not cost the row its retirement date.
     expect(rows(root)).toEqual([{ title: 'fixture-anthropic/model', subtitle: undefined }]);
-    expect(rowNotes(root)).toEqual([modelRowNote(model, i18n.t)]);
+    expect(root.findByType('PreferenceRow' as never).props.note).toBe(modelRowNote(model, i18n.t));
   });
 });
 

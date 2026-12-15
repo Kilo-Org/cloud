@@ -77,6 +77,7 @@ describe('modelAccessSave provider slugs', () => {
       modelAccessSave({
         savedAllowList: ['openai'],
         providerCatalogLoaded: true,
+        exemptModelIds: new Set(),
         models: [model('openai/gpt', ['openai'])],
         baseline: { providerAllowList: ['openai'], modelAllowList: ['openai/gpt'] },
         draft: { providerAllowList: ['OpenAI'], modelAllowList: ['openai/gpt'] },

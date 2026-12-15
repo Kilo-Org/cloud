@@ -1949,6 +1949,7 @@ function buildSessionRegistrationCommand(
 const SPLIT_REGISTRATION_RETRY_BUDGET_MS = 500;
 type RegisterSessionRpc = (stub: SessionStub) => Promise<ControlPlaneSessionRegisterResult>;
 
+/** Platform resets a repeated register can clear; the register is idempotent per stored intent. */
 function canReplaySplitRegistration(error: unknown): boolean {
   if (!(error instanceof Error) || ('overloaded' in error && error.overloaded === true)) {
     return false;
@@ -1956,6 +1957,9 @@ function canReplaySplitRegistration(error: unknown): boolean {
   const message = error.message.replace(/^remote exception: /, '');
   return (
     /^Durable Object reset because its code was updated\.?$/.test(message) ||
+    /^Internal error in Durable Object storage caused object to be reset(?:; reference = \S+)?$/.test(
+      message
+    ) ||
     ('retryable' in error &&
       error.retryable === true &&
       /^internal error; reference = \S+$/.test(message))
@@ -1982,23 +1986,32 @@ async function registerSplitSessionWithReplay(
       throw unconfirmedSplitRegistration(firstError);
     }
     const deadlineAt = Date.now() + SPLIT_REGISTRATION_RETRY_BUDGET_MS;
-    try {
-      const replay = await withCallScope(
-        { deadlineAt, ...(signal === undefined ? {} : { signal }) },
-        async scopeSignal => {
-          const waited = Promise.withResolvers<void>();
-          setTimeout(waited.resolve, 25 + Math.random() * 75);
-          await waited.promise;
-          scopeSignal.throwIfAborted();
-          return register(getStub());
+    for (;;) {
+      let replay: ControlPlaneSessionRegisterResult;
+      try {
+        replay = await withCallScope(
+          { deadlineAt, ...(signal === undefined ? {} : { signal }) },
+          async scopeSignal => {
+            const waited = Promise.withResolvers<void>();
+            setTimeout(waited.resolve, 25 + Math.random() * 75);
+            await waited.promise;
+            scopeSignal.throwIfAborted();
+            return register(getStub());
+          }
+        );
+      } catch (replayError) {
+        // A code rollout resets the object again while it propagates, so a repeated
+        // reset is replayed again inside the same budget; every other failure ends
+        // the attempt as unconfirmed.
+        if (!canReplaySplitRegistration(replayError) || Date.now() >= deadlineAt) {
+          throw unconfirmedSplitRegistration(replayError);
         }
-      );
+        continue;
+      }
       if (replay.success) return replay;
-    } catch (replayError) {
-      throw unconfirmedSplitRegistration(replayError);
+      // A replay rejection cannot prove that the first call did not commit.
+      throw unconfirmedSplitRegistration(firstError);
     }
-    // A replay rejection cannot prove that the first call did not commit.
-    throw unconfirmedSplitRegistration(firstError);
   }
 }
 

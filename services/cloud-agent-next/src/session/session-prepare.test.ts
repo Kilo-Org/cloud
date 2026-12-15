@@ -18,6 +18,7 @@ import {
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
@@ -927,6 +928,93 @@ describe('explicit sandbox session creation', () => {
       );
     }
   );
+
+  it('replays a registration the Durable Object storage layer reset', async () => {
+    const storageReset = new Error(
+      'Internal error in Durable Object storage caused object to be reset; reference = example-reference'
+    );
+    const register = vi
+      .fn()
+      .mockRejectedValueOnce(storageReset)
+      .mockResolvedValueOnce({ success: true });
+    const doStub = makeDoStub({ registerSessionFromMetadata: register });
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(registerNewSession(makeRequest(), ctx)).resolves.toMatchObject({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+    });
+
+    expect(register).toHaveBeenCalledTimes(2);
+    expect(register.mock.calls[1]?.[0]).toBe(register.mock.calls[0]?.[0]);
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('replays a code-update reset that recurs during the replay', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    const register = vi
+      .fn()
+      .mockRejectedValueOnce(reset)
+      .mockRejectedValueOnce(reset)
+      .mockResolvedValueOnce({ success: true });
+    const doStub = makeDoStub({ registerSessionFromMetadata: register });
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(registerNewSession(makeRequest(), ctx)).resolves.toMatchObject({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+    });
+
+    expect(register).toHaveBeenCalledTimes(3);
+    expect(register.mock.calls[2]?.[0]).toBe(register.mock.calls[0]?.[0]);
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('does not accept a replay the Session DO rejects for a different intent', async () => {
+    const register = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error('Internal error in Durable Object storage caused object to be reset')
+      )
+      .mockResolvedValueOnce({
+        success: false,
+        code: 'BAD_REQUEST',
+        error: 'Registration does not match the existing session intent',
+        failureBoundary: 'registration',
+        rejectionReason: 'intent_mismatch',
+      });
+    const doStub = makeDoStub({ registerSessionFromMetadata: register });
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+    });
+
+    expect(register).toHaveBeenCalledTimes(2);
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    Object.assign(
+      new Error(
+        'Internal error in Durable Object storage caused object to be reset; reference = example-reference'
+      ),
+      { overloaded: true }
+    ),
+    Object.assign(new Error('Durable Object is overloaded. Too much data queued.'), {
+      retryable: true,
+    }),
+  ])('does not replay an overload: %s', async error => {
+    const register = vi.fn().mockRejectedValue(error);
+    const doStub = makeDoStub({ registerSessionFromMetadata: register });
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+    });
+
+    expect(register).toHaveBeenCalledOnce();
+  });
 
   it('keeps a transient secret rejection internal after the rollback resolves', async () => {
     // deleteSessionForCloudAgent returns void and may not delete the row, so a resolved

@@ -1736,7 +1736,10 @@ describe('prepareSession endpoint', () => {
       if (outcome === 'rejection') {
         registerSessionFromMetadata.mockResolvedValueOnce({ success: false, error: 'Rejected' });
       } else {
-        registerSessionFromMetadata.mockRejectedValueOnce(deploymentReset);
+        // A platform reset outside the replay-safe set ends the attempt instead of replaying.
+        registerSessionFromMetadata.mockRejectedValue(
+          new Error('Durable Object exceeded its CPU time limit and was reset.')
+        );
       }
       const ctx = createInternalApiContext({
         doStub: createMockDOStub({ registerSessionFromMetadata }),

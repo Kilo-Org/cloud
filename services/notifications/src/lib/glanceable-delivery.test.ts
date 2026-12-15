@@ -11,6 +11,7 @@ import {
   type DispatchPushInput,
   sessionLiveActivityRelevance,
 } from '@kilocode/notifications';
+import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../index';
 import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
@@ -31,6 +32,23 @@ import {
   type GlanceableDeliveryDeps,
   type IosActivityToken,
 } from './glanceable-delivery';
+
+const SNAPSHOT_ORIGIN = 'https://app.kilo.ai';
+const SNAPSHOT_TOKEN = 'fixture-glanceable-snapshot-token';
+const snapshotSts = {
+  mintTokens: async () => ({
+    status: 'ok' as const,
+    tokens: [
+      {
+        ...STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+        status: 'issued' as const,
+        token: SNAPSHOT_TOKEN,
+        jti: 'fixture-glanceable-snapshot-jti',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      },
+    ],
+  }),
+};
 
 const snapshot: ActiveAgentsGlanceable = {
   type: 'active_agents_glanceable',
@@ -341,8 +359,11 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
         await options.beforeApnsResponse?.(token);
         return new Response(null, { status });
       }
-      expect(url).toBe('https://snapshot.test/api/internal/glanceable-agents-snapshot');
-      expect(new Headers(init.headers).get('accept')).toBe('application/json');
+      expect(url).toBe(`${SNAPSHOT_ORIGIN}/api/internal/glanceable-agents-snapshot`);
+      const headers = new Headers(init.headers);
+      expect(headers.get('accept')).toBe('application/json');
+      expect(headers.get('authorization')).toBe(`Bearer ${SNAPSHOT_TOKEN}`);
+      expect(headers.has('x-internal-secret')).toBe(false);
       const scope = JSON.parse(init.body) as Scope;
       requestedScopes.push(scope);
       if (scope.organizationId === options.deniedOrganizationId)
@@ -363,8 +384,8 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
     const serviceEnv = {
       WORKER_ENV: 'development',
       HYPERDRIVE: { connectionString: 'postgres://unused' },
-      KILO_WEB_API_BASE_URL: 'https://snapshot.test',
-      INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },
+      KILO_WEB_API_BASE_URL: SNAPSHOT_ORIGIN,
+      STS: snapshotSts,
       EXPO_ACCESS_TOKEN: { get: options.expoAccessToken ?? (async () => 'test-expo-token') },
       APNS_TEAM_ID: 'test-team',
       APNS_KEY_ID: 'test-key',
@@ -2081,8 +2102,8 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       const service = new NotificationsService(ctx, {
         WORKER_ENV: 'development',
         HYPERDRIVE: { connectionString: 'postgres://unused' },
-        KILO_WEB_API_BASE_URL: 'https://snapshot.test',
-        INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },
+        KILO_WEB_API_BASE_URL: SNAPSHOT_ORIGIN,
+        STS: snapshotSts,
         EXPO_ACCESS_TOKEN: { get: async () => 'test-expo-token' },
         NOTIFICATION_CHANNEL_DO: {
           idFromName: (userId: string) => userId,

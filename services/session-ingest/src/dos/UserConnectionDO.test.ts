@@ -7090,6 +7090,48 @@ describe('UserConnectionDO', () => {
       expect(doInstance.getActiveSessions()).toMatchObject([{ id: 's1', connectionId: 'cli-1' }]);
     });
 
+    it('keeps the replacement after a late heartbeat from the closing socket', async () => {
+      const { doInstance } = setup();
+      const first = connectCliSocket(doInstance, 'cli-1');
+      await doInstance.webSocketMessage(
+        first as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'question')] })
+      );
+      const replacement = connectCliSocket(doInstance, 'cli-1');
+      await doInstance.webSocketMessage(
+        replacement as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'question')] })
+      );
+
+      // A heartbeat that was already in flight from the socket the reconnect
+      // replaced must not take the connection id back.
+      await doInstance.webSocketMessage(
+        first as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'question')] })
+      );
+
+      await doInstance.notifySessionEvent({
+        type: 'session.status.updated',
+        data: {
+          source: 'v2',
+          sessionId: 's1',
+          previousStatus: 'question',
+          status: 'idle',
+          statusUpdatedAt: null,
+          changedAt: '2026-12-15T10:00:00.000Z',
+        },
+      });
+      // The status update reached the open replacement, not the closing socket.
+      expect(replacement.deserializeAttachment()).toMatchObject({
+        sessions: [{ id: 's1', status: 'idle' }],
+      });
+
+      // The closing socket's own close event must keep the replacement's ownership.
+      await doInstance.webSocketClose(first as never, 1000, 'replaced by reconnect', true);
+      expect(doInstance.hasActiveCliSession('s1')).toBe(true);
+      expect(doInstance.getActiveSessions()).toMatchObject([{ id: 's1', connectionId: 'cli-1' }]);
+    });
+
     it('drops a timed-out connection from the index when the alarm closes it', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [makeSession('s1')]);
@@ -7101,15 +7143,38 @@ describe('UserConnectionDO', () => {
       expect(cliWs.close).toHaveBeenCalledWith(4408, 'heartbeat timeout');
       expect(doInstance.hasActiveCliSession('s1')).toBe(false);
       expect(doInstance.getActiveSessions()).toEqual([]);
+
+      // A heartbeat that was already in flight must not restore the entry.
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
     });
 
     it('drops a device-revoked connection from the index', async () => {
       const { doInstance, mockCtx } = setup();
-      addCliSocket(mockCtx, 'cli-1', [makeSession('s1')], undefined, undefined, 'device-1');
+      const cliWs = addCliSocket(
+        mockCtx,
+        'cli-1',
+        [makeSession('s1')],
+        undefined,
+        undefined,
+        'device-1'
+      );
       expect(doInstance.getActiveSessions()).toHaveLength(1);
 
       expect(doInstance.closeDeviceSockets('device-1')).toBe(1);
 
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
+
+      // A heartbeat that was already in flight must not restore the entry.
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
       expect(doInstance.hasActiveCliSession('s1')).toBe(false);
       expect(doInstance.getActiveSessions()).toEqual([]);
     });

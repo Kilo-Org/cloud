@@ -597,6 +597,10 @@ export class UserConnectionDO extends DurableObject<Env> {
    * rebuilt from the attachments after hibernation.
    */
   private liveCliSockets = new Map<string, LiveCliSocket>();
+  // Sockets this object closed. A close frame does not stop a message that was
+  // already in flight, so a heartbeat from a retired socket must not re-enter
+  // the index, restore a revoked connection or displace its replacement.
+  private retiredSockets = new WeakSet<WebSocket>();
   // Last reported attachment shape per CLI connection, so a steady trim logs once
   private trimReport = new Map<string, string>();
   // Last reported heartbeat shape per CLI connection, so a steady cut logs once
@@ -1027,8 +1031,10 @@ export class UserConnectionDO extends DurableObject<Env> {
         connectionId,
       });
       // Drop the index entry with the socket: a timed-out connection is no
-      // longer routable while the close event is still in flight.
+      // longer routable while the close event is still in flight, and a
+      // heartbeat that is already in flight must not restore it.
       this.liveCliSockets.delete(connectionId);
+      this.retiredSockets.add(entry.ws);
       entry.ws.close(4408, 'heartbeat timeout');
     }
   }
@@ -1217,7 +1223,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const previousSessions = this.connectionSessions.get(connectionId) ?? [];
     const now = Date.now();
     this.lastHeartbeatAt.set(connectionId, now);
-    this.registerLiveCliSocket(ws, connectionId, attachment.grant);
+    this.restoreLiveCliSocket(ws, connectionId, attachment.grant);
     this.connectionProtocolVersion.set(connectionId, protocolVersion);
     this.connectionCapabilities.set(connectionId, capabilities);
     this.scheduleNextAlarm(now);
@@ -3223,6 +3229,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.deviceSessionId !== deviceSessionId) continue;
+      this.retiredSockets.add(ws);
       ws.close(1000, 'device session revoked');
       closedSockets.add(ws);
       closed++;
@@ -3236,6 +3243,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.deviceAdmission.close();
     const sockets = this.ctx.getWebSockets();
     for (const ws of sockets) {
+      this.retiredSockets.add(ws);
       ws.close(1000, 'device session revoked');
     }
     this.liveCliSockets.clear();
@@ -3989,6 +3997,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           })
         );
         // Preserve session ownership — the reconnecting CLI still owns these sessions
+        this.retiredSockets.add(ws);
         ws.close(1000, 'replaced by reconnect');
         return true;
       }
@@ -4050,6 +4059,20 @@ export class UserConnectionDO extends DurableObject<Env> {
     grant: CliRelayGrant | undefined
   ): void {
     this.liveCliSockets.set(connectionId, grant ? { ws, grant } : { ws });
+  }
+
+  /**
+   * A heartbeat proves its socket is live, unless this object already closed
+   * it: a heartbeat that was in flight during a replacement, a timeout or a
+   * revocation must not take the connection id from the live socket.
+   */
+  private restoreLiveCliSocket(
+    ws: WebSocket,
+    connectionId: string,
+    grant: CliRelayGrant | undefined
+  ): void {
+    if (this.retiredSockets.has(ws) || ws.readyState !== WebSocket.OPEN) return;
+    this.registerLiveCliSocket(ws, connectionId, grant);
   }
 
   /**

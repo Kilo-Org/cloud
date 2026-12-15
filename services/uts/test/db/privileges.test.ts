@@ -1667,7 +1667,6 @@ describe('functions', () => {
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
-      { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'lookup_pat_v2', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
       { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },

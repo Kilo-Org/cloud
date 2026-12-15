@@ -1,8 +1,4 @@
-import {
-  STS_ISSUERS,
-  STS_UTS_BOT_KEY_LOOKUP,
-  STS_UTS_PAT_LOOKUP,
-} from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_UTS_BOT_KEY_LOOKUP, STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import {
   DISCORD_RUN_STREAM_PATHS,
   SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,

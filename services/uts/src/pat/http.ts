@@ -1,7 +1,4 @@
-import {
-  STS_UTS_BOT_KEY_LOOKUP,
-  STS_UTS_PAT_LOOKUP,
-} from '@kilocode/sts-contracts';
+import { STS_UTS_BOT_KEY_LOOKUP, STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -244,7 +241,6 @@ export async function handlePatLookup(request: Request, deps: PatLookupRoute): P
     allowLocalDevelopment: deps.environment === 'development',
   });
 }
-
 
 /** The org bot key lookup route: STS `ai-gateway` only, one inference target. */
 export async function handleBotKeyLookup(

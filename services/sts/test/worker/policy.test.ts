@@ -2059,7 +2059,6 @@ secrets: [APP_TWO_SECRET]
     expect(botGranted.map(policy => policy.workload)).toEqual(['ai-gateway']);
     expect(botGranted[0]?.audiences).toContain(STS_UTS_BOT_KEY_LOOKUP.audience);
   });
-
 });
 
 describe('dual-accept grants of the shipped policies', () => {

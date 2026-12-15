@@ -70,7 +70,9 @@ describe('the platform access check', () => {
       await admin.query('GRANT uts_t_platform_switch TO anon WITH INHERIT FALSE, SET TRUE');
       await admin.query('SET LOCAL ROLE uts_owner');
       await admin.query('GRANT SELECT ON uts.refresh_grants TO uts_t_platform_switch');
-      await admin.query('GRANT EXECUTE ON FUNCTION uts.lookup_pat_v2(bytea) TO uts_t_platform_switch');
+      await admin.query(
+        'GRANT EXECUTE ON FUNCTION uts.lookup_pat_v2(bytea) TO uts_t_platform_switch'
+      );
       await admin.query('RESET ROLE');
 
       const { findings } = await checkPlatformAccess(admin);
@@ -102,7 +104,9 @@ describe('the platform access check', () => {
       await admin.query('RESET ROLE');
 
       const { findings } = await checkPlatformAccess(admin);
-      expect(findings).toEqual([{ role: 'anon', privilege: 'EXECUTE on uts.lookup_pat_v2(bytea)' }]);
+      expect(findings).toEqual([
+        { role: 'anon', privilege: 'EXECUTE on uts.lookup_pat_v2(bytea)' },
+      ]);
     });
   });
 

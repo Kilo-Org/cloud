@@ -227,7 +227,6 @@ export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
  */
 export type PatLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };
 
-
 /**
  * HTTPS lookup for org bot keys (design 5.3, 7): the same hash-only shape as the PAT lookup, for a
  * credential that belongs to an organization instead of a person. `not_found` covers unknown,

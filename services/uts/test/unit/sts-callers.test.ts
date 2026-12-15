@@ -1,9 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import {
-  STS_ISSUERS,
-  STS_UTS_PAT_LOOKUP,
-  type StsEnvironment,
-} from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -632,4 +628,3 @@ describe('the PAT lookup HTTP boundary', () => {
     expect(lookup).toHaveBeenCalledTimes(1);
   });
 });
-

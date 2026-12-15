@@ -41,7 +41,7 @@ jobs:
     # their own jobs, because a job-level `if:` turns an unguarded call on a fork
     # into a silently skipped promotion rather than an obvious failure.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     # The Vercel OIDC policy names this environment; its branch policy keeps it
     # to main.

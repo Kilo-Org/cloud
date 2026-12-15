@@ -27,7 +27,7 @@ jobs:
   install:
     # Guard: only the canonical repo may run this workflow.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     permissions: {}
     env:
@@ -36,11 +36,41 @@ jobs:
       artifact: vercel-cli-${{ github.run_attempt }}
       sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
-      # From the registry on every run, without the Actions cache: a restored
-      # tree could be checked by its version only, not by its content, while npm
-      # checks each tarball it fetches against the registry's integrity. The
-      # install runs once per deploy run, after the gate, so its time adds to
-      # each deploy.
+      # The cache key includes this workflow's exact bytes, so the fetch keeps
+      # `hashFiles` from silently hashing an absent file: this job has no token
+      # and no checkout.
+      - name: Fetch the workflow revision for the cache key
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha || github.sha }}
+        run: |
+          if [[ ! "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::WORKFLOW_SHA is not a 40-character commit SHA"
+            exit 1
+          fi
+          mkdir -p .github/workflows
+          curl -q -fsSL \
+            --proto '=https' \
+            --tlsv1.2 \
+            --connect-timeout 10 \
+            --max-time 30 \
+            --url "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$WORKFLOW_SHA/.github/workflows/install-vercel-cli.yml" \
+            --output .github/workflows/install-vercel-cli.yml
+
+      # The packed executable is reusable across runs because its key names the
+      # OS, architecture, exact pin and this workflow's current bytes. The key
+      # is immutable, and only the canonical repo guard can write it. A cache
+      # failure falls back to the registry install below.
+      - name: Restore packed Vercel CLI
+        id: cache
+        continue-on-error: true
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ runner.temp }}/vercel-cli.tgz
+          key: ${{ runner.os }}-${{ runner.arch }}-vercel-cli-68.7.0-${{ hashFiles('.github/workflows/install-vercel-cli.yml') }}
+
+      # From the registry on a cache miss: npm checks each tarball it fetches
+      # against the registry's integrity. The install runs once per deploy run,
+      # after the gate, so its time adds to each deploy.
       #
       # The handoff is the native executable itself. vercel@68's `bin/vercel` is
       # a launcher that downloads a native binary at runtime when the optional
@@ -51,6 +81,7 @@ jobs:
       # `bin/vercel`, and packs it. The readers unpack the same bytes and verify
       # the digest this job publishes.
       - name: Install Vercel CLI
+        if: steps.cache.outputs.cache-hit != 'true'
         env:
           VERCEL_CLI_PREFIX: ${{ runner.temp }}/vercel-cli
         run: |
@@ -82,13 +113,40 @@ jobs:
           rm -f "$RUNNER_TEMP/vercel-cli-native"
           [ "$(head -c 4 "$VERCEL_CLI_PREFIX/bin/vercel" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
 
+      # A restored archive is the artifact handed to credential-bearing jobs,
+      # so it must still unpack to the pinned native executable.
+      - name: Verify cached Vercel CLI
+        if: steps.cache.outputs.cache-hit == 'true'
+        env:
+          VERCEL_CLI_BIN: ${{ runner.temp }}/vercel-cli-cached/bin/vercel
+        run: |
+          rm -rf "$RUNNER_TEMP/vercel-cli-cached"
+          mkdir -p "$RUNNER_TEMP/vercel-cli-cached"
+          tar -xzf "$RUNNER_TEMP/vercel-cli.tgz" -C "$RUNNER_TEMP/vercel-cli-cached"
+          if [ ! -x "$VERCEL_CLI_BIN" ] || [ "$(head -c 4 "$VERCEL_CLI_BIN" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+            echo "::error::The cached vercel@$VERCEL_VERSION has no native Linux x64 executable"
+            exit 1
+          fi
+          reported=$("$VERCEL_CLI_BIN" --version 2>&1 | head -n 1)
+          case "$reported" in
+            *"$VERCEL_VERSION"*) echo "$reported" ;;
+            *)
+              echo "::error::The cached executable reports '$reported', not vercel@$VERCEL_VERSION"
+              exit 1
+              ;;
+          esac
+
       # Symlinks and file modes survive only inside an archive. Its digest goes
       # to the readers as a job output, so an artifact another job of the run
       # uploads under this name is refused.
       - name: Pack Vercel CLI
         id: pack
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
-          tar -czf "$RUNNER_TEMP/vercel-cli.tgz" -C "$RUNNER_TEMP/vercel-cli" .
+          if [ "$CACHE_HIT" != "true" ]; then
+            tar -czf "$RUNNER_TEMP/vercel-cli.tgz" -C "$RUNNER_TEMP/vercel-cli" .
+          fi
           echo "sha256=$(sha256sum "$RUNNER_TEMP/vercel-cli.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       # One artifact per run attempt; the name never repeats, so nothing overwrites it.

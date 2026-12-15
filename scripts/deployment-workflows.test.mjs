@@ -3721,7 +3721,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     }
     assert.equal(
       workflow('install-vercel-cli').jobs.install['runs-on'],
-      'blacksmith-2vcpu-ubuntu-2404'
+      "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
     );
     for (const document of [stage, promote]) {
       const unpack = findStep(document, 'Unpack Vercel CLI');

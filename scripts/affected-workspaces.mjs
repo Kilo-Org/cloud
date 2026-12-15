@@ -386,17 +386,11 @@ function relativeReferences(dirs) {
       // Skip only direct static string elements inside testPathIgnorePatterns /
       // modulePathIgnorePatterns (`['../a', '../b']`); preserve any expression
       // (e.g. `require?.('../../provider/ignore').pattern` or `path.join(...)`).
-      if (
-        isPath &&
-        ignored.some(([start, end]) => match.index >= start && match.index <= end)
-      ) {
+      if (isPath && ignored.some(([start, end]) => match.index >= start && match.index <= end)) {
         let p = match.index - 1;
         while (p >= 0 && /\s/.test(text[p])) p--;
         const after = skipWsAndCommentsAt(text, match.index + match[0].length);
-        if (
-          (text[p] === '[' || text[p] === ',') &&
-          (text[after] === ',' || text[after] === ']')
-        ) {
+        if ((text[p] === '[' || text[p] === ',') && (text[after] === ',' || text[after] === ']')) {
           continue;
         }
       }

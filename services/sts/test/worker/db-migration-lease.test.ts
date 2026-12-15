@@ -2227,6 +2227,56 @@ describe('db migration lease grant withdrawal revocation', () => {
     });
     await expectGrantWithdrawn(issued.roleName);
   });
+
+  it('leaves a lease pending, not active, when its grant snapshot write fails', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    // The snapshot must land before the row turns active: if its write fails, the created role
+    // is still owed the deadline/late drop of a pending row, never an active lease without a
+    // snapshot (which the sweep cannot tell from a pre-snapshot legacy row).
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), async (instance, state) => {
+      const originalPut = state.storage.kv.put.bind(state.storage.kv);
+      const putSpy = vi.spyOn(state.storage.kv, 'put').mockImplementation((key, value) => {
+        if (key.startsWith('db-migration-lease:grant:')) throw new Error('kv unavailable');
+        return originalPut(key, value);
+      });
+      try {
+        await expect(
+          instance.issue({
+            environment: config.environment,
+            caller: {
+              workload: 'ci-db-migrate-app-test',
+              identity: 'github',
+              channel: 'http',
+              run: { jobWorkflowRef: TEST_APP_WF, runId: '990010', runAttempt: '1' },
+            },
+            grant: {
+              grant: 'db-migration-lease',
+              target: 'app',
+              ttlSeconds: 900,
+              maxPerRun: 2,
+              maxPerHour: 4,
+            },
+            ttlSeconds: 900,
+            requestedAt: Date.now(),
+          })
+        ).rejects.toThrow('kv unavailable');
+      } finally {
+        putSpy.mockRestore();
+      }
+    });
+    expect(fakePg.created).toHaveLength(1);
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'pending', drop_cause: null });
+    expect(await grantSnapshotKeys()).toEqual([]);
+
+    vi.setSystemTime(start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + 1_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([fakePg.created[0]!.roleName]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'failed', drop_cause: null });
+    expect(await droppedEvents()).toEqual(['success:late']);
+  });
 });
 
 describe('PgDbMigrationClient error classification', () => {

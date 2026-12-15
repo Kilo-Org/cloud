@@ -745,16 +745,20 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
 
-    this.#db
-      .update(schema.dbMigrationLease)
-      .set({ state: 'active', expiresAt })
-      .where(eq(schema.dbMigrationLease.slot, slot))
-      .run();
+    // The snapshot goes in before the row turns active: a snapshot on a still-pending row is
+    // harmless (the sweep scans active rows only), whereas an active row without one would be
+    // indistinguishable from a pre-snapshot legacy row and skip the narrowing checks. If this
+    // put throws, the row stays pending and the alarm's late path drops the created role.
     this.ctx.storage.kv.put(this.#grantSnapshotKey(slot), {
       policyIdentityDigest: issuedPolicyIdentityDigest,
       ttlSeconds,
       ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
     } satisfies GrantSnapshot);
+    this.#db
+      .update(schema.dbMigrationLease)
+      .set({ state: 'active', expiresAt })
+      .where(eq(schema.dbMigrationLease.slot, slot))
+      .run();
 
     const connectionUrl = buildMigrationConnectionUrl(resolved.targetConfig, roleName, password);
     return {

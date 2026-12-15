@@ -95,9 +95,15 @@ export function relayAuthorized(
   auth: Pick<V1Auth, 'previewCredential' | 'revalidate'>
 ): void {
   let lastCheck = 0;
-  let pending: Promise<
-    { action: 'allow' } | { action: 'close'; closeCode: number; reason: string }
-  > | null = null;
+  type GateResult = { action: 'allow' } | { action: 'close'; closeCode: number; reason: string };
+  const expired: GateResult = {
+    action: 'close',
+    closeCode: SANDBOX_TERMINAL_CLOSE.reauthenticate,
+    reason: 'Credential expired',
+  };
+  const expiredAfter = (result: GateResult): GateResult =>
+    result.action === 'allow' && Date.now() >= auth.previewCredential.exp * 1000 ? expired : result;
+  let pending: Promise<GateResult> | null = null;
   relaySockets(client, upstream, {
     maxFrameBytes: {
       bytes: SANDBOX_TERMINAL_LIMITS.frameBytes,
@@ -112,16 +118,10 @@ export function relayAuthorized(
       intervalMs: REVALIDATE_INTERVAL_MS,
       async check() {
         const now = Date.now();
-        if (now >= auth.previewCredential.exp * 1000) {
-          return {
-            action: 'close' as const,
-            closeCode: SANDBOX_TERMINAL_CLOSE.reauthenticate,
-            reason: 'Credential expired',
-          };
-        }
+        if (now >= auth.previewCredential.exp * 1000) return expired;
         if (now - lastCheck < REVALIDATE_INTERVAL_MS) return { action: 'allow' };
-        if (pending !== null) return pending;
-        const run = (async () => {
+        if (pending !== null) return expiredAfter(await pending);
+        const run = (async (): Promise<GateResult> => {
           let valid: boolean;
           try {
             valid = await auth.revalidate();
@@ -154,7 +154,7 @@ export function relayAuthorized(
         })();
         pending = run;
         try {
-          return await run;
+          return expiredAfter(await run);
         } finally {
           if (pending === run) pending = null;
         }

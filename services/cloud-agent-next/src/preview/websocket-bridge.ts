@@ -57,7 +57,9 @@ function forwardMessages(
           options.onFrameTooLarge?.();
           return;
         }
-        if (mayForward === undefined || (await mayForward())) to.send(payload);
+        if (mayForward !== undefined && !(await mayForward())) return;
+        if (options.isClosed?.() === true) return;
+        to.send(payload);
       })
       .catch(() => closeQuietly(from, 1011, failureReason))
       .finally(() => {

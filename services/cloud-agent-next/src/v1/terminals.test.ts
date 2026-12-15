@@ -295,4 +295,36 @@ describe('relayAuthorized', () => {
       vi.useRealTimers();
     }
   });
+
+  it('drops queued frames in both directions and closes 4001 when revalidation succeeds after expiry', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      const exp = Math.floor(Date.now() / 1000) + 60;
+      const result = Promise.withResolvers<boolean>();
+      const revalidate = vi.fn(() => result.promise);
+      relayAuthorized(
+        client as unknown as WebSocket,
+        upstream as unknown as WebSocket,
+        auth(revalidate, exp)
+      );
+      client.emit('message', { data: 'from client' });
+      upstream.emit('message', { data: 'from wrapper' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(upstream.sent).toEqual([]);
+      expect(client.sent).toEqual([]);
+
+      vi.setSystemTime(exp * 1000);
+      result.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.sent).toEqual([]);
+      expect(upstream.sent).toEqual([]);
+      expect(client.closes).toEqual([{ code: 4001, reason: 'Credential expired' }]);
+      expect(upstream.closes).toEqual([{ code: 4001, reason: 'Credential expired' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

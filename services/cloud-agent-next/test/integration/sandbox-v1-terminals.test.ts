@@ -308,6 +308,50 @@ describe('V1Terminals', () => {
     }
   );
 
+  it('drains the upstream exit and close code when a client frame waits on authorization', async () => {
+    const { terminals, wrappers } = setup();
+    const url = new URL(`https://sandbox-control${V1_TERMINAL_CLIENT_PATH}${TERMINAL_ID}`);
+    const response = await terminals.upgrade(new Request(url), url);
+    if (response === undefined || response === null) throw new Error('Expected a response');
+    const upstream = response.webSocket;
+    if (upstream === null) throw new Error('Expected the paired socket');
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    client.accept();
+    client.binaryType = 'arraybuffer';
+    const received: unknown[] = [];
+    const closed = new Promise<CloseEvent>(resolve => {
+      client.addEventListener('close', resolve);
+    });
+    client.addEventListener('message', event => received.push(event.data));
+    const checked = Promise.withResolvers<void>();
+    const outcomeGate = Promise.withResolvers<boolean>();
+    relayAuthorized(pair[1], upstream, {
+      previewCredential: { exp: Math.floor(Date.now() / 1000) + 3600 },
+      revalidate: () => {
+        checked.resolve();
+        return outcomeGate.promise;
+      },
+    } as unknown as Pick<V1Auth, 'previewCredential' | 'revalidate'>);
+
+    client.send('resize');
+    await checked.promise;
+    wrappers[0].socket.send(JSON.stringify({ type: 'exit', exitCode: 7, signal: null }));
+    wrappers[0].socket.close(1000, 'Terminal exited');
+    await settle();
+    expect(received).toEqual([]);
+
+    outcomeGate.resolve(true);
+    const closeEvent = await Promise.race([
+      closed,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('relay did not close')), 2_000)
+      ),
+    ]);
+    expect(closeEvent.code).toBe(1000);
+    expect(received).toEqual(['{"type":"exit","exitCode":7,"signal":null}']);
+  });
+
   it('maps the wrapper refusal to the client answer', async () => {
     const { terminals } = setup({
       connect: () => ({

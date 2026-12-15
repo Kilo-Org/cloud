@@ -43,7 +43,7 @@ const deniedModelsCache = new Map<string, PolicyCacheEntry>();
 
 let lookupSequence = 0;
 
-export function clearOrganizationPolicyCache(): void {
+export function clearGatewayModelPolicyCache(): void {
   deniedModelsCache.clear();
 }
 
@@ -114,10 +114,9 @@ async function fetchDeniedModelIdsWithRetry(
   return null;
 }
 
-// The gateway evaluates the organization model policy for a member (ADR 0005). Null means the
-// policy could not be read after a retry; the caller must not admit any gateway entry then.
-// Only answers are cached, so the next request asks again.
-export async function deniedOrganizationModelIds(
+// The gateway evaluates model eligibility for the payer context, including organization policy
+// for a member (ADR 0005). Null means the lookup failed; only successful answers are cached.
+export async function deniedGatewayModelIds(
   env: GatewayPolicyEnv,
   request: AutoRoutingDeniedModelsRequest,
   ctx?: SecretsExecutionContext

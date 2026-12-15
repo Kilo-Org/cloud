@@ -1,83 +1,105 @@
 import * as z from 'zod';
+import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
+import {
+  upstreamStreamErrorSchema,
+  type UpstreamStreamError,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 export const INVALID_ENCRYPTED_CONTENT = 'invalid_encrypted_content';
-const invalidCode = z.literal(INVALID_ENCRYPTED_CONTENT);
-// Bedrock's code alone covers unrelated validation failures. Require its exact diagnostic.
-const bedrockMessage = z.literal('invalid encrypted reasoning');
-const nativeError = z.strictObject({
-  code: invalidCode,
-  type: z.literal('invalid_request_error').optional(),
-  message: z.string(),
-  param: z.string().nullish(),
-});
-const nativeRejection = z.union([
-  nativeError,
-  nativeError.extend({ code: z.literal('validation_error'), message: bedrockMessage }),
+const BEDROCK_MESSAGE = 'invalid encrypted reasoning';
+
+// Providers add diagnostic fields independently. Check for work before the shared
+// error schema strips unknown fields, including inside nested provider metadata.
+const outputOrUsageFields = new Set([
+  'usage',
+  'tool_usage',
+  'cost',
+  'cost_details',
+  'input_tokens',
+  'output_tokens',
+  'prompt_tokens',
+  'completion_tokens',
+  'total_tokens',
+  'output',
+  'choices',
+  'delta',
+  'content',
+  'tool_calls',
 ]);
 
-// OpenRouter's raw field is a JSON string. Never search upstream text for a code: it can
-// echo user input. The outer error and a previous attempt both use this shape.
-function isRawRejection(raw: string): boolean {
+// OpenRouter stores an upstream error body as a JSON string, including in previous_errors.
+function parseRaw(raw: unknown): unknown {
+  if (typeof raw !== 'string') return undefined;
   try {
-    const body: unknown = JSON.parse(raw);
-    return isRecord(body) && nativeRejection.safeParse(body.error).success;
+    return JSON.parse(raw);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-const previousError = z.strictObject({
-  code: z.number(),
-  provider_name: z.string(),
-  message: z.string(),
-  raw: z.string().optional(),
-});
-const previousRejection = previousError.extend({
-  code: z.literal(400),
-  raw: z.string().refine(isRawRejection),
-});
-const routerMetadata = z.strictObject({
-  provider_name: z.string().nullish(),
-  error_type: z.literal('invalid_request').optional(),
-  is_byok: z.boolean().optional(),
-  raw: z.string().optional(),
-  previous_errors: z.array(previousError).optional(),
-});
-const routerRejection = z
-  .strictObject({
-    code: z.literal([400, '400']),
-    message: z.string(),
-    metadata: routerMetadata.extend({
-      provider_code: z.union([invalidCode, z.literal('validation_error')]).optional(),
-      provider_error_code: z.union([invalidCode, z.literal('validation_error')]).optional(),
-    }),
-  })
-  .refine(({ message, metadata }) => {
-    const codes = [metadata.provider_error_code, metadata.provider_code];
-    if (codes.includes(INVALID_ENCRYPTED_CONTENT)) return true;
-    return (
-      codes.includes('validation_error') &&
-      (bedrockMessage.safeParse(message).success || (metadata.raw && isRawRejection(metadata.raw)))
-    );
-  });
+function noOutputOrUsage(value: unknown): boolean {
+  const pending = [value];
+  while (pending.length) {
+    const current = pending.pop();
+    if (!current || typeof current !== 'object') continue;
+    for (const [key, child] of Object.entries(current)) {
+      if (outputOrUsageFields.has(key)) return false;
+      if (key === 'raw' && typeof child === 'string') pending.push(parseRaw(child));
+      else if (child && typeof child === 'object') pending.push(child);
+    }
+  }
+  return true;
+}
+
+const errorFields = upstreamStreamErrorSchema.pick({ code: true, message: true, metadata: true });
+const diagnostic = z.unknown().refine(noOutputOrUsage).pipe(errorFields);
+
+function isNativeRejection({ code, message }: UpstreamStreamError): boolean {
+  // Bedrock's code alone covers unrelated validation failures.
+  return (
+    code === INVALID_ENCRYPTED_CONTENT ||
+    (code === 'validation_error' && message === BEDROCK_MESSAGE)
+  );
+}
+
+// Never search untrusted error text for a code: it can echo user input.
+function isRawRejection(raw: unknown): boolean {
+  const body = parseRaw(raw);
+  if (!isRecord(body)) return false;
+  const parsed = errorFields.safeParse(body.error);
+  return parsed.success && isNativeRejection(parsed.data);
+}
+
+function isEncryptedRejection(error: UpstreamStreamError): boolean {
+  if (isNativeRejection(error)) return true;
+  const { code, message, metadata } = error;
+  if ((code !== 400 && code !== '400') || !metadata) return false;
+  const codes = [metadata.provider_error_code, metadata.provider_code];
+  return (
+    codes.includes(INVALID_ENCRYPTED_CONTENT) ||
+    (codes.includes('validation_error') &&
+      (message === BEDROCK_MESSAGE || isRawRejection(metadata.raw)))
+  );
+}
 
 // A subsequent endpoint lookup can mask the original 400. Only recover this exact
 // HTTP 404 wrapper when every previous attempt was an encrypted-history refusal.
 export const maskedEncryptedRejection = z.strictObject({
   user_id: z.string().optional(),
-  error: z.strictObject({
-    code: z.literal(404),
-    message: z.string(),
-    metadata: routerMetadata.extend({
-      provider_error_code: z.literal('404'),
-      previous_errors: z.array(previousRejection).min(1),
-    }),
+  error: diagnostic.refine(({ code, metadata }) => {
+    if (code !== 404 || metadata?.provider_error_code !== '404') return false;
+    const previous = metadata.previous_errors;
+    return (
+      Array.isArray(previous) &&
+      previous.length > 0 &&
+      previous.every(entry => isRecord(entry) && entry.code === 400 && isRawRejection(entry.raw))
+    );
   }),
 });
 
-export const encryptedError = z.union([nativeRejection, routerRejection]).transform(() => ({
+export const encryptedError = diagnostic.refine(isEncryptedRejection).transform(() => ({
   code: INVALID_ENCRYPTED_CONTENT,
   type: undefined,
   resets_in_seconds: undefined,
@@ -98,7 +120,12 @@ export const encryptedReasoningError = z.strictObject({
 
 export const standaloneEncryptedError = z.union([
   z.strictObject({ type: z.literal('error').optional(), error: encryptedError }),
-  nativeError.extend({ type: z.literal('error') }),
+  z.strictObject({
+    type: z.literal('error'),
+    code: z.literal(INVALID_ENCRYPTED_CONTENT),
+    message: z.string(),
+    param: z.string().nullish(),
+  }),
 ]);
 
 function encryptedItem(item: unknown) {
@@ -107,7 +134,9 @@ function encryptedItem(item: unknown) {
 
 function encryptedDetail(detail: unknown) {
   return (
-    isRecord(detail) && detail.type === 'reasoning.encrypted' && typeof detail.data === 'string'
+    isRecord(detail) &&
+    detail.type === ReasoningDetailType.Encrypted &&
+    typeof detail.data === 'string'
   );
 }
 

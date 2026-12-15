@@ -412,6 +412,39 @@ describe('encrypted reasoning recovery', () => {
 
   it.each([
     ['provider_error_code', wrappedError(nativeError)],
+    [
+      'native error with extra diagnostics',
+      { error: { ...nativeError, request_id: 'req', details: { region: 'test' } } },
+    ],
+    [
+      'router error without incidental provider fields',
+      {
+        error: {
+          code: 400,
+          request_id: 'req',
+          metadata: { provider_code: nativeError.code, routing: { attempt: 1 } },
+        },
+      },
+    ],
+    [
+      'masked rejection with extra diagnostics on each attempt',
+      {
+        error: {
+          code: 404,
+          metadata: {
+            provider_error_code: '404',
+            trace_id: 'trace',
+            previous_errors: [
+              {
+                code: 400,
+                attempt: 1,
+                raw: JSON.stringify({ error: { ...bedrockError, region: 'test' } }),
+              },
+            ],
+          },
+        },
+      },
+    ],
     ['a rejection following an unrelated provider failure', afterFallback],
     [
       'a specific provider_code alongside a generic provider_error_code',
@@ -434,7 +467,9 @@ describe('encrypted reasoning recovery', () => {
     if (request.kind !== 'chat_completions') throw new Error('Expected chat request');
     request.body.messages.unshift({ role: 'user', content: [image] });
     const success = stream('data: [DONE]\n\n');
-    const result = await attempt(jsonResponse(body.error.code, body), success, { request });
+    const result = await attempt(jsonResponse(body.error.code === 404 ? 404 : 400, body), success, {
+      request,
+    });
     if (result.type !== 'success') throw new Error('Expected retry response');
     expect(upstreamRequest).toHaveBeenCalledTimes(2);
     expect(result.response).toBe(success);
@@ -444,6 +479,24 @@ describe('encrypted reasoning recovery', () => {
 
   it.each([
     mixedLookup,
+    {
+      error: {
+        code: 400,
+        message: 'Rejected',
+        metadata: { provider_code: nativeError.code, cost: 0.01 },
+      },
+    },
+    {
+      error: {
+        code: 404,
+        metadata: {
+          provider_error_code: '404',
+          previous_errors: [
+            { code: 400, raw: JSON.stringify({ error: nativeError, usage: { input_tokens: 1 } }) },
+          ],
+        },
+      },
+    },
     wrappedError({ ...bedrockError, message: 'invalid input' }),
     wrappedError({ ...bedrockError, message: 'invalid input' }, 404),
     {
@@ -529,7 +582,7 @@ describe('encrypted reasoning recovery', () => {
       { ...OPENROUTER, type: 'openai-chatgpt' },
       () =>
         stream(
-          `data: ${JSON.stringify({ type: 'error', sequence_number: 0, error: nativeError })}\n\n`
+          `data: ${JSON.stringify({ type: 'error', sequence_number: 0, error: { ...nativeError, request_id: 'req' } })}\n\n`
         ),
     ],
   ] as const)(
@@ -606,6 +659,10 @@ describe('encrypted reasoning recovery', () => {
     'data: {"choices":[{"delta":{"content":"started"}}]}\n\n' + frame,
     frame + 'data: {"usage":{"prompt_tokens":1}}\n\n',
     `data: ${JSON.stringify({ ...rejection, usage: { prompt_tokens: 1 } })}\n\n`,
+    `data: ${JSON.stringify({ error: { ...nativeError, details: { usage: { input_tokens: 1 } } } })}\n\n`,
+    `data: ${JSON.stringify({ error: { ...nativeError, output: ['generated'] } })}\n\n`,
+    `data: ${JSON.stringify({ ...rejection, unexpected: 'unknown stream field' })}\n\n`,
+    `data: ${JSON.stringify({ type: 'error', code: nativeError.code, message: 'Rejected', usage: {} })}\n\n`,
     frame.replace('invalid_encrypted_content', 'context_length_exceeded'),
   ])('preserves unrelated or possibly billable streams (case %#)', async body => {
     const result = await attempt(stream(body));

@@ -253,30 +253,38 @@ jobs:
             exit 1
           fi
 
+      - name: Checkout target repo manifest (read-only)
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          path: target-repo
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
       - name: Enforce manifest freshness for automatic push apply
         if: inputs.mode == 'apply' && github.event_name == 'push'
         env:
-          GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ inputs.source_sha || github.sha }}
           MANIFEST_PATH: ${{ inputs.manifest_path }}
         run: |
           set -euo pipefail
-          compare_json=$(gh api "repos/$GITHUB_REPOSITORY/compare/${TARGET_SHA}...main")
-          status=$(jq -r '.status' <<< "$compare_json")
-          if [[ "$status" == "identical" ]]; then
+          # Full tree-only local diff against live origin/main with rename detection disabled:
+          # immune to GitHub Compare's 300-file cap and catches manifest shards moved out of
+          # MANIFEST_PATH. Runs BEFORE minting any OIDC token.
+          git -C target-repo fetch --no-tags --filter=blob:none origin refs/heads/main:refs/remotes/origin/main
+          live_main=$(git -C target-repo rev-parse refs/remotes/origin/main)
+          if [[ "$TARGET_SHA" == "$live_main" ]]; then
             exit 0
           fi
-          if [[ "$status" != "ahead" ]]; then
-            echo "::error::Refusing automatic apply for non-ancestor SHA $TARGET_SHA (status '$status' vs main)" >&2
+          if ! git -C target-repo merge-base --is-ancestor "$TARGET_SHA" "$live_main"; then
+            echo "::error::Refusing automatic apply for non-ancestor SHA $TARGET_SHA (live main is $live_main)" >&2
             exit 1
           fi
-          # Allow an unrelated main push after this env push as long as no newer commit touched
-          # the manifest path (or packages/env-config/); refuse if a newer manifest exists on main.
-          newer_manifest_change=$(jq -r --arg mp "${MANIFEST_PATH%/}" '
-            [.files[].filename | select(. == $mp or startswith($mp + "/") or startswith("packages/env-config/"))] | length
-          ' <<< "$compare_json")
-          if [[ "$newer_manifest_change" != "0" ]]; then
-            echo "::error::Refusing stale automatic apply for $TARGET_SHA: a newer commit on main modified $MANIFEST_PATH or packages/env-config. Use manual workflow_dispatch for explicit rollback." >&2
+          if ! git -C target-repo diff --no-renames --quiet "$TARGET_SHA" "$live_main" -- "${MANIFEST_PATH%/}" packages/env-config; then
+            echo "::error::Refusing stale automatic apply for $TARGET_SHA: a newer commit on main ($live_main) modified $MANIFEST_PATH or packages/env-config. Use manual workflow_dispatch for explicit rollback." >&2
             exit 1
           fi
 
@@ -342,15 +350,6 @@ jobs:
           workload: ${{ inputs.sts_workload }}
           secrets: ${{ inputs.sts_bundle_key }}
           sts-url: ${{ inputs.sts_url }}
-
-      - name: Checkout target repo manifest (read-only)
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ inputs.source_sha || github.sha }}
-          path: target-repo
-          persist-credentials: false
 
       - name: Run remote env reconciliation
         env:

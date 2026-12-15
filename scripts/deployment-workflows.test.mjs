@@ -1590,17 +1590,22 @@ test('sync-env-vars protects all deployment control-plane variables and isolates
   assert.match(String(driftJob.with.vercel_oidc_policy_id), /ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID/);
   assert.match(String(production.jobs['sync-vercel-env'].if), /has_env_manifest == 'true'/);
 
-  // Verify every `vars.*` read by deploy-production.yml is protected from GitHub pruning/writes.
-  const deployRaw = readFileSync(
-    new URL('../.github/workflows/deploy-production.yml', import.meta.url),
-    'utf8'
-  );
-  for (const match of deployRaw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
-    assert.ok(
-      protectedKeys.has(match[1]),
-      `deploy-production.yml variable vars.${match[1]} must be in sync-github protected_keys`
-    );
+  // Verify every infrastructure/deployment `vars.*` read by ANY workflow in .github/workflows/
+  // (excluding app build variables explicitly managed by config/env) is protected from writes/pruning.
+  const appManagedWorkflowVars = new Set(['VITE_POSTHOG_API_KEY']);
+  const workflowDirUrl = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDirUrl).filter(f => /\.ya?ml$/.test(f))) {
+    const raw = readFileSync(new URL(file, workflowDirUrl), 'utf8');
+    for (const match of raw.matchAll(/\bvars\.([A-Z0-9_]+)\b/g)) {
+      if (appManagedWorkflowVars.has(match[1])) continue;
+      assert.ok(
+        protectedKeys.has(match[1]),
+        `${file} variable vars.${match[1]} must be in sync-github protected_keys`
+      );
+    }
   }
+  // Dedicated least-privilege EAS reconciliation workload (never reuse ci-kilo-app-release).
+  assert.equal(syncWf.jobs['sync-eas'].with.sts_workload, 'ci-eas-env-sync');
 
   // Verify reusable-workflow caller/callee input contracts match declarations.
   const validateWf = workflow('validate-env-vars');

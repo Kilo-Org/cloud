@@ -6,6 +6,10 @@ import {
   SecurityCallbackAttemptSchema,
   type SecurityCallbackDelivery,
 } from '@kilocode/worker-utils/security-callback-binding';
+import {
+  CALLBACK_DELIVERY_ATTEMPT_HEADER,
+  CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
+} from '@kilocode/worker-utils/callback-delivery-attempt';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type {
   CallbackDeliveryIdentity,
@@ -76,12 +80,20 @@ function redirectOrigin(response: Response, targetUrl: string): string | undefin
 async function deliverToTarget(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  attempts: number
 ): Promise<TargetResult> {
   try {
     const requestInit: RequestInit = {
       method: 'POST',
-      headers,
+      headers: {
+        ...headers,
+        // The receiver cannot know the queue's retry policy, so every delivery
+        // says which attempt it is and how many the sender allows. A refusal
+        // the receiver can retry is then distinguishable from the last one.
+        [CALLBACK_DELIVERY_ATTEMPT_HEADER]: String(attempts),
+        [CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER]: String(CALLBACK_DELIVERY_MAX_ATTEMPTS),
+      },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
       // A redirect would carry the target's headers (service credentials) to
@@ -216,7 +228,7 @@ export async function deliverCallbackJob(
   if (auth.kind === 'headers' && auth.legacyWebhook) {
     console.log('webhook_execution_callback_legacy_send');
   }
-  const result = await deliverToTarget(target, payload, auth.headers);
+  const result = await deliverToTarget(target, payload, auth.headers, attempts);
 
   return classifyCallbackDelivery(result, payload, attempts);
 }

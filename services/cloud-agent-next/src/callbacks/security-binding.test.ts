@@ -93,19 +93,32 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     expect(fields).not.toContainEqual(expect.objectContaining({ resultType: 'failed' }));
   });
 
-  it('drains a stored legacy target over HTTP without minting after the STS route was retired', async () => {
+  it('drains a stored legacy target over HTTP without minting or using the binding', async () => {
     const fetch = vi.fn(async () => new Response(null, { status: 202 }));
     vi.stubGlobal('fetch', fetch);
     const mintTokens = vi.fn();
+    const bindingFetch = vi.fn();
     await expect(
       deliverCallbackJob(legacy, payload, 1, {
         env: {
+          ENVIRONMENT: 'production',
           STS: { mintTokens },
+          SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
         },
       })
     ).resolves.toEqual({ type: 'success' });
     expect(mintTokens).not.toHaveBeenCalled();
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(bindingFetch).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      legacy.url,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          ...legacy.headers,
+        }),
+        redirect: 'manual',
+      })
+    );
   });
 
   it('does not send a typed target when the service binding is missing', async () => {
@@ -146,7 +159,9 @@ it.each([
   ).resolves.toEqual({ type: 'success' });
   expect(fetch).toHaveBeenCalledWith(
     url,
-    expect.objectContaining({ headers: { 'Content-Type': 'application/json', ...headers } })
+    expect.objectContaining({
+      headers: expect.objectContaining({ 'Content-Type': 'application/json', ...headers }),
+    })
   );
   expect(bindingFetch).not.toHaveBeenCalled();
 });

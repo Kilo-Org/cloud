@@ -59,6 +59,7 @@
     "./git-url": "./src/git-url.ts",
     "./gitlab-url": "./src/gitlab-url.ts",
     "./callback-token": "./src/callback-token.ts",
+    "./callback-delivery-attempt": "./src/callback-delivery-attempt.ts",
     "./sts-sender": "./src/sts-sender.ts",
     "./service-binding-caller": "./src/service-binding-caller.ts",
     "./security-callback-binding": "./src/security-callback-binding.ts",

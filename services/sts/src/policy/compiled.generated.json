@@ -446,6 +446,91 @@
       }
     ]
   },
+  "ci-deploy-cloud-agent-next.yaml": {
+    "workload": "ci-deploy-cloud-agent-next",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-cloud-agent-next.yml@refs/heads/main"
+      ],
+      "callerWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main"
+      ],
+      "events": [
+        "workflow_run",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "cloudflare-deploy",
+        "permissionSet": "cloud-cloud-agent-next-deploy",
+        "permissionGroups": [
+          {
+            "id": "e086da7e2179491d91ee5f35b3ca210a",
+            "name": "Workers Scripts Write",
+            "scope": "account"
+          },
+          {
+            "id": "bdbcd690c763475a985e8641dddc09f7",
+            "name": "Workers Containers Write",
+            "scope": "account"
+          },
+          {
+            "id": "28f4b596e7d643029c524985477ae49a",
+            "name": "Workers Routes Write",
+            "scope": "zone"
+          },
+          {
+            "id": "c8fed203ed3043cba015a93ad1616f1f",
+            "name": "Zone Read",
+            "scope": "zone"
+          },
+          {
+            "id": "366f57075ffc42689627bcf8242a1b6d",
+            "name": "Queues Write",
+            "scope": "account"
+          },
+          {
+            "id": "bf7481a1826f439697cb59a20b22293e",
+            "name": "Workers R2 Storage Write",
+            "scope": "account"
+          }
+        ],
+        "zones": [
+          "1417bcc629d528e478b1da6615ea3799",
+          "947a49e543b03ac79e48ac4d37159165"
+        ],
+        "intendedScripts": [
+          "cloud-agent-next"
+        ],
+        "scriptTags": {
+          "cloud-agent-next": "c9d11be997b14c28934f5ba5161bfa96"
+        },
+        "intendedRoutes": [
+          "*.cloud-agent.kiloapps.ai/*"
+        ],
+        "ttlSeconds": 3600,
+        "maxActive": 1,
+        "maxPerHour": 12,
+        "maxPerRun": 4
+      }
+    ]
+  },
   "ci-deploy-cloud-mcp-catalog.yaml": {
     "workload": "ci-deploy-cloud-mcp-catalog",
     "environments": [
@@ -619,7 +704,6 @@
         ],
         "zones": [
           "9f7103cbcadbe93a052c120f231e8507",
-          "1417bcc629d528e478b1da6615ea3799",
           "3edc43fcb932d0f7678af035a2dc1faf",
           "947a49e543b03ac79e48ac4d37159165",
           "c37507f74abf24160449831e998a03cc"
@@ -627,7 +711,6 @@
         "intendedScripts": [
           "auto-routing",
           "auto-routing-benchmark",
-          "cloud-agent-next",
           "cloudflare-gmail-push",
           "cloudflare-scim-sync",
           "cloudflare-security-sync",
@@ -659,7 +742,6 @@
         "scriptTags": {
           "auto-routing": "b1c7fc7e1dc64dbbbf775550bef6a86b",
           "auto-routing-benchmark": "0f8732bb28094ecd8b00b54b852c230a",
-          "cloud-agent-next": "c9d11be997b14c28934f5ba5161bfa96",
           "cloudflare-gmail-push": "502b983a765b4819ab604b52fd330c2e",
           "cloudflare-scim-sync": "1132f25eee5c4623809d1232b736323d",
           "cloudflare-security-sync": "db2f8664b27b4f9aa53b0a7720a20848",
@@ -691,7 +773,6 @@
         "intendedRoutes": [
           "ai-attribution.kiloapps.io/*",
           "ops.kiloapps.io/*",
-          "*.cloud-agent.kiloapps.ai/*",
           "*.kiloclaw.ai/*"
         ],
         "intendedRoutesByScript": {
@@ -701,9 +782,6 @@
           "kilo-ops": [
             "ops.kiloapps.io/*"
           ],
-          "cloud-agent-next": [
-            "*.cloud-agent.kiloapps.ai/*"
-          ],
           "kiloclaw": [
             "*.kiloclaw.ai/*"
           ]
@@ -711,7 +789,7 @@
         "ttlSeconds": 3600,
         "maxActive": 2,
         "maxPerHour": 12,
-        "maxPerRun": 38
+        "maxPerRun": 36
       }
     ]
   },

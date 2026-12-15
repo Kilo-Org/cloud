@@ -1951,10 +1951,11 @@ workflow; changing a credential selector does not affect them.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
-| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on the listed zones | 1 h, 2 runs, 12 runs/h, 38 per run |
+| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor; Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on the listed zones | 1 h, 2 runs, 12 runs/h, 36 per run |
 | `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
 | `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
+| `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
@@ -1995,13 +1996,15 @@ workflow; changing a credential selector does not affect them.
   for `wrangler deploy` to change Routes or Custom Domains. Wrangler uses a separate API for
   Custom Domains, but that does not remove its zone permission requirement. Bouncer, o11y, STS,
   UTS, UTS Feed, Audit Relay, and Internal Read Proxy keep the grant on `kiloapps.io` alone until domain reconciliation runs
-  separately from code deploys. Other grants with Workers Routes Write must list zone patterns in
+  separately from code deploys. Cloud Agent Next keeps it on `kiloapps.ai` and `kilosessions.ai`, the zones of its
+  custom domains and its one zone route. Other grants with Workers Routes Write must list zone patterns in
   `intendedRoutes`. A direct dispatch of `deploy-workers.yml` off `main`, or a redeploy of a commit
   without `scripts/ci/`, needs the legacy `secret` source.
 - **cloud-agent-next's two tokens.** Its runtime preparation can wait up to 45 minutes for the
   runtime handoff, so it gets a token of its own (revoked right after it) and read-only R2
-  credentials, and the job mints its deploy token after the wait. Only the runtime publisher's
-  credentials can write.
+  credentials, and the job mints its deploy token after the wait. Both mints run under
+  `ci-deploy-cloud-agent-next` in sequence, so that policy holds one active token at a time.
+  Only the runtime publisher's credentials can write.
 - **The catalog index, for Igor.** The Vectorize upsert moved out of `catalog-merge` into
   `catalog-index-sts`, which runs after `catalog-merge` passed, so a failed upsert fails
   `catalog-index-sts`, not the required `catalog-merge` check. `catalog-index-sts` binds

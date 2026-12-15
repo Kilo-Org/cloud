@@ -66,7 +66,8 @@ jobs:
       inputs.worker != 'uts' &&
       inputs.worker != 'uts-feed' &&
       inputs.worker != 'audit-relay' &&
-      inputs.worker != 'internal-read-proxy'
+      inputs.worker != 'internal-read-proxy' &&
+      inputs.worker != 'cloud-agent-next'
     # The called job keeps deploy-workers.yml's existing STS identity and environment.
     uses: ./.github/workflows/deploy-workers.yml
     permissions:
@@ -96,7 +97,7 @@ jobs:
       pinned_version_id: ${{ inputs.version_id }}
       pinned_reason: ${{ inputs.reason }}
 
-  # sts, uts, uts-feed, audit-relay and internal-read-proxy deploy under their own STS policies,
+  # sts, uts, uts-feed, audit-relay, internal-read-proxy and cloud-agent-next deploy under their own STS policies,
   # whose tokens are scoped to one
   # script tag and which deploy-workers.yml's shared identity cannot mint. Each pin takes the
   # same shared Worker deploy lock as the deploy-workers.yml call, so only one production deploy
@@ -153,6 +154,21 @@ jobs:
       cancel-in-progress: false
       queue: max
     uses: ./.github/workflows/deploy-internal-read-proxy.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    with:
+      pinned_version_id: ${{ inputs.version_id }}
+      pinned_reason: ${{ inputs.reason }}
+
+  deploy-cloud-agent-next:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'cloud-agent-next'
+    concurrency:
+      group: deploy-workers-production
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/deploy-cloud-agent-next.yml
     permissions:
       contents: read
       actions: read

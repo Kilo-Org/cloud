@@ -524,7 +524,7 @@ async function fixture(environment: StsEnvironment): Promise<{
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment,
-    audience: STS_ISSUER,
+    audiences: [STS_ISSUER],
     fetch: providerFetch([github]).fetch,
   });
   return { verify: async body => verifier.verify(await signToken(github, body)) };

@@ -11,7 +11,10 @@ name: STS deployment watch
 # vars.STS_WATCH_ROUTES_DOMAINS_ENABLED (default unset/false): they run only after the watch
 # token gains Workers Routes Read and Workers Custom Domains Read and that variable is flipped
 # to `true`, so scheduled runs keep passing until then; the script-tag check always runs on the
-# existing Workers Scripts Read scope. Every enabled check fails closed: a Cloudflare read
+# existing Workers Scripts Read scope. The dedicated STS zone (services/sts README, "Dedicated
+# STS zone cutover", https://github.com/Kilo-Org/cloud/blob/main/services/sts/README.md#dedicated-sts-zone-cutover-runbook)
+# joins as a second target only when both vars.STS_WATCH_DEDICATED_HOSTNAME and
+# vars.STS_WATCH_DEDICATED_ZONE_ID are set; exactly one set fails the run. Every enabled check fails closed: a Cloudflare read
 # error fails the run, and health pages the outage. Its token and webhook must not come from the STS
 # deployment it monitors: STS cannot report a replacement of itself. The minting
 # credential STS holds can delete or roll this job's Cloudflare token, so a run that cannot check
@@ -60,6 +63,8 @@ jobs:
           STS_WATCH_ROUTES_DOMAINS_ENABLED: ${{ vars.STS_WATCH_ROUTES_DOMAINS_ENABLED }}
           STS_WATCH_ALLOWED_TOKEN_IDS: ${{ vars.STS_WATCH_ALLOWED_TOKEN_IDS }}
           STS_WATCH_ZONE_ID: ${{ vars.STS_WATCH_ZONE_ID }}
+          STS_WATCH_DEDICATED_HOSTNAME: ${{ vars.STS_WATCH_DEDICATED_HOSTNAME }}
+          STS_WATCH_DEDICATED_ZONE_ID: ${{ vars.STS_WATCH_DEDICATED_ZONE_ID }}
           STS_WATCH_EXPECTED_SCRIPT_TAG: ${{ vars.STS_WATCH_EXPECTED_SCRIPT_TAG }}
         run: node scripts/sts-deployment-watch.mjs watch
 

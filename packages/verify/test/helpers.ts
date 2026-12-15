@@ -25,6 +25,7 @@ export const SESSION_SCOPE = 'session-ingest:session.manage';
 /** Registered for UTS tokens, but no PAT may carry it. */
 export const NO_PAT_SCOPE = 'session-ingest:admin.read';
 export const STS_ISSUER = 'https://sts.test';
+export const STS_SECONDARY_ISSUER = 'https://sts-secondary.test';
 export const UTS_ISSUER = 'https://uts.test';
 export const RESOURCE_METADATA = 'https://session-ingest.test/.well-known/oauth-protected-resource';
 
@@ -434,6 +435,7 @@ export async function harness(
     botKeys?: BotKeyConfig;
     bootstrap?: boolean;
     environment?: AcceptedEnvironment;
+    stsAdditionalIssuers?: readonly string[];
   } = {}
 ): Promise<Harness> {
   noJitter();
@@ -449,7 +451,12 @@ export async function harness(
     audience: AUDIENCE,
     environment: options.environment ?? 'production',
     resourceMetadataUrl: RESOURCE_METADATA,
-    sts: { issuer: STS_ISSUER, jwks: stsJwks.source, scopeRegistry: STS_REGISTRY },
+    sts: {
+      issuer: STS_ISSUER,
+      additionalIssuers: options.stsAdditionalIssuers,
+      jwks: stsJwks.source,
+      scopeRegistry: STS_REGISTRY,
+    },
     uts: {
       issuer: UTS_ISSUER,
       jwks: utsJwks.source,

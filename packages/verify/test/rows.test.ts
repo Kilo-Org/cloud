@@ -14,6 +14,8 @@ import {
   SCOPE,
   SESSION_SCOPE,
   STS_ISSUER,
+  STS_REGISTRY,
+  STS_SECONDARY_ISSUER,
   UTS_ISSUER,
   UTS_REGISTRY,
   bearer,
@@ -256,6 +258,81 @@ describe('row 3: issuer is an exact match and the key comes from that issuer set
     );
     check(result, invalid('not_token_key'));
     expect(h.utsJwks.calls).toBe(0);
+  });
+});
+
+describe('row 3 with a secondary STS issuer', () => {
+  it('verifies a token naming the secondary STS iss, and still verifies the primary', async () => {
+    const dual = await harness({ stsAdditionalIssuers: [STS_SECONDARY_ISSUER] });
+    const route: Route = { issuer: 'sts', scope: SCOPE };
+    check(
+      await dual.verifier.verify(
+        bearer(await sign(dual.sts, stsClaims({ iss: STS_SECONDARY_ISSUER }))),
+        route,
+        dual.ctx
+      ),
+      OK
+    );
+    check(
+      await dual.verifier.verify(bearer(await sign(dual.sts, stsClaims())), route, dual.ctx),
+      OK
+    );
+  });
+
+  it('refuses a third issuer that is neither the primary nor the secondary', async () => {
+    const dual = await harness({ stsAdditionalIssuers: [STS_SECONDARY_ISSUER] });
+    const result = await dual.verifier.verify(
+      bearer(await sign(dual.sts, stsClaims({ iss: 'https://sts-third.test' }))),
+      { issuer: 'sts', scope: SCOPE },
+      dual.ctx
+    );
+    check(result, invalid('issuer'));
+  });
+
+  it('refuses a secondary STS iss on a UTS route as the wrong issuer for the route', async () => {
+    const dual = await harness({ stsAdditionalIssuers: [STS_SECONDARY_ISSUER] });
+    const result = await dual.verifier.verify(
+      bearer(await sign(dual.sts, stsClaims({ iss: STS_SECONDARY_ISSUER }))),
+      { issuer: 'uts', scope: SCOPE },
+      dual.ctx
+    );
+    check(result, invalid('issuer_per_route'));
+    expect(dual.utsJwks.calls).toBe(0);
+  });
+
+  it.each([
+    ['an entry equal to the STS issuer', [STS_ISSUER]],
+    ['an entry equal to the UTS issuer', [UTS_ISSUER]],
+    ['a repeated entry', [STS_SECONDARY_ISSUER, STS_SECONDARY_ISSUER]],
+    ['three entries', [STS_SECONDARY_ISSUER, 'https://sts-third.test', 'https://sts-fourth.test']],
+    ['an http entry on a public host', ['http://sts-secondary.test']],
+    ['an entry with a trailing slash', [`${STS_SECONDARY_ISSUER}/`]],
+    ['an entry with a path', [`${STS_SECONDARY_ISSUER}/token`]],
+    ['an entry with a query', [`${STS_SECONDARY_ISSUER}?x=1`]],
+    ['an entry with a fragment', [`${STS_SECONDARY_ISSUER}#x`]],
+    ['an entry with userinfo', ['https://user@sts-secondary.test']],
+    ['an entry with the explicit default port', ['https://sts-secondary.test:443']],
+    ['an entry with a trailing-dot host', ['https://sts-secondary.test.']],
+  ])('throws at createVerifier for %s', (_name, additionalIssuers) => {
+    expect(() =>
+      createVerifier({
+        audience: AUDIENCE,
+        environment: 'production',
+        resourceMetadataUrl: RESOURCE_METADATA,
+        sts: {
+          issuer: STS_ISSUER,
+          additionalIssuers,
+          jwks: h.stsJwks.source,
+          scopeRegistry: STS_REGISTRY,
+        },
+        uts: {
+          issuer: UTS_ISSUER,
+          jwks: h.utsJwks.source,
+          scopeRegistry: UTS_REGISTRY,
+          revocation: h.feed.source,
+        },
+      })
+    ).toThrow();
   });
 });
 

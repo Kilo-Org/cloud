@@ -238,6 +238,37 @@ To go from a log line to the code, search the folder for the `diagnosticEvent` v
 
 Helper modules such as `notifications.ts`, `accepted-handles.ts` and `scope-handle-*.ts` are not in the table. Search the folder for their messages. Tests that need the DO's private fields use `test/integration/helpers/sandbox-seams.ts`.
 
+### AWS BYOC EC2 Teardown
+
+`src/sandbox-control/aws-ec2-lifecycle.ts` stops, terminates and deletes the volumes of one EC2
+workspace. The environment-builder VM uses the same controller, so its teardown reports the same
+events. The teardown is re-driven by later alarm passes, so each event below is written once per
+step transition, not once per pass. They are Worker records with `logTag: sandbox_control` and the
+field `sandboxId`, because the provider call can run outside the DO log context. Filter on
+`diagnosticEvent` to read one series.
+
+Every event carries `sandboxId`, `generation`, `step`, `outcome`, `vmState` and `volumeCount` when
+the step observed them. `volumeCount` is the instance's block device count before the
+generation-volume step, and the count of volumes tagged for the generation at and after it. No
+account, instance or volume id is logged. An unchanged observation on a later pass writes nothing;
+the line written when it changes carries `occurrences` for the closed observation. A line with
+`occurrences` is a closing summary, not a new request or skip; exclude it when counting volume
+events.
+
+| Event | Steps | Answers |
+|---|---|---|
+| `aws_ec2_workspace_retained` | `retain` | Did this stop keep a disk instead of terminating it, and how big is it? `diskSizeGiB` is the pinned root size. Distinct `sandboxId`+`generation` pairs in a time window are a historical count of generations that entered `retained`, not current inventory: a resumed and stopped generation logs again, and a later destroyed disk stays in the window. Subtract pairs with a later `aws_ec2_destroy_finished` to drop destroyed disks. |
+| `aws_ec2_terminate_requested` | `terminate` | Did we ask AWS to terminate the instance, or is the teardown stuck before that? |
+| `aws_ec2_terminate_observed` | `terminate` | Did this pass see the instance as terminated? A missing line does not prove the termination failed: if the instance disappears between passes, `aws_ec2_destroy_pending` may show `instance_absent` while the absence settles, and `aws_ec2_destroy_finished` confirms the disk and record are gone. |
+| `aws_ec2_volume_delete` | `volume_delete` | What did this pass ask for each volume: `outcome=requested` after a successful `DeleteVolume` call (which also treats `InvalidVolume.NotFound` as success), or `outcome=skipped` with `reason=attached` (another instance still holds it) or `reason=not_available` (not `available` yet), plus `volumeState`? Events are keyed per volume without logging its id, so two volumes with the same state each write a line and a repeated listing writes nothing. |
+| `aws_ec2_destroy_pending` | `egress_revoke`, `terminate`, `instance_absent`, `volume_delete`, `root_volume` | Where is the destroy waiting now? A step that never advances is the leak or the stuck teardown. |
+| `aws_ec2_destroy_finished` | `destroy` | Did the instance, every generation volume and the workspace record actually go away? |
+| `aws_ec2_teardown_error` | `find_instance`, `verify_root`, `stop`, `read_clean_stop`, `delete_launch`, `terminate`, `delete_clean_stop`, `list_volumes`, `volume_delete`, `root_volume` | Did AWS reject a teardown step? It carries `statusCode` (omitted when AWS did not answer with an error status, for example a transport failure) and the AWS `errorCode`. An ownership mismatch or another guard failure of our own is not reported here, although the AWS read that produced the instance still is. |
+
+`aws_ec2_workspace_retained` and `aws_ec2_destroy_finished` answer the provider question. The
+`retained_workspace_release_*` events in `workspace-teardown.ts` answer the policy question that
+reuses this teardown, so a release shows both.
+
 ## Interpreting Common States
 
 - Worker queueing succeeds, but no wrapper logs appear:

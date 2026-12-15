@@ -95,7 +95,12 @@ test('cold restore leaves the toolcache empty for setup-node', t => {
 test('restore skips unsupported versions, platforms and architectures', t => {
   const { workspace, toolCache } = fixture(t);
   const options = { workspace, toolCache, ...TARGET };
-  for (const override of [{ checksums: {} }, { platform: 'darwin' }, { arch: 's390x' }, { toolCache: '' }]) {
+  for (const override of [
+    { checksums: {} },
+    { platform: 'darwin' },
+    { arch: 's390x' },
+    { toolCache: '' },
+  ]) {
     assert.deepEqual(restoreNodeToolcache({ ...options, ...override }), { status: 'skip' });
   }
   assert.deepEqual(readdirSync(toolCache), []);

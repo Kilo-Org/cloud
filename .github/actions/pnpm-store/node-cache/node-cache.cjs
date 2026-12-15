@@ -62,7 +62,7 @@ const readRegularFile = (filePath, stat = lstatSync(filePath, { throwIfNoEntry: 
     if (!opened.isFile() || opened.size > MAX_ARCHIVE_BYTES) return null;
 
     const bytes = Buffer.allocUnsafe(opened.size);
-    for (let offset = 0; offset < bytes.length; ) {
+    for (let offset = 0; offset < bytes.length;) {
       const count = readSync(fd, bytes, offset, bytes.length - offset, null);
       if (count === 0) return null;
       offset += count;

@@ -34,7 +34,11 @@ describe('guardrailSettings', () => {
       status: 'ready',
       detectors: [
         { detector: 'injection_attack', action: 'block' },
-        { detector: 'pii', action: 'log', pii_entities: ['pii', 'secrets'] },
+        {
+          detector: 'pii',
+          action: 'log',
+          pii_groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+        },
         { detector: 'keyword_detector', action: 'block', banned_keyword_count: 2 },
         { detector: 'topic_detector', action: 'log', topic_count: 1 },
         { detector: 'policy_violation', action: 'block', policy_format: 'text' },

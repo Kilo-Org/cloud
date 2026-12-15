@@ -2,10 +2,9 @@
 
 import { useId, type ReactNode } from 'react';
 import {
-  ENKRYPT_CONFIGURABLE_PII_ENTITIES,
-  type EnkryptConfigurablePiiEntity,
+  ENKRYPT_PII_GROUPS,
   type EnkryptDetectorId,
-  type EnkryptPiiEntity,
+  type EnkryptPiiGroup,
 } from '@kilocode/db/schema-types';
 import { ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -66,17 +65,19 @@ export const DETECTOR_DETAILS: Record<EnkryptDetectorId, DetectorDetails> = {
   },
 };
 
-export const PII_ENTITY_DETAILS: Record<EnkryptPiiEntity, { label: string; description: string }> =
-  {
-    pii: { label: 'Personal data', description: 'Names, email addresses, phone numbers.' },
-    secrets: {
-      label: 'Credentials and secrets',
-      description:
-        'API keys, access tokens, private keys and recovery codes. Standalone passwords are excluded.',
-    },
-    ip_address: { label: 'IP addresses', description: 'IPv4 and IPv6 addresses.' },
-    url: { label: 'URLs', description: 'Web addresses.' },
-  };
+export const PII_GROUP_DETAILS: Record<EnkryptPiiGroup, DetectorDetails> = {
+  api_key: { label: 'API keys', description: 'API keys, access tokens and AWS secret keys.' },
+  credentials: {
+    label: 'Credentials',
+    description:
+      'Private keys, recovery codes and database connection strings. Standalone passwords are excluded.',
+  },
+  personal_info: {
+    label: 'Personal information',
+    description: 'First and last names.',
+  },
+  contact_info: { label: 'Contact information', description: 'Email addresses and phone numbers.' },
+};
 
 type DetectorChoice = 'off' | 'log' | 'block';
 
@@ -256,23 +257,25 @@ function DetectorOptions({
     case 'pii':
       return (
         <OptionsPanel>
-          <PiiEntitiesField
-            entities={detectors.pii.entities}
-            error={issueAt(issues, 'pii.entities')}
-            onChange={entities => onUpdate(id, { entities })}
+          <PiiGroupsField
+            groups={detectors.pii.groups}
+            error={issueAt(issues, 'pii.groups')}
+            onChange={groups => onUpdate(id, { groups })}
           />
           <p className="text-muted-foreground text-sm">
             Detection is best effort: Enkrypt misses some personal data and credentials, and can
             flag identifiers in source code, so Block may reject ordinary coding requests. Try Log
             only first.
-            {detectors.pii.action === 'block' && detectors.pii.entities.includes('secrets') && (
-              <>
-                {' '}
-                Once Enkrypt detects credentials, for example in a tool result that read a .env
-                file, Block stops every request that still carries them until that message is
-                reverted.
-              </>
-            )}
+            {detectors.pii.action === 'block' &&
+              (detectors.pii.groups.includes('api_key') ||
+                detectors.pii.groups.includes('credentials')) && (
+                <>
+                  {' '}
+                  Once Enkrypt detects an API key or credential, for example in a tool result that
+                  read a .env file, Block stops every request that still carries it until that
+                  message is reverted.
+                </>
+              )}
           </p>
         </OptionsPanel>
       );
@@ -285,36 +288,36 @@ function OptionsPanel({ children }: { children: ReactNode }) {
   return <div className="bg-muted/40 grid gap-4 rounded-md p-3">{children}</div>;
 }
 
-function PiiEntitiesField({
-  entities,
+function PiiGroupsField({
+  groups,
   error,
   onChange,
 }: {
-  entities: EnkryptPiiEntity[];
+  groups: EnkryptPiiGroup[];
   error: string | undefined;
-  onChange: (entities: EnkryptPiiEntity[]) => void;
+  onChange: (groups: EnkryptPiiGroup[]) => void;
 }) {
   const fieldId = useId();
-  const toggleEntity = (entity: EnkryptConfigurablePiiEntity, checked: boolean) =>
-    onChange(checked ? [...entities, entity] : entities.filter(selected => selected !== entity));
+  const toggleGroup = (group: EnkryptPiiGroup, checked: boolean) =>
+    onChange(checked ? [...groups, group] : groups.filter(selected => selected !== group));
 
   return (
     <fieldset className="grid gap-3" aria-describedby={error ? `${fieldId}-error` : undefined}>
       <legend className="mb-3 text-sm font-medium">Data to detect</legend>
       <div className="grid gap-3 sm:grid-cols-2">
-        {ENKRYPT_CONFIGURABLE_PII_ENTITIES.map(entity => (
-          <div key={entity} className="flex items-start gap-3">
+        {ENKRYPT_PII_GROUPS.map(group => (
+          <div key={group} className="flex items-start gap-3">
             <Checkbox
-              id={`${fieldId}-${entity}`}
+              id={`${fieldId}-${group}`}
               className="mt-0.5"
-              checked={entities.includes(entity)}
-              aria-describedby={`${fieldId}-${entity}-description`}
-              onCheckedChange={checked => toggleEntity(entity, checked)}
+              checked={groups.includes(group)}
+              aria-describedby={`${fieldId}-${group}-description`}
+              onCheckedChange={checked => toggleGroup(group, checked)}
             />
             <div className="grid gap-1">
-              <Label htmlFor={`${fieldId}-${entity}`}>{PII_ENTITY_DETAILS[entity].label}</Label>
-              <p id={`${fieldId}-${entity}-description`} className="text-muted-foreground text-sm">
-                {PII_ENTITY_DETAILS[entity].description}
+              <Label htmlFor={`${fieldId}-${group}`}>{PII_GROUP_DETAILS[group].label}</Label>
+              <p id={`${fieldId}-${group}-description`} className="text-muted-foreground text-sm">
+                {PII_GROUP_DETAILS[group].description}
               </p>
             </div>
           </div>

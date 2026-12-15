@@ -10,13 +10,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
-import { DetectorCard } from './guardrails-detector-editor';
+import { DetectorCard, PiiGroupsField } from './guardrails-detector-editor';
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
+vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
@@ -89,5 +90,29 @@ describe('DetectorCard options body', () => {
     );
 
     expect(painted).toEqual(['View', 'SegmentedControl']);
+  });
+});
+
+describe('PiiGroupsField', () => {
+  it('renders the four native groups as separate chips', () => {
+    act(() => {
+      renderer = TestRenderer.create(
+        createElement(PiiGroupsField, {
+          groups: ['api_key', 'credentials'],
+          disabled: false,
+          onToggle: () => undefined,
+        })
+      );
+    });
+    if (!renderer) {
+      throw new Error('Missing PII group renderer');
+    }
+    const chips = renderer.root.findAllByType('FilterChip');
+    expect(chips.map(chip => [chip.props.label, chip.props.selected])).toEqual([
+      ['api_key', true],
+      ['credentials', true],
+      ['personal_info', false],
+      ['contact_info', false],
+    ]);
   });
 });

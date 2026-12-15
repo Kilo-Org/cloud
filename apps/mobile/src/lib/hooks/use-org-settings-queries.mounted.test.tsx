@@ -161,7 +161,7 @@ describe("organization settings refusal toasts — the localization hook's contr
       enabled: false,
       detectors: {
         injection_attack: { enabled: false, action: 'block' },
-        pii: { enabled: false, action: 'block', entities: [] },
+        pii: { enabled: false, action: 'log', groups: ['api_key', 'credentials'] },
         keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
         topic_detector: { enabled: false, topic: [] },
         policy_violation: {
@@ -229,7 +229,7 @@ describe('organization settings saves refresh the audit log', () => {
       enabled: false,
       detectors: {
         injection_attack: { enabled: false, action: 'block' },
-        pii: { enabled: false, action: 'block', entities: [] },
+        pii: { enabled: false, action: 'log', groups: ['api_key', 'credentials'] },
         keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
         topic_detector: { enabled: false, topic: [] },
         policy_violation: {

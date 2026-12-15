@@ -65,7 +65,7 @@ describe('resolveEnkryptInputGuardrail', () => {
   it('uses the saved configurable detectors and scans tool results even if a save turned them off', () => {
     const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.action = 'block';
-    detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
+    detectors.pii = { enabled: true, action: 'block', groups: ['personal_info', 'credentials'] };
 
     expect(
       resolve({
@@ -78,7 +78,7 @@ describe('resolveEnkryptInputGuardrail', () => {
         pii: {
           enabled: true,
           entities: [],
-          groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+          groups: ['personal_info', 'credentials'],
           exclude: ['password'],
         },
       },
@@ -86,9 +86,9 @@ describe('resolveEnkryptInputGuardrail', () => {
     });
   });
 
-  it('blocks on PII detection set to block, sending only the selectable entities', () => {
+  it('blocks on PII detection with the recommended groups and exclusions', () => {
     const detectors = createDefaultEnkryptInputDetectors();
-    detectors.pii = { enabled: true, action: 'block', entities: ['secrets', 'ip_address', 'url'] };
+    detectors.pii = { enabled: true, action: 'block', groups: ['api_key', 'credentials'] };
 
     const config = resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
     expect(config).toEqual({
@@ -126,14 +126,13 @@ describe('resolveEnkryptInputGuardrail', () => {
     });
   });
 
-  it('does not scan for PII when only entities that are no longer offered were saved', () => {
-    const detectors = createDefaultEnkryptInputDetectors();
-    detectors.pii = { enabled: true, action: 'block', entities: ['ip_address', 'url'] };
-
+  it('requires a new selection instead of guessing groups for legacy PII settings', () => {
+    const detectors = {
+      ...createDefaultEnkryptInputDetectors(),
+      pii: { enabled: true, action: 'block', entities: ['secrets'] },
+    };
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toEqual({
-      status: 'ready',
-      detectors: { injection_attack: { enabled: true, need_explanation: false } },
-      blockingDetectors: [],
+      status: 'invalid',
     });
   });
 
@@ -150,7 +149,7 @@ describe('resolveEnkryptInputGuardrail', () => {
   it('scans log only PII detection in the log only call, never the blocking one', () => {
     const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.action = 'block';
-    detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
+    detectors.pii = { enabled: true, action: 'log', groups: ['contact_info'] };
     const config = resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
     if (config?.status !== 'ready') throw new Error('Expected a ready guardrail');
 
@@ -167,8 +166,7 @@ describe('resolveEnkryptInputGuardrail', () => {
         pii: {
           enabled: true,
           entities: [],
-          groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
-          exclude: ['password'],
+          groups: ['contact_info'],
         },
       },
     });

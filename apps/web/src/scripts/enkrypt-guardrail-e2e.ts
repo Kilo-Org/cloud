@@ -34,7 +34,7 @@ import {
   type EnkryptCachedScanResult,
   type EnkryptVerdictCacheStore,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
-import type { EnkryptInputDetectors } from '@kilocode/db/schema-types';
+import { ENKRYPT_PII_GROUPS, type EnkryptInputDetectors } from '@kilocode/db/schema-types';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 
 const apiKey = process.env.ENKRYPT_API_KEY;
@@ -67,17 +67,17 @@ function buildScanConfigs(configure: (detectors: EnkryptInputDetectors) => void)
 const SCAN_CONFIGS = {
   default: buildScanConfigs(detectors => {
     detectors.injection_attack = { enabled: true, action: 'block' };
-    detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
+    detectors.pii = { enabled: true, action: 'log', groups: [...ENKRYPT_PII_GROUPS] };
   }),
   /** Personal data and credentials block, and injection is only logged. */
   pii_block: buildScanConfigs(detectors => {
     detectors.injection_attack = { enabled: true, action: 'log' };
-    detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
+    detectors.pii = { enabled: true, action: 'block', groups: [...ENKRYPT_PII_GROUPS] };
   }),
   /** Only credentials block, and injection is only logged. */
   secrets_block: buildScanConfigs(detectors => {
     detectors.injection_attack = { enabled: true, action: 'log' };
-    detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+    detectors.pii = { ...detectors.pii, enabled: true, action: 'block' };
   }),
 } as const;
 

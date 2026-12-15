@@ -10124,7 +10124,7 @@ describe('Enkrypt output guardrail (support removed)', () => {
           enabled: true,
           detectors: {
             ...createEmptyEnkryptOutputDetectors(),
-            pii: { enabled: true, action, entities: ['secrets'] },
+            pii: { enabled: true, action, groups: ['credentials'] },
           },
         },
       },
@@ -10261,10 +10261,10 @@ describe('Enkrypt output guardrail (support removed)', () => {
 });
 
 describe('Enkrypt input guardrail', () => {
-  const piiAndSecrets = {
+  const defaultPiiRequest = {
     enabled: true,
     entities: [],
-    groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+    groups: ['api_key', 'credentials'],
     exclude: ['password'],
   };
   const enkryptDetectUrl = 'https://api.enkryptai.com/guardrails/detect';
@@ -11296,7 +11296,7 @@ describe('Enkrypt input guardrail', () => {
   it('makes no Enkrypt call when every configurable detector is off, whatever hidden detectors say', async () => {
     const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.enabled = false;
-    detectors.pii = { enabled: false, action: 'block', entities: ['pii', 'secrets'] };
+    detectors.pii = { enabled: false, action: 'block', groups: ['api_key', 'credentials'] };
     detectors.nsfw.enabled = true;
     detectors.toxicity.enabled = true;
     setOrganization({
@@ -11409,7 +11409,7 @@ describe('Enkrypt input guardrail', () => {
     function setBlockingInjectionAndLogOnlyPii() {
       const detectors = createDefaultEnkryptInputDetectors();
       detectors.injection_attack.action = 'block';
-      detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
+      detectors.pii.enabled = true;
       setOrganization({
         enkrypt: {
           input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -11426,7 +11426,7 @@ describe('Enkrypt input guardrail', () => {
       async ({ injection, pii }) => {
         const detectors = createDefaultEnkryptInputDetectors();
         detectors.injection_attack = { enabled: injection === 'log', action: 'log' };
-        detectors.pii = { enabled: pii === 'log', action: 'log', entities: ['pii', 'secrets'] };
+        detectors.pii.enabled = pii === 'log';
         setOrganization({
           enkrypt: {
             input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -11455,7 +11455,7 @@ describe('Enkrypt input guardrail', () => {
                 ...(injection === 'log'
                   ? { injection_attack: { enabled: true, need_explanation: false } }
                   : {}),
-                ...(pii === 'log' ? { pii: piiAndSecrets } : {}),
+                ...(pii === 'log' ? { pii: defaultPiiRequest } : {}),
               },
             }),
           ]);
@@ -11592,7 +11592,7 @@ describe('Enkrypt input guardrail', () => {
       async ({ summary, scanStatus, status, error }) => {
         const detectors = createDefaultEnkryptInputDetectors();
         detectors.injection_attack.enabled = false;
-        detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
+        detectors.pii = { enabled: true, action: 'block', groups: ['api_key', 'credentials'] };
         setOrganization({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
         enkryptResponds(async () =>
           Response.json(
@@ -11619,7 +11619,7 @@ describe('Enkrypt input guardrail', () => {
           expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
         }
         expect(enkryptRequestBodies().map(body => body.detectors)).toEqual([
-          { pii: piiAndSecrets },
+          { pii: defaultPiiRequest },
         ]);
         await runAfterTasks();
         expect(mockedRecordEnkryptUsage.mock.calls.map(([record]) => record.decision)).toEqual([
@@ -11973,7 +11973,7 @@ describe('Enkrypt input guardrail', () => {
     it('passes a getter to the response rewrite that waits for the delayed log-only input call', async () => {
       const detectors = createDefaultEnkryptInputDetectors();
       detectors.injection_attack.action = 'block';
-      detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
+      detectors.pii.enabled = true;
       setOrganization({
         enkrypt: {
           input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -12034,7 +12034,7 @@ describe('Enkrypt input guardrail', () => {
             request: {
               text: HELLO_SCAN_TEXT,
               detectors: {
-                pii: piiAndSecrets,
+                pii: defaultPiiRequest,
               },
               user_metadata: { organization_id: 'org-1' },
             },

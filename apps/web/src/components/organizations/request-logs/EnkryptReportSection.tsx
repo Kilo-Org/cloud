@@ -9,7 +9,7 @@ import {
   type EnkryptToolScanReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { Fragment, type ReactNode } from 'react';
-import { PII_ENTITY_DETAILS } from '@/components/organizations/guardrails/EnkryptDetectorList';
+import { PII_GROUP_DETAILS } from '@/components/organizations/guardrails/EnkryptDetectorList';
 import { DetailGrid, DetailSection, ToneBadge, yesNo, type DetailItem } from './detail-primitives';
 import { detectorLabel } from './enkrypt-usage-labels';
 import { ABSENT, formatCount, formatDurationMs } from './format';
@@ -19,6 +19,16 @@ type Verdict = EnkryptGuardrailReport['verdict'];
 type Scan = EnkryptInputScanReport | EnkryptOutputScanReport;
 type Settings = NonNullable<EnkryptGuardrailReport['settings']>;
 type DetectorSetting = Settings['detectors'][number];
+
+const ARCHIVED_PII_ENTITY_LABELS: Record<
+  NonNullable<DetectorSetting['pii_entities']>[number],
+  string
+> = {
+  pii: 'Personal data',
+  secrets: 'Credentials and secrets',
+  ip_address: 'IP addresses',
+  url: 'URLs',
+};
 
 const VERDICTS: Record<Verdict, { label: string; tone: StepTone }> = {
   skip: { label: 'Not gated', tone: 'skipped' },
@@ -80,8 +90,11 @@ const NOT_SCANNED_REASON_LABELS: Record<
 };
 
 function detectorNote(setting: DetectorSetting): string | null {
+  if (setting.pii_groups) {
+    return setting.pii_groups.map(group => PII_GROUP_DETAILS[group].label).join(', ');
+  }
   if (setting.pii_entities) {
-    return setting.pii_entities.map(entity => PII_ENTITY_DETAILS[entity].label).join(', ');
+    return setting.pii_entities.map(entity => ARCHIVED_PII_ENTITY_LABELS[entity]).join(', ');
   }
   if (setting.banned_keyword_count !== undefined) {
     return `${setting.banned_keyword_count} keywords`;

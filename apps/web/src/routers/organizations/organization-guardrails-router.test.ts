@@ -41,7 +41,7 @@ function savedConfig() {
     policy_text: 'Never share customer records.',
     rules: [],
   };
-  detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
+  detectors.pii = { enabled: true, action: 'block', groups: ['api_key', 'credentials'] };
   return { enabled: true, group_id: null, detectors };
 }
 
@@ -88,7 +88,7 @@ async function createGuardrailsOrganization(name: string) {
 
 function requestedOutput(enabled: boolean) {
   const detectors = createEmptyEnkryptOutputDetectors();
-  detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+  detectors.pii = { enabled: true, action: 'block', groups: ['credentials'] };
   return { enabled, detectors };
 }
 
@@ -383,25 +383,27 @@ describe('organization guardrails router', () => {
     ).resolves.toMatchObject(releasedMobileFields);
   });
 
-  it('saves PII detection with its action and entities and lists it in the audit log', async () => {
+  it('saves PII detection with its action and groups and lists it in the audit log', async () => {
     const caller = await createCallerForUser(owner.id);
     const config = savedConfig();
     config.detectors.injection_attack.enabled = false;
-    config.detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
+    config.detectors.pii = { enabled: true, action: 'log', groups: ['contact_info'] };
 
     const saved = await caller.organizations.guardrails.update({
       organizationId: organization.id,
       ...config,
     });
 
-    expect(saved.detectors.pii).toEqual({ enabled: true, action: 'log', entities: ['secrets'] });
+    expect(saved.detectors.pii).toEqual({ enabled: true, action: 'log', groups: ['contact_info'] });
     await expect(
       caller.organizations.guardrails.get({ organizationId: organization.id })
     ).resolves.toMatchObject({ detectors: { pii: config.detectors.pii } });
     expect(
       (await getOrganizationById(organization.id))?.settings.enkrypt?.input_guardrail?.detectors
     ).toMatchObject({ pii: config.detectors.pii });
-    expect(await latestAuditMessage(organization.id)).toContain('detectors: pii (log, secrets)');
+    expect(await latestAuditMessage(organization.id)).toContain(
+      'detectors: pii (log, contact_info)'
+    );
   });
 
   it('counts PII detection as a turned-on detector', async () => {
@@ -414,33 +416,20 @@ describe('organization guardrails router', () => {
     ).resolves.toMatchObject({ enabled: true });
   });
 
-  it.each([
-    ['ip_address', ['ip_address']],
-    ['url', ['pii', 'url']],
-  ] as const)('rejects the PII entity %s', async (_name, entities) => {
+  it('rejects enabled PII detection with no group', async () => {
     const caller = await createCallerForUser(owner.id);
     const config = savedConfig();
-    config.detectors.pii = { enabled: true, action: 'block', entities: [...entities] };
-
-    await expect(
-      caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
-    ).rejects.toThrow('Select personal data, credentials, or both.');
-  });
-
-  it('rejects enabled PII detection with no entity', async () => {
-    const caller = await createCallerForUser(owner.id);
-    const config = savedConfig();
-    config.detectors.pii = { enabled: true, action: 'block', entities: [] };
+    config.detectors.pii = { enabled: true, action: 'block', groups: [] };
 
     await expect(
       caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
     ).rejects.toThrow('Select at least one type of data to detect.');
   });
 
-  it('saves disabled PII detection with no entity', async () => {
+  it('saves disabled PII detection with no group', async () => {
     const caller = await createCallerForUser(owner.id);
     const config = savedConfig();
-    config.detectors.pii = { enabled: false, action: 'block', entities: [] };
+    config.detectors.pii = { enabled: false, action: 'block', groups: [] };
 
     await expect(
       caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
@@ -507,19 +496,6 @@ describe('organization guardrails router', () => {
     );
   });
 
-  it('strips PII entities the form no longer offers from a disabled PII detector an older client resends', async () => {
-    const caller = await createCallerForUser(owner.id);
-    const config = savedConfig();
-    config.detectors.pii = { enabled: false, action: 'log', entities: ['url', 'secrets'] };
-
-    const saved = await caller.organizations.guardrails.update({
-      organizationId: organization.id,
-      ...config,
-    });
-
-    expect(saved.detectors.pii).toEqual({ enabled: false, action: 'log', entities: ['secrets'] });
-  });
-
   it('returns trimmed policy text so the saved form matches what was stored', async () => {
     const caller = await createCallerForUser(owner.id);
     const config = savedConfig();
@@ -549,7 +525,7 @@ describe('organization guardrails router', () => {
       .limit(1);
     expect(auditLog.action).toBe('organization.settings.change');
     expect(auditLog.message).toBe(
-      'Updated AI guardrails: enabled; applies to: all members; detectors: injection_attack (block), pii (block, pii/secrets)'
+      'Updated AI guardrails: enabled; applies to: all members; detectors: injection_attack (block), pii (block, api_key/credentials)'
     );
     expect(auditLog.message).not.toContain('Phoenix');
     expect(auditLog.message).not.toContain('customer records');
@@ -752,7 +728,7 @@ describe('organization guardrails router', () => {
         (await getOrganizationById(scoped.id))?.settings.enkrypt?.input_guardrail?.group_id
       ).toBe(group.id);
       expect(await latestAuditMessage(scoped.id)).toBe(
-        `Updated AI guardrails: enabled; applies to: group "Engineering" (${group.id}); detectors: injection_attack (block), pii (block, pii/secrets)`
+        `Updated AI guardrails: enabled; applies to: group "Engineering" (${group.id}); detectors: injection_attack (block), pii (block, api_key/credentials)`
       );
     });
 

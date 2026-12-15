@@ -203,6 +203,8 @@ describe('composeReplayReviewPrompt', () => {
 
       expect(replay.prompt.startsWith(template.replayPolicy.systemRole + '\n\n')).toBe(true);
       expect(replay.prompt).toContain(template.replayPolicy.subAgentGuidance!);
+      expect(replay.prompt).not.toContain('existing comments');
+      expect(replay.prompt).not.toContain('existing discussions');
       for (const directive of PROVIDER_DIRECTIVES) {
         expect(replay.prompt).not.toContain(directive);
       }
@@ -316,6 +318,81 @@ describe('composeReplayReviewPrompt', () => {
     }
   });
 
+  it('defines a retention rule and discloses truncation above the 50-finding capture limit', () => {
+    for (const councilConfig of [undefined, council]) {
+      const plan = buildCodeReviewPlan({
+        config: councilConfig ? { ...baseConfig, council: councilConfig } : baseConfig,
+        reviewType: councilConfig ? 'council' : 'standard',
+        frozenGuidance: null,
+        freeModel: false,
+      });
+      const replay = composeReplayReviewPrompt(plan, replayContext);
+
+      expect(replay.prompt).toContain(
+        'If the review has more than 50 findings, retain the 50 highest-priority findings'
+      );
+      expect(replay.prompt).toContain(
+        'order by severity (critical, warning, suggestion, nitpick), then by confidence'
+      );
+      expect(replay.prompt).toContain(
+        'State in `summary` how many lower-priority findings were omitted because of the 50-finding capture limit.'
+      );
+    }
+  });
+
+  it('keeps distinct same-line specialist findings as separate entries with original severity', () => {
+    const plan = buildCodeReviewPlan({
+      config: { ...baseConfig, council },
+      reviewType: 'council',
+      frozenGuidance: null,
+      freeModel: false,
+    });
+    const replay = composeReplayReviewPrompt(plan, replayContext);
+
+    expect(replay.prompt).toContain(
+      'Keep every distinct finding as its own structured entry with its original severity and category, even when two findings share a file and line'
+    );
+    expect(replay.prompt).toContain(
+      'Keep every distinct specialist finding as its own submission entry with its original severity and category; do not merge distinct findings that share a line.'
+    );
+    expect(replay.prompt).not.toContain('combine findings that share a file and line');
+  });
+
+  it('requires the coordinator to pass the complete review policy to every specialist', () => {
+    const policyConfig = {
+      ...baseConfig,
+      review_style: 'roast' as const,
+      focus_areas: ['security', 'documentation'],
+      custom_instructions: 'Check the auth boundary first.',
+      council,
+    } satisfies CodeReviewAgentConfig;
+    const policyGuidance: FrozenReviewGuidance = {
+      content: '# Repository policy\n\nFlag verified regressions only.',
+      used: true,
+      ref: 'main',
+      truncated: false,
+      imports: [],
+    };
+    const plan = buildCodeReviewPlan({
+      config: policyConfig,
+      reviewType: 'council',
+      frozenGuidance: policyGuidance,
+      freeModel: false,
+    });
+    const replay = composeReplayReviewPrompt(plan, replayContext);
+
+    expect(replay.prompt).toContain('Pass each specialist the sealed snapshot context');
+    expect(replay.prompt).toContain(
+      'the complete review policy from this prompt: the review style guidance, custom instructions, focus areas, the WHAT TO REVIEW or REVIEW.md instructions, and the hard constraints'
+    );
+    expect(replay.prompt).toContain('Pass this policy verbatim; do not omit or summarize it.');
+    expect(replay.prompt).toContain('ROAST MODE ACTIVATED');
+    expect(replay.prompt).toContain('Check the auth boundary first.');
+    expect(replay.prompt).toContain('Pay special attention to: security, documentation');
+    expect(replay.prompt).toContain('Flag verified regressions only.');
+    expect(replay.prompt).toContain('# REVIEW.md code review instructions');
+  });
+
   it('turns an active council replay into a coordinator that runs every specialist and submits their findings', () => {
     const plan = buildCodeReviewPlan({
       config: { ...baseConfig, model_slug: 'kilo-auto/free', council },
@@ -331,7 +408,10 @@ describe('composeReplayReviewPrompt', () => {
     );
     expect(replay.prompt).toContain('Run every specialist');
     expect(replay.prompt).toContain(
-      'Every specialist finding must appear in the submitted findings.'
+      'Keep every distinct specialist finding as its own submission entry with its original severity and category'
+    );
+    expect(replay.prompt).toContain(
+      'If the combined review has more than 50 findings, apply the retention rule below and state the omitted count in `summary`.'
     );
     expect(replay.prompt).toContain('submit_eval_review');
     for (const specialist of plan.council.specialists) {

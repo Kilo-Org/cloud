@@ -331,6 +331,7 @@ function replaySubmissionRules(): string {
 - Include \`summary\` and \`recommendation\` on every call.
 - Keep the complete payload under about 120 KB.
 - If you find no issues, submit an empty \`findings\` array and state that no issues were found in \`summary\`.
+- If the review has more than 50 findings, retain the 50 highest-priority findings: order by severity (critical, warning, suggestion, nitpick), then by confidence. State in \`summary\` how many lower-priority findings were omitted because of the 50-finding capture limit.
 - One \`submit_eval_review\` call must succeed; the evaluation captures only an accepted call, and a findings list in your final reply is not captured.
 - If the tool rejects a call, read its validation error, correct every reported problem, and resubmit. Keep corrections bounded to at most two attempts after the first rejection; never resend an unchanged rejected payload.`;
 }
@@ -382,15 +383,15 @@ ${replayLocalInspectionInstructions(context)}
 
 ## Step 2: Run every specialist
 
-Use the task tool to run every specialist listed above (${specialists.length} total: ${specialistNames}). Pass each specialist the sealed snapshot context, the base commit \`${context.baseSha}\`, the head commit \`${context.headSha}\`, the diff command, and its lens. Do not skip a specialist.
+Use the task tool to run every specialist listed above (${specialists.length} total: ${specialistNames}). Pass each specialist the sealed snapshot context, the base commit \`${context.baseSha}\`, the head commit \`${context.headSha}\`, the diff command, its lens, and the complete review policy from this prompt: the review style guidance, custom instructions, focus areas, the WHAT TO REVIEW or REVIEW.md instructions, and the hard constraints. Pass this policy verbatim; do not omit or summarize it. Do not skip a specialist.
 
 ## Step 3: Collect every specialist finding
 
-Collect each specialist's findings and preserve every finding and its severity. Do not drop a finding because another specialist reported the same line; combine findings that share a file and line when you submit them. Do not cast votes or write a council manifest.
+Collect each specialist's findings. Keep every distinct finding as its own structured entry with its original severity and category, even when two findings share a file and line; only merge reports that describe the same defect, keeping the highest severity and both rationales. Do not drop a finding because another specialist reported the same line. Do not cast votes or write a council manifest.
 
 ## Step 4: Submit the Review
 
-After every specialist reports, combine their findings into one review and call the \`submit_eval_review\` tool with the complete review. The review is complete only after one submission call succeeds. Every specialist finding must appear in the submitted findings.
+After every specialist reports, combine their findings into one review and call the \`submit_eval_review\` tool with the complete review. The review is complete only after one submission call succeeds. Keep every distinct specialist finding as its own submission entry with its original severity and category; do not merge distinct findings that share a line. If the combined review has more than 50 findings, apply the retention rule below and state the omitted count in \`summary\`.
 
 ${replaySubmissionRules()}`;
 }

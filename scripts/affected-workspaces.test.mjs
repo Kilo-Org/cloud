@@ -1043,7 +1043,9 @@ test('deleted files, manifests, and test-named closure files trigger scoped edge
     items: testFixtureItems,
     changedFiles: ['services/provider/src/__tests__/fixture.ts'],
     dependencyDirs: [],
-    references: [['services/consumer/src/a.test.ts', 'services/provider/src/__tests__/fixture', false]],
+    references: [
+      ['services/consumer/src/a.test.ts', 'services/provider/src/__tests__/fixture', false],
+    ],
     targetClosures: {
       'services/provider/src/__tests__/fixture': closure([
         'services/provider/src/__tests__/fixture.ts',

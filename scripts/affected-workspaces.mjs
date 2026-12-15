@@ -525,7 +525,10 @@ function workspaceAliasPatterns(dir) {
         if (!ref.startsWith('.')) {
           // Package-based tsconfig extends (e.g. expo/tsconfig.base) may define aliases;
           // only fail closed if we cannot inspect it under node_modules.
-          const pkgCandidate = posix.join('node_modules', ref.endsWith('.json') ? ref : `${ref}.json`);
+          const pkgCandidate = posix.join(
+            'node_modules',
+            ref.endsWith('.json') ? ref : `${ref}.json`
+          );
           if (isFile(pkgCandidate)) {
             queue.push(pkgCandidate);
             continue;

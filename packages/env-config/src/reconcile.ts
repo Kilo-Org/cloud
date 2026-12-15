@@ -6,7 +6,7 @@ import { loadManifest, type LoadedManifest, type ResolvedTarget } from './load';
 import { loadStsSecretNames, runSecretGuard, type SecretGuardViolation } from './secret-guard';
 import { spliceEnvironmentCatalog } from './adapters/docs';
 import { applyEasPlan, readEasProductionPlainVars, type EasManagedRecord } from './adapters/eas';
-import { applyGithubPlan, readGithubVariables } from './adapters/github';
+import { applyGithubPlan, readGithubVariables, validateGithubPlan } from './adapters/github';
 import type { HttpRetryOptions } from './adapters/http';
 import {
   applyVercelPlan,
@@ -143,17 +143,36 @@ export function syncTrackedFiles(options: {
 }): FileSyncChange[] {
   const changes: FileSyncChange[] = [];
   const seenDestinations = new Map<string, string>();
-  const fileBuffers = new Map<string, { original: string; current: string }>();
+  const fileBuffers = new Map<string, { writePath: string; original: string; current: string }>();
+
+  const fileIdentityKey = (absPath: string, allowMissing: boolean): string => {
+    try {
+      const stat = fs.lstatSync(absPath);
+      return `inode:${String(stat.dev)}:${String(stat.ino)}`;
+    } catch (error) {
+      if (
+        allowMissing &&
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 'ENOENT'
+      ) {
+        return `path:${absPath}`;
+      }
+      throw error;
+    }
+  };
 
   const loadBuffer = (
     absPath: string,
+    fileKey: string,
     allowMissing: boolean
-  ): { original: string; current: string } => {
-    const existing = fileBuffers.get(absPath);
+  ): { writePath: string; original: string; current: string } => {
+    const existing = fileBuffers.get(fileKey);
     if (existing) return existing;
     const text = allowMissing && !fs.existsSync(absPath) ? '' : fs.readFileSync(absPath, 'utf8');
-    const buf = { original: text, current: text };
-    fileBuffers.set(absPath, buf);
+    const buf = { writePath: absPath, original: text, current: text };
+    fileBuffers.set(fileKey, buf);
     return buf;
   };
 
@@ -162,7 +181,8 @@ export function syncTrackedFiles(options: {
     if (options.targetFilter && !options.targetFilter.has(target.id)) continue;
 
     const absPath = resolveContainedRepoPath(options.repoRoot, target.definition.wranglerPath);
-    const destKey = `${absPath}::${target.definition.wranglerEnv ?? '<root>'}`;
+    const fileKey = fileIdentityKey(absPath, false);
+    const destKey = `${fileKey}::${target.definition.wranglerEnv ?? '<root>'}`;
     const existingTarget = seenDestinations.get(destKey);
     if (existingTarget !== undefined) {
       throw new Error(
@@ -171,7 +191,7 @@ export function syncTrackedFiles(options: {
     }
     seenDestinations.set(destKey, target.id);
 
-    const buffer = loadBuffer(absPath, false);
+    const buffer = loadBuffer(absPath, fileKey, false);
     const entries = readWranglerVarEntries(buffer.current, target.definition.wranglerEnv);
     const current = new Map<string, string>();
     const nonStringKeys = new Set<string>();
@@ -220,12 +240,13 @@ export function syncTrackedFiles(options: {
 
   if (options.docsPath !== undefined) {
     const absDocs = resolveContainedRepoPath(options.repoRoot, options.docsPath);
-    if (fileBuffers.has(absDocs)) {
+    const docsKey = fileIdentityKey(absDocs, true);
+    if (fileBuffers.has(docsKey)) {
       throw new Error(
         `Docs destination '${options.docsPath}' aliases a managed Worker wrangler.jsonc file`
       );
     }
-    const buffer = loadBuffer(absDocs, true);
+    const buffer = loadBuffer(absDocs, docsKey, true);
     const updated = spliceEnvironmentCatalog(buffer.current, options.manifest);
     const changed = updated !== buffer.current;
     buffer.current = updated;
@@ -237,9 +258,9 @@ export function syncTrackedFiles(options: {
   }
 
   if (options.write) {
-    for (const [absPath, buffer] of fileBuffers.entries()) {
+    for (const buffer of fileBuffers.values()) {
       if (buffer.current !== buffer.original) {
-        fs.writeFileSync(absPath, buffer.current, 'utf8');
+        fs.writeFileSync(buffer.writePath, buffer.current, 'utf8');
       }
     }
   }
@@ -366,11 +387,14 @@ export async function reconcileRemoteTargets(options: {
     }
   }
 
-  // Command-wide conflict gate BEFORE any mutation runs.
+  // Command-wide conflict and quota gate BEFORE any mutation runs.
   if (options.apply) {
     for (const item of prepared) {
       if (item.plan.conflicts.length > 0) {
         throw new ProtectedVarConflictError(item.plan.targetId, item.plan.conflicts);
+      }
+      if (item.kind === 'github') {
+        validateGithubPlan(item.scope, item.plan);
       }
     }
 

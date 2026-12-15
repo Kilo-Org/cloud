@@ -112,11 +112,15 @@ export type EasReadResult = {
 };
 
 const LIST_QUERY = `
-query EnvironmentVariablesByAppId($appId: String!, $environment: EnvironmentVariableEnvironment) {
+query EnvironmentVariablesByAppId(
+  $appId: String!
+  $environment: EnvironmentVariableEnvironment
+  $filterNames: [String!]
+) {
   app {
     byId(appId: $appId) {
       id
-      environmentVariables(environment: $environment) {
+      environmentVariables(environment: $environment, filterNames: $filterNames) {
         id
         name
         value
@@ -358,6 +362,40 @@ export async function applyEasPlan(
         `Refusing EAS delete for '${op.key}': no eligible production-exclusive PUBLIC record found`
       );
     }
+    // Expo's deleteEnvironmentVariable(id) accepts no visibility/environment predicate.
+    // Re-verify live eligibility immediately before deleting so a record reclassified as
+    // SECRET/SENSITIVE or shared with preview/development after planning is never deleted.
+    const liveCheckRaw = await callExpoGraphql(
+      deps,
+      LIST_QUERY,
+      { appId: scope.projectId, environment: 'production', filterNames: [op.key] },
+      `re-verify '${op.key}' before delete`
+    );
+    const liveCheckParsed = EasListResponseSchema.safeParse(liveCheckRaw);
+    if (
+      !liveCheckParsed.success ||
+      safeGraphqlErrorCode(liveCheckParsed.data.errors) !== undefined
+    ) {
+      throw new Error(`Refusing EAS delete for '${op.key}': live eligibility re-check failed`);
+    }
+    const liveItem = liveCheckParsed.data.data?.app?.byId?.environmentVariables.find(
+      item => item.id === existing.id
+    );
+    const liveEnvs = (liveItem?.environments ?? []).map(e => e.toLowerCase());
+    const stillEligible =
+      liveItem !== undefined &&
+      liveItem.name === op.key &&
+      liveItem.visibility?.toUpperCase() === 'PUBLIC' &&
+      liveItem.type?.toUpperCase() === 'STRING' &&
+      liveItem.scope?.toUpperCase() === 'PROJECT' &&
+      liveEnvs.length === 1 &&
+      liveEnvs[0] === 'production';
+    if (!stillEligible) {
+      throw new Error(
+        `Refusing EAS delete for '${op.key}': record '${existing.id}' is no longer an eligible production-exclusive PUBLIC variable`
+      );
+    }
+
     const raw = await callExpoGraphql(
       deps,
       DELETE_MUTATION,

@@ -490,7 +490,7 @@ describe('EAS GraphQL adapter', () => {
       retry: { fetch: fakeFetch, sleep: async () => undefined },
     });
 
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(4);
     expect(requests[0]?.query).toContain('CreateEnvironmentVariableForApp');
     expect(requests[1]?.query).toContain('UpdateEnvironmentVariable');
     // Value-only update sends ONLY { id, value } so visibility/environments are never overwritten.
@@ -500,8 +500,56 @@ describe('EAS GraphQL adapter', () => {
         value: 'https://api.kilo.ai',
       },
     });
-    expect(requests[2]?.query).toContain('DeleteEnvironmentVariable');
-    expect(requests[2]?.variables).toEqual({ id: 'ev_4' });
+    // Pre-delete live eligibility re-check runs immediately before DeleteEnvironmentVariable.
+    expect(requests[2]?.query).toContain('EnvironmentVariablesByAppId');
+    expect(requests[2]?.variables.filterNames).toEqual(['STALE_VAR']);
+    expect(requests[3]?.query).toContain('DeleteEnvironmentVariable');
+    expect(requests[3]?.variables).toEqual({ id: 'ev_4' });
+
+    // If a record becomes SECRET or shared before delete, pre-delete re-check MUST abort before deleting.
+    let deleteMutated = false;
+    const deleteOnlyPlan = computeReconcilePlan({
+      targetId: 'eas:mobile',
+      desired: new Map([['API_BASE_URL', 'https://app.kilo.ai']]),
+      current: read.current,
+      manualKeys: new Set(),
+      skippedSecrets: read.skippedProtected,
+    });
+    await expect(
+      applyEasPlan(scope, deleteOnlyPlan, read.records, {
+        expoToken: 'expo_tok',
+        retry: {
+          fetch: async (_url, init) => {
+            const p = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+              query: string;
+            };
+            if (p.query.includes('DeleteEnvironmentVariable')) deleteMutated = true;
+            return Response.json({
+              data: {
+                app: {
+                  byId: {
+                    id: scope.projectId,
+                    environmentVariables: [
+                      {
+                        id: 'ev_4',
+                        name: 'STALE_VAR',
+                        value: null,
+                        environments: ['production'],
+                        scope: 'PROJECT',
+                        visibility: 'SECRET',
+                        type: 'STRING',
+                      },
+                    ],
+                  },
+                },
+              },
+            });
+          },
+          sleep: async () => undefined,
+        },
+      })
+    ).rejects.toThrow(/no longer an eligible/);
+    expect(deleteMutated).toBe(false);
 
     // Missing mutation acknowledgment in GraphQL response must fail instead of returning success.
     await expect(
@@ -579,6 +627,59 @@ vars:
 
     // Zero writes must have been sent to GitHub despite GitHub appearing earlier in the manifest.
     expect(mutations).toHaveLength(0);
+
+    // Phase-1 preflight must also block ALL earlier writes when a later GitHub env target exceeds the 100-var quota.
+    const quotaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-quota-preflight-'));
+    tempDirs.push(quotaDir);
+    const overQuotaVarsYaml = Array.from(
+      { length: 101 },
+      (_, i) =>
+        `  ENV_V_${String(i)}:\n    description: Var ${String(i)}\n    production: "1"\n    targets: [github:env]`
+    ).join('\n');
+    fs.writeFileSync(
+      path.join(quotaDir, 'env.yaml'),
+      `
+targets:
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_123
+  github:env:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: production
+vars:
+  VERCEL_FIRST:
+    description: Valid Vercel var appearing before over-quota GitHub env.
+    production: val
+    targets: [vercel:app]
+${overQuotaVarsYaml}
+`,
+      'utf8'
+    );
+    const quotaMutations: string[] = [];
+    const quotaManifest = loadManifest(path.join(quotaDir, 'env.yaml'));
+    await expect(
+      reconcileRemoteTargets({
+        manifest: quotaManifest,
+        repoRoot: quotaDir,
+        apply: true,
+        auth: {
+          githubToken: 'ghs_tok',
+          vercelToken: 'vc_tok',
+          retry: {
+            fetch: async (url, init) => {
+              const method = init?.method ?? 'GET';
+              if (method !== 'GET') quotaMutations.push(`${method} ${url}`);
+              if (url.includes('api.vercel.com')) return Response.json({ envs: [] });
+              return Response.json({ total_count: 0, variables: [] });
+            },
+            sleep: async () => undefined,
+          },
+        },
+      })
+    ).rejects.toThrow(/100-variable quota/);
+    expect(quotaMutations).toHaveLength(0);
   });
 
   it('round-trips dotenv values identically through BOTH Node util.parseEnv and dev/local/env-sync', () => {

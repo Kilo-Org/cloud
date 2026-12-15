@@ -138,17 +138,14 @@ function assertValidGithubVariable(name: string, value: string): void {
   }
 }
 
-export async function applyGithubPlan(
-  scope: GithubTargetScope,
-  plan: ReconcilePlan,
-  deps: GithubAdapterDeps
-): Promise<void> {
+/**
+ * Validates GitHub variable constraints and quota (500 repo / 100 env) during preflight before
+ * any target mutation executes.
+ */
+export function validateGithubPlan(scope: GithubTargetScope, plan: ReconcilePlan): void {
   if (plan.conflicts.length > 0) {
     throw new ProtectedVarConflictError(plan.targetId, plan.conflicts);
   }
-
-  // Validate final variable count against GitHub's quota (500 repo / 100 env) and validate every
-  // create and update BEFORE executing any delete so a rejected create cannot follow a delete.
   const quotaCap = scope.kind === 'github-repo' ? 500 : 100;
   const finalCount =
     plan.unchanged.length + plan.updates.length + plan.creates.length + plan.skippedManual.length;
@@ -163,6 +160,14 @@ export async function applyGithubPlan(
   for (const op of plan.creates) {
     assertValidGithubVariable(op.key, op.value);
   }
+}
+
+export async function applyGithubPlan(
+  scope: GithubTargetScope,
+  plan: ReconcilePlan,
+  deps: GithubAdapterDeps
+): Promise<void> {
+  validateGithubPlan(scope, plan);
 
   const apiBase = deps.apiBase ?? GITHUB_API_BASE;
   const baseUrl = buildBaseUrl(scope, apiBase);

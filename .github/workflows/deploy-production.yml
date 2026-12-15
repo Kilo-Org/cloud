@@ -2,14 +2,15 @@ name: Deploy to Production
 
 on:
   # A completed main CI run is the normal start: a new deployable candidate can
-  # only appear when CI turns a main push green. The hourly poll is the catch-up
-  # path when a completion event is missed, and dispatch stays manual.
+  # only appear when CI turns a main push green. The 15-minute poll is the
+  # auto-reconciler catch-up path when a completion event is missed or a
+  # transient provider outage clears (pauseable via vars.DEPLOY_RECONCILER_PAUSED).
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
   schedule:
-    - cron: '7 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -26,11 +27,13 @@ env:
 
 jobs:
   # Only a successful CI run for a canonical main push may start an automatic
-  # deploy. The hourly poll and dispatch still reach the candidate lookup.
+  # deploy. The 15-minute reconciler (unless paused via vars.DEPLOY_RECONCILER_PAUSED)
+  # and manual dispatch still reach the candidate lookup.
   check-changes:
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
+      (github.event_name != 'schedule' || vars.DEPLOY_RECONCILER_PAUSED != 'true') &&
       (github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&

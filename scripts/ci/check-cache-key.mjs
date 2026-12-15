@@ -23,7 +23,7 @@ import { relativeReferences } from '../affected-workspaces.mjs';
 const SCHEMA = 'ci-check-cache-v1';
 const KEY_PREFIX = 'ci-check-v1';
 
-const ROOT_FILES = [
+export const ROOT_FILES = [
   '.nvmrc',
   'pnpm-lock.yaml',
   'package.json',
@@ -40,7 +40,7 @@ const ROOT_FILES = [
   '.github/actions/ttsc-plugin-cache',
   'scripts/build-key-inputs.mjs',
   'scripts/harness-sdk-build-key.mjs',
-  'scripts/trpc-declarations-build-key.mjs',
+  'scripts/trpc-declaration-key.mjs',
   'scripts/ttsc-plugin-key.mjs',
   'scripts/typecheck-all.sh',
   'scripts/lint-all.sh',

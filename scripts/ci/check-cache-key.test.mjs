@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+import { ROOT_FILES } from './check-cache-key.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-cache-key.mjs', import.meta.url));
 const GIT_ENV = {
@@ -321,4 +323,13 @@ test('partial selections distinguish direct roots, include dev for web, and hash
     rootTransBefore,
     'transitive imports inside root-read files invalidate check cache keys'
   );
+});
+
+test('every required ROOT_FILES entry exists in the live repository', () => {
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const optional = new Set(['tsconfig.json', 'tsconfig.base.json']);
+  for (const entry of ROOT_FILES) {
+    if (optional.has(entry)) continue;
+    assert.equal(existsSync(join(repoRoot, entry)), true, `ROOT_FILES entry missing: ${entry}`);
+  }
 });

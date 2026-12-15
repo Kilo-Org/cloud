@@ -286,6 +286,11 @@ export async function applyEasPlan(
   if (plan.conflicts.length > 0) {
     throw new ProtectedVarConflictError(plan.targetId, plan.conflicts);
   }
+  if (plan.deletes.length > 0 && deps.allowDelete !== true) {
+    throw new Error(
+      `Refusing automatic EAS pruning for ${plan.deletes.map(d => `'${d.key}'`).join(', ')}: Expo's deleteEnvironmentVariable mutation has no atomic visibility/environment predicate. Re-run with --allow-eas-prune in an exclusive maintenance window to prune.`
+    );
+  }
 
   for (const op of plan.creates) {
     if (op.value.length === 0) {
@@ -359,12 +364,6 @@ export async function applyEasPlan(
     ) {
       throw new Error(`Expo EAS update '${op.key}' returned an unverified mutation acknowledgment`);
     }
-  }
-
-  if (plan.deletes.length > 0 && deps.allowDelete !== true) {
-    throw new Error(
-      `Refusing automatic EAS pruning for ${plan.deletes.map(d => `'${d.key}'`).join(', ')}: Expo's deleteEnvironmentVariable mutation has no atomic visibility/environment predicate. Re-run with --allow-eas-prune in an exclusive maintenance window to prune.`
-    );
   }
 
   for (const op of plan.deletes) {

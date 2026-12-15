@@ -484,7 +484,7 @@ describe('EAS GraphQL adapter', () => {
       skippedSecrets: read.skippedProtected,
     });
 
-    // Unattended apply without allowDelete MUST refuse EAS pruning before mutating.
+    // Unattended apply without allowDelete MUST refuse EAS pruning before sending ANY mutation.
     requests.length = 0;
     await expect(
       applyEasPlan(scope, plan, read.records, {
@@ -492,6 +492,7 @@ describe('EAS GraphQL adapter', () => {
         retry: { fetch: fakeFetch, sleep: async () => undefined },
       })
     ).rejects.toThrow(/Refusing automatic EAS pruning/);
+    expect(requests).toHaveLength(0);
 
     requests.length = 0;
     await applyEasPlan(scope, plan, read.records, {

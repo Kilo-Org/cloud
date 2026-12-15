@@ -2641,15 +2641,32 @@ test('a changes-only run rebuilds the harness SDK when its build config changed'
 // and a package name decides which packages a group checks.
 test('a group checks every workspace when the selection is a full check', t => {
   const packageGroups = packageTypecheckGroupsForRepository();
-  for (const group of ['packages-1', 'packages-2']) {
-    const result = runTypecheck(t, {
-      root: true,
-      group,
-      affected: selection({ full: true }),
-    });
-    assert.equal(result.status, 0);
-    assert.deepEqual(workspaceRuns(result), [packageGroupCommand(packageGroups[group])], group);
-  }
+  const packages1Expected = [
+    'pnpm -r --no-sort --workspace-concurrency=8',
+    '--filter !kilocode-monorepo',
+    '--filter !web',
+    '--filter !@kilocode/trpc',
+    '--filter !@kilocode/storybook',
+    '--filter !kilo-app',
+    '--filter !kilo-extension',
+    ...packageGroups['packages-2'].map(name => `--filter !${name}`),
+    'run typecheck',
+  ].join(' ');
+  const p1 = runTypecheck(t, {
+    root: true,
+    group: 'packages-1',
+    affected: selection({ full: true }),
+  });
+  assert.equal(p1.status, 0);
+  assert.deepEqual(workspaceRuns(p1), [packages1Expected], 'packages-1');
+
+  const p2 = runTypecheck(t, {
+    root: true,
+    group: 'packages-2',
+    affected: selection({ full: true }),
+  });
+  assert.equal(p2.status, 0);
+  assert.deepEqual(workspaceRuns(p2), [packageGroupCommand(packageGroups['packages-2'])], 'packages-2');
 });
 
 test('a group typechecks the packages the selection names', t => {

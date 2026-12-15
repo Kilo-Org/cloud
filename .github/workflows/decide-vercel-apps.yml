@@ -57,19 +57,23 @@ jobs:
       ai_gateway_reason: ${{ steps.live.outputs.ai_gateway_reason }}
 
     steps:
-      # Full history so the diff resolves the serving commit against the
-      # candidate. The checkout is the revision this workflow was loaded from;
-      # the candidate is checked out in the `decide` job.
+      # Sparse shallow checkout of the three trusted files this job runs:
+      # verify never runs git history commands, so cloning full history only
+      # added ~25s to every production deploy's critical path.
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         continue-on-error: true
         with:
-          fetch-depth: 0
-          filter: blob:none
+          fetch-depth: 1
           ref: ${{ github.sha }}
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/vercel-oidc-token/
+            /scripts/workflow-fingerprint.mjs
+            /scripts/vercel-live-commit.mjs
 
       # Compare the stamp from the stage workflow and CLI installer at the
       # running workflow revision. An old build (for example, from before a
@@ -156,8 +160,16 @@ jobs:
           }
           app_reason=$(mktemp)
           ai_gateway_reason=$(mktemp)
-          app=$(live_commit kilocode-app "$APP_PROJECT_ID" "$APP_TOKEN" "$app_reason")
-          ai_gateway=$(live_commit kilocode-ai-gateway "$AI_GATEWAY_PROJECT_ID" "$AI_GATEWAY_TOKEN" "$ai_gateway_reason")
+          app_out=$(mktemp)
+          ai_gateway_out=$(mktemp)
+          live_commit kilocode-app "$APP_PROJECT_ID" "$APP_TOKEN" "$app_reason" > "$app_out" &
+          pid_app=$!
+          live_commit kilocode-ai-gateway "$AI_GATEWAY_PROJECT_ID" "$AI_GATEWAY_TOKEN" "$ai_gateway_reason" > "$ai_gateway_out" &
+          pid_gw=$!
+          wait "$pid_app" || true
+          wait "$pid_gw" || true
+          app=$(cat "$app_out")
+          ai_gateway=$(cat "$ai_gateway_out")
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "ai_gateway=$ai_gateway" >> "$GITHUB_OUTPUT"
           echo "app_reason=$(head -c 200 "$app_reason" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
@@ -169,7 +181,7 @@ jobs:
   # "stage both".
   decide:
     needs: verify
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 8
     permissions:
       contents: read

@@ -1202,9 +1202,12 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.equal(appGate.on.workflow_call.inputs.force, undefined);
   // The Vercel OIDC exchange is the only token source: the workflow declares no secret.
   assert.equal(appGate.on.workflow_call.secrets, undefined);
-  for (const job of ['verify', 'decide']) {
+  for (const [job, expectedRunner] of [
+    ['verify', 'blacksmith-2vcpu-ubuntu-2404'],
+    ['decide', "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"],
+  ]) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
-    assert.equal(appGate.jobs[job]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
+    assert.equal(appGate.jobs[job]['runs-on'], expectedRunner);
     const checkout = appGate.jobs[job].steps.find(step => step.name === 'Checkout code');
     assert.equal(checkout.uses, blacksmithCheckout);
     assert.equal(checkout.env?.BLACKSMITH_VM_ID, '');
@@ -1233,8 +1236,9 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.equal(fingerprint.env.WORKFLOW_SHA, '${{ github.workflow_sha || github.sha }}');
 
   const checkout = verifySteps.find(step => step.name === 'Checkout code');
-  assert.equal(checkout.with['fetch-depth'], 0);
+  assert.equal(checkout.with['fetch-depth'], 1);
   assert.equal(checkout.with['persist-credentials'], false);
+  assert.equal(checkout.with['sparse-checkout-cone-mode'], false);
 
   const exchange = verifySteps.find(step => step.id === 'vercel_oidc');
   const live = verifySteps.find(step => step.id === 'live');

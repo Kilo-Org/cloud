@@ -947,5 +947,26 @@ vars:
     expect(plan.updates).toEqual([]);
     expect(plan.deletes).toEqual([]);
     expect(plan.skippedManual.sort()).toEqual(['DEPLOY_RECONCILER_PAUSED', 'VERCEL_ORG_ID']);
+
+    // `has-targets` accurately reports whether a manifest declares targets of a requested kind.
+    const out: string[] = [];
+    const io = {
+      stdout: (line: string) => out.push(line),
+      stderr: () => undefined,
+    };
+    expect(
+      await runCli(
+        ['has-targets', '--manifest', 'config/env', '--repo-root', dir, '--kind', 'vercel'],
+        io
+      )
+    ).toBe(0);
+    expect(out.pop()).toBe('false');
+    expect(
+      await runCli(
+        ['has-targets', '--manifest', 'config/env', '--repo-root', dir, '--kind', 'github-repo'],
+        io
+      )
+    ).toBe(0);
+    expect(out.pop()).toBe('true');
   });
 });

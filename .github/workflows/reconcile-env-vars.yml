@@ -334,8 +334,36 @@ jobs:
           mkdir -p "$RUNNER_TEMP/engine"
           tar -xzf "$RUNNER_TEMP/engine-pkg/env-config-engine.tgz" -C "$RUNNER_TEMP/engine"
 
+      - name: Check whether manifest declares matching targets
+        id: targets
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          VISIBILITY: ${{ inputs.visibility }}
+          KIND: ${{ inputs.kind }}
+          TARGET_FILTER: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          args=(
+            --manifest "$MANIFEST_PATH"
+            --repo-root target-repo
+            --visibility "$VISIBILITY"
+            --kind "$KIND"
+          )
+          if [[ -d target-repo/services/sts/policy ]]; then
+            args+=(--sts-policy-dir services/sts/policy)
+          fi
+          if [[ -n "$TARGET_FILTER" ]]; then
+            args+=(--target "$TARGET_FILTER")
+          fi
+          has_targets=$("$RUNNER_TEMP/engine/node_modules/.bin/tsx" "$RUNNER_TEMP/engine/packages/env-config/src/cli.ts" has-targets "${args[@]}")
+          echo "has_targets=$has_targets" >> "$GITHUB_OUTPUT"
+          if [[ "$has_targets" != "true" ]]; then
+            echo "::notice::No '$KIND' targets declared in $MANIFEST_PATH; skipping OIDC mint and reconciliation."
+          fi
+
       - name: Mint GitHub App token (actions_variables) via STS
-        if: inputs.kind == 'github-repo'
+        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'github-repo'
         id: gh-token
         uses: ./engine-actions/.github/actions/sts-github-app-token
         with:
@@ -344,7 +372,7 @@ jobs:
           sts-url: ${{ inputs.sts_url }}
 
       - name: Mint Vercel OIDC token
-        if: inputs.kind == 'vercel'
+        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'vercel'
         id: vercel-token
         uses: ./engine-actions/.github/actions/vercel-oidc-token
         with:
@@ -352,7 +380,7 @@ jobs:
           team-id: ${{ inputs.vercel_team_id }}
 
       - name: Mint EAS bundle via STS
-        if: inputs.kind == 'eas'
+        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'eas'
         id: eas-bundle
         uses: ./engine-actions/.github/actions/sts-bundle
         with:
@@ -361,6 +389,7 @@ jobs:
           sts-url: ${{ inputs.sts_url }}
 
       - name: Run remote env reconciliation
+        if: steps.targets.outputs.has_targets == 'true'
         env:
           MODE: ${{ inputs.mode }}
           MANIFEST_PATH: ${{ inputs.manifest_path }}

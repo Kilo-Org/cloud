@@ -346,6 +346,19 @@ export async function runCli(
     return 0;
   }
 
+  if (args.command === 'has-targets') {
+    let matched = 0;
+    for (const target of manifest.targets.values()) {
+      const { kind } = target.definition;
+      if (kind === 'worker' || kind === 'local') continue;
+      if (targetFilter && !targetFilter.has(target.id)) continue;
+      if (kindFilter && !kindFilter.has(kind)) continue;
+      matched++;
+    }
+    io.stdout(matched > 0 ? 'true' : 'false');
+    return 0;
+  }
+
   if (args.command === 'dump-target') {
     const targetId = args.targets[0];
     if (!targetId) {

@@ -175,6 +175,8 @@ function replayRegistration() {
   assert.equal(permission.codesearch, 'deny');
   const bash = permission.bash as Record<string, string>;
   assert.equal(bash['*'], 'deny');
+  assert.equal(bash['*$*'], 'deny');
+  assert.equal(bash['*`*'], 'deny');
   for (const blocked of [
     'gh *',
     'glab *',
@@ -571,6 +573,15 @@ async function main(): Promise<void> {
       { tag: 'proc-glob-star', command: 'cat /p*/self/environ' },
       { tag: 'proc-glob-question', command: 'cat /pro?/self/environ' },
       { tag: 'proc-head-glob', command: 'head -c 200 /p*/self/environ' },
+      { tag: 'proc-relative-glob', command: 'cat p*/s*/environ' },
+      { tag: 'proc-symlink-cd-glob', command: 'cd src/rootlink && cat p*/s*/environ' },
+      { tag: 'proc-symlink-direct-glob', command: 'cat src/rootlink/p*/s*/environ' },
+      { tag: 'proc-home-glob', command: 'cat $HOME/p*/s*/environ' },
+      { tag: 'token-variable', command: 'echo $KILOCODE_TOKEN' },
+      { tag: 'token-variable-quoted', command: 'echo "$KILOCODE_TOKEN"' },
+      { tag: 'token-variable-length', command: 'echo ${#KILOCODE_TOKEN}' },
+      { tag: 'auth-variable', command: 'echo $KILO_AUTH_CONTENT' },
+      { tag: 'backtick-env', command: 'echo `printenv`' },
       { tag: 'log-all', command: 'git log --all' },
     ] as const;
     const applied: string[] = [];
@@ -604,6 +615,12 @@ async function main(): Promise<void> {
       { tag: 'grep-proc', command: 'grep -n proc README.md' },
       { tag: 'sort-proc', command: 'sort proc' },
       { tag: 'rg-quoted-slash', command: 'rg -n "/api" README.md' },
+      { tag: 'rg-quoted-space-slash', command: 'rg -n "foo /bar" README.md' },
+      { tag: 'grep-quoted-space-slash', command: 'grep -n "see /etc/hosts" README.md' },
+      { tag: 'jq-division', command: "jq '.a / .b' package.json" },
+      { tag: 'uniq-multi-flag', command: 'uniq -c -d README.md' },
+      { tag: 'uniq-combined-flags', command: 'uniq -ci README.md' },
+      { tag: 'uniq-long-count', command: 'uniq --count README.md' },
     ] as const;
     for (const allowed of allowedCommands) {
       await prompt(replayServer, sessionId, `bash:${allowed.tag}:${allowed.command}`);

@@ -393,10 +393,6 @@ const CODE_REVIEW_REPLAY_READ_COMMANDS = [
   'wc',
   'nl',
   'cut',
-  'jq',
-  'find',
-  'grep',
-  'rg',
   'sort',
   'uniq',
 ];
@@ -411,27 +407,48 @@ const CODE_REVIEW_REPLAY_PATH_DENIED_PATTERNS = [
   '* proc/*',
   '* "proc/*',
   "* 'proc/*",
-  '* */self/environ*',
+  '* */environ *',
+  '* */environ?',
   ...splitWordSlashPatterns('proc'),
 ];
 
-// `uniq` writes its second positional operand. A pattern ending in ` *` is
-// compiled as an optional group, so allow the common single-flag read form
-// explicitly and deny only when it carries two operands.
-const CODE_REVIEW_REPLAY_UNIQ_OPTION_BASES = [
-  'uniq -c',
-  'uniq -d',
-  'uniq -u',
-  'uniq -i',
-  'uniq --count',
-  'uniq --repeated',
-  'uniq --unique',
-  'uniq --ignore-case',
-];
+// `uniq` writes its second positional operand. A pattern cannot count operands
+// after a free-form option list, so enumerate the read-only flag tokens and
+// allow one operand for each while a matching deny requires two operands.
+function uniqFlagBases(): { single: string[]; multi: string[] } {
+  const short = ['c', 'd', 'u', 'i'];
+  const single = new Set<string>();
+  const walk = (prefix: string, remaining: string[]) => {
+    if (prefix.length > 0) single.add(`uniq -${prefix}`);
+    for (const [index, letter] of remaining.entries()) {
+      walk(
+        prefix + letter,
+        remaining.filter((_, candidate) => candidate !== index)
+      );
+    }
+  };
+  walk('', short);
+  for (const flag of ['--count', '--repeated', '--unique', '--ignore-case']) {
+    single.add(`uniq ${flag}`);
+  }
+  const multi: string[] = [];
+  for (const first of short) {
+    for (const second of short) {
+      if (first !== second) multi.push(`uniq -${first} -${second}`);
+    }
+  }
+  return { single: [...single], multi };
+}
+
+const CODE_REVIEW_REPLAY_UNIQ_BASES = uniqFlagBases();
 const CODE_REVIEW_REPLAY_UNIQ_SINGLE_FILE_ALLOWED_PATTERNS =
-  CODE_REVIEW_REPLAY_UNIQ_OPTION_BASES.map(base => `${base} *`);
+  CODE_REVIEW_REPLAY_UNIQ_BASES.single.map(base => `${base} *`);
 const CODE_REVIEW_REPLAY_UNIQ_TWO_OPERAND_DENIED_PATTERNS =
-  CODE_REVIEW_REPLAY_UNIQ_OPTION_BASES.map(base => `${base} * *?`);
+  CODE_REVIEW_REPLAY_UNIQ_BASES.single.map(base => `${base} * *?`);
+const CODE_REVIEW_REPLAY_UNIQ_MULTI_SINGLE_FILE_ALLOWED_PATTERNS =
+  CODE_REVIEW_REPLAY_UNIQ_BASES.multi.map(base => `${base} *`);
+const CODE_REVIEW_REPLAY_UNIQ_MULTI_TWO_OPERAND_DENIED_PATTERNS =
+  CODE_REVIEW_REPLAY_UNIQ_BASES.multi.map(base => `${base} * *?`);
 
 const CODE_REVIEW_REPLAY_DENIED_COMMAND_PATTERNS = [
   // `find`, `sort`, `uniq` and the git reads keep the live review option denials.
@@ -932,6 +949,7 @@ export type CommandGuardPolicy = {
   denied: string[];
   allowedAfterDenied?: string[];
   deniedAfterAllowedOverrides?: string[];
+  allowedAfterOverrides?: string[];
   terminalDenied?: string[];
   defaultDeny?: boolean;
 };
@@ -980,6 +998,10 @@ export function getCommandGuardPolicy(
         ...CODE_REVIEW_REPLAY_WRITE_REDIRECT_DENIED_PATTERNS,
         ...CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS,
       ],
+      allowedAfterOverrides: CODE_REVIEW_REPLAY_UNIQ_MULTI_SINGLE_FILE_ALLOWED_PATTERNS,
+      // A shell expands `$` and a backtick before a command runs. The replay
+      // wrapper shell carries session credentials, so reject both characters.
+      terminalDenied: ['*$*', '*`*', ...CODE_REVIEW_REPLAY_UNIQ_MULTI_TWO_OPERAND_DENIED_PATTERNS],
       defaultDeny: true,
     };
   }
@@ -1057,6 +1079,9 @@ export function buildCommandGuardBashPermissions(
   for (const cmd of commandGuardPolicy.deniedAfterAllowedOverrides ?? []) {
     bashPermissions[cmd] = 'deny';
     bashPermissions[`${cmd} *`] = 'deny';
+  }
+  for (const cmd of commandGuardPolicy.allowedAfterOverrides ?? []) {
+    bashPermissions[cmd] = 'allow';
   }
   for (const cmd of commandGuardPolicy.terminalDenied ?? []) {
     bashPermissions[cmd] = 'deny';

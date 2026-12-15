@@ -1960,7 +1960,7 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   assert.equal(job.name, 'uts-postgres (${{ matrix.suite }})');
   assert.deepEqual(job.strategy, {
     'fail-fast': false,
-    matrix: { suite: ['identity-store', 'migration-gate'] },
+    matrix: { suite: ['identity-store-1', 'identity-store-2', 'migration-gate', 'issuance-receipts'] },
   });
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
@@ -1996,8 +1996,9 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     'the service publishes the admin URL port on loopback only'
   );
   const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
-  assert.equal(run.run, 'pnpm --filter cloudflare-uts test:postgres');
-  assert.equal(run.if, "matrix.suite == 'identity-store'");
+  assert.equal(run.run, 'pnpm --filter cloudflare-uts run test:postgres -- --shard="$SHARD/2"');
+  assert.equal(run.if, "matrix.suite == 'identity-store-1' || matrix.suite == 'identity-store-2'");
+  assert.equal(run.env.SHARD, "${{ matrix.suite == 'identity-store-1' && '1' || '2' }}");
   const migrationGate = job.steps.find(
     step => step.name === 'Exercise the UTS migration gate over local TLS'
   );
@@ -2005,7 +2006,7 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   const issuance = job.steps.find(
     step => step.name === 'Exercise UTS issuance receipts over local HTTP'
   );
-  assert.equal(issuance.if, "matrix.suite == 'migration-gate'");
+  assert.equal(issuance.if, "matrix.suite == 'issuance-receipts'");
   assert.equal(
     migrationGate.env.UTS_PG_CONTAINER,
     '${{ job.services.postgres.id }}',
@@ -2184,7 +2185,8 @@ test('the STS suite partitions are in the required test fan-in', () => {
     'rest-2',
     'rest-3',
     'rest-4',
-    'node',
+    'node-1',
+    'node-2',
   ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
@@ -2226,9 +2228,10 @@ test('the STS suite partitions are in the required test fan-in', () => {
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
   assert.equal(
     node?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node' && steps.check_cache.outputs.cache-hit != 'true'"
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node');
+  assert.equal(node?.env.SHARD, "${{ matrix.workspace.suite == 'node-1' && '1' || '2' }}");
+  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node -- --shard="$SHARD/2"');
 });
 
 test('the local checks restore and save a content-addressed check cache', () => {

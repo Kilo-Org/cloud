@@ -398,7 +398,7 @@ export function computeCheckCacheKey({
     // was passed by package name or workspace directory.
     if (
       kind === 'test' &&
-      ((resolved.roots.includes('services/sts') && shard === 'node') ||
+      ((resolved.roots.includes('services/sts') && (shard === 'node' || shard.startsWith('node-'))) ||
         (resolved.roots.includes('services/uts') && shard === 'repo-script'))
     ) {
       return uncacheable;

@@ -4,7 +4,12 @@ export const BEGIN_CATALOG_MARKER = '<!-- BEGIN GENERATED NON-SECRET ENV CATALOG
 export const END_CATALOG_MARKER = '<!-- END GENERATED NON-SECRET ENV CATALOG -->';
 
 function escapeCell(value: string): string {
-  return value.replaceAll('|', '\\|').replaceAll(/\r?\n/g, ' ').trim();
+  return value
+    .replaceAll('|', '\\|')
+    .replaceAll('<!--', '&lt;!--')
+    .replaceAll('-->', '--&gt;')
+    .replaceAll(/\r?\n/g, ' ')
+    .trim();
 }
 
 function formatValueCell(value: string | undefined, manual: boolean): string {
@@ -46,27 +51,48 @@ export function renderEnvironmentCatalogMarkdown(manifest: LoadedManifest): stri
   return lines.join('\n');
 }
 
+function findStandaloneMarkerLines(markdown: string, marker: string): number[] {
+  const lines = markdown.split('\n');
+  const indices: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]?.trimEnd() === marker) {
+      indices.push(i);
+    }
+  }
+  return indices;
+}
+
 /**
  * Replaces the generated catalog block inside an existing `ENVIRONMENT.md` file while leaving all
- * secret runbooks and surrounding prose untouched.
+ * secret runbooks and surrounding prose untouched. Matches sentinels strictly as standalone lines.
  */
 export function spliceEnvironmentCatalog(
   existingMarkdown: string,
   manifest: LoadedManifest
 ): string {
   const generated = renderEnvironmentCatalogMarkdown(manifest);
-  const startIdx = existingMarkdown.indexOf(BEGIN_CATALOG_MARKER);
-  const endIdx = existingMarkdown.indexOf(END_CATALOG_MARKER);
+  const startLines = findStandaloneMarkerLines(existingMarkdown, BEGIN_CATALOG_MARKER);
+  const endLines = findStandaloneMarkerLines(existingMarkdown, END_CATALOG_MARKER);
 
-  if (startIdx === -1 && endIdx === -1) {
+  if (startLines.length === 0 && endLines.length === 0) {
     const separator = existingMarkdown.endsWith('\n') ? '\n' : '\n\n';
     return `${existingMarkdown}${separator}## Centralized Non-Secret Environment Variables\n\n${generated}\n`;
   }
 
-  if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
+  if (startLines.length !== 1 || endLines.length !== 1) {
+    throw new Error(
+      'ENVIRONMENT.md must contain at most one standalone begin/end catalog marker pair'
+    );
+  }
+
+  const startLine = startLines[0] ?? 0;
+  const endLine = endLines[0] ?? 0;
+  if (endLine < startLine) {
     throw new Error('ENVIRONMENT.md has malformed generated catalog markers');
   }
 
-  const afterEnd = endIdx + END_CATALOG_MARKER.length;
-  return `${existingMarkdown.slice(0, startIdx)}${generated}${existingMarkdown.slice(afterEnd)}`;
+  const lines = existingMarkdown.split('\n');
+  const before = lines.slice(0, startLine);
+  const after = lines.slice(endLine + 1);
+  return [...before, ...generated.split('\n'), ...after].join('\n');
 }

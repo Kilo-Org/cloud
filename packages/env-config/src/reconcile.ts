@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { computeReconcilePlan, type ReconcilePlan } from './diff';
+import { computeReconcilePlan, ProtectedVarConflictError, type ReconcilePlan } from './diff';
 import { loadManifest, type LoadedManifest, type ResolvedTarget } from './load';
 import { loadStsSecretNames, runSecretGuard, type SecretGuardViolation } from './secret-guard';
 import { spliceEnvironmentCatalog } from './adapters/docs';
@@ -9,8 +9,8 @@ import { applyEasPlan, readEasProductionPlainVars, type EasCommandRunner } from 
 import { applyGithubPlan, readGithubVariables } from './adapters/github';
 import type { HttpRetryOptions } from './adapters/http';
 import { applyVercelPlan, readVercelProductionPlainVars } from './adapters/vercel';
-import { readWranglerVars, updateWranglerVars } from './adapters/wrangler';
-import type { TargetId } from './schema';
+import { readWranglerVarEntries, updateWranglerVars } from './adapters/wrangler';
+import type { RepoVisibility, TargetId } from './schema';
 
 export type FileSyncChange = {
   targetId: string;
@@ -35,18 +35,58 @@ export type ValidateResult =
   | { ok: false; violations: SecretGuardViolation[] };
 
 /**
+ * Resolves `relPath` inside `repoRoot` and verifies via `realpathSync` that neither path traversal
+ * nor symlinks escape the canonical repository root.
+ */
+export function resolveContainedRepoPath(repoRoot: string, relPath: string): string {
+  if (path.isAbsolute(relPath)) {
+    throw new Error(`Path must be repo-relative, got absolute path: ${relPath}`);
+  }
+  const canonicalRoot = fs.realpathSync(repoRoot);
+  const candidate = path.resolve(canonicalRoot, relPath);
+  const relFromRoot = path.relative(canonicalRoot, candidate);
+  if (relFromRoot === '' || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+    throw new Error(`Path '${relPath}' escapes repository root`);
+  }
+
+  // Canonicalize existing path (or existing parent directory if creating a new file) to block symlink escapes.
+  let checkPath = candidate;
+  while (!fs.existsSync(checkPath)) {
+    const parent = path.dirname(checkPath);
+    if (parent === checkPath) break;
+    checkPath = parent;
+  }
+  if (fs.existsSync(checkPath)) {
+    const canonicalCheck = fs.realpathSync(checkPath);
+    const relReal = path.relative(canonicalRoot, canonicalCheck);
+    if (relReal.startsWith('..') || path.isAbsolute(relReal)) {
+      throw new Error(`Path '${relPath}' escapes repository root via symlink`);
+    }
+  }
+
+  return candidate;
+}
+
+/**
  * Loads a manifest and runs the full secret-leak guard against STS policies and value patterns.
  */
 export function loadAndValidateManifest(options: {
   manifestPath: string;
   stsPolicyDir?: string;
+  requireStsPolicyDir?: boolean;
+  enforcedVisibility?: RepoVisibility;
 }): ValidateResult {
   const manifest = loadManifest(options.manifestPath);
   const stsSecretNames =
     options.stsPolicyDir !== undefined
-      ? loadStsSecretNames(options.stsPolicyDir)
+      ? loadStsSecretNames(options.stsPolicyDir, {
+          requireDirectory: options.requireStsPolicyDir ?? false,
+        })
       : new Set<string>();
-  const violations = runSecretGuard(manifest, { stsSecretNames });
+  const violations = runSecretGuard(manifest, {
+    stsSecretNames,
+    enforcedVisibility: options.enforcedVisibility,
+  });
   if (violations.length > 0) {
     return { ok: false, violations };
   }
@@ -79,7 +119,7 @@ export function hashTargetProductionVars(manifest: LoadedManifest, targetId: Tar
 
 /**
  * Synchronizes (or checks in dry-run mode) all Git-tracked generated targets:
- * - Cloudflare Worker `wrangler.jsonc` `"vars"` blocks (comment-preserving)
+ * - Cloudflare Worker `wrangler.jsonc` `"vars"` blocks (comment-preserving, repo-contained, manual-safe)
  * - Optional `ENVIRONMENT.md` generated non-secret catalog
  */
 export function syncTrackedFiles(options: {
@@ -95,15 +135,26 @@ export function syncTrackedFiles(options: {
     if (target.definition.kind !== 'worker') continue;
     if (options.targetFilter && !options.targetFilter.has(target.id)) continue;
 
-    const absPath = path.resolve(options.repoRoot, target.definition.wranglerPath);
+    const absPath = resolveContainedRepoPath(options.repoRoot, target.definition.wranglerPath);
     const original = fs.readFileSync(absPath, 'utf8');
-    const current = readWranglerVars(original, target.definition.wranglerEnv);
+    const entries = readWranglerVarEntries(original, target.definition.wranglerEnv);
+    const current = new Map<string, string>();
+    const nonStringKeys = new Set<string>();
+    for (const [key, entry] of entries.entries()) {
+      current.set(key, entry.value);
+      if (!entry.isStringLiteral) {
+        nonStringKeys.add(key);
+      }
+    }
+
     const desired = desiredProductionMap(target);
+    const manualKeys = new Set(target.manual.keys());
     const plan = computeReconcilePlan({
       targetId: target.id,
       desired,
       current,
-      manualKeys: new Set(target.manual.keys()),
+      manualKeys,
+      forceUpdateKeys: nonStringKeys,
     });
 
     if (!plan.hasChanges) {
@@ -116,16 +167,12 @@ export function syncTrackedFiles(options: {
       continue;
     }
 
-    // Preserve manual keys that already exist in wrangler.jsonc when writing.
-    const desiredWithManual = new Map(desired);
-    for (const manualKey of target.manual.keys()) {
-      const existing = current.get(manualKey);
-      if (existing !== undefined) {
-        desiredWithManual.set(manualKey, existing);
-      }
-    }
-
-    const updated = updateWranglerVars(original, desiredWithManual, target.definition.wranglerEnv);
+    const updated = updateWranglerVars(
+      original,
+      desired,
+      target.definition.wranglerEnv,
+      manualKeys
+    );
     if (options.write && updated !== original) {
       fs.writeFileSync(absPath, updated, 'utf8');
     }
@@ -138,7 +185,7 @@ export function syncTrackedFiles(options: {
   }
 
   if (options.docsPath !== undefined) {
-    const absDocs = path.resolve(options.repoRoot, options.docsPath);
+    const absDocs = resolveContainedRepoPath(options.repoRoot, options.docsPath);
     const original = fs.existsSync(absDocs) ? fs.readFileSync(absDocs, 'utf8') : '';
     const updated = spliceEnvironmentCatalog(original, options.manifest);
     const changed = updated !== original;
@@ -157,7 +204,8 @@ export function syncTrackedFiles(options: {
 
 /**
  * Plans (and optionally applies) reconciliation for remote hosted targets (`github-repo`,
- * `github-env`, `vercel`, `eas`).
+ * `github-env`, `vercel`, `eas`). Refuses to write if any desired key conflicts with a protected
+ * remote record.
  */
 export async function reconcileRemoteTargets(options: {
   manifest: LoadedManifest;
@@ -195,6 +243,9 @@ export async function reconcileRemoteTargets(options: {
         current,
         manualKeys,
       });
+      if (options.apply && plan.conflicts.length > 0) {
+        throw new ProtectedVarConflictError(target.id, plan.conflicts);
+      }
       if (options.apply && plan.hasChanges) {
         await applyGithubPlan(def, plan, deps);
       }
@@ -220,6 +271,9 @@ export async function reconcileRemoteTargets(options: {
         manualKeys,
         skippedSecrets: skippedProtected,
       });
+      if (options.apply && plan.conflicts.length > 0) {
+        throw new ProtectedVarConflictError(target.id, plan.conflicts);
+      }
       if (options.apply && plan.hasChanges) {
         await applyVercelPlan(def, plan, records, deps);
       }
@@ -232,13 +286,14 @@ export async function reconcileRemoteTargets(options: {
       if (!expoToken) {
         throw new Error(`EXPO_TOKEN is required to reconcile target '${target.id}'`);
       }
+      const containedDir = resolveContainedRepoPath(options.repoRoot, def.projectDir);
       const deps = {
         expoToken,
-        projectDir: path.resolve(options.repoRoot, def.projectDir),
+        projectDir: containedDir,
         easBin: options.auth.easBin,
         run: options.auth.easRun,
       };
-      const { current, skippedProtected } = await readEasProductionPlainVars(deps);
+      const { current, records, skippedProtected } = await readEasProductionPlainVars(deps);
       const plan = computeReconcilePlan({
         targetId: target.id,
         desired,
@@ -246,8 +301,11 @@ export async function reconcileRemoteTargets(options: {
         manualKeys,
         skippedSecrets: skippedProtected,
       });
+      if (options.apply && plan.conflicts.length > 0) {
+        throw new ProtectedVarConflictError(target.id, plan.conflicts);
+      }
       if (options.apply && plan.hasChanges) {
-        await applyEasPlan(plan, deps);
+        await applyEasPlan(plan, records, deps);
       }
       plans.push(plan);
     }

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ReconcilePlan } from '../diff';
+import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
 import { fetchWithRetry, RemoteApiError, type HttpRetryOptions } from './http';
 
 const VERCEL_API_BASE = 'https://api.vercel.com';
@@ -11,6 +11,7 @@ const VercelEnvRecordSchema = z.object({
   value: z.string().optional(),
   type: z.string().min(1),
   target: z.union([z.array(z.string()), z.string()]).optional(),
+  customEnvironmentIds: z.array(z.string()).optional(),
   gitBranch: z.string().nullable().optional(),
 });
 
@@ -22,8 +23,10 @@ export type VercelManagedRecord = {
   id: string;
   key: string;
   value: string;
-  /** All Vercel targets currently attached to this record (e.g. `['production']` or `['production', 'preview']`). */
+  /** All built-in Vercel targets currently attached to this record. */
   targets: string[];
+  /** Any custom Vercel environment IDs also attached to this record. */
+  customEnvironmentIds: string[];
 };
 
 export type VercelReadResult = {
@@ -111,18 +114,31 @@ export async function readVercelProductionPlainVars(
       key: item.key,
       value,
       targets,
+      customEnvironmentIds: item.customEnvironmentIds ?? [],
     });
   }
 
   return { current, records, skippedProtected };
 }
 
+type VercelPatchPayload = {
+  value?: string;
+  target: string[];
+  customEnvironmentIds?: string[];
+  type: 'plain';
+};
+
 /**
  * Applies a reconciliation plan to Vercel `plain` production environment variables.
  *
- * Multi-target safety: if an existing plain record covers `['production', 'preview']`, updating or
- * deleting it for `production` detaches `'production'` from that record (leaving `'preview'`
- * untouched) rather than modifying or deleting the shared record in place.
+ * Multi-target & custom-environment safety:
+ * - Refuses to write if `plan.conflicts` is non-empty (a desired key already exists as protected).
+ * - If an existing plain record covers non-production targets or `customEnvironmentIds`, updating
+ *   or deleting it for `production` detaches `'production'` while preserving all other targets and
+ *   `customEnvironmentIds`.
+ * - If creating the new production-only record fails after detaching `'production'`, rolls back the
+ *   detached record to its original `targets` and `customEnvironmentIds` so production never loses
+ *   the variable.
  */
 export async function applyVercelPlan(
   scope: VercelTargetScope,
@@ -130,6 +146,10 @@ export async function applyVercelPlan(
   existingRecords: ReadonlyMap<string, VercelManagedRecord>,
   deps: VercelAdapterDeps
 ): Promise<void> {
+  if (plan.conflicts.length > 0) {
+    throw new ProtectedVarConflictError(plan.targetId, plan.conflicts);
+  }
+
   const apiBase = deps.apiBase ?? VERCEL_API_BASE;
   const headers = buildHeaders(deps.token);
   const query = teamQuery(scope.teamId);
@@ -163,7 +183,7 @@ export async function applyVercelPlan(
   const patchRecord = async (
     id: string,
     key: string,
-    payload: { value?: string; target: string[]; type: 'plain' }
+    payload: VercelPatchPayload
   ): Promise<void> => {
     const response = await fetchWithRetry(
       `${patchBase}/${encodeURIComponent(id)}${query}`,
@@ -190,23 +210,47 @@ export async function applyVercelPlan(
   for (const op of plan.updates) {
     const existing = existingRecords.get(op.key);
     if (!existing) {
-      await createProductionPlain(op.key, op.after);
-      continue;
+      throw new Error(
+        `Refusing Vercel update for '${op.key}': no eligible plaintext production record found`
+      );
     }
     const otherTargets = existing.targets.filter(target => target !== 'production');
-    if (otherTargets.length === 0) {
+    const hasCustomEnvs = existing.customEnvironmentIds.length > 0;
+
+    if (otherTargets.length === 0 && !hasCustomEnvs) {
       await patchRecord(existing.id, op.key, {
         value: op.after,
         target: ['production'],
         type: 'plain',
       });
     } else {
-      // Split out production without touching preview/development targets.
-      await patchRecord(existing.id, op.key, {
+      const detachPayload: VercelPatchPayload = {
         target: otherTargets,
         type: 'plain',
-      });
-      await createProductionPlain(op.key, op.after);
+        ...(hasCustomEnvs ? { customEnvironmentIds: existing.customEnvironmentIds } : {}),
+      };
+      await patchRecord(existing.id, op.key, detachPayload);
+      try {
+        await createProductionPlain(op.key, op.after);
+      } catch (createError) {
+        const restorePayload: VercelPatchPayload = {
+          target: existing.targets,
+          type: 'plain',
+          ...(hasCustomEnvs ? { customEnvironmentIds: existing.customEnvironmentIds } : {}),
+        };
+        try {
+          await patchRecord(existing.id, op.key, restorePayload);
+        } catch (rollbackError) {
+          const createMsg =
+            createError instanceof Error ? createError.message : String(createError);
+          const rollbackMsg =
+            rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+          throw new Error(
+            `${createMsg}; rollback of detached Vercel record '${op.key}' also failed: ${rollbackMsg}`
+          );
+        }
+        throw createError;
+      }
     }
   }
 
@@ -214,10 +258,12 @@ export async function applyVercelPlan(
     const existing = existingRecords.get(op.key);
     if (!existing) continue;
     const otherTargets = existing.targets.filter(target => target !== 'production');
-    if (otherTargets.length > 0) {
+    const hasCustomEnvs = existing.customEnvironmentIds.length > 0;
+    if (otherTargets.length > 0 || hasCustomEnvs) {
       await patchRecord(existing.id, op.key, {
         target: otherTargets,
         type: 'plain',
+        ...(hasCustomEnvs ? { customEnvironmentIds: existing.customEnvironmentIds } : {}),
       });
     } else {
       const response = await fetchWithRetry(

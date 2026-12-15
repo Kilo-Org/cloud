@@ -26,17 +26,20 @@ afterEach(() => {
 });
 
 describe('runSecretGuard', () => {
-  it('blocks keys declared in STS policy files, including renamed target aliases', () => {
+  it('blocks STS secrets including localOnlySecrets, aliases, and renamed target aliases', () => {
     const dir = writeFiles({
       'sts/web.yaml': `
 workload: web
 secrets:
   - TOP_LEVEL_SECRET
+localOnlySecrets:
+  - LOCAL_WEBHOOK_URL
 environmentGrants:
   production:
     secrets:
-      - NEXTAUTH_SECRET
       - POSTGRES_URL
+    aliases:
+      UTS_MAILGUN_SENDING_KEY: MAILGUN_API_KEY
 `,
       'env.yaml': `
 targets:
@@ -51,20 +54,38 @@ vars:
     targets:
       - target: vercel:app
         as: POSTGRES_URL
+  UTS_MAILGUN_SENDING_KEY:
+    description: STS alias name.
+    production: benign-value
+    targets: [vercel:app]
+  LOCAL_WEBHOOK_URL:
+    description: STS localOnlySecrets name.
+    production: https://example.com
+    targets: [vercel:app]
 `,
     });
 
-    const stsNames = loadStsSecretNames(path.join(dir, 'sts'));
-    expect(stsNames.has('NEXTAUTH_SECRET')).toBe(true);
+    const stsNames = loadStsSecretNames(path.join(dir, 'sts'), { requireDirectory: true });
     expect(stsNames.has('TOP_LEVEL_SECRET')).toBe(true);
+    expect(stsNames.has('LOCAL_WEBHOOK_URL')).toBe(true);
+    expect(stsNames.has('UTS_MAILGUN_SENDING_KEY')).toBe(true);
+    expect(stsNames.has('MAILGUN_API_KEY')).toBe(true);
 
     const manifest = loadManifest(path.join(dir, 'env.yaml'));
     const violations = runSecretGuard(manifest, { stsSecretNames: stsNames });
-    expect(violations).toHaveLength(1);
-    expect(violations[0]?.kind).toBe('sts_policy_secret');
+    expect(violations.map(v => `${v.key}:${v.kind}`).sort()).toEqual([
+      'ALIASED:sts_policy_secret',
+      'LOCAL_WEBHOOK_URL:sts_policy_secret',
+      'POSTGRES_URL:sts_policy_secret',
+      'UTS_MAILGUN_SENDING_KEY:sts_policy_secret',
+    ]);
+
+    expect(() =>
+      loadStsSecretNames(path.join(dir, 'missing-dir'), { requireDirectory: true })
+    ).toThrow(/does not exist/);
   });
 
-  it('blocks hard-secret key suffixes and requires allowPublicName on ambiguous suffixes', () => {
+  it('blocks hard-secret suffixes even with NEXT_PUBLIC_ prefix and requires allowPublicName on ambiguous suffixes', () => {
     const dir = writeFiles({
       'env.yaml': `
 targets:
@@ -77,6 +98,10 @@ vars:
     description: Secret suffix always blocked.
     production: not-a-secret-value
     allowPublicName: Even an explicit reason cannot override hard secret names.
+    targets: [vercel:app]
+  NEXT_PUBLIC_APP_SECRET:
+    description: Public prefix must not bypass hard secret suffix.
+    production: opaque-value
     targets: [vercel:app]
   UNANNOTATED_API_KEY:
     description: Ambiguous without justification.
@@ -102,30 +127,12 @@ vars:
     const violations = runSecretGuard(manifest);
     expect(violations.map(v => `${v.key}:${v.kind}`)).toEqual([
       'MY_WEBHOOK_SECRET:forbidden_secret_key_name',
+      'NEXT_PUBLIC_APP_SECRET:forbidden_secret_key_name',
       'UNANNOTATED_API_KEY:ambiguous_secret_key_name',
     ]);
   });
 
-  it('blocks ADMIN_ALLOWED_NETWORKS in public repos but allows it in private repos', () => {
-    const publicDir = writeFiles({
-      'env.yaml': `
-visibility: public
-targets:
-  vercel:app:
-    kind: vercel
-    projectName: kilocode-app
-    projectId: prj_123
-vars:
-  ADMIN_ALLOWED_NETWORKS:
-    description: Staff IP CIDRs.
-    production: 203.0.113.0/24
-    targets: [vercel:app]
-`,
-    });
-    expect(runSecretGuard(loadManifest(path.join(publicDir, 'env.yaml')))[0]?.kind).toBe(
-      'forbidden_public_repo_key'
-    );
-
+  it('enforces caller visibility ceiling so a public repo cannot relax to private in its manifest', () => {
     const privateDir = writeFiles({
       'env.yaml': `
 visibility: private
@@ -141,12 +148,47 @@ vars:
     targets: [vercel:app]
 `,
     });
-    expect(runSecretGuard(loadManifest(path.join(privateDir, 'env.yaml')))).toEqual([]);
+    const manifest = loadManifest(path.join(privateDir, 'env.yaml'));
+    expect(runSecretGuard(manifest)).toEqual([]);
+    expect(runSecretGuard(manifest, { enforcedVisibility: 'public' })[0]?.kind).toBe(
+      'forbidden_public_repo_key'
+    );
   });
 
-  it('blocks leaked credential value patterns while permitting public CA certs and localhost DB URLs', () => {
+  it('screens values excluded by only:, descriptions, nonlocal localhost.* hosts, and prod loopback DB URLs', () => {
     const fakePemHeader = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
     const fakeStripeKey = ['sk', 'live', '00000000000000000000'].join('_');
+    const fakeRemoteDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      'pw',
+      '@',
+      'db.prod.example',
+      ':5432/app',
+    ].join('');
+    const fakePrefixBypassDb = [
+      'postgres',
+      '://',
+      'app',
+      ':',
+      'pw',
+      '@',
+      'localhost.evil.example',
+      ':5432/app',
+    ].join('');
+    const fakeLocalDb = [
+      'postgresql',
+      '://',
+      'postgres',
+      ':',
+      'postgres',
+      '@',
+      'localhost',
+      ':5432/postgres',
+    ].join('');
+
     const dir = writeFiles({
       'env.yaml': `
 targets:
@@ -162,27 +204,51 @@ vars:
     production: "-----BEGIN CERTIFICATE-----\\nMIIB...\\n-----END CERTIFICATE-----"
     targets: [github:repo]
   LOCAL_DB:
-    description: Local loopback Postgres URL for dev.
-    dev: postgresql://postgres:postgres@localhost:5432/postgres
-    targets: [local:root]
+    description: Local loopback Postgres URL for dev only.
+    dev: ${fakeLocalDb}
+    targets:
+      - target: local:root
+        only: [dev]
+  EXCLUDED_PROD_SECRET:
+    description: Prod value excluded by only:[dev] still enters docs catalog and must be caught.
+    dev: ok
+    production: ${fakeStripeKey}
+    targets:
+      - target: local:root
+        only: [dev]
+  LEAKED_DESCRIPTION:
+    description: "Do not leak ${fakeStripeKey} inside descriptions."
+    manual: true
+    targets: [github:repo]
   LEAKED_PEM:
     description: Accidental private key.
     production: "${fakePemHeader}\\nMIIE..."
     targets: [github:repo]
-  LEAKED_STRIPE:
-    description: Accidental Stripe key.
-    production: ${fakeStripeKey}
-    targets: [github:repo]
   LEAKED_PROD_DB:
     description: Accidental remote DB URL with credentials.
-    production: postgres://app:hunter2@db.prod.example.com:5432/app
+    production: ${fakeRemoteDb}
+    targets: [github:repo]
+  LEAKED_PREFIX_BYPASS_DB:
+    description: Hostname starting with localhost. must not match dev loopback exemption.
+    dev: ${fakePrefixBypassDb}
+    targets: [local:root]
+  LEAKED_PROD_LOOPBACK_DB:
+    description: Credential-bearing DB URLs are never exempted in production.
+    production: ${fakeLocalDb}
     targets: [github:repo]
 `,
     });
 
     const manifest = loadManifest(path.join(dir, 'env.yaml'));
     const violations = runSecretGuard(manifest);
-    expect(violations.map(v => v.key)).toEqual(['LEAKED_PEM', 'LEAKED_STRIPE', 'LEAKED_PROD_DB']);
+    expect(violations.map(v => v.key).sort()).toEqual([
+      'EXCLUDED_PROD_SECRET',
+      'LEAKED_DESCRIPTION',
+      'LEAKED_PEM',
+      'LEAKED_PREFIX_BYPASS_DB',
+      'LEAKED_PROD_DB',
+      'LEAKED_PROD_LOOPBACK_DB',
+    ]);
     expect(violations.every(v => v.kind === 'secret_value_pattern')).toBe(true);
   });
 });

@@ -20,6 +20,22 @@ export const TargetIdSchema = z
 
 export type TargetId = z.infer<typeof TargetIdSchema>;
 
+/** Repo-relative path that forbids absolute paths, parent traversal (`..`), and NUL bytes. */
+export const RepoRelativePathSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(
+    value => {
+      if (value.includes('\0')) return false;
+      if (value.startsWith('/') || value.startsWith('\\')) return false;
+      if (/^[A-Za-z]:/.test(value)) return false;
+      const segments = value.split(/[\\/]+/);
+      return !segments.some(segment => segment === '..');
+    },
+    { message: 'Path must be repo-relative without absolute prefix or .. traversal' }
+  );
+
 const VercelTargetSchema = z.strictObject({
   kind: z.literal('vercel'),
   projectName: z.string().min(1).max(128),
@@ -44,13 +60,13 @@ const GithubEnvTargetSchema = z.strictObject({
 const EasTargetSchema = z.strictObject({
   kind: z.literal('eas'),
   /** Repo-relative path to the Expo app directory holding eas.json (e.g. `apps/mobile`). */
-  projectDir: z.string().min(1).max(255),
+  projectDir: RepoRelativePathSchema,
 });
 
 const WorkerTargetSchema = z.strictObject({
   kind: z.literal('worker'),
   /** Repo-relative path to the Worker's wrangler.jsonc (e.g. `services/uts/wrangler.jsonc`). */
-  wranglerPath: z.string().min(1).max(255),
+  wranglerPath: RepoRelativePathSchema,
   /** Optional named `env.<name>.vars` block inside wrangler.jsonc; omitted = top-level `vars`. */
   wranglerEnv: z.string().min(1).max(64).optional(),
 });
@@ -58,7 +74,7 @@ const WorkerTargetSchema = z.strictObject({
 const LocalTargetSchema = z.strictObject({
   kind: z.literal('local'),
   /** Repo-relative path of the generated local env file (e.g. `.env.local`, `apps/web/.env.development.local`). */
-  file: z.string().min(1).max(255),
+  file: RepoRelativePathSchema,
   description: z.string().min(1).max(500).optional(),
 });
 

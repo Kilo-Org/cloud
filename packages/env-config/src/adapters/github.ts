@@ -1,10 +1,13 @@
 import { z } from 'zod';
-import type { ReconcilePlan } from '../diff';
+import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
 import { fetchWithRetry, RemoteApiError, type HttpRetryOptions } from './http';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2022-11-28';
 const GITHUB_USER_AGENT = 'kilo-env-config';
+/** GitHub Actions variables REST endpoints document a maximum page size of 30. */
+const GITHUB_VARIABLES_PER_PAGE = 30;
+const MAX_PAGES = 200;
 
 const GithubVariablesPageSchema = z.object({
   total_count: z.number().int().nonnegative(),
@@ -49,8 +52,23 @@ function buildHeaders(token: string): Record<string, string> {
   };
 }
 
+function parseNextLink(linkHeader: string | null, expectedOrigin: string): string | undefined {
+  if (!linkHeader) return undefined;
+  for (const part of linkHeader.split(',')) {
+    const match = /<([^>]+)>\s*;\s*rel="next"/i.exec(part.trim());
+    if (!match?.[1]) continue;
+    const candidate = new URL(match[1]);
+    if (candidate.origin !== expectedOrigin) {
+      throw new Error('GitHub pagination Link header pointed to an unexpected origin');
+    }
+    return candidate.toString();
+  }
+  return undefined;
+}
+
 /**
- * Reads all non-secret GitHub Actions variables for a repo or environment.
+ * Reads all non-secret GitHub Actions variables for a repo or environment using GitHub's
+ * documented `per_page=30` limit and `Link: rel="next"` pagination.
  * Never touches `/actions/secrets`.
  */
 export async function readGithubVariables(
@@ -59,12 +77,20 @@ export async function readGithubVariables(
 ): Promise<Map<string, string>> {
   const apiBase = deps.apiBase ?? GITHUB_API_BASE;
   const baseUrl = buildBaseUrl(scope, apiBase);
+  const expectedOrigin = new URL(baseUrl).origin;
   const headers = buildHeaders(deps.token);
   const variables = new Map<string, string>();
 
-  for (let page = 1; page <= 100; page++) {
-    const url = `${baseUrl}?per_page=100&page=${String(page)}`;
-    const response = await fetchWithRetry(url, { method: 'GET', headers }, deps.retry);
+  let nextUrl: string | undefined =
+    `${baseUrl}?per_page=${String(GITHUB_VARIABLES_PER_PAGE)}&page=1`;
+  let pageCount = 0;
+
+  while (nextUrl !== undefined) {
+    pageCount++;
+    if (pageCount > MAX_PAGES) {
+      throw new Error(`GitHub variable pagination exceeded ${String(MAX_PAGES)} pages`);
+    }
+    const response = await fetchWithRetry(nextUrl, { method: 'GET', headers }, deps.retry);
     if (!response.ok) {
       throw new RemoteApiError(
         `GitHub list variables failed (${String(response.status)}) for ${scope.repository}`,
@@ -77,8 +103,14 @@ export async function readGithubVariables(
     for (const item of parsed.variables) {
       variables.set(item.name, item.value);
     }
-    if (parsed.variables.length < 100 || variables.size >= parsed.total_count) {
-      break;
+
+    const headerNext = parseNextLink(response.headers.get('link'), expectedOrigin);
+    if (headerNext !== undefined) {
+      nextUrl = headerNext;
+    } else if (parsed.variables.length > 0 && variables.size < parsed.total_count) {
+      nextUrl = `${baseUrl}?per_page=${String(GITHUB_VARIABLES_PER_PAGE)}&page=${String(pageCount + 1)}`;
+    } else {
+      nextUrl = undefined;
     }
   }
 
@@ -86,7 +118,9 @@ export async function readGithubVariables(
 }
 
 /**
- * Applies a reconciliation plan to GitHub Actions variables (creates, updates, deletes).
+ * Applies a reconciliation plan to GitHub Actions variables.
+ * Order: updates, then deletes, then creates — so replacing a stale variable with a new one at
+ * GitHub's 500-repo / 100-env variable cap converges without hitting quota errors.
  * Never touches `/actions/secrets`.
  */
 export async function applyGithubPlan(
@@ -94,28 +128,13 @@ export async function applyGithubPlan(
   plan: ReconcilePlan,
   deps: GithubAdapterDeps
 ): Promise<void> {
+  if (plan.conflicts.length > 0) {
+    throw new ProtectedVarConflictError(plan.targetId, plan.conflicts);
+  }
+
   const apiBase = deps.apiBase ?? GITHUB_API_BASE;
   const baseUrl = buildBaseUrl(scope, apiBase);
   const headers = buildHeaders(deps.token);
-
-  for (const op of plan.creates) {
-    const response = await fetchWithRetry(
-      baseUrl,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ name: op.key, value: op.value }),
-      },
-      deps.retry
-    );
-    if (!response.ok) {
-      throw new RemoteApiError(
-        `GitHub create variable '${op.key}' failed (${String(response.status)})`,
-        response.status,
-        response.status === 429 || response.status >= 500
-      );
-    }
-  }
 
   for (const op of plan.updates) {
     const response = await fetchWithRetry(
@@ -148,6 +167,25 @@ export async function applyGithubPlan(
     if (!response.ok && response.status !== 404) {
       throw new RemoteApiError(
         `GitHub delete variable '${op.key}' failed (${String(response.status)})`,
+        response.status,
+        response.status === 429 || response.status >= 500
+      );
+    }
+  }
+
+  for (const op of plan.creates) {
+    const response = await fetchWithRetry(
+      baseUrl,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name: op.key, value: op.value }),
+      },
+      deps.retry
+    );
+    if (!response.ok) {
+      throw new RemoteApiError(
+        `GitHub create variable '${op.key}' failed (${String(response.status)})`,
         response.status,
         response.status === 429 || response.status >= 500
       );

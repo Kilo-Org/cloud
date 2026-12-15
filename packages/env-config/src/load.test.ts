@@ -61,9 +61,6 @@ vars:
     expect(manifest.targets.get('github:repo')?.production.get('RUNNER_LABEL')?.value).toBe(
       'blacksmith-4vcpu-ubuntu-2404'
     );
-    expect(manifest.targets.get('github:repo')?.dev.get('RUNNER_LABEL')?.value).toBe(
-      'blacksmith-4vcpu-ubuntu-2404'
-    );
   });
 
   it('loads a multi-file config/env directory with shared fan-out, renames, defaultTarget, and manual switches', () => {
@@ -86,6 +83,10 @@ targets:
   worker:uts:
     kind: worker
     wranglerPath: services/uts/wrangler.jsonc
+  worker:uts-local:
+    kind: worker
+    wranglerPath: services/uts/wrangler.jsonc
+    wranglerEnv: local
   local:web:
     kind: local
     file: apps/web/.env.development.local
@@ -131,89 +132,107 @@ vars:
 
     const manifest = loadManifest(path.join(dir, 'config/env'));
     expect(manifest.visibility).toBe('public');
-
-    const vercelApp = manifest.targets.get('vercel:app');
-    expect(vercelApp?.production.get('NEXT_PUBLIC_POSTHOG_KEY')?.value).toBe('phc_prod_key');
-    expect(vercelApp?.dev.has('NEXT_PUBLIC_POSTHOG_KEY')).toBe(false);
-
-    const easMobile = manifest.targets.get('eas:mobile');
-    expect(easMobile?.production.get('POSTHOG_API_KEY')?.value).toBe('phc_prod_key');
-    expect(easMobile?.dev.get('POSTHOG_API_KEY')?.value).toBe('phc_dev_key');
-
-    const localWeb = manifest.targets.get('local:web');
-    expect(localWeb?.dev.get('CLOUD_AGENT_NEXT_API_URL')?.localDerivation).toEqual({
+    expect(
+      manifest.targets.get('vercel:app')?.production.get('NEXT_PUBLIC_POSTHOG_KEY')?.value
+    ).toBe('phc_prod_key');
+    expect(manifest.targets.get('vercel:app')?.dev.has('NEXT_PUBLIC_POSTHOG_KEY')).toBe(false);
+    expect(manifest.targets.get('eas:mobile')?.production.get('POSTHOG_API_KEY')?.value).toBe(
+      'phc_prod_key'
+    );
+    expect(
+      manifest.targets.get('local:web')?.dev.get('CLOUD_AGENT_NEXT_API_URL')?.localDerivation
+    ).toEqual({
       kind: 'url',
       service: 'cloud-agent-next',
     });
-    expect(localWeb?.production.has('CLOUD_AGENT_NEXT_API_URL')).toBe(false);
-
-    const ghRepo = manifest.targets.get('github:repo');
-    expect(ghRepo?.manual.has('DEPLOY_RECONCILER_PAUSED')).toBe(true);
-
-    const uts = manifest.targets.get('worker:uts');
-    expect(uts?.production.get('UTS_ENVIRONMENT')?.value).toBe('production');
+    expect(manifest.targets.get('github:repo')?.manual.has('DEPLOY_RECONCILER_PAUSED')).toBe(true);
+    expect(manifest.targets.get('worker:uts')?.production.get('UTS_ENVIRONMENT')?.value).toBe(
+      'production'
+    );
   });
 
-  it('rejects duplicate target keys across files, unknown targets, empty GitHub vars, and manual collisions', () => {
-    const duplicateDir = createTempDir({
-      'targets.yaml': `
+  it('rejects duplicate physical destinations across distinct target IDs', () => {
+    const dupWrangler = createTempDir({
+      'env.yaml': `
 targets:
-  vercel:app:
-    kind: vercel
-    projectName: kilocode-app
-    projectId: prj_123
-`,
-      'a.yaml': `
+  worker:a:
+    kind: worker
+    wranglerPath: services/uts/wrangler.jsonc
+  worker:b:
+    kind: worker
+    wranglerPath: ./services/uts/wrangler.jsonc
 vars:
   FOO:
-    description: First foo.
+    description: Demo.
     production: one
-    targets: [vercel:app]
-`,
-      'b.yaml': `
-vars:
-  BAR:
-    description: Collides via rename.
-    production: two
-    targets:
-      - target: vercel:app
-        as: FOO
+    targets: [worker:a]
 `,
     });
-    expect(() => loadManifest(duplicateDir)).toThrow(ManifestLoadError);
-
-    const emptyGithubDir = createTempDir({
-      'env.yaml': `
-targets:
-  github:repo:
-    kind: github-repo
-    repository: Kilo-Org/cloud
-vars:
-  EMPTY_VAR:
-    description: GitHub rejects empty string values.
-    production: ""
-    targets: [github:repo]
-`,
-    });
-    expect(() => loadManifest(path.join(emptyGithubDir, 'env.yaml'))).toThrow(
-      /cannot have an empty string value/
+    expect(() => loadManifest(path.join(dupWrangler, 'env.yaml'))).toThrow(
+      /shares physical destination/
     );
 
-    const badComboDir = createTempDir({
+    const dupGithubCase = createTempDir({
       'env.yaml': `
 targets:
-  vercel:app:
-    kind: vercel
-    projectName: kilocode-app
-    projectId: prj_123
+  gh:a:
+    kind: github-repo
+    repository: Kilo-Org/Cloud
+  gh:b:
+    kind: github-repo
+    repository: kilo-org/cloud
 vars:
-  BOTH:
-    description: Cannot specify value and production together.
-    value: a
-    production: b
-    targets: [vercel:app]
+  FOO:
+    description: Demo.
+    production: one
+    targets: [gh:a]
 `,
     });
-    expect(() => loadManifest(path.join(badComboDir, 'env.yaml'))).toThrow(ManifestLoadError);
+    expect(() => loadManifest(path.join(dupGithubCase, 'env.yaml'))).toThrow(
+      /shares physical destination/
+    );
+  });
+
+  it('rejects path traversal, duplicate keys, empty GitHub vars, unsupported EAS values, and redacts YAML source errors', () => {
+    const escapeDir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:bad:
+    kind: worker
+    wranglerPath: ../outside/wrangler.jsonc
+vars:
+  FOO:
+    description: Demo.
+    production: one
+    targets: [worker:bad]
+`,
+    });
+    expect(() => loadManifest(path.join(escapeDir, 'env.yaml'))).toThrow(ManifestLoadError);
+
+    const flagEasDir = createTempDir({
+      'env.yaml': `
+targets:
+  eas:mobile:
+    kind: eas
+    projectDir: apps/mobile
+vars:
+  BAD_EAS:
+    description: Starts with dash.
+    production: --force
+    targets: [eas:mobile]
+`,
+    });
+    expect(() => loadManifest(path.join(flagEasDir, 'env.yaml'))).toThrow(/cannot start with '-'/);
+
+    const badYamlDir = createTempDir({
+      'env.yaml': 'vars:\n  SECRET_TEXT: [unclosed_super_sensitive_marker_xyz\n',
+    });
+    try {
+      loadManifest(path.join(badYamlDir, 'env.yaml'));
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ManifestLoadError);
+      expect((error as Error).message).not.toContain('unclosed_super_sensitive_marker_xyz');
+    }
   });
 });

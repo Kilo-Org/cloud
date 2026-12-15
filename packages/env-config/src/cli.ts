@@ -2,7 +2,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatReconcilePlan } from './diff';
+import { formatReconcilePlan, summarizeReconcilePlan } from './diff';
 import { exportLocalTargetVars } from './adapters/local-dev';
 import {
   hashTargetProductionVars,
@@ -10,6 +10,7 @@ import {
   reconcileRemoteTargets,
   syncTrackedFiles,
 } from './reconcile';
+import type { RepoVisibility } from './schema';
 
 type RemoteKind = 'github-repo' | 'github-env' | 'vercel' | 'eas';
 
@@ -19,8 +20,11 @@ type ParsedArgs = {
   repoRoot: string;
   stsPolicyDir?: string;
   docsPath?: string;
+  enforcedVisibility?: RepoVisibility;
   targets: string[];
+  targetFlagProvided: boolean;
   kinds: RemoteKind[];
+  kindFlagProvided: boolean;
   failOnDiff: boolean;
   json: boolean;
 };
@@ -39,8 +43,11 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   let repoRoot = process.cwd();
   let stsPolicyDir: string | undefined;
   let docsPath: string | undefined;
+  let enforcedVisibility: RepoVisibility | undefined;
   const targets: string[] = [];
+  let targetFlagProvided = false;
   const kinds: RemoteKind[] = [];
+  let kindFlagProvided = false;
   let failOnDiff = false;
   let json = false;
 
@@ -54,23 +61,45 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       stsPolicyDir = argv[++i];
     } else if (arg === '--docs' && argv[i + 1]) {
       docsPath = argv[++i];
-    } else if (arg === '--target' && argv[i + 1]) {
+    } else if (arg === '--visibility' && argv[i + 1]) {
+      const rawVis = argv[++i];
+      if (rawVis !== 'public' && rawVis !== 'private') {
+        throw new Error(`Invalid --visibility '${rawVis ?? ''}' (expected public or private)`);
+      }
+      enforcedVisibility = rawVis;
+    } else if (arg === '--target') {
+      targetFlagProvided = true;
       const value = argv[++i];
-      if (value) targets.push(...value.split(',').filter(Boolean));
-    } else if (arg === '--kind' && argv[i + 1]) {
+      if (!value) throw new Error('--target requires a non-empty target id');
+      const items = value
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      if (items.length === 0) {
+        throw new Error('--target must name at least one target id');
+      }
+      targets.push(...items);
+    } else if (arg === '--kind') {
+      kindFlagProvided = true;
       const value = argv[++i];
-      if (value) {
-        for (const item of value.split(',').filter(Boolean)) {
-          if (item === 'github') {
-            kinds.push('github-repo', 'github-env');
-            continue;
-          }
-          const mapped = VALID_REMOTE_KINDS[item];
-          if (!mapped) {
-            throw new Error(`Unknown --kind '${item}' (expected github, vercel, or eas)`);
-          }
-          kinds.push(mapped);
+      if (!value) throw new Error('--kind requires github, vercel, or eas');
+      const items = value
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      if (items.length === 0) {
+        throw new Error('--kind must name at least one kind (github, vercel, eas)');
+      }
+      for (const item of items) {
+        if (item === 'github') {
+          kinds.push('github-repo', 'github-env');
+          continue;
         }
+        const mapped = VALID_REMOTE_KINDS[item];
+        if (!mapped) {
+          throw new Error(`Unknown --kind '${item}' (expected github, vercel, or eas)`);
+        }
+        kinds.push(mapped);
       }
     } else if (arg === '--fail-on-diff') {
       failOnDiff = true;
@@ -87,8 +116,11 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     repoRoot,
     stsPolicyDir,
     docsPath,
+    enforcedVisibility,
     targets,
+    targetFlagProvided,
     kinds,
+    kindFlagProvided,
     failOnDiff,
     json,
   };
@@ -140,11 +172,12 @@ export async function runCli(
         '  --manifest <path>        Manifest directory or env.yaml (default: config/env or env.yaml)',
         '  --repo-root <path>       Repository root (default: cwd)',
         '  --sts-policy-dir <path>  STS policy directory for secret cross-check',
+        '  --visibility <pub|priv>  Trusted caller visibility ceiling (public cannot be relaxed)',
         '  --docs <path>            Markdown file to splice catalog into (e.g. ENVIRONMENT.md)',
         '  --target <id[,id]>       Filter to specific target id(s)',
         '  --kind <k[,k]>           Filter remote targets by kind (github, vercel, eas)',
-        '  --fail-on-diff           Exit with code 2 when `plan` finds drift',
-        '  --json                   Output structured JSON',
+        '  --fail-on-diff           Exit with code 2 when `plan` finds drift or conflicts',
+        '  --json                   Output structured key/action JSON (never prints raw values)',
       ].join('\n')
     );
     return 0;
@@ -152,7 +185,12 @@ export async function runCli(
 
   const manifestPath = resolveDefaultManifestPath(args.repoRoot, args.manifestPath);
   const stsPolicyDir = resolveDefaultStsPolicyDir(args.repoRoot, args.stsPolicyDir);
-  const validation = loadAndValidateManifest({ manifestPath, stsPolicyDir });
+  const validation = loadAndValidateManifest({
+    manifestPath,
+    stsPolicyDir,
+    requireStsPolicyDir: args.stsPolicyDir !== undefined,
+    enforcedVisibility: args.enforcedVisibility,
+  });
 
   if (!validation.ok) {
     io.stderr(
@@ -165,13 +203,26 @@ export async function runCli(
   }
 
   const { manifest } = validation;
-  const targetFilter = args.targets.length > 0 ? new Set(args.targets) : undefined;
-  const kindFilter = args.kinds.length > 0 ? new Set(args.kinds) : undefined;
+
+  // Fail closed on any unknown --target ID.
+  for (const targetId of args.targets) {
+    if (!manifest.targets.has(targetId)) {
+      io.stderr(`Unknown --target '${targetId}' (not declared in manifest)`);
+      return 1;
+    }
+  }
+
+  const targetFilter = args.targetFlagProvided ? new Set(args.targets) : undefined;
+  const kindFilter = args.kindFlagProvided ? new Set(args.kinds) : undefined;
 
   if (args.command === 'validate') {
+    const effectiveVisibility =
+      args.enforcedVisibility === 'public' || manifest.visibility === 'public'
+        ? 'public'
+        : 'private';
     const summary = {
       ok: true,
-      visibility: manifest.visibility,
+      visibility: effectiveVisibility,
       targets: manifest.targets.size,
       variables: manifest.catalog.length,
     };
@@ -192,9 +243,27 @@ export async function runCli(
       docsPath: args.docsPath,
       targetFilter,
     });
+    if (
+      args.targetFlagProvided &&
+      changes.filter(c => c.targetId !== 'docs:environment-md').length === 0
+    ) {
+      io.stderr('No worker target matched --target filter');
+      return 1;
+    }
     const dirty = changes.filter(c => c.changed);
     if (args.json) {
-      io.stdout(JSON.stringify(changes, null, 2));
+      io.stdout(
+        JSON.stringify(
+          changes.map(c => ({
+            targetId: c.targetId,
+            filePath: c.filePath,
+            changed: c.changed,
+            plan: c.plan ? summarizeReconcilePlan(c.plan) : undefined,
+          })),
+          null,
+          2
+        )
+      );
     } else {
       for (const change of changes) {
         if (change.plan) {
@@ -228,12 +297,21 @@ export async function runCli(
       targetFilter,
       kindFilter,
     });
+    if ((args.targetFlagProvided || args.kindFlagProvided) && plans.length === 0) {
+      io.stderr('No remote target matched the provided --target / --kind filter');
+      return 1;
+    }
     if (args.json) {
-      io.stdout(JSON.stringify(plans, null, 2));
+      io.stdout(JSON.stringify(plans.map(summarizeReconcilePlan), null, 2));
     } else {
       for (const plan of plans) {
         io.stdout(formatReconcilePlan(plan));
       }
+    }
+    const anyConflicts = plans.some(plan => plan.conflicts.length > 0);
+    if (anyConflicts) {
+      io.stderr('Reconciliation blocked by protected/secret key conflicts');
+      return 1;
     }
     const anyChanges = plans.some(plan => plan.hasChanges);
     if (args.command === 'plan' && args.failOnDiff && anyChanges) {

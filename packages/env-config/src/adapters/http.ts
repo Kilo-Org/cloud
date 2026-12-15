@@ -29,26 +29,44 @@ function defaultSleep(ms: number): Promise<void> {
   return promise;
 }
 
-function parseRetryAfterMs(header: string | null): number | undefined {
-  if (!header) return undefined;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS);
+function parseRetryAfterMs(response: Response): number | undefined {
+  const retryAfter = response.headers.get('retry-after');
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS);
+    }
+    const timestamp = Date.parse(retryAfter);
+    if (Number.isFinite(timestamp)) {
+      return Math.min(Math.max(0, timestamp - Date.now()), MAX_RETRY_AFTER_MS);
+    }
   }
-  const timestamp = Date.parse(header);
-  if (Number.isFinite(timestamp)) {
-    return Math.min(Math.max(0, timestamp - Date.now()), MAX_RETRY_AFTER_MS);
+  const resetEpoch = response.headers.get('x-ratelimit-reset');
+  if (resetEpoch) {
+    const seconds = Number(resetEpoch);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(Math.max(0, seconds * 1000 - Date.now()), MAX_RETRY_AFTER_MS);
+    }
   }
   return undefined;
 }
 
-function isRetryableStatus(status: number): boolean {
-  return status === 408 || status === 429 || (status >= 500 && status <= 599);
+function isRetryableResponse(response: Response): boolean {
+  const { status } = response;
+  if (status === 408 || status === 429 || (status >= 500 && status <= 599)) {
+    return true;
+  }
+  // GitHub reports primary and secondary rate limits with HTTP 403 plus rate-limit headers.
+  if (status === 403) {
+    if (response.headers.get('retry-after') !== null) return true;
+    if (response.headers.get('x-ratelimit-remaining') === '0') return true;
+  }
+  return false;
 }
 
 /**
- * Executes an HTTP request with bounded retries on transport failures, 408, 429, and 5xx.
- * Non-retryable 4xx responses fail fast without retrying.
+ * Executes an HTTP request with bounded retries on transport failures, 408, 429, rate-limited 403,
+ * and 5xx. Non-retryable 4xx permission/validation responses fail fast without retrying.
  */
 export async function fetchWithRetry(
   url: string,
@@ -64,10 +82,10 @@ export async function fetchWithRetry(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const response = await fetchFn(url, init);
-      if (response.ok || !isRetryableStatus(response.status) || attempt === maxAttempts) {
+      if (response.ok || !isRetryableResponse(response) || attempt === maxAttempts) {
         return response;
       }
-      const retryAfter = parseRetryAfterMs(response.headers.get('retry-after'));
+      const retryAfter = parseRetryAfterMs(response);
       const delayMs = retryAfter ?? baseDelayMs * 2 ** (attempt - 1);
       await response.body?.cancel().catch(() => undefined);
       await sleep(delayMs);

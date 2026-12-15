@@ -31,14 +31,28 @@ export function exportLocalTargetVars(manifest: LoadedManifest, targetId: string
 }
 
 /**
- * Formats a dotenv value safely (quoting values with whitespace, quotes, `#`, or newlines).
+ * Formats a dotenv value so it round-trips identically through `dev/local/env-sync/parse.ts`
+ * (`stripEnvQuotes`) and standard dotenv loaders:
+ * - Safe bare tokens are emitted unquoted.
+ * - Single-line values without single quotes use `'...'` (verbatim: preserves tabs, `#`, `"`, `\`).
+ * - Values containing single quotes or newlines use `"..."` escaping only `\\`, `\"`, and `\n`
+ *   (exact inverse of `stripEnvQuotes`, never emitting `\t` escapes that dotenv leaves literal).
  */
 export function formatDotenvValue(value: string): string {
-  if (value === '') return '';
-  if (/[\s"'#\\`]/.test(value) || value.includes('\n')) {
-    return JSON.stringify(value);
+  if (value.includes('\r')) {
+    throw new Error('Dotenv values cannot contain carriage-return (\\r) characters');
   }
-  return value;
+  if (value === '') return '';
+  const hasEdgeWhitespace = value.trim() !== value;
+  const needsQuoting = hasEdgeWhitespace || /[\s"'#\\`$]/.test(value) || value.includes('\n');
+  if (!needsQuoting) {
+    return value;
+  }
+  if (!value.includes("'") && !value.includes('\n')) {
+    return `'${value}'`;
+  }
+  const escaped = value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n');
+  return `"${escaped}"`;
 }
 
 /**

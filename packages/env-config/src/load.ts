@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, YAMLParseError } from 'yaml';
 import {
   ManifestFileSchema,
   normalizeTargetBinding,
@@ -45,6 +45,7 @@ export type CatalogEntry = {
   sourceFile: string;
   description: string;
   manual: boolean;
+  allowPublicName?: string;
   dev?: string;
   production?: string;
   bindings: Array<{
@@ -99,6 +100,40 @@ function collectYamlFiles(rootPath: string): string[] {
   return results;
 }
 
+function normalizePosixPath(relPath: string): string {
+  return path.posix.normalize(relPath.replaceAll('\\', '/'));
+}
+
+/**
+ * Canonical physical destination key for a target definition so two logical target IDs can never
+ * authoritatively reconcile (and mutually prune) the same destination.
+ */
+function physicalDestinationKey(def: TargetDefinition): string {
+  switch (def.kind) {
+    case 'vercel':
+      return `vercel:${def.projectId}`;
+    case 'github-repo':
+      return `github-repo:${def.repository.toLowerCase()}`;
+    case 'github-env':
+      return `github-env:${def.repository.toLowerCase()}::${def.environment}`;
+    case 'eas':
+      return `eas:${normalizePosixPath(def.projectDir)}`;
+    case 'worker':
+      return `worker:${normalizePosixPath(def.wranglerPath)}::${def.wranglerEnv ?? '<root>'}`;
+    case 'local':
+      return `local:${normalizePosixPath(def.file)}`;
+  }
+}
+
+function formatSafeYamlError(error: unknown): string {
+  if (error instanceof YAMLParseError) {
+    const pos = error.linePos?.[0];
+    const loc = pos ? `line ${String(pos.line)}, col ${String(pos.col)}` : 'unknown position';
+    return `${error.code} at ${loc}`;
+  }
+  return 'invalid YAML syntax';
+}
+
 type ParsedFile = {
   relPath: string;
   data: ManifestFile;
@@ -106,7 +141,8 @@ type ParsedFile = {
 
 /**
  * Loads either a single `env.yaml` file or a directory tree of `*.yaml` files (e.g. `config/env/`),
- * validates every schema and cross-file collision invariant, and returns per-target resolved maps.
+ * validates every schema, physical destination uniqueness, and cross-file collision invariant, and
+ * returns per-target resolved maps.
  */
 export function loadManifest(manifestPath: string): LoadedManifest {
   if (!fs.existsSync(manifestPath)) {
@@ -132,8 +168,8 @@ export function loadManifest(manifestPath: string): LoadedManifest {
       const text = fs.readFileSync(filePath, 'utf8');
       raw = parseYaml(text);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      issues.push(`${relPath}: YAML parse error: ${msg}`);
+      // Report file, line/col, and error code only — never raw source excerpts.
+      issues.push(`${relPath}: YAML parse error (${formatSafeYamlError(error)})`);
       continue;
     }
 
@@ -159,6 +195,7 @@ export function loadManifest(manifestPath: string): LoadedManifest {
   let visibility: RepoVisibility | undefined;
   const targets = new Map<TargetId, ResolvedTarget>();
   const targetSources = new Map<TargetId, string>();
+  const physicalDestinations = new Map<string, { id: TargetId; source: string }>();
 
   // Pass 1: register visibility and target declarations across all files.
   for (const { relPath, data } of parsedFiles) {
@@ -181,7 +218,16 @@ export function loadManifest(manifestPath: string): LoadedManifest {
           );
           continue;
         }
+        const physKey = physicalDestinationKey(definition);
+        const existingDest = physicalDestinations.get(physKey);
+        if (existingDest !== undefined) {
+          issues.push(
+            `${relPath}: target '${id}' shares physical destination '${physKey}' with target '${existingDest.id}' (declared in ${existingDest.source})`
+          );
+          continue;
+        }
         targetSources.set(id, relPath);
+        physicalDestinations.set(physKey, { id, source: relPath });
         targets.set(id, {
           id,
           definition,
@@ -199,7 +245,6 @@ export function loadManifest(manifestPath: string): LoadedManifest {
 
   // Pass 2: resolve variable entries onto targets and check collisions.
   const catalog: CatalogEntry[] = [];
-  const seenCanonicalKeys = new Map<string, string>();
 
   for (const { relPath, data } of parsedFiles) {
     if (data.defaultTarget !== undefined && !targets.has(data.defaultTarget)) {
@@ -209,14 +254,6 @@ export function loadManifest(manifestPath: string): LoadedManifest {
     if (!data.vars) continue;
 
     for (const [canonicalKey, entry] of Object.entries(data.vars)) {
-      const priorFile = seenCanonicalKeys.get(canonicalKey);
-      if (priorFile !== undefined && priorFile !== relPath) {
-        // Canonical keys may repeat across separate single-target files (e.g. two workers each defining
-        // ENVIRONMENT), so collision checking is enforced per (target, env, resolvedKey) below.
-      } else {
-        seenCanonicalKeys.set(canonicalKey, relPath);
-      }
-
       const rawBindings =
         entry.targets ?? (data.defaultTarget !== undefined ? [data.defaultTarget] : undefined);
       if (!rawBindings || rawBindings.length === 0) {
@@ -317,6 +354,26 @@ export function loadManifest(manifestPath: string): LoadedManifest {
             );
             return;
           }
+          if (target.definition.kind === 'eas' && env === 'production') {
+            if (value.length === 0) {
+              issues.push(
+                `${relPath}: EAS variable '${key}' on '${binding.target}' cannot have an empty string value`
+              );
+              return;
+            }
+            if (value.startsWith('-')) {
+              issues.push(
+                `${relPath}: EAS variable '${key}' on '${binding.target}' cannot start with '-' (incompatible with EAS CLI flag parsing)`
+              );
+              return;
+            }
+            if (value.includes('\n') || value.includes('\r')) {
+              issues.push(
+                `${relPath}: EAS variable '${key}' on '${binding.target}' cannot contain newlines`
+              );
+              return;
+            }
+          }
           bucket.set(key, {
             key,
             canonicalKey,
@@ -338,6 +395,7 @@ export function loadManifest(manifestPath: string): LoadedManifest {
         sourceFile: relPath,
         description: entry.description,
         manual: false,
+        allowPublicName: entry.allowPublicName,
         dev: devVal,
         production: prodVal,
         bindings: catalogBindings,

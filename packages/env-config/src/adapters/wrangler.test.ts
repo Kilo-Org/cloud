@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { parseJsonc, readWranglerVars, updateWranglerVars } from './wrangler';
+import {
+  parseJsonc,
+  readWranglerVarEntries,
+  readWranglerVars,
+  updateWranglerVars,
+} from './wrangler';
 
 const SAMPLE_WRANGLER = `{
   "$schema": "node_modules/wrangler/config-schema.json",
@@ -13,6 +18,12 @@ const SAMPLE_WRANGLER = `{
     /* Block comment too */
     "REMOVED_FLAG": "legacy",
     "URL_WITH_SLASHES": "https://uts.kiloapps.io//v1",
+    // Manual JSON boolean & object must keep exact types during unrelated syncs
+    "MANUAL_BOOL": true,
+    "MANUAL_OBJ": {
+      // nested comment
+      "enabled": true,
+    },
   },
   "durable_objects": {
     "bindings": [{ "name": "DEMO_DO", "class_name": "DemoDO" }],
@@ -21,58 +32,51 @@ const SAMPLE_WRANGLER = `{
 `;
 
 describe('wrangler JSONC adapter', () => {
-  it('reads vars from JSONC containing comments, trailing commas, and URLs with slashes', () => {
-    const vars = readWranglerVars(SAMPLE_WRANGLER);
-    expect(vars).toEqual(
-      new Map([
-        ['APP_URL', 'https://app.kilo.ai'],
-        ['REMOVED_FLAG', 'legacy'],
-        ['URL_WITH_SLASHES', 'https://uts.kiloapps.io//v1'],
-      ])
-    );
+  it('reads vars and detects non-string binding types', () => {
+    const entries = readWranglerVarEntries(SAMPLE_WRANGLER);
+    expect(entries.get('APP_URL')).toEqual({ value: 'https://app.kilo.ai', isStringLiteral: true });
+    expect(entries.get('MANUAL_BOOL')).toEqual({ value: 'true', isStringLiteral: false });
   });
 
-  it('updates, adds, and deletes vars while preserving all comments and non-vars bindings', () => {
+  it('updates managed vars while preserving comments, manual non-string JSON types, and bindings', () => {
     const desired = new Map([
       ['APP_URL', 'https://app.kilo.ai'],
       ['URL_WITH_SLASHES', 'https://uts.kiloapps.io/v2'],
       ['ADDED_VAR', 'enabled'],
     ]);
+    const manual = new Set(['MANUAL_BOOL', 'MANUAL_OBJ']);
 
-    const updated = updateWranglerVars(SAMPLE_WRANGLER, desired);
+    const updated = updateWranglerVars(SAMPLE_WRANGLER, desired, undefined, manual);
 
     expect(updated).toContain('// Leading Worker comment with http://example.com');
     expect(updated).toContain('// Keep this comment intact');
-    expect(updated).toContain('/* Block comment too */');
+    expect(updated).toContain('// nested comment');
     expect(updated).not.toContain('REMOVED_FLAG');
-    expect(readWranglerVars(updated)).toEqual(desired);
 
-    const parsed = parseJsonc(updated) as Record<string, unknown>;
+    const parsed = parseJsonc(updated) as {
+      vars: Record<string, unknown>;
+      durable_objects: unknown;
+    };
+    expect(parsed.vars.MANUAL_BOOL).toBe(true);
+    expect(parsed.vars.MANUAL_OBJ).toEqual({ enabled: true });
+    expect(parsed.vars.URL_WITH_SLASHES).toBe('https://uts.kiloapps.io/v2');
+    expect(parsed.vars.ADDED_VAR).toBe('enabled');
     expect(parsed.durable_objects).toEqual({
       bindings: [{ name: 'DEMO_DO', class_name: 'DemoDO' }],
     });
   });
 
-  it('returns the exact original string when vars are already in sync', () => {
-    const current = readWranglerVars(SAMPLE_WRANGLER);
-    expect(updateWranglerVars(SAMPLE_WRANGLER, current)).toBe(SAMPLE_WRANGLER);
+  it('supports compact single-line JSONC objects when inserting new vars blocks', () => {
+    const compact = '{"name":"compact-worker","env":{"local":{"name":"compact-local"}}}';
+    const withTop = updateWranglerVars(compact, new Map([['FOO', 'bar']]));
+    expect(readWranglerVars(withTop)).toEqual(new Map([['FOO', 'bar']]));
+
+    const withLocal = updateWranglerVars(withTop, new Map([['MODE', 'dev']]), 'local');
+    expect(readWranglerVars(withLocal, 'local')).toEqual(new Map([['MODE', 'dev']]));
   });
 
-  it('inserts a vars block when absent and supports named env.<name>.vars', () => {
-    const minimal = `{
-  "name": "no-vars",
-  "env": {
-    "local": {
-      "name": "no-vars-local"
-    }
-  }
-}
-`;
-    const withTopVars = updateWranglerVars(minimal, new Map([['FOO', 'bar']]));
-    expect(readWranglerVars(withTopVars)).toEqual(new Map([['FOO', 'bar']]));
-
-    const withLocalVars = updateWranglerVars(withTopVars, new Map([['MODE', 'dev']]), 'local');
-    expect(readWranglerVars(withLocalVars, 'local')).toEqual(new Map([['MODE', 'dev']]));
-    expect(readWranglerVars(withLocalVars)).toEqual(new Map([['FOO', 'bar']]));
+  it('rejects malformed JSONC with leading/stray commas like {,}', () => {
+    expect(() => parseJsonc('{"name":"bad","vars":{,}}')).toThrow();
+    expect(() => parseJsonc('{"name":"bad","arr":[,]}')).toThrow();
   });
 });

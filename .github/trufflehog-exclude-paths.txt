@@ -150,3 +150,8 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # userinfo is refused. An earlier branch commit held a literal synthetic URI that is now built
 # from parts, so exclude this test file so history does not fail the scan.
 ^services/uts/test/runtime/third-party\.test\.ts$
+
+# Env-config secret-guard tests feed synthetic credential patterns (a Postgres URI, PEM header,
+# and provider-style tokens) into the detector. The initial branch commit held a literal synthetic
+# Postgres URI that is now built from parts, so exclude this test file so history does not fail.
+^packages/env-config/src/secret-guard\.test\.ts$

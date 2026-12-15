@@ -513,6 +513,7 @@ export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
     'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-audit-relay.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-internal-read-proxy.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main',
   ],
 } as const;
@@ -1135,6 +1136,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
 
 const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-audit-relay': 'deploy-audit-relay.yml',
+  'ci-deploy-internal-read-proxy': 'deploy-internal-read-proxy.yml',
   'ci-deploy-o11y': 'deploy-o11y.yml',
   'ci-deploy-sts': 'deploy-sts.yml',
   'ci-deploy-uts': 'deploy-uts.yml',

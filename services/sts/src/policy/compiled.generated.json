@@ -635,7 +635,6 @@
           "container-usage-meter",
           "event-service",
           "git-token-service",
-          "internal-read-proxy",
           "kilo-ai-attribution",
           "kilo-chat",
           "kilo-code-review-worker",
@@ -668,7 +667,6 @@
           "container-usage-meter": "0d1e121a25154bffba58853f1bbf0fe7",
           "event-service": "d6285142e8ca400e9de7b4768de616dc",
           "git-token-service": "1d7d9dc2e643450588d4f449446cb6ee",
-          "internal-read-proxy": "cec5847b0e364a1389272729d561a5cf",
           "kilo-ai-attribution": "0d16175d7d81442f9502882ce4374f28",
           "kilo-chat": "e221ac48a3d84fe9a03a6ea432f3a0d3",
           "kilo-code-review-worker": "b7585ace2e1145db97e2f411241dc4ea",
@@ -713,7 +711,7 @@
         "ttlSeconds": 3600,
         "maxActive": 2,
         "maxPerHour": 12,
-        "maxPerRun": 39
+        "maxPerRun": 38
       }
     ]
   },
@@ -763,6 +761,78 @@
         "ttlSeconds": 900,
         "maxActive": 2,
         "maxPerHour": 12
+      }
+    ]
+  },
+  "ci-deploy-internal-read-proxy.yaml": {
+    "workload": "ci-deploy-internal-read-proxy",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-internal-read-proxy.yml@refs/heads/main"
+      ],
+      "callerWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main",
+        "Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main"
+      ],
+      "events": [
+        "workflow_run",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "cloudflare-deploy",
+        "permissionSet": "cloud-internal-read-proxy-deploy",
+        "permissionGroups": [
+          {
+            "id": "e086da7e2179491d91ee5f35b3ca210a",
+            "name": "Workers Scripts Write",
+            "scope": "account"
+          },
+          {
+            "id": "28f4b596e7d643029c524985477ae49a",
+            "name": "Workers Routes Write",
+            "scope": "zone"
+          },
+          {
+            "id": "c8fed203ed3043cba015a93ad1616f1f",
+            "name": "Zone Read",
+            "scope": "zone"
+          },
+          {
+            "id": "366f57075ffc42689627bcf8242a1b6d",
+            "name": "Queues Write",
+            "scope": "account"
+          }
+        ],
+        "zones": [
+          "9f7103cbcadbe93a052c120f231e8507"
+        ],
+        "intendedScripts": [
+          "internal-read-proxy"
+        ],
+        "scriptTags": {
+          "internal-read-proxy": "cec5847b0e364a1389272729d561a5cf"
+        },
+        "intendedRoutes": [],
+        "ttlSeconds": 3600,
+        "maxActive": 1,
+        "maxPerHour": 12,
+        "maxPerRun": 2
       }
     ]
   },

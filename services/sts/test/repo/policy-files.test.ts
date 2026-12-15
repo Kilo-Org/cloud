@@ -467,6 +467,43 @@ describe('lazy policy index', () => {
       )
     ).toThrow(/reserved for ci-deploy-audit-relay/);
 
+    // 2c. Non-dedicated workload claiming internal-read-proxy under another tag, or its tag
+    // under another script name: both directions stay exclusive to
+    // ci-deploy-internal-read-proxy.
+    const internalReadProxyDoc = documents['ci-deploy-internal-read-proxy.yaml'];
+    expect(internalReadProxyDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-internal-read-proxy.yaml': {
+            ...internalReadProxyDoc,
+            workload: 'rogue-internal-read-proxy',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the internal-read-proxy script tag; only ci-deploy-internal-read-proxy may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...internalReadProxyDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': 'cec5847b0e364a1389272729d561a5cf' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-internal-read-proxy/);
+
     // 3. Duplicate Cloudflare script tag across two policies
     const o11yDoc = documents['o11y.yaml'];
     expect(o11yDoc).toBeDefined();

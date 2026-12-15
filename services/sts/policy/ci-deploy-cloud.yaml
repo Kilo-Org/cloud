@@ -43,9 +43,10 @@ dynamic:
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
     # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
     # workflow and policy (ci-deploy-o11y.yaml) because its Pipelines bindings need the
-    # account-wide Workers Scripts Write group; sts, uts, uts-feed and audit-relay deploy through
-    # their own workflows and policies (ci-deploy-sts.yaml, ci-deploy-uts.yaml,
-    # ci-deploy-uts-feed.yaml, ci-deploy-audit-relay.yaml) so
+    # account-wide Workers Scripts Write group; sts, uts, uts-feed, audit-relay and
+    # internal-read-proxy deploy through their own workflows and policies (ci-deploy-sts.yaml,
+    # ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml, ci-deploy-audit-relay.yaml,
+    # ci-deploy-internal-read-proxy.yaml) so
     # their tokens are scoped to one script tag and no job here can ask for them. STS rollback floor:
     # never pin sts to a version created before 2026-12-09T20:07:00Z (the first release that
     # bundled ci-deploy-sts.yaml); deploy-sts.yml enforces that floor on every pin.
@@ -62,7 +63,6 @@ dynamic:
       - container-usage-meter
       - event-service
       - git-token-service
-      - internal-read-proxy
       - kilo-ai-attribution
       - kilo-chat
       - kilo-code-review-worker
@@ -100,7 +100,6 @@ dynamic:
       container-usage-meter: '0d1e121a25154bffba58853f1bbf0fe7'
       event-service: 'd6285142e8ca400e9de7b4768de616dc'
       git-token-service: '1d7d9dc2e643450588d4f449446cb6ee'
-      internal-read-proxy: 'cec5847b0e364a1389272729d561a5cf'
       kilo-ai-attribution: '0d16175d7d81442f9502882ce4374f28'
       kilo-chat: 'e221ac48a3d84fe9a03a6ea432f3a0d3'
       kilo-code-review-worker: 'b7585ace2e1145db97e2f411241dc4ea'
@@ -139,4 +138,4 @@ dynamic:
     ttlSeconds: 3600
     maxActive: 2
     maxPerHour: 12
-    maxPerRun: 39
+    maxPerRun: 38

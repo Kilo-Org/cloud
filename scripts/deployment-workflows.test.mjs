@@ -907,6 +907,7 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
     workflow('deploy-uts'),
     workflow('deploy-uts-feed'),
     workflow('deploy-audit-relay'),
+    workflow('deploy-internal-read-proxy'),
     mobile,
     workflow('sts-deployment-watch'),
   ]) {
@@ -1737,12 +1738,18 @@ test('every Worker deploy job retries a failed dependency install at most three 
         ...workers.jobs[job].steps.filter(step => (step.run ?? '').includes('pnpm install'))
       );
     }
-    for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed', 'deploy-audit-relay']) {
+    for (const file of [
+      'deploy-sts',
+      'deploy-uts',
+      'deploy-uts-feed',
+      'deploy-audit-relay',
+      'deploy-internal-read-proxy',
+    ]) {
       for (const { steps } of Object.values(workflow(file).jobs)) {
         installRuns.push(...steps.filter(step => (step.run ?? '').includes('pnpm install')));
       }
     }
-    assert.equal(installRuns.length, 13);
+    assert.equal(installRuns.length, 15);
 
     for (const { run } of installRuns) {
       for (const [failures, status, calls, sleeps] of [
@@ -1806,6 +1813,7 @@ test('every Worker deploy job installs only the Worker closure and the root proj
     ['deploy-uts', 'services/uts'],
     ['deploy-uts-feed', 'services/uts-feed'],
     ['deploy-audit-relay', 'services/audit-relay'],
+    ['deploy-internal-read-proxy', 'services/internal-read-proxy'],
   ]) {
     const document = workflow(file);
     assert.equal(document.env.WORKER, directory);
@@ -1915,6 +1923,10 @@ test('Worker detection and deploy run beside the Vercel chain', () => {
       deploy.with.deploy_audit_relay,
       '${{ needs.detect-workers.outputs.deploy-audit-relay }}'
     );
+    assert.equal(
+      deploy.with.deploy_internal_read_proxy,
+      '${{ needs.detect-workers.outputs.deploy-internal-read-proxy }}'
+    );
     assert.equal(deploy.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
     assert.equal(deploy.with.base_sha, undefined, `${name} deploy call must not run detection`);
   }
@@ -1989,6 +2001,10 @@ test('Worker detection and deploy run beside the Vercel chain', () => {
   assert.equal(
     workers.on.workflow_call.outputs['deploy-audit-relay'].value,
     '${{ jobs.detect-changes.outputs.deploy-audit-relay }}'
+  );
+  assert.equal(
+    workers.on.workflow_call.outputs['deploy-internal-read-proxy'].value,
+    '${{ jobs.detect-changes.outputs.deploy-internal-read-proxy }}'
   );
   const changed = workers.jobs['deploy-changed-sts'];
   assert.equal(changed.needs, 'deploy-sts-first-sts');
@@ -2332,7 +2348,13 @@ test('every Worker deployment path retries a deploy once', () => {
     assert.equal(retry.with.command, steps[first].with.command);
     assert.equal(retry.with.workingDirectory, steps[first].with.workingDirectory);
   }
-  for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed', 'deploy-audit-relay']) {
+  for (const file of [
+    'deploy-sts',
+    'deploy-uts',
+    'deploy-uts-feed',
+    'deploy-audit-relay',
+    'deploy-internal-read-proxy',
+  ]) {
     const steps = workflow(file).jobs.deploy.steps;
     const first = steps.findIndex(step => step.name === 'Deploy to Cloudflare Workers');
     assert.ok(first >= 0, `${file} must deploy the Worker`);
@@ -2440,8 +2462,8 @@ test('the ordered and dedicated production paths take their workers out of the p
     ['services/session-ingest', 'services/cloud-agent-next'],
     'every other deployment path keeps both workers in the matrix'
   );
-  // uts, uts-feed, audit-relay, sts and o11y deploy from their own workflows and STS identities,
-  // so they never
+  // uts, uts-feed, audit-relay, internal-read-proxy, sts and o11y deploy from their own workflows
+  // and STS identities, so they never
   // ride the shared matrix, whether or not an ordered prerequisite is selected.
   assert.deepEqual(filter(['services/uts', 'services/uts-feed', 'services/scim-sync']), [
     'services/scim-sync',
@@ -2449,6 +2471,10 @@ test('the ordered and dedicated production paths take their workers out of the p
   assert.deepEqual(filter(['services/uts-feed']), []);
   assert.deepEqual(filter(['services/audit-relay']), []);
   assert.deepEqual(filter(['services/audit-relay', 'services/scim-sync']), ['services/scim-sync']);
+  assert.deepEqual(filter(['services/internal-read-proxy']), []);
+  assert.deepEqual(filter(['services/internal-read-proxy', 'services/scim-sync']), [
+    'services/scim-sync',
+  ]);
   assert.deepEqual(filter(['services/o11y', 'services/scim-sync']), ['services/scim-sync']);
   assert.deepEqual(
     filter(['services/session-sync', 'services/cloud-agent-next'], 'false', 'true'),
@@ -2681,6 +2707,94 @@ test('audit-relay deploys from its own workflow and STS identity outside the sha
   const pin = deploy.steps.find(step => step.id === 'pin');
   assert.match(pin.run, /services\/audit-relay\/node_modules\/\.bin\/wrangler/);
   assert.match(pin.run, /--name audit-relay/);
+});
+
+test('internal-read-proxy deploys from its own workflow and STS identity outside the shared matrix', () => {
+  const detect = workers.jobs['detect-changes'];
+  assert.equal(
+    detect.outputs['deploy-internal-read-proxy'],
+    '${{ steps.set-matrix.outputs.deploy-internal-read-proxy }}'
+  );
+  assert.equal(workers.on.workflow_call.inputs.deploy_internal_read_proxy.default, '');
+  // The manually selected internal-read-proxy folder skips the shared manual and pinned jobs.
+  assert.match(
+    workers.jobs['deploy-manual-sts'].if,
+    /inputs\.worker != 'services\/internal-read-proxy'/
+  );
+  assert.match(
+    workers.jobs['deploy-pinned-version'].if,
+    /inputs\.pinned_worker != 'internal-read-proxy'/
+  );
+
+  const script = detect.steps.find(step => step.id === 'set-matrix').run;
+  const decideInternalReadProxy = changed =>
+    execFileSync(
+      'bash',
+      [
+        '--noprofile',
+        '--norc',
+        '-eo',
+        'pipefail',
+        '-c',
+        [
+          `CHANGED=(${changed.map(dir => `'${dir}'`).join(' ')})`,
+          script.slice(
+            script.indexOf('DEPLOY_INTERNAL_READ_PROXY=false'),
+            script.indexOf('echo "deploy-internal-read-proxy=')
+          ),
+          'echo "$DEPLOY_INTERNAL_READ_PROXY"',
+        ].join('\n'),
+      ],
+      { encoding: 'utf8' }
+    ).trim();
+  assert.equal(decideInternalReadProxy(['services/internal-read-proxy']), 'true');
+  assert.equal(decideInternalReadProxy(['services/uts', 'services/internal-read-proxy']), 'true');
+  assert.equal(decideInternalReadProxy(['services/uts']), 'false');
+  assert.equal(decideInternalReadProxy(['services/internal-read-proxy-other']), 'false');
+  assert.equal(decideInternalReadProxy([]), 'false');
+
+  const job = workers.jobs['deploy-internal-read-proxy-sts'];
+  assert.deepEqual([job.needs].flat(), ['deploy-sts-first-sts']);
+  assert.match(job.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
+  assert.match(job.if, /inputs\.deploy_internal_read_proxy == 'true'/);
+  assert.match(job.if, /inputs\.worker == 'services\/internal-read-proxy'/);
+  assert.equal(job.uses, './.github/workflows/deploy-internal-read-proxy.yml');
+  assert.deepEqual(job.permissions, {
+    contents: 'read',
+    actions: 'read',
+    'id-token': 'write',
+  });
+  assert.deepEqual(job.with, {
+    target_environment: '${{ inputs.target_environment }}',
+    source_sha: '${{ inputs.source_sha || github.sha }}',
+    manual: "${{ inputs.worker == 'services/internal-read-proxy' }}",
+  });
+  const runs = inputs => jobRuns(job, { vars: {}, target_environment: 'production', inputs });
+  assert.equal(runs({ deploy_internal_read_proxy: 'true' }), true);
+  assert.equal(
+    runs({ deploy_internal_read_proxy: 'false', worker: 'services/internal-read-proxy' }),
+    true
+  );
+  assert.equal(runs({ deploy_internal_read_proxy: 'false' }), false);
+
+  const deploy = workflow('deploy-internal-read-proxy').jobs.deploy;
+  assert.equal(deploy.environment, '${{ inputs.target_environment }}');
+  assert.deepEqual(deploy.permissions, {
+    contents: 'read',
+    actions: 'read',
+    'id-token': 'write',
+  });
+  const mintStep = deploy.steps.find(step => step.id === 'sts');
+  assert.equal(mintStep.run, 'bash scripts/ci/sts-deploy-token.sh mint');
+  assert.equal(mintStep.env.STS_DEPLOY_SCRIPT, 'internal-read-proxy');
+  // internal-read-proxy has no UTS migration gate.
+  assert.equal(
+    deploy.steps.some(step => step.name === 'Require UTS migrations for the checked-out SHA'),
+    false
+  );
+  const pin = deploy.steps.find(step => step.id === 'pin');
+  assert.match(pin.run, /services\/internal-read-proxy\/node_modules\/\.bin\/wrangler/);
+  assert.match(pin.run, /--name internal-read-proxy/);
 });
 
 test('the STS Worker deploys before every Worker that reads its secret bundle', () => {
@@ -3733,6 +3847,7 @@ const DEDICATED_DEPLOY_CALLS = [
   'deploy-uts-sts',
   'deploy-uts-feed-after-uts-sts',
   'deploy-audit-relay-sts',
+  'deploy-internal-read-proxy-sts',
   'deploy-o11y-sts',
 ];
 const WORKER_DEPLOY_JOBS = ['deploy-manual-sts', 'deploy-changed-sts', ...ORDERED_WORKER_DEPLOYS];
@@ -3786,6 +3901,7 @@ test('every deploy-workers mint names the Worker it deploys', () => {
     ['deploy-uts', 'uts'],
     ['deploy-uts-feed', 'uts-feed'],
     ['deploy-audit-relay', 'audit-relay'],
+    ['deploy-internal-read-proxy', 'internal-read-proxy'],
   ]) {
     const mints = workflow(file).jobs.deploy.steps.filter(
       step => step.run === 'bash scripts/ci/sts-deploy-token.sh mint'
@@ -3935,6 +4051,7 @@ const satisfiedConditions = {
     deploy_uts: 'true',
     deploy_uts_feed: 'true',
     deploy_audit_relay: 'true',
+    deploy_internal_read_proxy: 'true',
     deploy_sts_first: 'false',
     deploy_o11y: 'false',
     target_environment: 'production',
@@ -4015,10 +4132,13 @@ test('runtime publication keeps the environment, admission and exact-SHA contrac
 
 test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stored deploy secrets', () => {
   const ded = Object.fromEntries(
-    ['deploy-sts', 'deploy-uts', 'deploy-uts-feed', 'deploy-audit-relay'].map(name => [
-      name,
-      workflow(name),
-    ])
+    [
+      'deploy-sts',
+      'deploy-uts',
+      'deploy-uts-feed',
+      'deploy-audit-relay',
+      'deploy-internal-read-proxy',
+    ].map(name => [name, workflow(name)])
   );
   const dedicatedFiles = Object.values(ded);
   const dedicated = dedicatedFiles.map(doc => [doc, 'deploy']);
@@ -4352,13 +4472,22 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
     pinned_version_id: '${{ inputs.version_id }}',
     pinned_reason: '${{ inputs.reason }}',
   });
-  for (const worker of ['o11y', 'latency-ingest', 'sts', 'uts', 'uts-feed', 'audit-relay']) {
+  for (const worker of [
+    'o11y',
+    'latency-ingest',
+    'sts',
+    'uts',
+    'uts-feed',
+    'audit-relay',
+    'internal-read-proxy',
+  ]) {
     const context = {
       ...satisfiedConditions,
       inputs: { ...satisfiedConditions.inputs, worker },
     };
     const generic =
-      worker !== 'o11y' && !['sts', 'uts', 'uts-feed', 'audit-relay'].includes(worker);
+      worker !== 'o11y' &&
+      !['sts', 'uts', 'uts-feed', 'audit-relay', 'internal-read-proxy'].includes(worker);
     assert.equal(evaluateExpression(pinnedWorker.jobs.deploy.if, context), generic, worker);
     assert.equal(evaluateExpression(pin.if, context), worker === 'o11y', worker);
   }
@@ -4368,6 +4497,7 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
     ['deploy-uts', 'deploy-uts', 'uts'],
     ['deploy-uts-feed', 'deploy-uts-feed', 'uts-feed'],
     ['deploy-audit-relay', 'deploy-audit-relay', 'audit-relay'],
+    ['deploy-internal-read-proxy', 'deploy-internal-read-proxy', 'internal-read-proxy'],
   ]) {
     const dedicatedPin = pinnedWorker.jobs[id];
     assert.equal(dedicatedPin.uses, `./.github/workflows/${file}.yml`);
@@ -4380,7 +4510,15 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
       'cancel-in-progress': false,
       queue: 'max',
     });
-    for (const worker of ['o11y', 'latency-ingest', 'sts', 'uts', 'uts-feed', 'audit-relay']) {
+    for (const worker of [
+      'o11y',
+      'latency-ingest',
+      'sts',
+      'uts',
+      'uts-feed',
+      'audit-relay',
+      'internal-read-proxy',
+    ]) {
       assert.equal(
         evaluateExpression(dedicatedPin.if, {
           ...satisfiedConditions,
@@ -4425,12 +4563,18 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
       workflow: 'deploy-audit-relay.yml',
       tag: '154c59e51d944e0bbd17e07a3eb5e334',
     },
+    {
+      policy: read('ci-deploy-internal-read-proxy.yaml'),
+      name: 'internal-read-proxy',
+      workflow: 'deploy-internal-read-proxy.yml',
+      tag: 'cec5847b0e364a1389272729d561a5cf',
+    },
   ];
   const [cloudGrant] = cloud.dynamic;
   const [o11yGrant] = o11y.dynamic;
   // o11y keeps the account-wide Workers Scripts Write group in its own policy and identity, so
-  // the shared deploy policy never lists it; sts, uts, uts-feed and audit-relay scope theirs to
-  // one script
+  // the shared deploy policy never lists it; sts, uts, uts-feed, audit-relay and
+  // internal-read-proxy scope theirs to one script
   // tag each, so no shared deploy job can mint them either.
   assert.deepEqual(o11yGrant.intendedScripts, ['o11y']);
   assert.equal(o11yGrant.scriptTags, undefined);
@@ -4443,7 +4587,7 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
     ].sort(),
     [...names].sort()
   );
-  for (const worker of ['o11y', 'sts', 'uts', 'uts-feed', 'audit-relay']) {
+  for (const worker of ['o11y', 'sts', 'uts', 'uts-feed', 'audit-relay', 'internal-read-proxy']) {
     assert.equal(cloudGrant.scriptTags?.[worker], undefined, worker);
     assert.ok(!cloudGrant.intendedScripts.includes(worker), worker);
   }
@@ -4984,10 +5128,10 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
   assert.deepEqual(jobs('worker-version-deploy', selection, 'success'), [pinned]);
   assert.deepEqual(jobs('worker-version-deploy', selection, 'failure'), [pinned]);
   assert.deepEqual(jobs('deploy-workers', selection, 'skipped'), ['missing-selection']);
-  // A pin for sts, uts, uts-feed or audit-relay never runs the shared pinned job, whose identity
-  // cannot mint
+  // A pin for sts, uts, uts-feed, audit-relay or internal-read-proxy never runs the shared pinned
+  // job, whose identity cannot mint
   // it: the call falls to the selection guard, and worker-version-deploy routes it to its own workflow.
-  for (const worker of ['sts', 'uts', 'uts-feed', 'audit-relay']) {
+  for (const worker of ['sts', 'uts', 'uts-feed', 'audit-relay', 'internal-read-proxy']) {
     assert.deepEqual(
       jobs('deploy-workers', { ...selection, pinned_worker: worker }, 'skipped'),
       ['missing-selection'],
@@ -5006,6 +5150,14 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
   assert.deepEqual(jobs('deploy-workers', { worker: 'services/audit-relay' }, 'skipped'), [
     'deploy-audit-relay-sts',
   ]);
+  assert.deepEqual(
+    jobs(
+      'deploy-workers',
+      { deploy_internal_read_proxy: 'false', worker: 'services/internal-read-proxy' },
+      'skipped'
+    ),
+    ['deploy-internal-read-proxy-sts']
+  );
 });
 
 test('pinned Worker requires an allowlisted operator to start or rerun before any deploy work', () => {
@@ -5260,7 +5412,13 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
 });
 
 test('dedicated deploys isolate OIDC from dependency scripts and builds', () => {
-  for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed', 'deploy-audit-relay']) {
+  for (const file of [
+    'deploy-sts',
+    'deploy-uts',
+    'deploy-uts-feed',
+    'deploy-audit-relay',
+    'deploy-internal-read-proxy',
+  ]) {
     const {
       jobs: { build, deploy },
       permissions,
@@ -5320,7 +5478,13 @@ test('dedicated deploys isolate OIDC from dependency scripts and builds', () => 
 });
 
 test('dedicated workflows load split-deploy helpers from the workflow revision', () => {
-  for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed', 'deploy-audit-relay']) {
+  for (const file of [
+    'deploy-sts',
+    'deploy-uts',
+    'deploy-uts-feed',
+    'deploy-audit-relay',
+    'deploy-internal-read-proxy',
+  ]) {
     const { jobs } = workflow(file);
     for (const [job, scripts] of [
       ['build', ['/scripts/ci/build-worker-bundle.sh']],
@@ -5420,7 +5584,13 @@ printf '%s' 'fixture: true' > "$2/policy.yaml"
     );
     const digest = contents => createHash('sha256').update(contents).digest('hex');
 
-    for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed', 'deploy-audit-relay']) {
+    for (const file of [
+      'deploy-sts',
+      'deploy-uts',
+      'deploy-uts-feed',
+      'deploy-audit-relay',
+      'deploy-internal-read-proxy',
+    ]) {
       const document = workflow(file);
       const { build, deploy } = document.jobs;
       assert.equal(build.outputs.bundle_sha256, '${{ steps.bundle.outputs.sha256 }}');
@@ -5515,7 +5685,13 @@ printf '%s' 'fixture: true' > "$2/policy.yaml"
 });
 
 test('the dedicated workflows gate the upload on the built bundle unless a pin is selected', () => {
-  for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed', 'deploy-audit-relay']) {
+  for (const file of [
+    'deploy-sts',
+    'deploy-uts',
+    'deploy-uts-feed',
+    'deploy-audit-relay',
+    'deploy-internal-read-proxy',
+  ]) {
     const steps = workflow(file).jobs.deploy.steps;
     const gate = steps.find(step => step.id === 'bundle');
     assert.ok(gate, `${file} compares the bundle`);

@@ -13,6 +13,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'codeql.yml',
   'deploy-ai-gateway-secure-proxy.yml',
   'deploy-audit-relay.yml',
+  'deploy-internal-read-proxy.yml',
   'deploy-o11y.yml',
   'deploy-production.yml',
   'deploy-sts.yml',

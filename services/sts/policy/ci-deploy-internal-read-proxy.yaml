@@ -1,0 +1,46 @@
+# internal-read-proxy's production deploy: its own workflow (deploy-internal-read-proxy.yml) and
+# therefore its own verified GitHub OIDC identity, so no other Worker's deploy job can mint this
+# token. The policy maps the `internal-read-proxy` script tag, so the mint carries
+# `Individual Workers Editor` on that one script instead of the account-wide Workers Scripts Write
+# group. The remaining groups are exactly what services/internal-read-proxy/wrangler.jsonc applies:
+# the internal-read-proxy.kiloapps.io custom domain and its kilo-audit-internal-read-proxy queue
+# producer. It has no container, no D1 binding and no R2 bucket.
+# Script tag from `GET /accounts/<account>/workers/scripts` on 2026-12-08, as in
+# ci-deploy-cloud.yaml before internal-read-proxy moved here.
+workload: ci-deploy-internal-read-proxy
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  # The one workflow whose job may mint this token: deploy-internal-read-proxy.yml, called by
+  # deploy-workers.yml (automatic matrix and manual selection) and directly by
+  # worker-version-deploy.yml (a pin).
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-internal-read-proxy.yml@refs/heads/main]
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: cloud-internal-read-proxy-deploy
+    permissionGroups:
+      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
+      - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
+      - { id: 366f57075ffc42689627bcf8242a1b6d, name: Queues Write, scope: account }
+    zones:
+      - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io; internal-read-proxy.kiloapps.io is its custom domain
+    intendedScripts: [internal-read-proxy]
+    scriptTags: { internal-read-proxy: 'cec5847b0e364a1389272729d561a5cf' }
+    # internal-read-proxy.kiloapps.io is a Custom Domain, not a route pattern: the deploy attaches no route.
+    intendedRoutes: []
+    ttlSeconds: 3600
+    maxActive: 1
+    maxPerHour: 12
+    maxPerRun: 2

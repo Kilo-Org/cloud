@@ -40,7 +40,7 @@ const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+|\$\{\{ vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
+  /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
 
 test('either manual Worker deploy refuses UTS without the exact SHA migration result', () => {
   const cwd = fileURLToPath(new URL('../', import.meta.url));

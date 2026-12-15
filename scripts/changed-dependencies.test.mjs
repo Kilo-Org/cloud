@@ -341,7 +341,11 @@ for (const [file, paths, filterName] of [
     }
     if (filterName) {
       const step = workflow.jobs.changes.steps.find(step => step.id === 'filter');
-      const patterns = load(step.with.filters)[filterName];
+      const patterns = step
+        ? load(step.with.filters)[filterName]
+        : JSON.parse(
+            readFileSync(new URL('./ci/ci-path-filters.json', import.meta.url), 'utf8')
+          )[filterName];
       for (const path of paths) assert.equal(matchesPatterns(path, patterns), true, path);
       assert.equal(matchesPatterns('docs/unrelated.md', patterns), false);
     } else {

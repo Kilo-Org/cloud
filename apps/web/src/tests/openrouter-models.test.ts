@@ -404,7 +404,7 @@ describe('GET /api/v1/models', () => {
       '%s catalog hides only exhausted models and omits them from auto routing',
       async caller => {
         if (caller === 'anonymous') mockAuth = { user: null, organizationId: null };
-        jest.mocked(getCachedRoutingTable).mockResolvedValueOnce({
+        jest.mocked(getCachedRoutingTable).mockResolvedValue({
           version: 'fixture',
           generatedAt: enkryptBenchmark.ingestedAt,
           minAccuracy: 0.8,
@@ -425,9 +425,11 @@ describe('GET /api/v1/models', () => {
         expect(ids).not.toContain(restricted);
         expect(ids).toContain(alternative);
         expect(ids).toContain(unknown);
-        expect(
-          models.find(model => model.id === 'kilo-auto/efficient')?.autoRouting?.models
-        ).toEqual([alternative]);
+        for (const router of ['kilo-auto/efficient', 'kilo-auto/frontier']) {
+          expect(models.find(model => model.id === router)?.autoRouting?.models).toEqual([
+            alternative,
+          ]);
+        }
         await expect(validate(restricted)).resolves.toEqual({
           valid: false,
           reason: 'unavailable',

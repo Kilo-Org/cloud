@@ -244,6 +244,9 @@ jobs:
                 (. + {suite:"vitest-2", runner:$large}),
                 (. + {suite:"deploy", runner:$large}),
                 (. + {suite:"python", runner:$large})
+              elif $n == "kilo-chat" then
+                (. + {suite:"shard-1", runner:$large}),
+                (. + {suite:"shard-2", runner:$large})
               elif ($heavy | index($n)) != null then
                 (. + {runner:$large})
               else
@@ -2063,6 +2066,7 @@ jobs:
           matrix.workspace.name != 'cloudflare-sts' &&
           matrix.workspace.name != 'cloudflare-uts' &&
           matrix.workspace.name != 'auto-routing-benchmark' &&
+          matrix.workspace.name != 'kilo-chat' &&
           (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
           steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -2115,6 +2119,12 @@ jobs:
       - name: Run auto-routing-benchmark deploy tests
         if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'deploy' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter auto-routing-benchmark run test:deploy
+
+      - name: Run kilo-chat test shards
+        if: matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SHARD: ${{ matrix.workspace.suite == 'shard-2' && '2' || '1' }}
+        run: pnpm --filter kilo-chat run test --shard="$SHARD/2"
 
       - name: Cache auto-routing Python venv
         id: python_venv

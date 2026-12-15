@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import test from 'node:test';
+import { describe, test } from 'node:test';
 import {
   CANCEL_ERROR,
   CHANGED_BY_DESIGN,
@@ -343,6 +343,7 @@ function seed(sqlite) {
   insertSubscription(sqlite);
 }
 
+describe('legacy-cancel', { concurrency: 8 }, () => {
 test('parseArgs refuses every ambiguous invocation', () => {
   const cases = [
     [[]],
@@ -3162,4 +3163,5 @@ test('the size probe rejects a missing, null or negative count', async () => {
   } finally {
     f.close();
   }
+});
 });

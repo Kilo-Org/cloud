@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
-import test from 'node:test';
+import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
 import {
@@ -255,6 +255,7 @@ function failed(result, reason, options) {
   assert.equal(diagnostics(result, options).at(-1).reason, reason);
 }
 
+describe('deploy', { concurrency: 8 }, () => {
 test(
   'drains queued and active chunks under the dispatch lease before migrations and deployment',
   { timeout: 15_000 },
@@ -1423,4 +1424,5 @@ test('caps stalled D1 authentication retries at the auth-ready deadline', async 
   assert.equal(result.code, 0, result.stderr);
   assert.equal(state.count('d1_retry_delayed'), 1);
   assert.ok(elapsedMs < 3_000, `stalled D1 retry outlived auth-ready deadline (${elapsedMs}ms)`);
+});
 });

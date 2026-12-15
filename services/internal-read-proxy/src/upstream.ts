@@ -93,6 +93,18 @@ export async function readDoRpcHmacSecrets(
     'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
     env.IRP_DO_RPC_HMAC_KEY_PREVIOUS
   );
+  // Direct Worker secrets are the production source of truth (synced via Infisical Secret Sync):
+  // when `IRP_DO_RPC_HMAC_KEY` is present in `env`, return synchronously without calling the STS
+  // bundle for an absent optional `_PREVIOUS` key (which otherwise triggers `do_rpc_keys_read_timeout`
+  // on cold cron revocation sweeps).
+  if (directCurrent.kind === 'valid') {
+    const invalid = directPrevious.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] : [];
+    return {
+      current: directCurrent.value,
+      ...(directPrevious.kind === 'valid' ? { previous: directPrevious.value } : {}),
+      ...(invalid.length === 0 ? {} : { invalid }),
+    };
+  }
   const needed: InternalReadProxySecretName[] = [
     ...(directCurrent.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY'] as const) : []),
     ...(directPrevious.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] as const) : []),
@@ -102,7 +114,7 @@ export async function readDoRpcHmacSecrets(
     try {
       bundled = (await workerSecretsFor(env.STS).getMany(needed, ctx)).values;
     } catch (error) {
-      if (directCurrent.kind !== 'valid' && directPrevious.kind !== 'valid') throw error;
+      if (directPrevious.kind !== 'valid') throw error;
       console.warn(
         JSON.stringify({
           event: 'irp.do_rpc.bundle_skipped',

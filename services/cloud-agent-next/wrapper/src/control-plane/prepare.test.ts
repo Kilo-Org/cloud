@@ -1752,8 +1752,8 @@ describe('createPreparationManager', () => {
         if (args[0] === 'fetch') {
           return result(128, "fatal: couldn't find remote ref refs/pull/12/head");
         }
-        if (args[0] === '--no-lazy-fetch' && args[1] === 'cat-file' && args[2] === '-t') {
-          return { stdout: 'commit\n', stderr: '', exitCode: 0 };
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'rev-parse') {
+          return { stdout: `${expectedHeadSha}\n`, stderr: '', exitCode: 0 };
         }
         return result(0);
       });
@@ -1775,14 +1775,18 @@ describe('createPreparationManager', () => {
       ]);
       expect(harness.gitCalls).toContainEqual([
         '--no-lazy-fetch',
-        'cat-file',
-        '-t',
-        expectedHeadSha,
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${expectedHeadSha}^{commit}`,
       ]);
       expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
         ['checkout', '--progress', '-B', 'refs/pull/12/head', expectedHeadSha],
       ]);
-      expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.ready',
+        reviewCheckout: { expectedHeadFallback: 'used' },
+      });
     });
 
     it('keeps git_branch_missing when a missing review pull ref has no local expected commit', async () => {
@@ -1792,8 +1796,8 @@ describe('createPreparationManager', () => {
         if (args[0] === 'fetch') {
           return result(128, "fatal: couldn't find remote ref refs/pull/12/head");
         }
-        if (args[0] === '--no-lazy-fetch' && args[1] === 'cat-file') {
-          return result(128, 'fatal: Not a valid object name');
+        if (args[0] === '--no-lazy-fetch' && args[1] === 'rev-parse') {
+          return result(128, 'fatal: Needed a single revision');
         }
         return result(0);
       });
@@ -1809,15 +1813,22 @@ describe('createPreparationManager', () => {
 
       expect(harness.gitCalls).toContainEqual([
         '--no-lazy-fetch',
-        'cat-file',
-        '-t',
-        expectedHeadSha,
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${expectedHeadSha}^{commit}`,
       ]);
       expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([]);
       expect(lastFrame(harness.frames)).toMatchObject({
         type: 'session.failed',
         step: 'checkout',
         subtype: 'git_branch_missing',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: 0,
+          expectedHeadFallback: 'verification_failed',
+        },
       });
     });
 
@@ -1877,6 +1888,7 @@ describe('createPreparationManager', () => {
           checkoutMs: expect.any(Number),
         },
       });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout.expectedHeadFallback');
     });
 
     it('adds review checkout diagnostics when the checkout times out', async () => {

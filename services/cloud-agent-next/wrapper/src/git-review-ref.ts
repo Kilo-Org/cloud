@@ -1,6 +1,7 @@
 import type {
   ControlPlaneCheckoutPhase,
   ControlPlaneReviewCheckoutDiagnostics,
+  ControlPlaneReviewCheckoutFallbackOutcome,
 } from '../../src/shared/control-plane-protocol.js';
 import { redactSecrets } from './redact-output.js';
 import { type ExecResult, type ProcessOptions, type ProcessOutputStream } from './utils.js';
@@ -18,7 +19,7 @@ const GIT_PROGRESS_PATTERN =
 const REVIEW_METADATA_PROBE_TIMEOUT_MS = 10_000;
 const REVIEW_TREE_COUNT_MAX_OUTPUT_BYTES = 1_024;
 const REVIEW_GITATTRIBUTES_MAX_OUTPUT_BYTES = 64 * 1_024;
-const REVIEW_COMMIT_TYPE_MAX_OUTPUT_BYTES = 64;
+const REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES = 128;
 const ROOT_GITATTRIBUTES = '.gitattributes';
 const TREE_ENTRY_PATTERN = /^[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})\t\.gitattributes\0$/;
 const FULL_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -35,6 +36,7 @@ export type ReviewCheckoutTimings = {
   reviewRefFetchMs: number;
   checkoutMs: number;
   checkoutPhase?: ControlPlaneCheckoutPhase;
+  expectedHeadFallback?: ControlPlaneReviewCheckoutFallbackOutcome;
 };
 
 /** Probe fields, available only when the probe settled before the frame. */
@@ -278,7 +280,9 @@ function missingReviewRefError(
 /**
  * Verifies the exact expected commit object already exists in the local clone.
  * The metadata-only check disables lazy fetching so it never turns into a
- * remote request or accepts an absent promisor object.
+ * remote request or accepts an absent promisor object. The resolved object ID
+ * must equal the supplied SHA, so a ref name that Git interprets from a
+ * mismatched-width hex string cannot select another commit.
  */
 async function verifiedLocalReviewCommit(
   options: GitReviewRefOptions,
@@ -287,14 +291,14 @@ async function verifiedLocalReviewCommit(
   if (!FULL_COMMIT_SHA_PATTERN.test(expectedHeadSha)) return undefined;
   try {
     const result = await options.runGit(
-      ['--no-lazy-fetch', 'cat-file', '-t', expectedHeadSha],
-      probeOptions(options, REVIEW_COMMIT_TYPE_MAX_OUTPUT_BYTES)
+      ['--no-lazy-fetch', 'rev-parse', '--verify', '--quiet', `${expectedHeadSha}^{commit}`],
+      probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES)
     );
     if (
       result.exitCode !== 0 ||
       result.terminationReason !== undefined ||
       result.stdoutTruncated === true ||
-      result.stdout.trim() !== 'commit'
+      result.stdout.trim() !== expectedHeadSha
     ) {
       return undefined;
     }
@@ -322,16 +326,29 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
   );
   const reviewRefFetchMs = Math.max(0, Math.round(monotonicMs() - fetchStartedAt));
   let checkoutTarget = 'FETCH_HEAD';
+  let expectedHeadFallback: ControlPlaneReviewCheckoutFallbackOutcome | undefined;
   if (fetchResult.exitCode !== 0) {
     if (!isMissingRemoteRef(fetchResult)) {
       throw gitOperationError(fetchResult, 'checkout', redact, options.route);
     }
-    const fallbackCommit =
-      options.expectedHeadSha === undefined
-        ? undefined
-        : await verifiedLocalReviewCommit(options, options.expectedHeadSha);
-    if (fallbackCommit === undefined) throw missingReviewRefError(fetchResult, redact);
+    const expectedHeadSha = options.expectedHeadSha;
+    const fallbackApplies =
+      GITHUB_PULL_REF_PATTERN.test(options.branchName) && expectedHeadSha !== undefined;
+    const fallbackCommit = fallbackApplies
+      ? await verifiedLocalReviewCommit(options, expectedHeadSha)
+      : undefined;
+    if (fallbackCommit === undefined) {
+      if (fallbackApplies) {
+        options.onReviewCheckout?.({
+          reviewRefFetchMs,
+          checkoutMs: 0,
+          expectedHeadFallback: 'verification_failed',
+        });
+      }
+      throw missingReviewRefError(fetchResult, redact);
+    }
     checkoutTarget = fallbackCommit;
+    expectedHeadFallback = 'used';
   }
 
   // Start the probe beside the checkout and never await it. The checkout begins
@@ -362,6 +379,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     reviewRefFetchMs,
     checkoutMs,
     ...(lastPhase === undefined ? {} : { checkoutPhase: lastPhase }),
+    ...(expectedHeadFallback === undefined ? {} : { expectedHeadFallback }),
   });
   if (checkoutResult.exitCode !== 0) {
     throw gitOperationError(checkoutResult, 'checkout', redact, options.route);

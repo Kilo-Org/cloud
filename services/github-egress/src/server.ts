@@ -51,10 +51,21 @@ export function createEgressServer(
         onInternalError?.();
         response = Response.json({ error: 'internal_error' }, { status: 500 });
       }
-      // A body the handler did not read is drained so the connection stays usable; a body still
-      // being forwarded is already flowing and is not disturbed.
-      if (!req.readableEnded) req.resume();
-      res.writeHead(response.status, Object.fromEntries(response.headers));
+      // A body that has not finished arriving was not (fully) consumed by the handler: refusing
+      // it (or failing early) must not drain unbounded unread bytes over a keep-alive socket.
+      // Close the connection after flushing the response instead. Bodies fully consumed by the
+      // handler and bodyless requests keep using keep-alive.
+      const hasUnreadBody = hasBody && !req.readableEnded;
+      if (hasUnreadBody) {
+        res.shouldKeepAlive = false;
+        // Node otherwise waits for the unread body before closing; destroy the socket once the
+        // response has flushed so remaining upload bytes are never drained.
+        res.once('finish', () => req.socket?.destroy());
+      }
+      res.writeHead(response.status, {
+        ...Object.fromEntries(response.headers),
+        ...(hasUnreadBody ? { connection: 'close' } : {}),
+      });
       // A caller waits for the headers even when the first body chunk is delayed.
       res.flushHeaders();
       if (response.body === null) {
@@ -77,5 +88,8 @@ export function createEgressServer(
   // No total request deadline: a large git push must not be cut off. The in-flight bound and the
   // load balancer's idle timeout bound a stalled body.
   server.requestTimeout = 0;
+  // Bound concurrent connections per instance so a connection flood cannot exhaust file
+  // descriptors or memory; legitimate keep-alive traffic is far below this.
+  server.maxConnections = 1024;
   return server;
 }

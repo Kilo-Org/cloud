@@ -330,12 +330,13 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         created.end();
       } else {
         // A pipeline would destroy the caller's request stream when the upstream fails, so the
-        // caller would see a reset instead of the refusal. Stop reading on an upstream error and
-        // drain the caller body so the refusal can still be written on its socket.
+        // caller would see a reset instead of the refusal. Stop reading on an upstream error:
+        // pause instead of draining the caller body, so the refusal is written with
+        // `Connection: close` and the socket closes without draining unbounded upload bytes.
         const body = input.body;
         const stopReading = (): void => {
           body.unpipe(created);
-          if (!body.readableEnded) body.resume();
+          if (!body.readableEnded) body.pause();
         };
         created.once('error', stopReading);
         created.once('close', stopReading);

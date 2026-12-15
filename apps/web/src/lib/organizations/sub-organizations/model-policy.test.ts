@@ -130,7 +130,7 @@ async function summarize(params: {
 }
 
 describe('sub-organization model policy summary', () => {
-  it('preserves configured restrictions separately from normalized effective restrictions', async () => {
+  it('falls back to catalog minus normalized legacy denials before applying provider restrictions', async () => {
     const result = await summarize({
       child: organization({
         id: CHILD_ID,
@@ -143,11 +143,20 @@ describe('sub-organization model policy summary', () => {
 
     expect(result.children[0]?.organizationRestrictions).toEqual({
       enforcement: 'enforced',
+      modelDenyListSource: 'legacy',
       configured: {
         providerAllowList: [],
+        modelAllowList: null,
         modelDenyList: ['openai/denied:free', 'stale/model'],
       },
-      effective: { providerAllowList: [], modelDenyList: ['openai/denied', 'stale/model'] },
+      effective: {
+        providerAllowList: [],
+        modelAllowList: {
+          count: 4,
+          preview: ['anthropic/only', 'google/only', 'openai/only', 'shared/model'],
+        },
+        modelDenyList: ['openai/denied', 'stale/model'],
+      },
     });
     expect(result.children[0]?.divergence?.organizationCeiling.models.parentOnly).toEqual([
       'anthropic/only',
@@ -156,6 +165,88 @@ describe('sub-organization model policy summary', () => {
       'openai/only',
       'shared/model',
     ]);
+  });
+
+  it('reports normalized allowed models even when legacy denials conflict', async () => {
+    const result = await summarize({
+      child: organization({
+        id: CHILD_ID,
+        settings: {
+          model_allow_list: ['shared/model:free', 'shared/model', 'openai/denied:exacto'],
+          model_deny_list: ['shared/model', 'openai/denied:free'],
+        },
+      }),
+    });
+
+    const child = result.children[0];
+    const modelAllowList = { count: 2, preview: ['openai/denied', 'shared/model'] };
+    const modelDenyList = ['anthropic/only', 'google/only', 'openai/only'];
+    expect(child?.organizationRestrictions).toMatchObject({
+      modelDenyListSource: 'catalog',
+      configured: { modelAllowList, modelDenyList },
+      effective: { modelAllowList, modelDenyList },
+    });
+    expect(child?.divergence?.organizationCeiling.models.parentOnly).toEqual(modelDenyList);
+    expect(child?.divergence?.defaultAccess.models.parentOnly).toEqual(modelDenyList);
+  });
+
+  it('distinguishes an empty allow list from an unset one in summaries and cached access', async () => {
+    const result = await summarize({
+      child: organization({ id: CHILD_ID, settings: { model_allow_list: [] } }),
+    });
+
+    const models = [
+      'anthropic/only',
+      'google/only',
+      'openai/denied',
+      'openai/only',
+      'shared/model',
+    ];
+    expect(result.parent.organizationRestrictions.configured.modelAllowList).toBeNull();
+    expect(result.parent.organizationRestrictions.effective.modelAllowList).toEqual({
+      count: 5,
+      preview: models,
+    });
+    const child = result.children[0];
+    expect(child?.organizationRestrictions).toMatchObject({
+      configured: { modelAllowList: { count: 0, preview: [] }, modelDenyList: models },
+      effective: { modelAllowList: { count: 0, preview: [] }, modelDenyList: models },
+    });
+    expect(child?.divergence?.organizationCeiling.models.parentOnly).toEqual(models);
+    expect(child?.divergence?.defaultAccess.models.parentOnly).toEqual(models);
+  });
+
+  it('uses only Kilo routes for the catalog fallback and compatibility denials', async () => {
+    const catalog = snapshot([
+      { slug: 'openai', models: ['openai/only'] },
+      { slug: 'direct', models: ['direct/only'] },
+    ]);
+    catalog.providers[1].byokOnly = true;
+    const result = await summarize({
+      catalog,
+      child: organization({ id: CHILD_ID, settings: { model_allow_list: [] } }),
+    });
+
+    expect(result.parent.organizationRestrictions.effective.modelAllowList).toEqual({
+      count: 1,
+      preview: ['openai/only'],
+    });
+    expect(result.children[0]?.organizationRestrictions.configured.modelDenyList).toEqual([
+      'openai/only',
+    ]);
+  });
+
+  it('bounds the preview without truncating the model count', async () => {
+    const models = Array.from({ length: 500 }, (_, index) => `test/model-${index}`);
+    const result = await summarize({
+      catalog: null,
+      child: organization({ id: CHILD_ID, settings: { model_allow_list: models } }),
+    });
+    const expected = { count: 500, preview: models.toSorted().slice(0, 5) };
+    expect(result.children[0]?.organizationRestrictions.effective.modelAllowList).toEqual(expected);
+    expect(result.children[0]?.organizationRestrictions.configured.modelAllowList).toEqual(
+      expected
+    );
   });
 
   it('treats an absent provider ceiling as unrestricted and an empty ceiling as no routes', async () => {
@@ -214,6 +305,7 @@ describe('sub-organization model policy summary', () => {
         plan: 'teams',
         settings: {
           provider_allow_list: [],
+          model_allow_list: ['shared/model:free'],
           model_deny_list: ['shared/model'],
           data_collection: 'deny',
         },
@@ -232,8 +324,12 @@ describe('sub-organization model policy summary', () => {
     const child = result.children[0];
     expect(child?.organizationRestrictions).toMatchObject({
       enforcement: 'inactive_plan',
-      configured: { providerAllowList: [], modelDenyList: ['shared/model'] },
-      effective: { providerAllowList: null, modelDenyList: [] },
+      configured: {
+        providerAllowList: [],
+        modelAllowList: { count: 1, preview: ['shared/model'] },
+        modelDenyList: ['anthropic/only', 'google/only', 'openai/denied', 'openai/only'],
+      },
+      effective: { providerAllowList: null, modelAllowList: null, modelDenyList: [] },
     });
     expect(child?.defaultPolicy).toEqual({
       configured: { mode: 'none', selectedModelCount: 0, selectedProviderCount: 0 },
@@ -358,9 +454,22 @@ describe('sub-organization model policy summary', () => {
     ['missing', null],
     ['malformed', { providers: 'invalid' }],
   ])('returns unavailable and null divergence for a %s catalog', async (_label, catalog) => {
-    const result = await summarize({ catalog });
+    const result = await summarize({
+      catalog,
+      parent: organization({
+        id: PARENT_ID,
+        settings: { model_allow_list: ['shared/model:free'], model_deny_list: ['shared/model'] },
+      }),
+    });
 
     expect(result.catalog).toEqual({ status: 'unavailable' });
+    const modelAllowList = { count: 1, preview: ['shared/model'] };
+    expect(result.parent.organizationRestrictions).toMatchObject({
+      modelDenyListSource: 'unavailable',
+      configured: { modelAllowList, modelDenyList: [] },
+      effective: { modelAllowList, modelDenyList: [] },
+    });
+    expect(result.children[0]?.organizationRestrictions.effective.modelAllowList).toBeNull();
     expect(result.children[0]?.divergence).toBeNull();
   });
 

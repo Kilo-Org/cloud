@@ -1949,7 +1949,7 @@ function buildSessionRegistrationCommand(
 const SPLIT_REGISTRATION_RETRY_BUDGET_MS = 500;
 type RegisterSessionRpc = (stub: SessionStub) => Promise<ControlPlaneSessionRegisterResult>;
 
-/** Platform resets a repeated register can clear; the register is idempotent per stored intent. */
+/** Platform failures a repeated register can clear; the register is idempotent per stored intent. */
 function canReplaySplitRegistration(error: unknown): boolean {
   if (!(error instanceof Error) || ('overloaded' in error && error.overloaded === true)) {
     return false;

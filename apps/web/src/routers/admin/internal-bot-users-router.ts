@@ -26,6 +26,7 @@ import {
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { TRPCError } from '@trpc/server';
+
 import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
@@ -141,6 +142,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
       }
       const organizationId = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
       addAdminAuditMetadata({ organizationId, bots: CI_BOTS.map(bot => bot.slug) });
+
       const [organization] = await db
         .select({ id: organizations.id, requireSeats: organizations.require_seats })
         .from(organizations)
@@ -260,6 +262,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
       }
       const target = ensurableInternalBotAccount(input.bot);
       setAdminAuditTarget(userActionTarget(target.userId));
+
       addAdminAuditMetadata({ bot: input.bot, organizationId: target.organizationId });
       const [eligible] = await db
         .select({ id: kilocode_users.id })

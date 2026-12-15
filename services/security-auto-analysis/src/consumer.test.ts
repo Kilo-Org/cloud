@@ -217,7 +217,7 @@ describe('consumeOwnerBatch repository identity', () => {
 });
 
 describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
-  it('keeps the launch handoff unchanged', async () => {
+  it('hands off the production launch without reading a callback HMAC secret', async () => {
     const getTokenForRepositoryId = vi.fn(async () => ({ success: true, token: 'github-token' }));
     const message = {
       body: {
@@ -239,7 +239,6 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       fetchedAt: '2026-11-28T00:00:00.000Z',
       secrets: {
         NEXTAUTH_SECRET: { value: 'next-auth-secret', version: 1 },
-        CALLBACK_TOKEN_SECRET: { value: 'callback-token-secret', version: 1 },
       },
       missing: [],
     }));
@@ -263,7 +262,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
       expect.objectContaining({
         nextAuthSecret: 'next-auth-secret',
-        callbackTokenSecret: 'callback-token-secret',
+        callbackTokenSecret: undefined,
         lifecycleClaim: {
           source: 'scheduled',
           findingId,

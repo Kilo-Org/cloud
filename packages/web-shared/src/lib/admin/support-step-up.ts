@@ -61,15 +61,16 @@ export function supportEmergencyIssueTargetId(
  *
  * A support write needs a passkey proof minted for that one write against that
  * one organization, and the guard spends it. That requirement does not depend
- * on `ADMIN_STEP_UP_ENABLED`: with the switch off a support write is refused
+ * on the deployment step-up switch: with step-up off a support write is refused
  * rather than allowed without a proof.
  *
  * A support read grant only needs a live session proof, exactly like the other
- * session-class actions, and it is skipped while the switch is off.
+ * session-class actions, and it is skipped while step-up is off.
  *
  * A missing credential is treated as non-session, so bearer or unknown callers
  * are refused rather than silently assumed to have a passkey.
  */
+
 export const supportStepUpPort: SupportStepUpPort = {
   async requireFresh(params) {
     if (params.action === 'support_approval' && params.approval === undefined) {
@@ -83,6 +84,7 @@ export const supportStepUpPort: SupportStepUpPort = {
 
     await runStepUpGuard({
       userId: params.userId,
+
       credential: params.credential ?? 'human_bearer',
       webSessionId: params.webSessionId ?? null,
       utsPasskeyVerifiedAt: params.utsPasskeyVerifiedAt,
@@ -107,7 +109,7 @@ export const supportStepUpPort: SupportStepUpPort = {
 /**
  * Step-up for a use of an already-issued support write grant.
  *
- * With the switch off a support write is still refused.
+ * With step-up off a support write is still refused.
  */
 export async function requireSupportWriteUseStepUp(params: {
   userId: string;

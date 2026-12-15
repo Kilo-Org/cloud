@@ -218,7 +218,7 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
     expect(await auditRows(owner.id)).toHaveLength(0);
   });
 
-  test('lets a Kilo administrator purge an organization index without a membership', async () => {
+  test('refuses a Kilo administrator purging an organization index without a membership', async () => {
     await insertManifestRow({
       organizationId: organization.id,
       kiloUserId: owner.id,
@@ -235,20 +235,11 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
           organizationId: organization.id,
           beforeDate: CUTOFF,
         })
-      ).resolves.toEqual({ success: true });
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     });
 
-    expect(await manifestFiles(organization.id)).toEqual([]);
-
-    const rows = await auditRows(admin.id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      action: 'code_index.delete_before_date',
-      outcome: 'success',
-      target_type: 'organization',
-      target_id: organization.id,
-      metadata: { beforeDate: CUTOFF.toISOString() },
-    });
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(await auditRows(admin.id)).toHaveLength(0);
   });
 
   test('keeps personal cleanup available to an admitted staff browser session', async () => {
@@ -429,7 +420,7 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
     expect(await auditRows(member.id)).toHaveLength(0);
   });
 
-  test('records a staff-elevated per-file delete and nothing for a member', async () => {
+  test('keeps a member per-file delete and refuses a staff non-member delete', async () => {
     await insertManifestRow({
       organizationId: organization.id,
       kiloUserId: owner.id,
@@ -467,18 +458,11 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
           gitBranch: 'main',
           filePaths: ['src/staff.ts'],
         })
-      ).resolves.toEqual({ success: true, deletedFiles: 1 });
+      ).resolves.toEqual({ success: false, deletedFiles: 0 });
     });
 
-    const rows = await auditRows(admin.id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      action: 'code_index.delete',
-      outcome: 'success',
-      target_type: 'organization',
-      target_id: organization.id,
-      metadata: { projectId: 'acme/app', gitBranch: 'main' },
-    });
+    expect(await manifestFiles(organization.id)).toEqual(['src/staff.ts']);
+    expect(await auditRows(admin.id)).toHaveLength(0);
   });
 });
 
@@ -537,24 +521,27 @@ describe('codeIndexing overrideUser staff reads', () => {
     });
   });
 
-  test('refuses a staff bearer caller with the typed browser-session refusal', async () => {
+  test('refuses a staff bearer caller with the permanent override denial', async () => {
     const caller = await createCallerForUser(admin.id);
 
     await expect(
       caller.codeIndexing.getOrganizationStats({ overrideUser: organization.id })
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
-      cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED', actionClass: 'support_read' }),
+      message: 'overrideUser is disabled while support access is enforced',
     });
   });
 
-  test('refuses an off-network staff session before any override lookup or record', async () => {
+  test('refuses overrideUser for every address without staff lookup or record', async () => {
     const events: AdminAccessEvent[] = [];
     setAdminAccessSinkForTest(event => events.push(event));
+    const refusal = {
+      code: 'FORBIDDEN',
+      message: 'overrideUser is disabled while support access is enforced',
+    };
     try {
       await withEnforcedAdminNetwork(async () => {
         const caller = await createSessionCallerForUser(admin.id, { headers: OFF_NETWORK_ADDRESS });
-        const refusal = { code: 'FORBIDDEN', message: expect.stringContaining('Cloudflare WARP') };
 
         await expect(
           caller.codeIndexing.getOrganizationStats({ overrideUser: organization.id })
@@ -572,47 +559,38 @@ describe('codeIndexing overrideUser staff reads', () => {
     expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toEqual([]);
   });
 
-  test('reads the named index for an admitted staff session and records its target', async () => {
+  test('refuses overrideUser for an admitted staff session without reading any index', async () => {
     const events: AdminAccessEvent[] = [];
     setAdminAccessSinkForTest(event => events.push(event));
+    const refusal = {
+      code: 'FORBIDDEN',
+      message: 'overrideUser is disabled while support access is enforced',
+    };
     try {
       await withEnforcedAdminNetwork(async () => {
         const caller = await createSessionCallerForUser(admin.id, {
           headers: ALLOWED_ADMIN_ADDRESS,
         });
 
-        const organizationStats = await caller.codeIndexing.getOrganizationStats({
-          overrideUser: organization.id,
-        });
-        expect(organizationStats.map(project => project.project_id)).toEqual(['acme/app']);
-
-        const userStats = await caller.codeIndexing.getOrganizationStats({
-          overrideUser: member.google_user_email,
-        });
-        expect(userStats.map(project => project.project_id)).toEqual(['me/local']);
-
-        // A UUID names the index namespace as given, as before.
-        const files = await caller.codeIndexing.getProjectFiles({
-          overrideUser: member.id,
-          projectId: 'me/local',
-        });
-        expect(files.files.map(file => file.file_path)).toEqual(['src/personal.ts']);
-
+        await expect(
+          caller.codeIndexing.getOrganizationStats({ overrideUser: organization.id })
+        ).rejects.toMatchObject(refusal);
+        await expect(
+          caller.codeIndexing.getOrganizationStats({ overrideUser: member.google_user_email })
+        ).rejects.toMatchObject(refusal);
+        await expect(
+          caller.codeIndexing.getProjectFiles({
+            overrideUser: member.id,
+            projectId: 'me/local',
+          })
+        ).rejects.toMatchObject(refusal);
         await expect(
           caller.codeIndexing.getOrganizationStats({ overrideUser: 'nobody@example.com' })
-        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        ).rejects.toMatchObject(refusal);
       });
     } finally {
       setAdminAccessSinkForTest(null);
     }
-    expect(
-      events.flatMap(event =>
-        event.kind === 'kilo_admin_elevation' ? [[event.reason, event.target]] : []
-      )
-    ).toEqual([
-      ['code_index_user_override', `organization:${organization.id}`],
-      ['code_index_user_override', `user:${member.id}`],
-      ['code_index_user_override', `user:${member.id}`],
-    ]);
+    expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toEqual([]);
   });
 });

@@ -3,6 +3,7 @@ import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-
 import type * as ConfigServer from './config.server';
 import {
   isAdminStepUpEnabled,
+  setAdminStepUpEnabledForTest,
   resolveInstanceUrlTemplate,
   resolveLegacyWorkerUrl,
   resolveProductionDefaultedUrl,
@@ -261,7 +262,6 @@ describe('isAdminStepUpEnabled', () => {
       ...process.env,
       VERCEL_ENV: undefined,
       VERCEL_TARGET_ENV: undefined,
-      ADMIN_STEP_UP_ENABLED: undefined,
       ...overrides,
     });
     try {
@@ -272,24 +272,36 @@ describe('isAdminStepUpEnabled', () => {
   }
 
   it('always enforces step-up in the confirmed production deployment', () => {
-    for (const value of [undefined, '', 'false', 'TRUE', 'nonsense']) {
-      withEnv({ ...production, ADMIN_STEP_UP_ENABLED: value }, () => {
-        expect(isAdminStepUpEnabled()).toBe(true);
-      });
-    }
+    withEnv(production, () => {
+      expect(isAdminStepUpEnabled()).toBe(true);
+    });
   });
 
-  it('keeps the opt-in switch outside the confirmed production deployment', () => {
+  it('ignores the test override in the confirmed production deployment', () => {
+    withEnv(production, () => {
+      setAdminStepUpEnabledForTest(false);
+      try {
+        expect(isAdminStepUpEnabled()).toBe(true);
+      } finally {
+        setAdminStepUpEnabledForTest(undefined);
+      }
+    });
+  });
+
+  it('enforces step-up when USE_PRODUCTION_DB is true', () => {
+    withEnv({ USE_PRODUCTION_DB: 'true' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(true);
+    });
+  });
+
+  it('leaves step-up off outside the confirmed production deployment', () => {
     withEnv({}, () => {
       expect(isAdminStepUpEnabled()).toBe(false);
     });
     withEnv({ VERCEL_ENV: 'preview' }, () => {
       expect(isAdminStepUpEnabled()).toBe(false);
     });
-    withEnv({ ADMIN_STEP_UP_ENABLED: 'true' }, () => {
-      expect(isAdminStepUpEnabled()).toBe(true);
-    });
-    withEnv({ ADMIN_STEP_UP_ENABLED: 'TRUE' }, () => {
+    withEnv({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' }, () => {
       expect(isAdminStepUpEnabled()).toBe(false);
     });
   });

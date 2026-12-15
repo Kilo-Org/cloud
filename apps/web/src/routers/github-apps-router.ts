@@ -1,6 +1,6 @@
 import 'server-only';
 import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
+
 import {
   GitHubIdentityConflictError,
   GitHubIdentityPreconditionSchema,
@@ -41,7 +41,6 @@ import {
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
-  requireOrganizationStaffAuthority,
   resolveOrganizationAccess,
   type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -507,10 +506,10 @@ export const githubAppsRouter = createTRPCRouter({
                     : 'needs_attention';
             const canCancel =
               status === 'pending' &&
-              ((ctx.user.is_admin && !isSupportAccessEnabled()) ||
-                role === 'owner' ||
+              (role === 'owner' ||
                 role === 'admin' ||
                 integration.kilo_requester_user_id === ctx.user.id);
+
             const metadata = integration.metadata as Record<string, unknown> | null;
             const hasConnectionRole =
               integration.github_connection_role === 'workflow' ||
@@ -531,10 +530,9 @@ export const githubAppsRouter = createTRPCRouter({
               canDisconnect:
                 canManageConnections && status !== 'disconnected' && status !== 'pending',
               canUninstall:
-                ((ctx.user.is_admin && !isSupportAccessEnabled()) ||
-                  role === 'owner' ||
-                  role === 'admin') &&
+                (role === 'owner' || role === 'admin') &&
                 (await canUninstallGitHubInstallation(integration)),
+
               canCancel,
               modelSlug: (metadata?.model_slug as string) || null,
               canManageModel,
@@ -926,12 +924,9 @@ export const githubAppsRouter = createTRPCRouter({
         (access?.kind === 'member' && (access.role === 'owner' || access.role === 'admin')) ||
         integration.kilo_requester_user_id === ctx.user.id;
       if (!ordinaryCanCancel) {
-        if (!input.organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
-        }
-        // Staff cancelling another requester's install needs a verified grant.
-        await requireOrganizationStaffAuthority(ctx, organizationId);
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
       }
+
       // Only a caller below the ordinary owner, admin and requester rule, or a
       // staff admission that is not a real membership, writes an admin audit
       // row. Every ordinary caller runs the unchanged service call.

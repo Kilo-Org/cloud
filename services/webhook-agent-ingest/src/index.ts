@@ -9,7 +9,6 @@ import { callbacks } from './routes/callbacks';
 import { handleWebhookDeliveryBatch } from './queue-consumer';
 import type { WebhookDeliveryMessage } from './util/queue';
 import { DISCOVERY_SCOPES, internalReceiver } from './util/auth';
-import { executionCallbackAcceptance } from './util/callback-sts';
 
 export { TriggerDO };
 export { WebhookRuntimeAdmission } from './automation-runtime-admission';
@@ -38,21 +37,8 @@ app.get('/health', c => {
 });
 
 app.get('/.well-known/oauth-protected-resource', c => {
-  const callbackAcceptsSts = executionCallbackAcceptance(c.env)?.sts === true;
-  if (c.env.ENVIRONMENT === 'development' && !callbackAcceptsSts) {
-    // The development control API uses its legacy key, so only the callback's own STS scope may be
-    // advertised here.
-    return c.json(resError('Not found'), 404);
-  }
-  // The callback's scope is advertised beside the internal API's only while its route admits STS;
-  // a legacy-only deployment names the one resource it actually accepts. The development control
-  // API keeps its legacy key, so development advertises the callback's scope alone.
-  const scopes =
-    c.env.ENVIRONMENT === 'development'
-      ? [DISCOVERY_SCOPES[1]]
-      : callbackAcceptsSts
-        ? DISCOVERY_SCOPES
-        : [DISCOVERY_SCOPES[0]];
+  // The development control API keeps its legacy key.
+  const scopes = c.env.ENVIRONMENT === 'development' ? [DISCOVERY_SCOPES[1]] : DISCOVERY_SCOPES;
   return (
     internalReceiver.stsProtectedResourceMetadata(c.env, { scopes }) ??
     c.json(resError('Not found'), 404)

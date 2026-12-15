@@ -80,7 +80,6 @@ function startSnapshot(
     INTERNAL_API_SECRET: storeSecret(SECRET),
     WORKER_ENV: 'development',
     STS: mintBinding(),
-    GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
     ...vars,
   };
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -127,69 +126,6 @@ describe('the glanceable snapshot credential', () => {
     expect(requests[0].headers.has('x-internal-secret')).toBe(false);
     expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [GLANCEABLE_SNAPSHOT_READ] });
   });
-
-  it.each([undefined, '', 'legacy', 'secrets-store'])(
-    'pins production to STS whatever the switch is: %s',
-    async GLANCEABLE_SNAPSHOT_SENDER_AUTH => {
-      const STS = mintBinding();
-      const internal = storeSecret(SECRET);
-      const { requests } = await snapshot({
-        WORKER_ENV: 'production',
-        GLANCEABLE_SNAPSHOT_SENDER_AUTH,
-        STS,
-        INTERNAL_API_SECRET: internal,
-      });
-
-      expect(requests[0].headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
-      expect(requests[0].headers.has('x-internal-secret')).toBe(false);
-      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [GLANCEABLE_SNAPSHOT_READ] });
-      expect(internal.get).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([undefined, '', 'legacy'])(
-    'sends the internal secret and never mints when the switch is %j',
-    async GLANCEABLE_SNAPSHOT_SENDER_AUTH => {
-      const STS = mintBinding();
-      const { requests } = await snapshot({ GLANCEABLE_SNAPSHOT_SENDER_AUTH, STS });
-
-      expect(requests[0].headers.get('x-internal-secret')).toBe(SECRET);
-      expect(requests[0].headers.has('authorization')).toBe(false);
-      expect(STS.mintTokens).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([
-    ['empty', storeSecret('')],
-    ['unbound', undefined],
-  ])('sends nothing with a %s internal secret under legacy', async (_label, secret) => {
-    const { requests, warn } = await snapshot({
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'legacy',
-      INTERNAL_API_SECRET: secret,
-    });
-
-    expect(requests).toEqual([]);
-    expect(warn).toHaveBeenCalledWith(
-      'INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery'
-    );
-  });
-
-  it.each(['STS', 'Legacy', 'both'])(
-    'refuses the unknown switch value %s without minting or reading the secret',
-    async GLANCEABLE_SNAPSHOT_SENDER_AUTH => {
-      const STS = mintBinding();
-      const internal = storeSecret(SECRET);
-      const { requests } = await snapshot({
-        GLANCEABLE_SNAPSHOT_SENDER_AUTH,
-        STS,
-        INTERNAL_API_SECRET: internal,
-      });
-
-      expect(requests).toEqual([]);
-      expect(STS.mintTokens).not.toHaveBeenCalled();
-      expect(internal.get).not.toHaveBeenCalled();
-    }
-  );
 
   it.each([
     'https://snapshot.test',
@@ -250,7 +186,6 @@ describe('the glanceable snapshot credential', () => {
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       KILO_WEB_API_BASE_URL: ORIGIN,
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
       STS: mintBinding(),
       WORKER_ENV: 'development',
     };
@@ -270,7 +205,6 @@ describe('the glanceable snapshot credential', () => {
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       KILO_WEB_API_BASE_URL: ORIGIN,
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
       STS: mintBinding(),
       WORKER_ENV: 'development',
     };

@@ -164,10 +164,10 @@ jobs:
           typecheck_groups_non_trpc=$(jq -c '[.typecheck_groups[] | select(. != "trpc")]' <<< "$groups")
           lint_groups_non_trpc=$(jq -c '[.lint_groups[] | select(. != "trpc")]' <<< "$groups")
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
-            ["unit", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "other"] as $all |
+            ["unit-1", "unit-2", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "other"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
-              | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit" else $all[] end
+              | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2" else $all[] end
             ] | unique end' <<< "$affected")
           {
             echo "affected=$(jq -c . <<< "$affected")"
@@ -231,7 +231,8 @@ jobs:
                 (. + {suite:"rest-2", runner:$large}),
                 (. + {suite:"rest-3", runner:$large}),
                 (. + {suite:"rest-4", runner:$large}),
-                (. + {suite:"node", runner:$large})
+                (. + {suite:"node-1", runner:$large}),
+                (. + {suite:"node-2", runner:$large})
               elif $n == "cloudflare-uts" then
                 (. + {suite:"shard-1", runner:$large}),
                 (. + {suite:"shard-2", runner:$large}),
@@ -243,6 +244,9 @@ jobs:
                 (. + {suite:"vitest-2", runner:$large}),
                 (. + {suite:"deploy", runner:$large}),
                 (. + {suite:"python", runner:$large})
+              elif $n == "kilo-chat" then
+                (. + {suite:"shard-1", runner:$large}),
+                (. + {suite:"shard-2", runner:$large})
               elif ($heavy | index($n)) != null then
                 (. + {runner:$large})
               else
@@ -433,13 +437,12 @@ jobs:
       - name: Check browser table privileges
         run: bash services/sts/sql/browser-acl/check-browser-acl.sh
 
-  # One producer for the tRPC declarations. Both matrices used to run the
-  # trpc-declarations action behind `matrix.group == 'trpc'`, so a cache miss
-  # compiled the same declaration program in two 4 vCPU jobs that started
-  # together, and both raced to save the one cache key. The cache stays here;
-  # the two trpc rows below, each its own job, download the built tree instead
-  # of building it again.
-  trpc-declarations:
+  # Both trpc checks (typecheck and lint) read the same built declarations, so
+  # they share one 8 vCPU job: one checkout, one install, one declaration build,
+  # then both checks run concurrently in one step. Each check keeps its own
+  # content-addressed cache entry (kind typecheck and lint, target trpc). The
+  # built tree stays in the job; nothing is uploaded or downloaded.
+  trpc-checks:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
@@ -460,25 +463,205 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # Only the two dependency closures this job reads and the root project are
-      # installed. The composite action below builds `@kilocode/trpc` alone, but
-      # that declaration program also reads web-shared and apps/web sources
-      # through their path aliases. Widen the filter when a step here imports a
-      # workspace outside these closures.
+      - name: Compute typecheck check cache key
+        id: typecheck_key
+        env:
+          CHECK_KIND: typecheck
+          CHECK_TARGET: trpc
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+          EVENT_NAME: ${{ github.event_name }}
+          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
+        run: |
+          args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
+          if { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; } && \
+             jq -e '(.base_valid == true) and (((.dirs // []) | index("apps/extension")) != null)' <<< "$KILO_AFFECTED" > /dev/null; then
+            mode="delegated"
+          else
+            mode="direct"
+          fi
+          if jq -e '(.full_checks // []) | index("typecheck") != null' <<< "$KILO_AFFECTED" > /dev/null; then
+            args+=(--shard "${mode}-full")
+          else
+            args+=(--shard "${mode}-partial" --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
+          fi
+          node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Compute lint check cache key
+        id: lint_key
+        env:
+          CHECK_KIND: lint
+          CHECK_TARGET: trpc
+          CHECK_OS: ${{ runner.os }}
+          CHECK_ARCH: ${{ runner.arch }}
+          CHECK_MODE: ${{ github.event_name == 'merge_group' && 'merge-group' || 'pr' }}
+          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
+        run: |
+          args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
+          if jq -e '(.full_checks // []) | index("lint") != null' <<< "$KILO_AFFECTED" > /dev/null; then
+            args+=(--shard "${CHECK_MODE}-full")
+          else
+            args+=(--shard "${CHECK_MODE}-partial" --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
+          fi
+          node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore typecheck check cache
+        id: typecheck_cache
+        if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') && steps.typecheck_key.outputs.cacheable == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.typecheck_key.outputs.key }}.pass
+          key: ${{ steps.typecheck_key.outputs.key }}
+
+      - name: Restore lint check cache
+        id: lint_cache
+        if: contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc') && steps.lint_key.outputs.cacheable == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.lint_key.outputs.key }}.pass
+          key: ${{ steps.lint_key.outputs.key }}
+
+      - name: Plan tRPC checks
+        id: plan
+        env:
+          TYPECHECK_GROUPS: ${{ needs.changes.outputs.typecheck_groups }}
+          LINT_GROUPS: ${{ needs.changes.outputs.lint_groups }}
+          TYPECHECK_HIT: ${{ steps.typecheck_cache.outputs.cache-hit }}
+          LINT_HIT: ${{ steps.lint_cache.outputs.cache-hit }}
+        run: |
+          typecheck=false
+          if jq -e 'index("trpc") != null' <<< "${TYPECHECK_GROUPS:-[]}" > /dev/null && [ "$TYPECHECK_HIT" != "true" ]; then
+            typecheck=true
+          fi
+          lint=false
+          if jq -e 'index("trpc") != null' <<< "${LINT_GROUPS:-[]}" > /dev/null && [ "$LINT_HIT" != "true" ]; then
+            lint=true
+          fi
+          any=false
+          if [ "$typecheck" = "true" ] || [ "$lint" = "true" ]; then
+            any=true
+          fi
+          {
+            echo "typecheck=$typecheck"
+            echo "lint=$lint"
+            echo "any=$any"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo
+        if: steps.plan.outputs.any == 'true'
+        run: pnpm install --frozen-lockfile
+
+      # The harness-sdk row of workspace-tests saves the compiled plugin; this
+      # group only reads it, so a skipped saver costs a compile, never a failure.
+      - name: Restore compiler plugins
+        if: steps.plan.outputs.any == 'true'
+        uses: ./.github/actions/ttsc-plugin-cache
 
       - name: Restore or build tRPC declarations
+        if: steps.plan.outputs.any == 'true'
         uses: ./.github/actions/trpc-declarations
 
-      - name: Upload tRPC declarations
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      # A full lint also covers apps/mobile, which needs the harness SDK build.
+      - name: Restore or build the harness SDK
+        if: contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.plan.outputs.lint == 'true'
+        uses: ./.github/actions/harness-sdk-build
+
+      # Both checks run in their own background process; each exit code is
+      # captured independently so a failure in one never masks the other.
+      - name: Typecheck and lint (trpc)
+        id: trpc_run
+        if: steps.plan.outputs.any == 'true'
+        env:
+          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
+          RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
+          RUN_LINT: ${{ steps.plan.outputs.lint }}
+        run: |
+          set -uo pipefail
+          tc_pid=""
+          lint_pid=""
+          if [ "$RUN_TYPECHECK" = "true" ]; then
+            KILO_TYPECHECK_TRPC_BUILT=1 scripts/typecheck-all.sh --group trpc &
+            tc_pid=$!
+          fi
+          if [ "$RUN_LINT" = "true" ]; then
+            scripts/lint-all.sh --group trpc &
+            lint_pid=$!
+          fi
+          tc_status=0
+          lint_status=0
+          if [ -n "$tc_pid" ]; then
+            wait "$tc_pid" || tc_status=$?
+          fi
+          if [ -n "$lint_pid" ]; then
+            wait "$lint_pid" || lint_status=$?
+          fi
+          echo "typecheck (trpc) exit: $tc_status"
+          echo "lint (trpc) exit: $lint_status"
+          tc_result=skipped
+          lint_result=skipped
+          if [ "$RUN_TYPECHECK" = "true" ]; then
+            if [ "$tc_status" -eq 0 ]; then tc_result=success; else tc_result=failure; fi
+          fi
+          if [ "$RUN_LINT" = "true" ]; then
+            if [ "$lint_status" -eq 0 ]; then lint_result=success; else lint_result=failure; fi
+          fi
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            {
+              echo "typecheck=$tc_result"
+              echo "lint=$lint_result"
+            } >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$tc_status" -ne 0 ] || [ "$lint_status" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Write typecheck check cache marker
+        if: >-
+          always() && !cancelled() &&
+          steps.plan.outputs.typecheck == 'true' &&
+          steps.trpc_run.outputs.typecheck == 'success' &&
+          steps.typecheck_key.outputs.cacheable == 'true'
+        env:
+          CHECK_KEY: ${{ steps.typecheck_key.outputs.key }}
+        run: |
+          mkdir -p .ci-check-cache
+          : > ".ci-check-cache/${CHECK_KEY}.pass"
+
+      - name: Save typecheck check cache
+        if: >-
+          always() && !cancelled() &&
+          steps.plan.outputs.typecheck == 'true' &&
+          steps.trpc_run.outputs.typecheck == 'success' &&
+          steps.typecheck_key.outputs.cacheable == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
-          name: trpc-declarations
-          path: packages/trpc/dist
-          retention-days: 1
-          # A hit that restored nothing must fail here, not in a consumer.
-          if-no-files-found: error
+          path: .ci-check-cache/${{ steps.typecheck_key.outputs.key }}.pass
+          key: ${{ steps.typecheck_key.outputs.key }}
+
+      - name: Write lint check cache marker
+        if: >-
+          always() && !cancelled() &&
+          steps.plan.outputs.lint == 'true' &&
+          steps.trpc_run.outputs.lint == 'success' &&
+          steps.lint_key.outputs.cacheable == 'true'
+        env:
+          CHECK_KEY: ${{ steps.lint_key.outputs.key }}
+        run: |
+          mkdir -p .ci-check-cache
+          : > ".ci-check-cache/${CHECK_KEY}.pass"
+
+      - name: Save lint check cache
+        if: >-
+          always() && !cancelled() &&
+          steps.plan.outputs.lint == 'true' &&
+          steps.trpc_run.outputs.lint == 'success' &&
+          steps.lint_key.outputs.cacheable == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: .ci-check-cache/${{ steps.lint_key.outputs.key }}.pass
+          key: ${{ steps.lint_key.outputs.key }}
 
   # The typecheck rows that read no trpc-declarations artifact. They need
   # `changes` alone, so they start as soon as the group lists exist.
@@ -574,117 +757,10 @@ jobs:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
 
-  # The trpc typecheck row: the extension group, the only typecheck row that
-  # reads the trpc-declarations artifact. `always()` makes a failed producer
-  # surface as a failed download here instead of a quietly skipped row the
-  # aggregator would pass, and it lets a run with no trpc typecheck row skip
-  # this job alone. A failed `changes` job keeps it skipped, because its
-  # outputs carry no group list.
-  typecheck-trpc:
-    needs: [changes, trpc-declarations]
-    if: always() && needs.changes.result == 'success' && contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc')
-    name: typecheck (trpc)
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
-    timeout-minutes: 15
-    steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          persist-credentials: false
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
-      - name: Setup Node
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-
-      - name: Compute check cache key
-        id: check_key
-        env:
-          CHECK_KIND: typecheck
-          CHECK_TARGET: trpc
-          CHECK_OS: ${{ runner.os }}
-          CHECK_ARCH: ${{ runner.arch }}
-          EVENT_NAME: ${{ github.event_name }}
-          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
-        run: |
-          args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
-          if { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; } && \
-             jq -e '(.base_valid == true) and (((.dirs // []) | index("apps/extension")) != null)' <<< "$KILO_AFFECTED" > /dev/null; then
-            mode="delegated"
-          else
-            mode="direct"
-          fi
-          if jq -e '(.full_checks // []) | index("typecheck") != null' <<< "$KILO_AFFECTED" > /dev/null; then
-            args+=(--shard "${mode}-full")
-          else
-            args+=(--shard "${mode}-partial" --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
-          fi
-          node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore check cache
-        id: check_cache
-        if: steps.check_key.outputs.cacheable == 'true'
-        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
-          key: ${{ steps.check_key.outputs.key }}
-
-      - name: Setup pnpm
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Install dependencies
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile
-
-      # The harness-sdk row of workspace-tests saves the compiled plugin; this
-      # group only reads it, so a skipped saver costs a compile, never a failure.
-      - name: Restore compiler plugins
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/ttsc-plugin-cache
-
-      - name: Download tRPC declarations
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: trpc-declarations
-          path: packages/trpc/dist
-
-      - name: Typecheck
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        env:
-          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
-          # The download above is the build, so the script must not rebuild it.
-          KILO_TYPECHECK_TRPC_BUILT: '1'
-        run: scripts/typecheck-all.sh --group trpc
-
-      - name: Write check cache marker
-        if: >-
-          success() &&
-          steps.check_cache.outputs.cache-hit != 'true' &&
-          steps.check_key.outputs.cacheable == 'true'
-        env:
-          CHECK_KEY: ${{ steps.check_key.outputs.key }}
-        run: |
-          mkdir -p .ci-check-cache
-          : > ".ci-check-cache/${CHECK_KEY}.pass"
-
-      - name: Save check cache
-        if: >-
-          success() &&
-          steps.check_cache.outputs.cache-hit != 'true' &&
-          steps.check_key.outputs.cacheable == 'true' &&
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
-          key: ${{ steps.check_key.outputs.key }}
-
   # Required check. Skipped groups (nothing affected) pass; a failed or
   # cancelled group fails this job.
   typecheck:
-    needs: [changes, typecheck-groups, typecheck-trpc]
+    needs: [changes, typecheck-groups, trpc-checks]
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
@@ -785,108 +861,10 @@ jobs:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
 
-  # The trpc lint row: the extension sources lint against the built tRPC types,
-  # and the only lint row that reads the trpc-declarations artifact. `always()`
-  # makes a failed producer surface as a failed download here instead of a
-  # quietly skipped row the aggregator would pass, and it lets a run with no
-  # trpc lint row skip this job alone. A failed `changes` job keeps it skipped,
-  # because its outputs carry no group list.
-  lint-trpc:
-    needs: [changes, trpc-declarations]
-    if: always() && needs.changes.result == 'success' && contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
-    name: lint (trpc)
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
-    timeout-minutes: 15
-    steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          persist-credentials: false
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
-      - name: Setup Node
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-
-      - name: Compute check cache key
-        id: check_key
-        env:
-          CHECK_KIND: lint
-          CHECK_TARGET: trpc
-          CHECK_OS: ${{ runner.os }}
-          CHECK_ARCH: ${{ runner.arch }}
-          CHECK_MODE: ${{ github.event_name == 'merge_group' && 'merge-group' || 'pr' }}
-          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
-        run: |
-          args=(--kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH")
-          if jq -e '(.full_checks // []) | index("lint") != null' <<< "$KILO_AFFECTED" > /dev/null; then
-            args+=(--shard "${CHECK_MODE}-full")
-          else
-            args+=(--shard "${CHECK_MODE}-partial" --dirs "$(jq -c '.dirs // []' <<< "$KILO_AFFECTED")")
-          fi
-          node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore check cache
-        id: check_cache
-        if: steps.check_key.outputs.cacheable == 'true'
-        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
-          key: ${{ steps.check_key.outputs.key }}
-
-      - name: Setup pnpm
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Install dependencies
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile
-
-      - name: Download tRPC declarations
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: trpc-declarations
-          path: packages/trpc/dist
-
-      # A full lint also covers apps/mobile, which needs the harness SDK build.
-      - name: Restore or build the harness SDK
-        if: contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.check_cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/harness-sdk-build
-
-      - name: Lint
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        env:
-          KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
-        run: scripts/lint-all.sh --group trpc
-
-      - name: Write check cache marker
-        if: >-
-          success() &&
-          steps.check_cache.outputs.cache-hit != 'true' &&
-          steps.check_key.outputs.cacheable == 'true'
-        env:
-          CHECK_KEY: ${{ steps.check_key.outputs.key }}
-        run: |
-          mkdir -p .ci-check-cache
-          : > ".ci-check-cache/${CHECK_KEY}.pass"
-
-      - name: Save check cache
-        if: >-
-          success() &&
-          steps.check_cache.outputs.cache-hit != 'true' &&
-          steps.check_key.outputs.cacheable == 'true' &&
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
-          key: ${{ steps.check_key.outputs.key }}
-
   # Required check. Skipped groups (nothing affected) pass; a failed or
-  # cancelled group fails this job.
+  # cancelled job fails this job.
   lint:
-    needs: [changes, lint-groups, lint-trpc]
+    needs: [changes, lint-groups, trpc-checks]
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
@@ -1429,7 +1407,7 @@ jobs:
       needs.changes.outputs.cloud_agent_next == 'true' ||
       (github.event_name == 'pull_request' &&
       needs.changes.outputs.cloud_agent_next_parts != '[]')
-    # The suite runs as four parallel parts; test:all chains the same suites.
+    # The suite fans out into parallel parts; test:all chains the same suites.
     strategy:
       fail-fast: false
       matrix:
@@ -1512,8 +1490,12 @@ jobs:
         run: pnpm --filter cloud-agent-next typecheck:fake-llm
 
       - name: Run cloud-agent-next unit tests
-        if: matrix.part == 'unit'
-        run: pnpm --filter cloud-agent-next test
+        if: startsWith(matrix.part, 'unit-')
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          SHARD="${PART#unit-}"
+          pnpm --filter cloud-agent-next test --shard="$SHARD/2"
 
       - name: Build runtime artifacts for Worker integration tests
         if: startsWith(matrix.part, 'workers-')
@@ -1522,8 +1504,10 @@ jobs:
       - name: Run cloud-agent-next Workers tests
         if: startsWith(matrix.part, 'workers-')
         env:
-          SHARD: ${{ matrix.part == 'workers-1' && '1' || matrix.part == 'workers-2' && '2' || matrix.part == 'workers-3' && '3' || matrix.part == 'workers-4' && '4' || matrix.part == 'workers-5' && '5' || '6' }}
-        run: pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/6"
+          PART: ${{ matrix.part }}
+        run: |
+          SHARD="${PART#workers-}"
+          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/10"
 
       - name: Build wrapper bundles with isolated production dependencies
         if: matrix.part == 'other'
@@ -1763,7 +1747,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [identity-store, migration-gate]
+        suite: [identity-store-1, identity-store-2, migration-gate, issuance-receipts]
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
@@ -1825,8 +1809,10 @@ jobs:
         run: pnpm --filter cloudflare-uts db:up
 
       - name: Run UTS identity-store tests
-        if: matrix.suite == 'identity-store'
-        run: pnpm --filter cloudflare-uts test:postgres
+        if: matrix.suite == 'identity-store-1' || matrix.suite == 'identity-store-2'
+        env:
+          SHARD: ${{ matrix.suite == 'identity-store-1' && '1' || '2' }}
+        run: pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/2"
 
       - name: Exercise the UTS migration gate over local TLS
         if: matrix.suite == 'migration-gate'
@@ -1839,7 +1825,7 @@ jobs:
           pnpm --filter cloudflare-uts test:migration-gate
 
       - name: Exercise UTS issuance receipts over local HTTP
-        if: matrix.suite == 'migration-gate'
+        if: matrix.suite == 'issuance-receipts'
         env:
           UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
           UTS_E2E_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
@@ -2080,6 +2066,7 @@ jobs:
           matrix.workspace.name != 'cloudflare-sts' &&
           matrix.workspace.name != 'cloudflare-uts' &&
           matrix.workspace.name != 'auto-routing-benchmark' &&
+          matrix.workspace.name != 'kilo-chat' &&
           (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
           steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -2104,8 +2091,10 @@ jobs:
           pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/4"
 
       - name: Run STS repo and runtime tests
-        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node' && steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm --filter cloudflare-sts run test:node
+        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SHARD: ${{ matrix.workspace.suite == 'node-1' && '1' || '2' }}
+        run: pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"
 
       - name: Run UTS Worker test shards
         if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
@@ -2130,6 +2119,12 @@ jobs:
       - name: Run auto-routing-benchmark deploy tests
         if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'deploy' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter auto-routing-benchmark run test:deploy
+
+      - name: Run kilo-chat test shards
+        if: matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SHARD: ${{ matrix.workspace.suite == 'shard-2' && '2' || '1' }}
+        run: pnpm --filter kilo-chat run test --shard="$SHARD/2"
 
       - name: Cache auto-routing Python venv
         id: python_venv

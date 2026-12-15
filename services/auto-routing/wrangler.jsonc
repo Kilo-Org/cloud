@@ -42,7 +42,6 @@
     // admits only `auto-routing-benchmark:*` tokens, and web `/api/internal/usage/record` admits
     // only `web:usage.classifier.record`. `WEB_INTERNAL_AUTH` therefore governs local
     // development only and is declared in dev/local/auth/worker.ts.
-    "AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH": "sts",
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
     // Every runtime secret read goes through the `STS` binding, in production and under
     // `pnpm dev` (whose local renderer binds a local STS).

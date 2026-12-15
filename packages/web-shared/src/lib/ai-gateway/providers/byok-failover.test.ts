@@ -374,6 +374,71 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         return response;
       }
 
+      const encryptedRefusal = { code: 'invalid_encrypted_content', message: 'Rejected' };
+      const encryptedInput = () =>
+        ({
+          ...input(route('primary')),
+          request: {
+            kind: 'responses',
+            body: {
+              model: 'openai/gpt-4o',
+              stream: true,
+              input: [
+                { type: 'reasoning', id: 'rs_test', encrypted_content: 'opaque', summary: [] },
+                { role: 'user', content: 'Hello' },
+              ],
+            },
+          },
+        }) satisfies Omit<SendUpstreamAttemptInput, 'upstreamDurationBudgetMs'>;
+
+      it('repairs before switching credentials and carries the repair through subsequent failover', async () => {
+        streamAttempt(
+          created +
+            progress +
+            frame('response.failed', 2, {
+              response: { ...snapshot, status: 'failed', error: encryptedRefusal },
+            })
+        );
+        jest.mocked(upstreamRequest).mockResolvedValueOnce({
+          type: 'success',
+          response: new Response(null, { status: 429 }),
+        });
+        const final = streamAttempt('data: [DONE]\n\n');
+        const second = route('second');
+        const result = await sendUpstreamAttemptWithByokFailover(
+          encryptedInput(),
+          failoverTo(second)
+        );
+        expect(result.providerContext).toBe(second);
+        expect(upstreamRequest).toHaveBeenCalledTimes(3);
+        const [[first], [retry], [fallback]] = jest.mocked(upstreamRequest).mock.calls;
+        expect(retry.provider).toBe(first.provider);
+        expect(fallback.provider).toBe(second.provider);
+        for (const attempt of [retry, fallback]) {
+          expect(attempt.request.body).toMatchObject({
+            input: [{ role: 'user', content: 'Hello' }],
+          });
+        }
+        expect(await final.text()).toBe('data: [DONE]\n\n');
+      });
+
+      it('does not retry or fail over if the final rejection reports usage', async () => {
+        const body =
+          created +
+          progress +
+          frame('error', 2, { error: encryptedRefusal }) +
+          failed({
+            error: encryptedRefusal,
+            usage: { input_tokens: 1, output_tokens: 0, total_tokens: 1 },
+          });
+        const response = streamAttempt(body);
+        const routes = failoverTo(route('second'));
+        await sendUpstreamAttemptWithByokFailover(encryptedInput(), routes);
+        expect(upstreamRequest).toHaveBeenCalledTimes(1);
+        expect(routes[0]).not.toHaveBeenCalled();
+        expect(await response.text()).toBe(body);
+      });
+
       const chat = {
         kind: 'chat_completions',
         body: { model: 'openai/gpt-4o', messages: [], stream: true },

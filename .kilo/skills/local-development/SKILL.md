@@ -55,7 +55,7 @@ Always set `callbackPath` to destination page. Build `<fake-email>` as `kilo-<us
 
 A fake-login URL keeps an existing session. To switch users, sign out at `http://localhost:<reported-port>/api/auth/signout` first.
 
-Admin pages ask for a passkey when `ADMIN_STEP_UP_ENABLED=true`. Exporting the variable in the shell does not reach running services. To browse admin pages locally, add `ADMIN_STEP_UP_ENABLED=false` to `apps/web/.env.development.local`, run `pnpm dev:restart nextjs`, and remove the line when done.
+Admin pages do not require a passkey step-up locally; a confirmed production deployment always enforces it.
 
 ## Browser testing
 

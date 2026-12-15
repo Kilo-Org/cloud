@@ -20,9 +20,6 @@ declare global {
     // The glanceable snapshot request's credential switch
     STS_ISSUER?: string;
     SECRETS_SOURCE?: string;
-    // (`lib/glanceable-delivery-deps.ts`, ENVIRONMENT.md): ignored in production, where
-    // the request always sends STS; outside production unset means `legacy`.
-    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
     // Local dev / E2E push sink mode. Absent from `wrangler.jsonc` (which
     // is single-config production); supplied via `.dev.vars` by
     // `pnpm dev:env`. The runtime check is string equality on `'log'`.

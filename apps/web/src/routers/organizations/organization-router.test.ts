@@ -201,27 +201,14 @@ describe('organizations trpc router', () => {
       });
     });
 
-    it('should return organization for admin user even if not a member', async () => {
+    it('refuses an admin user outside the organization without a support grant', async () => {
       const caller = await createSessionCallerForUser(adminUser.id);
-      const result = await caller.organizations.withMembers({
-        organizationId: testOrganization.id,
-      });
 
-      expect(result).toMatchObject({
-        id: testOrganization.id,
-        name: 'Test Organization',
-        members: expect.arrayContaining([
-          expect.objectContaining({
-            id: regularUser.id,
-            role: 'owner',
-            status: 'active',
-          }),
-          expect.objectContaining({
-            id: memberUser.id,
-            role: 'member',
-            status: 'active',
-          }),
-        ]),
+      await expect(
+        caller.organizations.withMembers({ organizationId: testOrganization.id })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
       });
     });
 
@@ -987,35 +974,21 @@ describe('organizations trpc router', () => {
         .where(eq(organizations.id, testOrganization.id));
     });
 
-    it('should update organization name for admin user even if not owner', async () => {
+    it('refuses a non-member admin updating the organization name', async () => {
       const caller = await createSessionCallerForUser(adminUser.id);
-      const newName = 'Admin Updated Organization';
 
-      const result = await caller.organizations.update({
-        organizationId: testOrganization.id,
-        name: newName,
-      });
+      await expect(
+        caller.organizations.update({
+          organizationId: testOrganization.id,
+          name: 'Admin Updated Organization',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-      expect(result).toEqual({
-        organization: {
-          id: testOrganization.id,
-          name: newName,
-        },
-      });
-
-      // Verify the organization was actually updated in the database
       const updatedOrg = await db
         .select()
         .from(organizations)
         .where(eq(organizations.id, testOrganization.id));
-
-      expect(updatedOrg[0].name).toBe(newName);
-
-      // Reset the name for other tests
-      await db
-        .update(organizations)
-        .set({ name: 'Test Organization' })
-        .where(eq(organizations.id, testOrganization.id));
+      expect(updatedOrg[0].name).toBe('Test Organization');
     });
 
     it('should write an organization settings audit row when the name changes', async () => {

@@ -179,7 +179,6 @@ type FixtureEnv = {
   NEXTAUTH_SECRET: { get: () => Promise<string> };
   HYPERDRIVE: { connectionString: string };
   GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
-  INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
@@ -222,7 +221,7 @@ const bbList = '/internal/bitbucket/repositories';
 const bbToken = '/internal/bitbucket/workspace-access-token';
 const bbEnsure = '/internal/bitbucket/code-review/webhooks/ensure';
 
-async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
+async function fixture() {
   const stsKey = await generateKeyPair('EdDSA', { extractable: true });
   const signer = await generateKeyPair('EdDSA', { extractable: true });
   const key = { ...(await exportJWK(signer.publicKey)), kid: 'fixture-web-key' };
@@ -233,7 +232,6 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
     GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
     NEXTAUTH_SECRET: { get: nextAuthGet },
-    INTERNAL_CREDENTIAL_ACCEPT: mode,
     STS_ENVIRONMENT: 'development',
     STS_RESOURCE_ORIGIN: `https://${crypto.randomUUID()}.git-token-verifier.test`,
     GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({ keys: [key] }),
@@ -321,7 +319,7 @@ afterEach(async () => {
 
 it('runs the same Git broker operations and actors over the sts wire', async () => {
   process.env.STS_URL = 'http://localhost:8825';
-  const { env, sent, nextAuthGet } = await fixture('sts-only');
+  const { env, sent, nextAuthGet } = await fixture();
   // Runtime reads consult the grant bound to the connection and mint through the local UTS
   // issuer, exactly as the deployed workflow-grant exchange does.
   const uts = await utsFixture();
@@ -528,7 +526,7 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
 
 it('requires both scoped STS workload and a live UTS browser actor before disconnect dispatch', async () => {
   process.env.STS_URL = 'http://localhost:8825';
-  const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
+  const { env, sent, mint, nextAuthGet } = await fixture();
   const uts = await utsFixture();
   const browserScope = 'git-token-service:github-user-authorizations.disconnect';
   const sid = crypto.randomUUID();
@@ -635,7 +633,7 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   const listScope = 'git-token-service:bitbucket.repositories.read';
   const disconnectScope = 'git-token-service:github-user-authorizations.disconnect';
   process.env.STS_URL = 'http://localhost:8825';
-  const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
+  const { env, sent, mint, nextAuthGet } = await fixture();
   const uts = await utsFixture();
   const sid = crypto.randomUUID();
   const now = Math.floor(Date.now() / 1000);
@@ -768,7 +766,7 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
 
 it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound proofs without dispatch', async () => {
   process.env.STS_URL = 'http://localhost:8825';
-  const { env, sent, nextAuthGet, mint, resign } = await fixture('legacy-and-sts');
+  const { env, sent, nextAuthGet, mint, resign } = await fixture();
   // The UTS gate classifies an `at+jwt` bearer and then needs its feed to verify it; without a
   // feed it reports `server_misconfigured` before it can refuse the forged signature.
   const uts = await utsFixture();
@@ -788,12 +786,8 @@ it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound
     path = disconnect,
     headers = captured,
     body = JSON.stringify(expected),
-    mode = 'legacy-and-sts',
-  }: { path?: GitTokenRoute; headers?: Headers; body?: string; mode?: string } = {}) {
-    return worker.fetch(new Request(`${origin}${path}`, { method: 'POST', body, headers }), {
-      ...env,
-      INTERNAL_CREDENTIAL_ACCEPT: mode,
-    });
+  }: { path?: GitTokenRoute; headers?: Headers; body?: string } = {}) {
+    return worker.fetch(new Request(`${origin}${path}`, { method: 'POST', body, headers }), env);
   }
   const withoutProof = new Headers(captured);
   withoutProof.delete(GIT_TOKEN_USER_ASSERTION_HEADER);
@@ -806,7 +800,6 @@ it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound
     (await send({ body: JSON.stringify({ ...expected, credentialVersion: 99 }) })).status
   ).toBe(401);
   expect((await send({ body: ' '.repeat(16_001) })).status).toBe(400);
-  expect((await send({ mode: 'legacy-only' })).status).toBe(401);
   const mixed = new Headers(captured);
   mixed.set('authorization', 'Bearer invalid');
   expect((await send({ headers: mixed })).status).toBe(400);
@@ -850,7 +843,7 @@ it('uses STS in confirmed production', async () => {
   process.env.VERCEL_ENV = 'production';
   process.env.VERCEL_TARGET_ENV = 'production';
   mockDestination = 'https://git-token-service.kilosessions.ai';
-  await fixture('sts-only');
+  await fixture();
 
   const { headers } = await gitTokenServiceAuth(
     disconnect,
@@ -879,7 +872,7 @@ it('refuses an off-origin destination before requesting either credential', asyn
 
 it('does not send or downgrade when either STS credential is unavailable', async () => {
   process.env.STS_URL = 'http://localhost:8825';
-  const { sent, nextAuthGet } = await fixture('legacy-and-sts');
+  const { sent, nextAuthGet } = await fixture();
   mockServiceToken.mockRejectedValueOnce(new Error('FixtureFailure'));
   await expect(disconnectStoredGitHubUserAuthorization(userId, expected)).rejects.toThrow();
   expect(mockServiceToken).toHaveBeenCalledTimes(1);
@@ -893,7 +886,7 @@ it('does not send or downgrade when either STS credential is unavailable', async
 
 it('refuses an assertion that expires while its matching request body is read', async () => {
   process.env.STS_URL = 'http://localhost:8825';
-  const { env, sent } = await fixture('sts-only');
+  const { env, sent } = await fixture();
   mockDisconnect.mockResolvedValue(undefined);
   await disconnectStoredGitHubUserAuthorization(userId, expected);
   const headers = sent[0]?.headers;
@@ -920,7 +913,7 @@ it('refuses an assertion that expires while its matching request body is read', 
 
 it('releases the GitHub credential to a git-forge workflow token and never falls back', async () => {
   process.env.STS_URL = 'http://localhost:8825';
-  const { env, sent, nextAuthGet } = await fixture('legacy-and-sts');
+  const { env, sent, nextAuthGet } = await fixture();
   const uts = await utsFixture();
   const scope = 'git-token-service:github-user-authorizations.read';
   const grant = crypto.randomUUID();
@@ -1038,7 +1031,7 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
 
 it('releases the GitHub credential to the unenrolled fallback and refuses enrollment', async () => {
   process.env.STS_URL = 'http://localhost:8825';
-  const { sent } = await fixture('legacy-and-sts');
+  const { sent } = await fixture();
   mockDestination = origin;
   const credential = {
     connected: true,
@@ -1078,7 +1071,7 @@ it('releases the GitHub credential to the unenrolled fallback and refuses enroll
 
 it('sends the unenrolled GitLab read on the prefixed fallback route', async () => {
   process.env.STS_URL = 'http://localhost:8825';
-  const { sent } = await fixture('legacy-and-sts');
+  const { sent } = await fixture();
   mockDestination = origin;
   const actor = { userId, organizationId };
   const project = {
@@ -1114,7 +1107,7 @@ it('sends the unenrolled GitLab read on the prefixed fallback route', async () =
 
 it('deletes the code-review webhook under the unenrolled fallback and refuses enrollment', async () => {
   process.env.STS_URL = 'http://localhost:8825';
-  const { sent } = await fixture('legacy-and-sts');
+  const { sent } = await fixture();
   mockDestination = origin;
   mockWebResolveBitbucketGrant.mockResolvedValue({ kind: 'unenrolled' });
   const params = {

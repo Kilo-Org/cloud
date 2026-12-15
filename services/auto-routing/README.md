@@ -160,8 +160,7 @@ secret over STS, and the retained Secrets Store binding does not serve those arm
 `STS_ENVIRONMENT=production` ignores `WEB_INTERNAL_AUTH`, which governs local development only,
 so that edge needs a sender deployment that reads the key again plus a receiver that admits it:
 the web usage route and the benchmark Worker are STS-only in production.
-`AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH` stays configurable on this Worker, but the gateway's
-production receiver is STS-only too, so it needs the same receiver-first rollback.
+The production Gateway accepts only STS for the denied-models lookup.
 
 ## Custom-router user authentication
 

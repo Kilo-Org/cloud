@@ -28,7 +28,10 @@ type ForwardOptions = {
   isClosed?: () => boolean;
   maxFrameBytes?: number;
   onFrameTooLarge?: () => void;
+  onIdle?: () => void;
 };
+
+type ForwardQueue = { pending: () => number };
 
 /**
  * Forwards one direction in arrival order. A binary frame can arrive as a Blob,
@@ -40,21 +43,29 @@ function forwardMessages(
   failureReason: string,
   mayForward: (() => Promise<boolean>) | undefined,
   options: ForwardOptions = {}
-): void {
+): ForwardQueue {
   let previous: Promise<void> = Promise.resolve();
+  let pending = 0;
   from.addEventListener('message', event => {
+    pending += 1;
+    const data = messageData(event);
     previous = previous
       .then(async () => {
+        const payload = await data;
         if (options.isClosed?.() === true) return;
-        const data = await messageData(event);
-        if (options.maxFrameBytes !== undefined && frameBytes(data) > options.maxFrameBytes) {
+        if (options.maxFrameBytes !== undefined && frameBytes(payload) > options.maxFrameBytes) {
           options.onFrameTooLarge?.();
           return;
         }
-        if (mayForward === undefined || (await mayForward())) to.send(data);
+        if (mayForward === undefined || (await mayForward())) to.send(payload);
       })
-      .catch(() => closeQuietly(from, 1011, failureReason));
+      .catch(() => closeQuietly(from, 1011, failureReason))
+      .finally(() => {
+        pending -= 1;
+        if (pending === 0) options.onIdle?.();
+      });
   });
+  return { pending: () => pending };
 }
 
 const MAX_TIMER_MS = 2_147_483_647;
@@ -86,6 +97,9 @@ export function relaySockets(
   upstream.accept();
   client.accept();
   let closed = false;
+  let clientEnded = false;
+  let upstreamEnded = false;
+  let pendingUpstreamClose: { code: number; reason: string } | null = null;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let recheckTimer: ReturnType<typeof setInterval> | undefined;
   const finish = () => {
@@ -98,6 +112,14 @@ export function relaySockets(
     closeQuietly(client, code, reason);
     closeQuietly(upstream, code, reason);
   };
+  function finalizeUpstreamClose(): void {
+    if (closed || pendingUpstreamClose === null) return;
+    if (upstreamToClient.pending() > 0) return;
+    const { code, reason } = pendingUpstreamClose;
+    pendingUpstreamClose = null;
+    finish();
+    closeQuietly(client, code, reason);
+  }
 
   let mayForward: (() => Promise<boolean>) | undefined;
   const gate = options.gate;
@@ -117,26 +139,29 @@ export function relaySockets(
       void recheck();
     }, gate.intervalMs);
   }
-  const forwardOptions: ForwardOptions = { isClosed: () => closed };
   const maxFrameBytes = options.maxFrameBytes;
-  if (maxFrameBytes !== undefined) {
-    forwardOptions.maxFrameBytes = maxFrameBytes.bytes;
-    forwardOptions.onFrameTooLarge = () => closeBoth(1009, maxFrameBytes.reason);
-  }
-  forwardMessages(
-    client,
-    upstream,
-    'Failed to forward message to container',
-    mayForward,
-    forwardOptions
-  );
-  forwardMessages(
+  const frameOptions: ForwardOptions =
+    maxFrameBytes === undefined
+      ? {}
+      : {
+          maxFrameBytes: maxFrameBytes.bytes,
+          onFrameTooLarge: () => closeBoth(1009, maxFrameBytes.reason),
+        };
+  const upstreamToClient = forwardMessages(
     upstream,
     client,
     'Failed to forward message to client',
     mayForward,
-    forwardOptions
+    {
+      ...frameOptions,
+      isClosed: () => closed || clientEnded,
+      onIdle: finalizeUpstreamClose,
+    }
   );
+  forwardMessages(client, upstream, 'Failed to forward message to container', mayForward, {
+    ...frameOptions,
+    isClosed: () => closed || upstreamEnded,
+  });
   const deadline = options.deadline;
   if (deadline !== undefined) {
     // A timer longer than 2^31-1 ms fires at once, and a PAT can be valid for a year. A relay
@@ -147,15 +172,28 @@ export function relaySockets(
     );
   }
   client.addEventListener('close', event => {
+    clientEnded = true;
     finish();
     closeQuietly(upstream, event.code, event.reason);
   });
   upstream.addEventListener('close', event => {
-    finish();
-    closeQuietly(client, event.code, event.reason);
+    if (closed) return;
+    upstreamEnded = true;
+    if (upstreamToClient.pending() === 0) {
+      finish();
+      closeQuietly(client, event.code, event.reason);
+      return;
+    }
+    pendingUpstreamClose = { code: event.code, reason: event.reason };
   });
-  client.addEventListener('error', () => closeBoth(1011, 'Client WebSocket error'));
-  upstream.addEventListener('error', () => closeBoth(1011, 'Container WebSocket error'));
+  client.addEventListener('error', () => {
+    if (clientEnded) return;
+    closeBoth(1011, 'Client WebSocket error');
+  });
+  upstream.addEventListener('error', () => {
+    if (upstreamEnded) return;
+    closeBoth(1011, 'Container WebSocket error');
+  });
 }
 
 /** The preview's UTS parent-authorization gate. */

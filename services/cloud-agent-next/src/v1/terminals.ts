@@ -111,7 +111,15 @@ export function relayAuthorized(
     gate: {
       intervalMs: REVALIDATE_INTERVAL_MS,
       async check() {
-        if (Date.now() - lastCheck < REVALIDATE_INTERVAL_MS) return { action: 'allow' };
+        const now = Date.now();
+        if (now >= auth.previewCredential.exp * 1000) {
+          return {
+            action: 'close' as const,
+            closeCode: SANDBOX_TERMINAL_CLOSE.reauthenticate,
+            reason: 'Credential expired',
+          };
+        }
+        if (now - lastCheck < REVALIDATE_INTERVAL_MS) return { action: 'allow' };
         if (pending !== null) return pending;
         const run = (async () => {
           let valid: boolean;

@@ -279,7 +279,15 @@ function ownerOf(dirs, file) {
 
 function resolveRootRead(root, target) {
   const clean = target.replace(/\/+$/, '');
-  if (!clean || clean === '.' || clean.startsWith('..')) return [];
+  if (
+    !clean ||
+    clean === '.' ||
+    clean.startsWith('..') ||
+    clean === 'node_modules' ||
+    clean.startsWith('node_modules/')
+  ) {
+    return [];
+  }
   if (existsSync(join(root, clean))) return [clean];
   const resolved = [];
   for (const extension of SOURCE_EXTENSIONS) {

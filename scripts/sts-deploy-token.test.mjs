@@ -46,7 +46,7 @@ const CURL_SHIM = `#!/bin/sh
 printf '%s\\n' "$@" '@@end@@' >>"$CURL_SHIM_LOG"
 if [ "$CURL_SHIM_FAKE" != 1 ]; then exec "$CURL_SHIM_REAL" "$@"; fi
 cat >/dev/null
-case "$*" in *audience=*) printf '{"value":"%s"}' "$CURL_SHIM_OIDC"; exit 0 ;; esac
+case "$*" in *audience=*) printf '{"value":"%s"}\n200' "$CURL_SHIM_OIDC"; exit 0 ;; esac
 exit 7
 `;
 
@@ -804,6 +804,40 @@ test('mint fails when GitHub refuses the OIDC token', async () => {
   assert.deepEqual(
     result.requests.map(request => request.path),
     ['/oidc']
+  );
+});
+
+test('mint retries transient 503 GitHub OIDC failure and succeeds on second attempt', async () => {
+  let oidcCalls = 0;
+  const answers = {
+    ...stsAnswers(MINT_PATH, 200, ISSUED),
+    '/oidc': () => {
+      oidcCalls++;
+      return oidcCalls === 1
+        ? { body: { message: 'temporarily unavailable' }, status: 503 }
+        : { body: { value: OIDC_TOKEN }, status: 200 };
+    },
+  };
+  const result = await runAgainst(answers, ['mint'], {
+    env: { STS_DEPLOY_TOKEN_TEST_OIDC_RETRY_DELAY: '0' },
+  });
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', '/oidc', MINT_PATH, VERIFY_PATH]
+  );
+});
+
+test('mint stops after 3 attempts on persistent 503 GitHub OIDC failures', async () => {
+  const answers = { '/oidc': { body: { message: 'unavailable' }, status: 503 } };
+  const result = await runAgainst(answers, ['mint'], {
+    env: { STS_DEPLOY_TOKEN_TEST_OIDC_RETRY_DELAY: '0' },
+  });
+  assert.equal(result.code, 1);
+  assert.equal(errorLine(result.stdout), '::error::GitHub did not issue an OIDC token');
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', '/oidc', '/oidc']
   );
 });
 

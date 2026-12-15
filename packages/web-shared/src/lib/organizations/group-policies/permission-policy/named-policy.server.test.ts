@@ -12,6 +12,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   NamedMemberPermissionPolicySchema,
@@ -21,6 +22,7 @@ import {
   createNamedOrganizationPolicy,
   deleteNamedOrganizationPolicy,
   getNamedPolicyMemberSnapshot,
+  getNamedPolicyV2MemberSnapshot,
   listNamedOrganizationPolicies,
   setNamedOrganizationPolicyLink,
   updateNamedOrganizationPolicy,
@@ -729,4 +731,462 @@ describe('named organization policy storage', () => {
       policy: {},
     });
   }, 20_000);
+});
+
+describe('named policy v2 member snapshot', () => {
+  type PolicySeed = Omit<
+    typeof organization_named_policies.$inferInsert,
+    'organization_id' | 'schema_version'
+  > & { schema_version?: number };
+
+  async function seedPolicies(organizationId: string, ...policies: PolicySeed[]) {
+    return await db
+      .insert(organization_named_policies)
+      .values(
+        policies.map(policy => ({ schema_version: 2, ...policy, organization_id: organizationId }))
+      )
+      .returning();
+  }
+
+  function policyLink(policy: typeof organization_named_policies.$inferSelect) {
+    return { organization_id: policy.organization_id, kind: policy.kind, policy_id: policy.id };
+  }
+
+  async function addMemberGroups(organizationId: string, ...names: string[]) {
+    const groups = await db
+      .insert(organization_groups)
+      .values(names.map(name => ({ organization_id: organizationId, name })))
+      .returning({ group_id: organization_groups.id });
+    await db
+      .insert(organization_group_memberships)
+      .values(
+        groups.map(group => ({ ...group, organization_id: organizationId, kilo_user_id: member }))
+      );
+    return groups;
+  }
+
+  function managedEnvelope(organizationId: string, revision = 0) {
+    return {
+      schema_version: 2,
+      organization_id: organizationId,
+      revision,
+      managed: true,
+      max_age_seconds: 300,
+    };
+  }
+
+  function largeAgentDocument(byteLength: number) {
+    const rules = Array.from({ length: 64 }, (_, index) => ({
+      pattern: `${index}:`,
+      action: 'deny',
+    }));
+    const document = { tools: { read: { rules } } };
+    let remaining = byteLength - Buffer.byteLength(JSON.stringify(document));
+    for (const rule of rules) {
+      const padding = Math.min(remaining, 512 - rule.pattern.length);
+      rule.pattern += 'x'.repeat(padding);
+      remaining -= padding;
+    }
+    expect(Buffer.byteLength(JSON.stringify(document))).toBe(byteLength);
+    return document;
+  }
+
+  afterEach(async () => {
+    await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
+  });
+
+  it('orders anonymous All OS and matching OS layers by policy ID, retaining empty sets and deduplicating only links', async () => {
+    const { organizationId } = await createOrganization();
+    await enableFor(organizationId);
+    await db
+      .insert(organization_group_policy_settings)
+      .values({ organization_id: organizationId, policy_revision: 14 });
+    const [reuseGroup, matchingGroup, neutralGroup] = await addMemberGroups(
+      organizationId,
+      'Reuse',
+      'Matching OS',
+      'Neutral'
+    );
+    const shell = {
+      allowed_shells: ['zsh', 'bash'],
+      fallback: 'deny',
+      rules: [
+        { pattern: 'git *', action: 'ask' },
+        { pattern: 'git status *', action: 'allow' },
+      ],
+    };
+    const windows = { tools: { browser_open: 'deny' } };
+    const macos = { tools: { websearch: 'ask' } };
+    const [baseline, matching, neutral] = await seedPolicies(
+      organizationId,
+      {
+        id: `3${organizationId.slice(1)}`,
+        kind: 'agent_permissions',
+        name: 'A baseline',
+        document: { shell, by_os: { macos } },
+      },
+      {
+        id: `1${organizationId.slice(1)}`,
+        kind: 'agent_permissions',
+        name: 'Z matching',
+        document: { by_os: { linux: {}, windows } },
+      },
+      {
+        id: `2${organizationId.slice(1)}`,
+        kind: 'agent_permissions',
+        name: 'Y neutral',
+        document: {},
+      }
+    );
+    await db.insert(organization_default_policy_links).values(policyLink(baseline));
+    await db.insert(organization_group_policy_links).values([
+      { ...policyLink(baseline), ...reuseGroup },
+      { ...policyLink(matching), ...matchingGroup },
+      { ...policyLink(neutral), ...neutralGroup },
+    ]);
+    const input = { organizationId, kiloUserId: member };
+    const empty = { schema_version: 2 };
+    const allOs = { schema_version: 2, shell };
+    const expected = (layers: object[]) => ({
+      ...managedEnvelope(organizationId, 14),
+      policy: { agent_permissions: { layers } },
+    });
+
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual(
+      expected([empty, empty, allOs])
+    );
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ ...input, executionOs: 'other' })
+    ).resolves.toEqual(expected([empty, empty, allOs]));
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ ...input, executionOs: 'windows' })
+    ).resolves.toEqual(expected([empty, { schema_version: 2, ...windows }, empty, allOs]));
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ ...input, executionOs: 'linux' })
+    ).resolves.toEqual(expected([empty, empty, empty, allOs]));
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ ...input, executionOs: 'macos' })
+    ).resolves.toEqual(expected([empty, empty, allOs, { schema_version: 2, ...macos }]));
+  });
+
+  it('ORs all four client flags, emits only true flags and leaves lock metadata untouched', async () => {
+    const { organizationId } = await createOrganization();
+    await enableFor(organizationId);
+    const [locked, first, second] = await seedPolicies(
+      organizationId,
+      {
+        kind: 'client_configuration',
+        name: 'Locked baseline',
+        document: { disable_auto_approve: false, disable_telemetry: false },
+        restrict_to_organization: true,
+      },
+      {
+        kind: 'client_configuration',
+        name: 'First configuration',
+        document: {
+          disable_auto_approve: true,
+          disable_telemetry: false,
+          hide_session_dollar_values: true,
+          disable_client_byok: false,
+        },
+      },
+      {
+        kind: 'client_configuration',
+        name: 'Second configuration',
+        document: {
+          disable_auto_approve: false,
+          disable_telemetry: true,
+          hide_session_dollar_values: false,
+          disable_client_byok: true,
+        },
+      }
+    );
+    await db.insert(organization_default_policy_links).values(policyLink(locked));
+    const input = { organizationId, kiloUserId: member };
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      ...managedEnvelope(organizationId),
+      policy: {},
+    });
+
+    const [firstGroup, secondGroup] = await addMemberGroups(
+      organizationId,
+      'First configuration',
+      'Second configuration'
+    );
+    await db
+      .insert(organization_group_policy_links)
+      .values({ ...policyLink(first), ...firstGroup });
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      ...managedEnvelope(organizationId),
+      policy: {
+        client_configuration: { disable_auto_approve: true, hide_session_dollar_values: true },
+      },
+    });
+
+    await db
+      .insert(organization_group_policy_links)
+      .values({ ...policyLink(second), ...secondGroup });
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      ...managedEnvelope(organizationId),
+      policy: {
+        client_configuration: {
+          disable_auto_approve: true,
+          disable_telemetry: true,
+          hide_session_dollar_values: true,
+          disable_client_byok: true,
+        },
+      },
+    });
+    await expect(
+      db
+        .select()
+        .from(organization_named_policies)
+        .where(eq(organization_named_policies.id, locked.id))
+    ).resolves.toEqual([locked]);
+  });
+
+  it('ignores unattached and out-of-scope policies and requires direct membership in the target organization', async () => {
+    const { organizationId } = await createOrganization();
+    const { organizationId: otherOrganizationId } = await createOrganization();
+    await enableFor(organizationId, otherOrganizationId);
+    const ownerGroup = await createGroup(organizationId, 'Owner group');
+    const [foreignGroup] = await addMemberGroups(otherOrganizationId, 'Foreign member group');
+    await db.insert(organization_group_memberships).values({
+      organization_id: organizationId,
+      group_id: ownerGroup.groupId,
+      kilo_user_id: owner,
+    });
+    const [baseline, ownerPolicy] = await seedPolicies(
+      organizationId,
+      { ...agentPermissions, name: 'Selected default' },
+      {
+        ...agentPermissions,
+        name: 'Owner-only invalid policy',
+        document: { by_os: { other: {} } },
+      },
+      { ...agentPermissions, name: 'Unattached legacy policy', schema_version: 1 }
+    );
+    const [foreignPolicy] = await seedPolicies(otherOrganizationId, {
+      ...agentPermissions,
+      name: 'Foreign group future policy',
+      schema_version: 3,
+    });
+    await db.insert(organization_default_policy_links).values(policyLink(baseline));
+    await db.insert(organization_group_policy_links).values([
+      { ...policyLink(ownerPolicy), group_id: ownerGroup.groupId },
+      { ...policyLink(foreignPolicy), ...foreignGroup },
+    ]);
+
+    const input = { organizationId, kiloUserId: member };
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      ...managedEnvelope(organizationId),
+      policy: {
+        agent_permissions: { layers: [{ schema_version: 2, ...agentPermissions.document }] },
+      },
+    });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ ...input, kiloUserId: owner })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ ...input, organizationId: otherOrganizationId })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, member)
+        )
+      );
+    const rejected = getNamedPolicyV2MemberSnapshot(input);
+    await expect(rejected).rejects.toBeInstanceOf(TRPCError);
+    await expect(rejected).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it.each([
+    { plan: 'enterprise', allowlisted: false },
+    { plan: 'teams', allowlisted: true },
+  ] as const)(
+    'preserves the neutral v1 envelope for $plan with allowlisted=$allowlisted',
+    async ({ plan, allowlisted }) => {
+      const { organizationId } = await createOrganization(plan);
+      await enableFor(...(allowlisted ? [organizationId] : []));
+      await db
+        .insert(organization_group_policy_settings)
+        .values({ organization_id: organizationId, policy_revision: 14 });
+      const [policy] = await seedPolicies(organizationId, {
+        ...agentPermissions,
+        name: 'Incompatible default',
+        schema_version: 3,
+      });
+      await db.insert(organization_default_policy_links).values(policyLink(policy));
+      await expect(
+        getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
+      ).resolves.toEqual({
+        schema_version: 1,
+        organization_id: organizationId,
+        revision: 14,
+        managed: false,
+        max_age_seconds: 300,
+        policy: {},
+      });
+    }
+  );
+
+  it('returns an empty managed v2 envelope for an enrolled organization with no attachments', async () => {
+    const { organizationId } = await createOrganization();
+    await enableFor(organizationId);
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
+    ).resolves.toEqual({
+      ...managedEnvelope(organizationId),
+      policy: {},
+    });
+  });
+
+  it.each([
+    { label: 'an attached v1 record in a mixed-version set', schema_version: 1, document: {} },
+    { label: 'an attached future version', schema_version: 3, document: {} },
+    {
+      label: 'an invalid unselected OS branch',
+      schema_version: 2,
+      document: {
+        ...agentPermissions.document,
+        by_os: { linux: { shell: { bash: { fallback: 'deny', rules: [] } } } },
+      },
+    },
+  ])(
+    'rejects the entire snapshot for $label without changing stored data',
+    async ({ schema_version, document }) => {
+      const { organizationId } = await createOrganization();
+      await enableFor(organizationId);
+      const [settings] = await db
+        .insert(organization_group_policy_settings)
+        .values({ organization_id: organizationId, policy_revision: 14 })
+        .returning();
+      const [group] = await addMemberGroups(organizationId, 'Selected group');
+      const [baseline, incompatible] = await seedPolicies(
+        organizationId,
+        { ...agentPermissions, name: 'Valid baseline' },
+        { kind: 'agent_permissions', name: 'Incompatible group policy', schema_version, document }
+      );
+      await db.insert(organization_default_policy_links).values(policyLink(baseline));
+      const link = { ...policyLink(incompatible), ...group };
+      await db.insert(organization_group_policy_links).values(link);
+      const input = { organizationId, kiloUserId: member, executionOs: 'windows' } as const;
+      const rejected = getNamedPolicyV2MemberSnapshot(input);
+      await expect(rejected).rejects.toBeInstanceOf(TRPCError);
+      await expect(rejected).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+      await expect(
+        db
+          .select()
+          .from(organization_named_policies)
+          .where(eq(organization_named_policies.id, incompatible.id))
+      ).resolves.toEqual([incompatible]);
+      await expect(
+        db
+          .select()
+          .from(organization_group_policy_links)
+          .where(eq(organization_group_policy_links.organization_id, organizationId))
+      ).resolves.toEqual([link]);
+      await expect(
+        db
+          .select()
+          .from(organization_group_policy_settings)
+          .where(eq(organization_group_policy_settings.organization_id, organizationId))
+      ).resolves.toEqual([settings]);
+      expect(await namedAudit(organizationId)).toEqual([]);
+    }
+  );
+
+  it('rejects a selected layer over 32 KiB even when its stored document fits', async () => {
+    const { organizationId } = await createOrganization();
+    await enableFor(organizationId);
+    const limit = 32 * 1024;
+    const versionBytes = Buffer.byteLength('"schema_version":2,');
+    const document = largeAgentDocument(limit - versionBytes);
+    const [policy] = await seedPolicies(organizationId, {
+      kind: 'agent_permissions',
+      name: 'Large baseline',
+      document,
+    });
+    await db.insert(organization_default_policy_links).values(policyLink(policy));
+    const input = { organizationId, kiloUserId: member };
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      ...managedEnvelope(organizationId),
+      policy: { agent_permissions: { layers: [{ schema_version: 2, ...document }] } },
+    });
+
+    await db
+      .update(organization_named_policies)
+      .set({ document: largeAgentDocument(limit) })
+      .where(eq(organization_named_policies.id, policy.id));
+    await expect(getNamedPolicyV2MemberSnapshot(input)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+  });
+
+  it('accepts 202 selected layers and rejects a 203rd without truncating the snapshot', async () => {
+    const { organizationId } = await createOrganization();
+    await enableFor(organizationId);
+    const [baseline, ...policies] = await seedPolicies(
+      organizationId,
+      ...Array.from({ length: 102 }, (_, index) => ({
+        kind: 'agent_permissions' as const,
+        name: `Layer policy ${index}`,
+        document: index === 101 ? {} : { by_os: { windows: {} } },
+      }))
+    );
+    const groups = await addMemberGroups(organizationId, ...policies.map(policy => policy.name));
+    const links = policies.map((policy, index) => ({ ...policyLink(policy), ...groups[index] }));
+    await db.insert(organization_default_policy_links).values(policyLink(baseline));
+    await db.insert(organization_group_policy_links).values(links.slice(0, 100));
+    const input = { organizationId, kiloUserId: member };
+    const windowsInput = { ...input, executionOs: 'windows' } as const;
+    await expect(getNamedPolicyV2MemberSnapshot(windowsInput)).resolves.toHaveProperty(
+      'policy.agent_permissions.layers.length',
+      202
+    );
+
+    await db.insert(organization_group_policy_links).values(links[100]);
+    await expect(getNamedPolicyV2MemberSnapshot(windowsInput)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toHaveProperty(
+      'policy.agent_permissions.layers.length',
+      102
+    );
+  });
+
+  it('rejects an aggregate response over 256 KiB even when each selected layer fits', async () => {
+    const { organizationId } = await createOrganization();
+    await enableFor(organizationId);
+    const document = largeAgentDocument(30 * 1024);
+    const [baseline, ...policies] = await seedPolicies(
+      organizationId,
+      {
+        kind: 'agent_permissions',
+        name: 'Windows addition',
+        document: { by_os: { windows: document } },
+      },
+      ...Array.from({ length: 8 }, (_, index) => ({
+        kind: 'agent_permissions' as const,
+        name: `Large group policy ${index}`,
+        document,
+      }))
+    );
+    const groups = await addMemberGroups(organizationId, ...policies.map(policy => policy.name));
+    await db.insert(organization_default_policy_links).values(policyLink(baseline));
+    await db
+      .insert(organization_group_policy_links)
+      .values(policies.map((policy, index) => ({ ...policyLink(policy), ...groups[index] })));
+    const input = { organizationId, kiloUserId: member };
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toHaveProperty(
+      'policy.agent_permissions.layers.length',
+      9
+    );
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ ...input, executionOs: 'windows' })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+  });
 });

@@ -56,8 +56,10 @@ import { policyIndex } from '../policy';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   DbMigrationLeaseGrantSchema,
+  PolicyIdentitySchema,
   dbMigrationLeaseGrant,
   type DbMigrationLeaseGrant,
+  type PolicyIdentity,
 } from '../policy/schema';
 import {
   GithubHttpCallerSchema,
@@ -101,21 +103,109 @@ const PendingDropSchema = z.strictObject({
 type PendingDrop = z.infer<typeof PendingDropSchema>;
 
 /**
- * DO KV key holding the grant snapshot of a newly active lease, by row slot: the policy identity
- * digest, TTL and (operator only) statement timeout the lease was issued under. The alarm compares
- * the snapshot against the compiled policy so narrowing a grant revokes live leases early. Rows
- * issued before snapshots existed hold none and are judged on policy, grant and target alone.
+ * DO KV key holding the grant snapshot of a newly active lease, by row slot: the identity, TTL and
+ * (operator only) statement timeout the lease was issued under. The alarm compares the snapshot
+ * against the compiled policy so narrowing a grant revokes live leases early, while a widening
+ * identity edit (adding an allowed ref, event or workflow) leaves them alone. Rows issued before
+ * snapshots existed hold none and are judged on policy, grant and target alone; a legacy snapshot
+ * holding only a policy digest cannot tell widening from narrowing, so its identity is not judged.
  */
 const GRANT_SNAPSHOT_KEY_PREFIX = 'db-migration-lease:grant:';
 
 /** What an active lease was issued under, checked against the live grant on every alarm. */
-const GrantSnapshotSchema = z.strictObject({
-  policyIdentityDigest: z.string().length(43),
-  ttlSeconds: z.number().int().positive(),
-  statementTimeoutMs: z.number().int().positive().optional(),
-});
+const GrantSnapshotSchema = z
+  .strictObject({
+    /** Legacy snapshots written before the issuing identity itself was stored. */
+    policyIdentityDigest: z.string().length(43).optional(),
+    identity: PolicyIdentitySchema.optional(),
+    ttlSeconds: z.number().int().positive(),
+    statementTimeoutMs: z.number().int().positive().optional(),
+  })
+  .refine(
+    snapshot => snapshot.identity !== undefined || snapshot.policyIdentityDigest !== undefined,
+    { message: 'grant snapshot names neither an identity nor a policy digest' }
+  );
 
 type GrantSnapshot = z.infer<typeof GrantSnapshotSchema>;
+
+/** Whether every value the lease was issued under is still allowed by `current`. */
+function listStillAdmits(current: readonly string[], issued: readonly string[]): boolean {
+  const allowed = new Set(current);
+  return issued.every(value => allowed.has(value));
+}
+
+/**
+ * Whether `current` still admits every caller the issuing identity admitted. A widening edit —
+ * supersets of the allowed refs, effective events per issued workflow, job workflows, or (where
+ * the issuing identity already restricted them) caller workflows — still admits them and leaves
+ * the lease alone; removing an allowed value, adding a caller or direct-workflow restriction the
+ * issuing identity lacked, dropping `legacySubject`, or rebinding a scalar (repository, its ids,
+ * environment, or the repo-context caller, whose subject forms are disjoint) no longer does.
+ */
+function currentIdentityAdmitsIssued(current: PolicyIdentity, issued: PolicyIdentity): boolean {
+  if (current.kind !== issued.kind) return false;
+  switch (issued.kind) {
+    case 'worker-binding':
+      return true;
+    case 'fly-oidc': {
+      const admitted = current as Extract<PolicyIdentity, { kind: 'fly-oidc' }>;
+      return (
+        admitted.org === issued.org &&
+        admitted.orgId === issued.orgId &&
+        admitted.app === issued.app &&
+        admitted.appId === issued.appId
+      );
+    }
+    case 'gcp-oidc': {
+      const admitted = current as Extract<PolicyIdentity, { kind: 'gcp-oidc' }>;
+      return (
+        admitted.serviceAccountEmail === issued.serviceAccountEmail &&
+        admitted.subject === issued.subject
+      );
+    }
+    case 'vercel-oidc': {
+      const admitted = current as Extract<PolicyIdentity, { kind: 'vercel-oidc' }>;
+      // `projectName` never authorizes (see its schema), so a rename alone is neither widening
+      // nor narrowing and leaves the lease alone.
+      return (
+        admitted.teamSlug === issued.teamSlug &&
+        admitted.teamId === issued.teamId &&
+        admitted.projectId === issued.projectId &&
+        listStillAdmits(admitted.environments, issued.environments)
+      );
+    }
+    case 'github-oidc': {
+      const admitted = current as Extract<PolicyIdentity, { kind: 'github-oidc' }>;
+      if (
+        admitted.repository !== issued.repository ||
+        admitted.repositoryId !== issued.repositoryId ||
+        admitted.repositoryOwnerId !== issued.repositoryOwnerId ||
+        admitted.environment !== issued.environment ||
+        admitted.repoContextRef?.callerWorkflowRef !== issued.repoContextRef?.callerWorkflowRef ||
+        (issued.directWorkflow !== true && admitted.directWorkflow === true) ||
+        (issued.legacySubject === true && admitted.legacySubject !== true) ||
+        !listStillAdmits(admitted.refs, issued.refs) ||
+        !listStillAdmits(admitted.jobWorkflowRefs, issued.jobWorkflowRefs)
+      ) {
+        return false;
+      }
+      if (issued.callerWorkflowRefs === undefined) {
+        if (admitted.callerWorkflowRefs !== undefined) return false;
+      } else if (
+        admitted.callerWorkflowRefs !== undefined &&
+        !listStillAdmits(admitted.callerWorkflowRefs, issued.callerWorkflowRefs)
+      ) {
+        return false;
+      }
+      return issued.jobWorkflowRefs.every(jobWorkflowRef =>
+        listStillAdmits(
+          admitted.jobWorkflowEvents?.[jobWorkflowRef] ?? admitted.events,
+          issued.jobWorkflowEvents?.[jobWorkflowRef] ?? issued.events
+        )
+      );
+    }
+  }
+}
 
 const HyperdriveBindingSchema = z.object({ connectionString: z.string().min(1) });
 
@@ -374,7 +464,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         input.ttlSeconds,
         input.statementTimeoutMs,
         deadline,
-        issuedPolicyIdentityDigest
+        bundledPolicy.identity
       );
     } finally {
       this.#creating.delete(slot);
@@ -490,7 +580,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       )
       .run();
 
-    await this.#markWithdrawnGrants(now);
+    this.#markWithdrawnGrants(now);
 
     const owed = this.#db
       .select()
@@ -595,7 +685,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     ttlSeconds: number,
     statementTimeoutMs: number | undefined,
     deadline: number,
-    issuedPolicyIdentityDigest: string
+    issuedIdentity: PolicyIdentity
   ): Promise<DbMigrationLeaseIssueResult> {
     const resolved = await this.#resolveConnection(grant.target);
     if (resolved.status !== 'ok') {
@@ -750,7 +840,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     // indistinguishable from a pre-snapshot legacy row and skip the narrowing checks. If this
     // put throws, the row stays pending and the alarm's late path drops the created role.
     this.ctx.storage.kv.put(this.#grantSnapshotKey(slot), {
-      policyIdentityDigest: issuedPolicyIdentityDigest,
+      // A copy: storage must not alias the live compiled policy object this process may
+      // later swap or mutate, or the comparison would judge the lease against itself.
+      identity: structuredClone(issuedIdentity),
       ttlSeconds,
       ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
     } satisfies GrantSnapshot);
@@ -1175,9 +1267,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    * Marks every active lease whose workload policy, grant, target, identity, TTL or (operator)
    * statement-timeout ceiling the compiled policy no longer allows as owed for an immediate
    * `grant_withdrawn` drop. Withdrawing or narrowing a grant stops new issues in `issue`; this
-   * closes the outstanding-lease window on the next alarm instead of at each lease's expiry.
+   * closes the outstanding-lease window on the next alarm instead of at each lease's expiry. An
+   * identity edit that only widens what the policy admits is not a narrowing and leaves the lease
+   * to its expiry.
    */
-  async #markWithdrawnGrants(now: number): Promise<void> {
+  #markWithdrawnGrants(now: number): void {
     const rows = this.#db
       .select({
         slot: schema.dbMigrationLease.slot,
@@ -1196,7 +1290,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       string,
       {
         grant: DbMigrationLeaseGrant | undefined;
-        identityDigest: string | undefined;
+        identity: PolicyIdentity | undefined;
       }
     >();
     for (const row of rows) {
@@ -1205,7 +1299,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         const policy = index.get(this.#config.environment, row.workload);
         entry = {
           grant: policy === null ? undefined : dbMigrationLeaseGrant(policy),
-          identityDigest: policy === null ? undefined : await policyIdentityDigest(policy),
+          identity: policy === null ? undefined : policy.identity,
         };
         live.set(row.workload, entry);
       }
@@ -1216,7 +1310,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         grant.target !== row.target ||
         snapshot === 'unreadable' ||
         (snapshot !== null &&
-          (snapshot.policyIdentityDigest !== entry.identityDigest ||
+          (snapshot.identity !== undefined &&
+            (entry.identity === undefined ||
+              !currentIdentityAdmitsIssued(entry.identity, snapshot.identity)) ||
             snapshot.ttlSeconds > grant.ttlSeconds ||
             (isDbOperatorLeaseTarget(row.target) &&
               snapshot.statementTimeoutMs !== undefined &&

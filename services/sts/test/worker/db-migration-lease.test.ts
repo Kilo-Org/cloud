@@ -2141,7 +2141,8 @@ describe('db migration lease grant withdrawal revocation', () => {
     const identityLease = await issueAppLease('990004');
     DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
       if (policy.identity.kind === 'github-oidc') {
-        policy.identity.events = ['push', 'workflow_dispatch'];
+        // The issuing identity admitted only `workflow_dispatch`; dropping it narrows.
+        policy.identity.events = ['push'];
       }
     });
     await expectGrantWithdrawn(identityLease.roleName);
@@ -2154,6 +2155,29 @@ describe('db migration lease grant withdrawal revocation', () => {
       }
     });
     await expectGrantWithdrawn(ttlLease.roleName);
+  });
+
+  it('keeps an active lease when its policy identity only widens', async () => {
+    const issued = await issueAppLease('990011');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.events = ['workflow_dispatch', 'push'];
+        policy.identity.refs = ['refs/heads/main', 'refs/heads/other'];
+        policy.identity.jobWorkflowRefs = [...policy.identity.jobWorkflowRefs, OTHER_WF];
+      }
+    });
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
+    expect(await grantSnapshotKeys()).toHaveLength(1);
+
+    // Adding a caller-workflow restriction the issuing identity lacked narrows it again.
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.callerWorkflowRefs = [OTHER_WF];
+      }
+    });
+    await expectGrantWithdrawn(issued.roleName);
   });
 
   it('drops an active operator lease when its statement-timeout ceiling narrows', async () => {

@@ -116,10 +116,6 @@ export async function getModelInferenceProviders(
   return (await getPublicCustomLlmInferenceProviders(modelId)) ?? undefined;
 }
 
-export function hasActiveModelRestrictions(restrictions: ModelRestrictions): boolean {
-  return restrictions.providerAllowList !== undefined || restrictions.modelDenyList.length > 0;
-}
-
 /**
  * Routers listed under the snapshot-only virtual provider pick a real provider
  * per request. Allowing `virtual` lets them route to every real provider that
@@ -140,24 +136,6 @@ export function getEligibleProviderRoutes(
     return new Set(realProviders.length > 0 ? [VIRTUAL_PROVIDER.slug, ...realProviders] : []);
   }
   return new Set([...modelProviders].filter(provider => allowedProviders.has(provider)));
-}
-
-export function createAllowPredicateFromProviderAllowList(
-  modelDenyList: string[] | undefined,
-  providerAllowList: string[] | undefined,
-  providerLookup: ProviderLookup = getProviderSlugsForModel,
-  requireModelInCurrentSnapshot = false,
-  customLlmGrantee?: CustomLlmGrantee
-): ProviderAwareAllowPredicate {
-  return createAllowPredicateFromRestrictions(
-    {
-      requireModelInCurrentSnapshot,
-      providerAllowList,
-      modelDenyList: modelDenyList ?? [],
-      customLlmGrantee,
-    },
-    providerLookup
-  );
 }
 
 export function createAllowPredicateFromRestrictions(

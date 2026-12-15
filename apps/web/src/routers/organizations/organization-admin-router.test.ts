@@ -1,6 +1,5 @@
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import * as providerIndex from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   admin_action_audit_logs,
   organization_audit_logs,
@@ -30,19 +29,6 @@ import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 
 const mockAfterResponse = jest.fn(async (_work: () => void | Promise<void>) => {});
-
-jest.mock(
-  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
-  () => {
-    const actual = jest.requireActual<typeof providerIndex>(
-      '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
-    );
-    return {
-      ...actual,
-      getModelIdToProviderSlugsIndex: jest.fn(actual.getModelIdToProviderSlugsIndex),
-    };
-  }
-);
 
 jest.mock('@/lib/session-ingest-client', () => ({
   invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
@@ -1293,7 +1279,7 @@ describe('organization admin router', () => {
     });
   });
 
-  it('reports provider controls from catalog coverage, not the presence of a model list', async () => {
+  it('reports saved controls independently of catalog drift and plan', async () => {
     const caller = await createSessionCallerForUser(adminUser.id);
     const prefix = 'Admin provider control fixture';
     const cases = [
@@ -1302,7 +1288,18 @@ describe('organization admin router', () => {
         settings: { model_allow_list: ['a/x:free', 'b/y'], model_deny_list: ['a/x'] },
         active: false,
       },
-      { name: 'partial', settings: { model_allow_list: ['a/x', 'gone/id'] }, active: true },
+      { name: 'pending', settings: { model_allow_list: ['a/x', 'gone/id'] }, active: false },
+      {
+        name: 'partial',
+        settings: { model_allow_list: ['a/x'], model_deny_list: ['b/y:free'] },
+        active: true,
+      },
+      {
+        name: 'downgraded with a retained opt-out',
+        settings: { model_allow_list: ['a/x', 'b/y'], model_deny_list: ['retired/id'] },
+        teams: true,
+        active: true,
+      },
       { name: 'empty', settings: { model_allow_list: [] }, active: true },
       { name: 'uninitialized', settings: { model_deny_list: [] }, active: false },
       { name: 'legacy', settings: { model_deny_list: ['b/y'] }, active: true },
@@ -1314,46 +1311,30 @@ describe('organization admin router', () => {
       },
     ];
     const ids: string[] = [];
-    const index = jest.mocked(providerIndex.getModelIdToProviderSlugsIndex);
-    const original = index.getMockImplementation();
-    index.mockClear().mockResolvedValueOnce(
-      new Map([
-        ['a/x', new Set(['a'])],
-        ['b/y', new Set(['b'])],
-      ])
-    );
     try {
-      for (const { name, settings } of cases) {
-        const org = await createTestOrganization(`${prefix} ${name}`, adminUser.id, 0, settings);
+      for (const { name, settings, teams } of cases) {
+        const org = await createTestOrganization(
+          `${prefix} ${name}`,
+          adminUser.id,
+          0,
+          settings,
+          teams ?? false
+        );
         ids.push(org.id);
       }
-      const list = () =>
-        caller.organizations.admin.list({
-          page: 1,
-          limit: 25,
-          sortBy: 'name',
-          sortOrder: 'asc',
-          search: prefix,
-          mode: 'all',
-          include_deleted: false,
-        });
-      const page = await list();
+      const page = await caller.organizations.admin.list({
+        page: 1,
+        limit: 25,
+        sortBy: 'name',
+        sortOrder: 'asc',
+        search: prefix,
+        mode: 'all',
+        include_deleted: false,
+      });
       expect(
         Object.fromEntries(page.organizations.map(org => [org.name, org.has_provider_controls]))
       ).toEqual(Object.fromEntries(cases.map(({ name, active }) => [`${prefix} ${name}`, active])));
-      expect(index).toHaveBeenCalledTimes(1);
-      index.mockResolvedValueOnce(new Map());
-      const unavailable = await list();
-      const controls = Object.fromEntries(
-        unavailable.organizations.map(org => [org.name, org.has_provider_controls])
-      );
-      expect(controls[`${prefix} partial`]).toBeNull();
-      expect(controls[`${prefix} full`]).toBeNull();
-      expect(controls[`${prefix} empty`]).toBe(true);
-      expect(controls[`${prefix} providers`]).toBe(true);
     } finally {
-      index.mockReset();
-      if (original) index.mockImplementation(original);
       await db.delete(organizations).where(inArray(organizations.id, ids));
     }
   });

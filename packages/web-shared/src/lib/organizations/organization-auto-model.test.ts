@@ -110,6 +110,41 @@ beforeEach(() => {
   } as never);
 });
 
+describe('Organization Auto tier eligibility', () => {
+  test.each([
+    { name: 'explicitly empty list', settings: { model_allow_list: [] }, allowed: false },
+    {
+      name: 'new models disabled before the first sync',
+      settings: { disable_new_models: true, model_allow_list: ['a/x'] },
+      allowed: false,
+    },
+    {
+      name: 'uninitialized legacy restriction',
+      settings: { model_deny_list: ['a/x'] },
+      allowed: false,
+    },
+    {
+      name: 'normalized overlap',
+      settings: { model_allow_list: ['a/x:free'], model_deny_list: ['a/x'] },
+      allowed: true,
+    },
+    { name: 'pending catalog additions', settings: { model_allow_list: ['a/x'] }, allowed: true },
+    {
+      name: 'known exclusion',
+      settings: { model_allow_list: ['a/x'], model_deny_list: ['b/y'] },
+      allowed: false,
+    },
+    { name: 'provider ceiling', settings: { provider_allow_list: [] }, allowed: false },
+  ])('$name', async ({ settings, allowed }) => {
+    const result = await validateOrganizationAutoTarget(
+      organization(settings),
+      'kilo-auto/balanced'
+    );
+    expect(result.kind).toBe(allowed ? 'ok' : 'error');
+    expect(getEnhancedOpenRouterModels).not.toHaveBeenCalled();
+  });
+});
+
 describe('validateOrganizationAutoTarget catalog load client', () => {
   const mockedCatalog = getEnhancedOpenRouterModels as unknown as jest.Mock<
     (options: { countryCode: string | null; fromDb?: object }) => Promise<unknown>

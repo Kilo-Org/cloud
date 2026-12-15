@@ -1,8 +1,7 @@
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
-import { hasConfiguredProviderControls } from '@/lib/organizations/model-restrictions';
+import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
   advanceOrganizationAuthorityVersion,
   withWebAuthorityWriter,
@@ -2137,17 +2136,11 @@ export const organizationAdminRouter = createTRPCRouter({
       }
 
       const totalPages = Math.ceil(totalOrganizationCount / limit);
-      // Compare only this page's settings against one shared, normalized catalog snapshot.
-      const catalogIds = organizationsWithKiloPassTiers.some(
-        org => org.settings.model_allow_list?.length
-      )
-        ? [...(await getModelIdToProviderSlugsIndex()).keys()]
-        : [];
 
       return {
         organizations: organizationsWithKiloPassTiers.map(organization => ({
           ...organization,
-          has_provider_controls: hasConfiguredProviderControls(organization.settings, catalogIds),
+          has_provider_controls: hasActiveOrganizationModelPolicy(organization.settings),
         })),
         pagination: {
           page,

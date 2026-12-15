@@ -63,6 +63,7 @@ import {
   MAX_ORGANIZATION_AUTO_ROUTES,
   assertOrganizationAutoEligible,
   assertOrganizationAutoWriteEnabled,
+  isOrganizationAutoTargetModel,
   validateOrganizationAutoTarget,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model';
 
@@ -615,6 +616,23 @@ export const organizationsSettingsRouter = createTRPCRouter({
           organizationId,
           async organization => {
             previousSettings = requireAdvancedPolicies(organization);
+            const auto =
+              previousSettings.default_model === ORG_AUTO_MODEL.id &&
+              previousSettings.org_auto_model;
+            if (
+              disable_new_models &&
+              !previousSettings.disable_new_models &&
+              auto &&
+              [auto.fallback_model, ...Object.values(auto.routes)].some(id =>
+                isOrganizationAutoTargetModel(normalizeModelId(id.trim().toLowerCase()))
+              )
+            ) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message:
+                  'Replace any Organization Auto tier used as a route or fallback before disabling new models by default.',
+              });
+            }
             return { ...previousSettings, disable_new_models };
           },
           tx

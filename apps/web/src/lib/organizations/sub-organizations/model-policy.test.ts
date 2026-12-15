@@ -144,6 +144,7 @@ describe('sub-organization model policy summary', () => {
     expect(result.children[0]?.organizationRestrictions).toEqual({
       enforcement: 'enforced',
       modelDenyListSource: 'legacy',
+      pendingAutoEnableCount: 0,
       configured: {
         providerAllowList: [],
         modelAllowList: null,
@@ -190,6 +191,58 @@ describe('sub-organization model policy summary', () => {
     expect(child?.divergence?.defaultAccess.models.parentOnly).toEqual(modelDenyList);
   });
 
+  it.each([false, true])(
+    'distinguishes pending additions from explicit opt-outs (disable_new_models=%s)',
+    async disableNewModels => {
+      const result = await summarize({
+        catalog: snapshot([
+          { slug: 'openai', models: ['openai/allowed', 'openai/disabled', 'openai/new'] },
+        ]),
+        child: organization({
+          id: CHILD_ID,
+          settings: {
+            model_allow_list: ['openai/allowed'],
+            model_deny_list: ['openai/disabled:free'],
+            disable_new_models: disableNewModels,
+          },
+        }),
+      });
+      expect(result.children[0]?.organizationRestrictions).toMatchObject({
+        pendingAutoEnableCount: disableNewModels ? 0 : 1,
+        effective: {
+          modelAllowList: { count: 1 },
+          modelDenyList: ['openai/disabled', 'openai/new'],
+        },
+      });
+    }
+  );
+
+  it('excludes retired IDs from catalog coverage even when the configured count matches the catalog', async () => {
+    const result = await summarize({
+      catalog: snapshot([{ slug: 'openai', models: ['shared/model:free', 'openai/new'] }]),
+      child: organization({
+        id: CHILD_ID,
+        settings: {
+          model_allow_list: ['shared/model', 'retired/model:free', 'retired/model'],
+          provider_allow_list: [],
+        },
+      }),
+      defaultPolicyRows: [defaults(CHILD_ID, 'none')],
+    });
+
+    expect(result.catalog).toMatchObject({ kiloRouteModelCount: 2 });
+    expect(result.children[0]?.organizationRestrictions).toMatchObject({
+      configured: {
+        modelAllowList: { count: 2, preview: ['retired/model', 'shared/model'] },
+        modelDenyList: ['openai/new'],
+      },
+      effective: {
+        modelAllowList: { count: 1, preview: ['shared/model'] },
+        modelDenyList: ['openai/new'],
+      },
+    });
+  });
+
   it('distinguishes an empty allow list from an unset one in summaries and cached access', async () => {
     const result = await summarize({
       child: organization({ id: CHILD_ID, settings: { model_allow_list: [] } }),
@@ -216,7 +269,7 @@ describe('sub-organization model policy summary', () => {
     expect(child?.divergence?.defaultAccess.models.parentOnly).toEqual(models);
   });
 
-  it('uses only Kilo routes for the catalog fallback and compatibility denials', async () => {
+  it('uses only Kilo routes for coverage, the catalog fallback and compatibility denials', async () => {
     const catalog = snapshot([
       { slug: 'openai', models: ['openai/only'] },
       { slug: 'direct', models: ['direct/only'] },
@@ -224,29 +277,38 @@ describe('sub-organization model policy summary', () => {
     catalog.providers[1].byokOnly = true;
     const result = await summarize({
       catalog,
-      child: organization({ id: CHILD_ID, settings: { model_allow_list: [] } }),
+      child: organization({ id: CHILD_ID, settings: { model_allow_list: ['direct/only'] } }),
     });
 
+    expect(result.catalog).toMatchObject({ distinctModelCount: 2, kiloRouteModelCount: 1 });
     expect(result.parent.organizationRestrictions.effective.modelAllowList).toEqual({
       count: 1,
       preview: ['openai/only'],
     });
-    expect(result.children[0]?.organizationRestrictions.configured.modelDenyList).toEqual([
-      'openai/only',
-    ]);
+    expect(result.children[0]?.organizationRestrictions).toMatchObject({
+      configured: {
+        modelAllowList: { count: 1, preview: ['direct/only'] },
+        modelDenyList: ['openai/only'],
+      },
+      effective: { modelAllowList: { count: 0, preview: [] } },
+    });
   });
 
-  it('bounds the preview without truncating the model count', async () => {
+  it('bounds both previews after matching the full configured list against the catalog', async () => {
     const models = Array.from({ length: 500 }, (_, index) => `test/model-${index}`);
+    const currentModels = models.slice(-10);
     const result = await summarize({
-      catalog: null,
+      catalog: snapshot([{ slug: 'test', models: currentModels }]),
       child: organization({ id: CHILD_ID, settings: { model_allow_list: models } }),
     });
-    const expected = { count: 500, preview: models.toSorted().slice(0, 5) };
-    expect(result.children[0]?.organizationRestrictions.effective.modelAllowList).toEqual(expected);
-    expect(result.children[0]?.organizationRestrictions.configured.modelAllowList).toEqual(
-      expected
-    );
+    expect(result.children[0]?.organizationRestrictions.configured.modelAllowList).toEqual({
+      count: 500,
+      preview: models.toSorted().slice(0, 5),
+    });
+    expect(result.children[0]?.organizationRestrictions.effective.modelAllowList).toEqual({
+      count: 10,
+      preview: currentModels.slice(0, 5),
+    });
   });
 
   it('treats an absent provider ceiling as unrestricted and an empty ceiling as no routes', async () => {
@@ -467,7 +529,7 @@ describe('sub-organization model policy summary', () => {
     expect(result.parent.organizationRestrictions).toMatchObject({
       modelDenyListSource: 'unavailable',
       configured: { modelAllowList, modelDenyList: [] },
-      effective: { modelAllowList, modelDenyList: [] },
+      effective: { modelAllowList: null, modelDenyList: [] },
     });
     expect(result.children[0]?.organizationRestrictions.effective.modelAllowList).toBeNull();
     expect(result.children[0]?.divergence).toBeNull();
@@ -481,6 +543,7 @@ describe('sub-organization model policy summary', () => {
       snapshotId: 42,
       generatedAt: '2026-08-04T00:00:00Z',
       distinctModelCount: 5,
+      kiloRouteModelCount: 5,
       providerCount: 3,
     });
   });

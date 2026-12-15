@@ -445,7 +445,7 @@ async function resolveAutoModelId(
       options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
       async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick)
     );
-    // The policy denials also list the organization's whole deny list, so only the pick itself counts.
+    // Configured unavailability can include models other than this pick.
     return pickDenied.includes(decision.model) ? null : decision;
   };
   const customRouterDecision = async (reference: CustomRouterReference) => {

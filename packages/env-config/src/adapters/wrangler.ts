@@ -374,11 +374,12 @@ export function updateWranglerVars(
 
     const edits: TextEdit[] = [];
     const lastProp = container.properties[container.properties.length - 1];
-    if (lastProp && lastProp.trailingCommaEnd === undefined) {
-      edits.push({ start: lastProp.valueEnd, end: lastProp.valueEnd, replacement: ',' });
-    }
+    const needsComma = lastProp !== undefined && lastProp.trailingCommaEnd === undefined;
 
     if (isCloseOnOwnLine) {
+      if (needsComma) {
+        edits.push({ start: lastProp.valueEnd, end: lastProp.valueEnd, replacement: ',' });
+      }
       const containerIndent = detectLineIndent(source, container.closeToken.start);
       const propIndent =
         container.properties.length > 0
@@ -395,14 +396,15 @@ export function updateWranglerVars(
         replacement: `${varsBlock}\n`,
       });
     } else {
-      // Compact single-line object (e.g. `{"name":"demo"}`).
+      // Compact single-line object (e.g. `{"name":"demo"}`). Combine comma and vars in one edit
+      // so `lastProp.valueEnd === container.closeToken.start` cannot invert their order.
       const inlineEntries = sortedEntries
         .map(([key, value]) => `${JSON.stringify(key)}:${JSON.stringify(value)}`)
         .join(',');
       edits.push({
         start: container.closeToken.start,
         end: container.closeToken.start,
-        replacement: `"vars":{${inlineEntries}}`,
+        replacement: `${needsComma ? ',' : ''}"vars":{${inlineEntries}}`,
       });
     }
     updated = applyTextEdits(source, edits);

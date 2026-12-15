@@ -209,7 +209,7 @@ vars:
     targets:
       - target: local:root
         only: [dev]
-  EXCLUDED_PROD_SECRET:
+  EXCLUDED_PROD_VALUE:
     description: Prod value excluded by only:[dev] still enters docs catalog and must be caught.
     dev: ok
     production: ${fakeStripeKey}
@@ -242,7 +242,7 @@ vars:
     const manifest = loadManifest(path.join(dir, 'env.yaml'));
     const violations = runSecretGuard(manifest);
     expect(violations.map(v => v.key).sort()).toEqual([
-      'EXCLUDED_PROD_SECRET',
+      'EXCLUDED_PROD_VALUE',
       'LEAKED_DESCRIPTION',
       'LEAKED_PEM',
       'LEAKED_PREFIX_BYPASS_DB',

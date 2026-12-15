@@ -1,5 +1,6 @@
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import * as providerIndex from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   admin_action_audit_logs,
   organization_audit_logs,
@@ -29,6 +30,19 @@ import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 
 const mockAfterResponse = jest.fn(async (_work: () => void | Promise<void>) => {});
+
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
+  () => {
+    const actual = jest.requireActual<typeof providerIndex>(
+      '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
+    );
+    return {
+      ...actual,
+      getModelIdToProviderSlugsIndex: jest.fn(actual.getModelIdToProviderSlugsIndex),
+    };
+  }
+);
 
 jest.mock('@/lib/session-ingest-client', () => ({
   invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
@@ -1277,6 +1291,59 @@ describe('organization admin router', () => {
       expect(creditBlocks.totalBalance_mUsd).toBe(0);
       expect(creditBlocks.creditBlocks).toHaveLength(0);
     });
+  });
+
+  it('reports provider controls from catalog coverage, not the presence of a model list', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const prefix = 'Admin provider control fixture';
+    const cases = [
+      {
+        name: 'full',
+        settings: { model_allow_list: ['a/x:free', 'b/y'], model_deny_list: ['a/x'] },
+        active: false,
+      },
+      { name: 'partial', settings: { model_allow_list: ['a/x', 'gone/id'] }, active: true },
+      { name: 'empty', settings: { model_allow_list: [] }, active: true },
+      { name: 'uninitialized', settings: { model_deny_list: [] }, active: false },
+      { name: 'legacy', settings: { model_deny_list: ['b/y'] }, active: true },
+      { name: 'providers', settings: { provider_allow_list: [] }, active: true },
+      {
+        name: 'new models',
+        settings: { model_allow_list: ['a/x', 'b/y'], disable_new_models: true },
+        active: true,
+      },
+    ];
+    const ids: string[] = [];
+    const index = jest
+      .mocked(providerIndex.getModelIdToProviderSlugsIndex)
+      .mockClear()
+      .mockResolvedValueOnce(
+        new Map([
+          ['a/x', new Set(['a'])],
+          ['b/y', new Set(['b'])],
+        ])
+      );
+    try {
+      for (const { name, settings } of cases) {
+        const org = await createTestOrganization(`${prefix} ${name}`, adminUser.id, 0, settings);
+        ids.push(org.id);
+      }
+      const page = await caller.organizations.admin.list({
+        page: 1,
+        limit: 25,
+        sortBy: 'name',
+        sortOrder: 'asc',
+        search: prefix,
+        mode: 'all',
+        include_deleted: false,
+      });
+      expect(
+        Object.fromEntries(page.organizations.map(org => [org.name, org.has_provider_controls]))
+      ).toEqual(Object.fromEntries(cases.map(({ name, active }) => [`${prefix} ${name}`, active])));
+      expect(index).toHaveBeenCalledTimes(1);
+    } finally {
+      await db.delete(organizations).where(inArray(organizations.id, ids));
+    }
   });
 
   // Regressions for the count query branches:

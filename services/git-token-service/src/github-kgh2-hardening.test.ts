@@ -352,6 +352,53 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('(c2) confines provided_token REST reads to the session permission ceiling', async () => {
+    mocks.selectUserAuthorization.mockResolvedValue({
+      selected: true,
+      token: 'synthetic-provided-personal-token',
+      credentialSource: 'provided_token',
+      gitAuthor: { name: 'octocat', email: '1+octocat@users.noreply.github.com' },
+    });
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected capability');
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId: OUTBOUND_CONTAINER_ID,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/repo',
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      source: 'user',
+      authorization: 'Bearer synthetic-provided-personal-token',
+    });
+
+    for (const requestUrl of [
+      'https://api.github.com/repos/acme/repo/actions/secrets',
+      'https://api.github.com/repos/acme/repo/environments/production',
+      'https://api.github.com/repos/acme/repo/hooks',
+      'https://api.github.com/repos/acme/repo/branches/main/protection',
+      'https://uploads.github.com/repos/acme/repo/hooks',
+    ]) {
+      await expect(
+        service.redeemGitHubSessionCapability({
+          capability: issued.capability,
+          outboundContainerId: OUTBOUND_CONTAINER_ID,
+          requestMethod: 'GET',
+          requestUrl,
+        })
+      ).resolves.toEqual({ success: false, reason: 'invalid_upstream_request' });
+    }
+  });
+
   it('(d) denies REST, git, and GraphQL when user-token scoping fails, with no unscoped fallback', async () => {
     const service = createService();
     const issued = await service.issueGitHubSessionCapability({

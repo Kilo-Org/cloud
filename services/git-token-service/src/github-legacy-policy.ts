@@ -21,12 +21,41 @@ type GitHubCapabilityUpstream =
       requiresScopedExchange?: true;
     };
 
-// Reads may reach the whole repository-confined REST surface. Writes are confined to
-// the resource families agent sessions actually use, so a sealed legacy capability
-// cannot change repository administration: hooks, settings, secrets, environments,
-// Actions permissions and dispatch, branch protection, collaborators, transfer, or
-// deletion stay unreachable even with a valid session.
+// Reads are confined to the resource families within the session repository
+// permission ceiling. Writes are likewise confined to the resource families agent
+// sessions actually use, so a sealed legacy capability cannot change repository
+// administration: hooks, settings, secrets, environments, Actions permissions and
+// dispatch, branch protection, collaborators, transfer, or deletion stay
+// unreachable even with a valid session. The read allowlist matters for unscoped
+// provided_token credentials, which cannot be exchanged for a GitHub-scoped token.
 const GITHUB_REPOSITORY_READ_METHODS = ['GET', 'HEAD'];
+const GITHUB_REPOSITORY_READ_PATHS: readonly RegExp[] = [
+  /^$/,
+  /^languages$/,
+  /^topics$/,
+  /^license$/,
+  /^readme(?:\/.*)?$/,
+  /^contents(?:\/.*)?$/,
+  /^branches$/,
+  /^branches\/[^/]+$/,
+  /^tags$/,
+  /^(?:tarball|zipball)(?:\/.*)?$/,
+  /^releases(?:\/.*)?$/,
+  /^commits(?:\/.*)?$/,
+  /^statuses(?:\/.*)?$/,
+  /^compare\/.+$/,
+  /^git\/(?:refs|blobs|trees|commits|tags)(?:\/.*)?$/,
+  /^pulls(?:\/.*)?$/,
+  /^issues(?:\/.*)?$/,
+  /^labels(?:\/.*)?$/,
+  /^milestones(?:\/.*)?$/,
+  /^assignees(?:\/.*)?$/,
+  /^actions\/(?:workflows|runs|jobs|artifacts|caches)(?:\/.*)?$/,
+  /^check-runs(?:\/.*)?$/,
+  /^check-suites(?:\/.*)?$/,
+];
+const GITHUB_UPLOAD_READ_PATH =
+  /^\/repos\/[^/]+\/[^/]+\/releases\/(?:[1-9]\d*\/assets|assets\/[1-9]\d*)$/;
 const GITHUB_REPOSITORY_WRITE_PATHS: Readonly<Partial<Record<string, readonly RegExp[]>>> = {
   POST: [
     /^pulls$/,
@@ -89,6 +118,20 @@ function parseGitHubRepositoryId(url: URL): number | null {
 function isRepositoryApiPath(path: string, repository: { owner: string; repo: string }): boolean {
   const prefix = repositoryApiPath(repository);
   return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+function isAllowedRepositoryApiRead(
+  method: string,
+  path: string,
+  repository: { owner: string; repo: string }
+): boolean {
+  if (!GITHUB_REPOSITORY_READ_METHODS.includes(method)) return false;
+  const prefix = repositoryApiPath(repository);
+  const suffix = path.slice(prefix.length).replace(/^\/+/, '');
+  // The decoded suffix is sufficient for `%2F`-encoded label names: they decode
+  // under `labels/...` (or `issues/.../labels/...`) and match below, while
+  // `branches/main%2Fprotection` decodes to a protection path and stays rejected.
+  return GITHUB_REPOSITORY_READ_PATHS.some(pattern => pattern.test(suffix));
 }
 
 function isAllowedRepositoryApiWrite(
@@ -251,7 +294,7 @@ export function validateLegacyGitHubRequest(
         : { failure: 'invalid_upstream_request' };
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    return GITHUB_REPOSITORY_READ_METHODS.includes(method) ||
+    return isAllowedRepositoryApiRead(method, path, repository) ||
       isAllowedRepositoryApiWrite(method, path, encodedPath, repository)
       ? { failure: null, credential: 'pinned' }
       : { failure: 'invalid_upstream_request' };
@@ -269,9 +312,9 @@ export function validateLegacyGitHubRequest(
         : { failure: null, credential: 'user', repositoryId, requiresScopedExchange: true };
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    // The upload host serves release assets only; every other method stays a read.
+    // The upload host serves release assets only; reads stay confined to them.
     const uploadAllowed =
-      GITHUB_REPOSITORY_READ_METHODS.includes(method) ||
+      (GITHUB_REPOSITORY_READ_METHODS.includes(method) && GITHUB_UPLOAD_READ_PATH.test(path)) ||
       (method === 'POST' && /^\/repos\/[^/]+\/[^/]+\/releases\/[1-9]\d*\/assets$/.test(path)) ||
       (method === 'DELETE' && /^\/repos\/[^/]+\/[^/]+\/releases\/assets\/[1-9]\d*$/.test(path));
     return uploadAllowed

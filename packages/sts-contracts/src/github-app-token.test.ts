@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest';
+import {
+  STS_GITHUB_APP_RELAY_INSTALLATIONS,
+  stsGithubAppRelayInstallationByClientId,
+} from './github-app-token';
+
+describe('STS GitHub App relay installations', () => {
+  it('pins kwf-publisher to the live kilo-kwf-publisher App identity', () => {
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-publisher',
+      clientId: 'Iv23lijtA0k2aHGkvemj',
+      installationId: 193195957,
+    });
+    expect(stsGithubAppRelayInstallationByClientId('Iv23lijtA0k2aHGkvemj')).toEqual({
+      name: 'kwf-publisher',
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-publisher',
+      clientId: 'Iv23lijtA0k2aHGkvemj',
+      installationId: 193195957,
+    });
+  });
+
+  it('keeps every installation client id and installation id distinct', () => {
+    const installations = Object.values(STS_GITHUB_APP_RELAY_INSTALLATIONS);
+    expect(new Set(installations.map(({ clientId }) => clientId)).size).toBe(installations.length);
+    expect(new Set(installations.map(({ installationId }) => installationId)).size).toBe(
+      installations.length
+    );
+    expect(Object.keys(STS_GITHUB_APP_RELAY_INSTALLATIONS).sort()).toEqual([
+      'kilo-maintainer',
+      'kwf-publisher',
+      'kwf-readonly',
+    ]);
+  });
+});

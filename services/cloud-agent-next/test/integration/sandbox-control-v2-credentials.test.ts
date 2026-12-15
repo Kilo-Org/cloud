@@ -3388,7 +3388,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
     expect(view).toEqual({
       state: 'failed',
       attemptId: expect.any(String),
-      reason: 'workspace_setup_failed',
+      reason: 'github_repository_access_denied',
     });
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
@@ -3534,7 +3534,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
     expect(events[0]).toMatchObject({
       diagnosticEvent: 'route_failed',
       stage: 'credential_grant_failed',
-      reason: 'workspace_setup_failed',
+      reason: 'github_repository_access_denied',
       grantPhase: 'broker_issuance',
       grantFailureReason: 'repository_not_installed',
       provider: 'cloudflare-containers',

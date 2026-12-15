@@ -6,6 +6,37 @@ import {
 } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
 
 describe('providersAndModelsAllowListsReducer', () => {
+  test('refresh adopts server providers and replays only explicit provider edits', () => {
+    const models = { modelAllowList: ['a'] };
+    const initial = providersAndModelsAllowListsReducer(
+      createProvidersAndModelsAllowListsInitialState(),
+      {
+        type: 'INIT_FROM_SERVER',
+        models,
+        providerAllowList: ['one', 'two'],
+      }
+    );
+    const refresh = (state: ProvidersAndModelsAllowListsState) =>
+      providersAndModelsAllowListsReducer(state, {
+        type: 'REFRESH_FROM_SERVER',
+        models,
+        providerAllowList: ['One', 'three'],
+      });
+    expect(refresh(initial)).toMatchObject({
+      initialProviderAllowList: ['one', 'three'],
+      draftProviderAllowList: ['one', 'three'],
+    });
+    const edited = providersAndModelsAllowListsReducer(initial, {
+      type: 'TOGGLE_PROVIDER',
+      providerSlug: 'one',
+      nextEnabled: false,
+    });
+    expect(refresh(edited)).toMatchObject({
+      initialProviderAllowList: ['one', 'three'],
+      draftProviderAllowList: ['three'],
+    });
+  });
+
   test('catalog refresh keeps explicit opt-outs and picks up newly pending models', () => {
     let state = providersAndModelsAllowListsReducer(
       createProvidersAndModelsAllowListsInitialState(),

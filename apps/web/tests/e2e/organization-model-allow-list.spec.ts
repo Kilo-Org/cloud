@@ -202,7 +202,6 @@ test.describe('organization model allow list', () => {
       expect(input).toEqual({
         organizationId: id,
         model_changes: { enable: [modelB], disable: [] },
-        provider_allow_list: [providerAlpha, providerBeta],
       });
 
       const settings = await readSettings(id);
@@ -297,6 +296,7 @@ test.describe('organization model allow list', () => {
             ...baseSettings,
             disable_new_models: true,
             model_allow_list: [modelA, modelC],
+            provider_allow_list: [providerBeta],
           },
         })
         .where(eq(organizations.id, id));
@@ -304,9 +304,11 @@ test.describe('organization model allow list', () => {
       expect(await saveAndCaptureInput(page)).toEqual({
         organizationId: id,
         model_changes: { enable: [], disable: [modelA] },
-        provider_allow_list: [providerAlpha, providerBeta],
       });
-      expect((await readSettings(id)).model_allow_list).toEqual([modelC]);
+      expect(await readSettings(id)).toMatchObject({
+        model_allow_list: [modelC],
+        provider_allow_list: [providerBeta],
+      });
       await expect(modelCheckbox(page, modelC)).toBeChecked();
     });
   });
@@ -341,6 +343,28 @@ test.describe('organization model allow list', () => {
       expect(input.model_changes).toEqual({ enable: [], disable: [modelC] });
       expect((await readSettings(id)).model_allow_list).toEqual([modelA]);
       await expect(keepDisabled).toHaveCount(0);
+    });
+  });
+
+  test('the provider dialog identifies a pending model and allows keeping it off', async ({
+    page,
+  }) => {
+    await withOrganization(page, baseSettings, async id => {
+      await openProvidersAndModels(page, id);
+      await page.getByRole('tab', { name: 'Providers' }).click();
+      await page
+        .locator('label')
+        .filter({ has: page.getByText(providerBeta, { exact: true }) })
+        .getByRole('button', { name: 'View provider details' })
+        .click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText('Enables on the next sync or model save.')).toBeVisible();
+      await dialog.getByRole('button', { name: 'Keep disabled' }).click();
+      await page.keyboard.press('Escape');
+      expect((await saveAndCaptureInput(page)).model_changes).toEqual({
+        enable: [],
+        disable: [modelC],
+      });
     });
   });
 

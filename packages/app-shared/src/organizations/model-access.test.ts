@@ -6,6 +6,12 @@ import {
 } from './model-access';
 
 describe('organization model access forms', () => {
+  it('normalizes pending variants and sends one disable per model', () => {
+    const initial = { modelAllowList: ['a/x'], pendingAutoEnable: ['a/x:free', 'b/y:free'] };
+    const draft = setModelsAllowed(initial, ['a/x', 'b/y'], false);
+    expect(modelAllowListChanges(initial, draft)).toEqual({ enable: [], disable: ['a/x', 'b/y'] });
+  });
+
   const catalog = ['a/x', 'b/y:free', 'b/y'];
 
   it('trusts initialized selections over denials and keeps IDs outside the visible catalog', () => {

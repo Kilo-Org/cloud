@@ -5,6 +5,7 @@ import { LockableContainer } from '@/components/organizations/LockableContainer'
 import { Info } from 'lucide-react';
 import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { ByokOnlyTag } from '@/components/organizations/providers-and-models/PolicyPills';
+import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
   NO_KILO_BYOK_ONLY_OFFERINGS,
@@ -151,23 +152,12 @@ export function ModelsTab({
                       <div className="text-sm font-medium">{row.modelName}</div>
                       <div className="text-muted-foreground mt-0.5 text-xs">{row.modelId}</div>
                       {pendingAutoEnable?.has(row.modelId) && (
-                        <div className="text-muted-foreground mt-1 flex items-center gap-2 text-xs">
-                          Enables on the next sync or model save.
-                          {canEdit && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={isSaving}
-                              onClick={event => {
-                                event.preventDefault();
-                                onToggleModelAllowed(row.modelId, false);
-                              }}
-                            >
-                              Keep disabled
-                            </Button>
-                          )}
-                        </div>
+                        <PendingModelNotice
+                          isSaving={isSaving}
+                          onKeepDisabled={
+                            canEdit ? () => onToggleModelAllowed(row.modelId, false) : undefined
+                          }
+                        />
                       )}
                       {row.unavailableReason && (
                         <div className="type-label text-status-warning mt-1">

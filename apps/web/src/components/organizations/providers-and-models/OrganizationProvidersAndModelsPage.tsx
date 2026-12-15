@@ -243,13 +243,13 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     if (!hasUnsavedChanges || !canEditLists) return;
     if (state.status !== 'ready') return;
 
-    const modelChanges = selectors.modelChanges;
+    const { modelChanges, providerChanges } = selectors;
     try {
       const result = await updateOrganizationSettings.mutateAsync({
         organizationId,
         // The server applies only the models this page changed.
         ...(modelChanges ? { model_changes: modelChanges } : {}),
-        provider_allow_list: state.draftProviderAllowList,
+        ...(providerChanges ? { provider_allow_list: providerChanges } : {}),
       });
 
       // Saving can also classify unseen models or preserve changes from another admin.
@@ -263,7 +263,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     hasUnsavedChanges,
     loadAllowLists,
     organizationId,
-    selectors.modelChanges,
+    selectors,
     state,
     updateOrganizationSettings,
   ]);

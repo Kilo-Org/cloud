@@ -6,6 +6,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Table,
@@ -216,6 +217,13 @@ export function ProviderDetailsDialog({
                           />
                         </div>
                         <div className="text-muted-foreground mt-0.5 text-xs">{model.modelId}</div>
+                        {pendingAutoEnable?.has(model.modelId) && (
+                          <PendingModelNotice
+                            onKeepDisabled={
+                              canEdit ? () => onToggleModelAllowed(model.modelId, false) : undefined
+                            }
+                          />
+                        )}
                       </TableCell>
                       {infoProvider?.byokOnly || kiloByokOnly ? (
                         <TableCell colSpan={2}>

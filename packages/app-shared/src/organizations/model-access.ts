@@ -42,7 +42,7 @@ export function setModelsAllowed(
   nextAllowed: boolean
 ): ModelSelection {
   const allowed = new Set(selection.modelAllowList.map(normalizeModelId));
-  const pending = new Set(selection.pendingAutoEnable);
+  const pending = new Set(selection.pendingAutoEnable?.map(normalizeModelId));
   for (const id of modelIds.map(normalizeModelId)) {
     pending.delete(id);
     if (nextAllowed) allowed.add(id);
@@ -50,7 +50,7 @@ export function setModelsAllowed(
   }
   return {
     modelAllowList: sorted(allowed),
-    ...(pending.size > 0 && { pendingAutoEnable: [...pending] }),
+    ...(pending.size > 0 && { pendingAutoEnable: sorted(pending) }),
   };
 }
 
@@ -62,13 +62,13 @@ export function modelAllowListChanges(
   const before = new Set(initial.modelAllowList.map(normalizeModelId));
   const after = new Set(draft.modelAllowList.map(normalizeModelId));
   const enable = sorted([...after].filter(id => !before.has(id)));
-  const pending = new Set(draft.pendingAutoEnable);
+  const pending = new Set(draft.pendingAutoEnable?.map(normalizeModelId));
   // A bulk disable can target a pending (already unchecked) model. Untouched pending models
   // stay out of the request, so the server remains responsible for classifying them.
-  const disable = sorted(
-    [...before, ...(initial.pendingAutoEnable ?? [])].filter(
-      id => !after.has(id) && !pending.has(id)
-    )
-  );
+  const disableCandidates = new Set([
+    ...before,
+    ...(initial.pendingAutoEnable ?? []).map(normalizeModelId),
+  ]);
+  const disable = sorted([...disableCandidates].filter(id => !after.has(id) && !pending.has(id)));
   return enable.length === 0 && disable.length === 0 ? undefined : { enable, disable };
 }

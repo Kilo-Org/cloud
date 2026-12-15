@@ -135,6 +135,7 @@ export function providersAndModelsAllowListsReducer(
   switch (action.type) {
     case 'REFRESH_FROM_SERVER':
     case 'INIT_FROM_SERVER': {
+      const nextProviderAllowList = canonicalizeProviderAllowList(action.providerAllowList);
       // A new catalog or change to the new-model policy can change which unchecked models
       // are pending. Replay only explicit edits; a completed save starts a clean draft.
       if (action.type === 'REFRESH_FROM_SERVER' && state.status === 'ready') {
@@ -146,9 +147,19 @@ export function providersAndModelsAllowListsReducer(
               false
             )
           : action.models;
-        return { ...state, initialModels: action.models, draftModels };
+        const before = new Set(state.initialProviderAllowList);
+        const draft = new Set(state.draftProviderAllowList);
+        const providers = new Set(nextProviderAllowList);
+        for (const slug of before) if (!draft.has(slug)) providers.delete(slug);
+        for (const slug of draft) if (!before.has(slug)) providers.add(slug);
+        return {
+          ...state,
+          initialModels: action.models,
+          draftModels,
+          initialProviderAllowList: nextProviderAllowList,
+          draftProviderAllowList: sortUniqueStrings([...providers]),
+        };
       }
-      const nextProviderAllowList = canonicalizeProviderAllowList(action.providerAllowList);
       return {
         status: 'ready',
         draftModels: action.models,
@@ -235,6 +246,7 @@ export type ProvidersAndModelsAllowListsSelectors = {
   allowedModelIds: Set<string>;
   pendingAutoEnable: ReadonlySet<string>;
   modelChanges: ReturnType<typeof modelAllowListChanges>;
+  providerChanges: string[] | undefined;
   allModelIds: string[];
   modelProvidersIndex: Map<string, Set<string>>;
   hasUnsavedChanges: boolean;
@@ -303,11 +315,13 @@ export function useProvidersAndModelsAllowListsState(params: {
       initialModels && draftModels ? modelAllowListChanges(initialModels, draftModels) : undefined,
     [initialModels, draftModels]
   );
-  const hasUnsavedChanges =
-    modelChanges !== undefined ||
-    (draftProviderAllowList !== null &&
-      initialProviderAllowList !== null &&
-      !stringListsEqual(draftProviderAllowList, initialProviderAllowList));
+  const providerChanges =
+    draftProviderAllowList !== null &&
+    initialProviderAllowList !== null &&
+    !stringListsEqual(draftProviderAllowList, initialProviderAllowList)
+      ? draftProviderAllowList
+      : undefined;
+  const hasUnsavedChanges = modelChanges !== undefined || providerChanges !== undefined;
 
   const toggleProvider = useCallback((input: { providerSlug: string; nextEnabled: boolean }) => {
     dispatch({
@@ -335,6 +349,7 @@ export function useProvidersAndModelsAllowListsState(params: {
       allowedModelIds,
       pendingAutoEnable,
       modelChanges,
+      providerChanges,
       allModelIds,
       modelProvidersIndex,
       hasUnsavedChanges,
@@ -345,6 +360,7 @@ export function useProvidersAndModelsAllowListsState(params: {
       allowedModelIds,
       pendingAutoEnable,
       modelChanges,
+      providerChanges,
       enabledProviderSlugs,
       hasUnsavedChanges,
       modelProvidersIndex,

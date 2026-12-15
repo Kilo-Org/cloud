@@ -1,4 +1,5 @@
-/* eslint-disable max-lines -- one module's suite: the catalog derivation, the provider rows, the deny list, the toggles, the save refusals and the form-draft guard share one draft fixture */
+/* eslint-disable max-lines -- the catalog, toggles, save refusals and form-draft guard share one draft fixture */
+import { normalizeModelId } from '@kilocode/app-shared/organizations/model-access';
 import { describe, expect, it } from 'vitest';
 import { type TFunction } from 'i18next';
 
@@ -6,14 +7,12 @@ import { i18n } from '@/i18n';
 import {
   type CatalogModel,
   catalogProviderSlugs,
-  denyListModels,
-  denyListRowNote,
   draftsEqual,
   initialDraft,
-  isModelAccessFormDraft,
   matchesSearch,
   modelAccessSave,
-  normalizeModelId,
+  modelRowNote,
+  modelRows,
   providerRows,
   setModelsAllowed,
   setProvidersAllowed,
@@ -21,6 +20,7 @@ import {
   toggleProvider,
   usableModelIds,
 } from '@/lib/organization/model-access';
+import { formEdits, isModelAccessFormDraft } from '@/lib/organization/model-access-form-state';
 
 function model(id: string, providers: readonly string[]): CatalogModel {
   // Only the fields the module reads: a real catalog entry carries the rest of
@@ -33,13 +33,6 @@ const MODELS = [
   model('openai/gpt:free', ['openai', 'azure']),
   model('meta/llama', ['amazon-bedrock']),
 ];
-
-describe('normalizeModelId', () => {
-  it('drops the variant suffix', () => {
-    expect(normalizeModelId('openai/gpt:free')).toBe('openai/gpt');
-    expect(normalizeModelId('openai/gpt')).toBe('openai/gpt');
-  });
-});
 
 describe('catalog derivation', () => {
   it('lists the provider slugs every catalog model points at, sorted and unique', () => {
@@ -76,22 +69,62 @@ describe('providerRows', () => {
   it('expands an absent allow list to every provider of the whole catalog', () => {
     const draft = initialDraft(
       {},
-      providerRows({ catalog: MODELS, available: AVAILABLE_WITHOUT_ANTHROPIC, savedAllowList: [] })
+      providerRows({ catalog: MODELS, available: AVAILABLE_WITHOUT_ANTHROPIC, savedAllowList: [] }),
+      []
     );
     expect(draft.providerAllowList).toEqual(['amazon-bedrock', 'anthropic', 'azure', 'openai']);
   });
 });
 
-describe('denyListModels', () => {
+describe('modelRows', () => {
+  it('keeps dedicated routes exempt without the gateway catalog, even for configured variants', () => {
+    const rows = modelRows({
+      catalog: [],
+      available: [
+        { id: 'private/one:free', name: 'Private', isCustomLlm: true },
+        { id: 'direct/one:exacto', name: 'Direct', hasUserByokAvailable: true },
+        { id: 'ordinary/one', name: 'Ordinary' },
+      ],
+      configuredIds: ['direct/one', 'private/one'],
+    });
+    expect(rows).toEqual([
+      { id: 'direct/one', name: 'Direct', exempt: true },
+      { id: 'ordinary/one', name: 'Ordinary' },
+      { id: 'private/one', name: 'Private', exempt: true },
+    ]);
+  });
+
+  it('keeps public custom and BYOK-capable rows in policy and exempts dedicated entries', () => {
+    const rows = modelRows({
+      catalog: [
+        { id: 'public/one:free', name: 'One', isCustomLlm: true },
+        { id: 'public/two', name: 'Two', hasUserByokAvailable: true },
+        { id: 'kilo-auto/free', name: 'Auto' },
+      ],
+      available: [
+        { id: 'private/one', name: 'Private One', isCustomLlm: true },
+        { id: 'direct/one', name: 'Direct One', hasUserByokAvailable: true },
+        { id: 'public/one', name: 'One', isCustomLlm: true },
+        { id: 'public/two:exacto', name: 'Two', hasUserByokAvailable: true },
+      ],
+      configuredIds: [],
+    });
+    expect(rows.filter(row => row.exempt).map(row => row.id)).toEqual([
+      'direct/one',
+      'kilo-auto/free',
+      'private/one',
+    ]);
+  });
+
   it('keeps a denied model on the list from the unfiltered catalog, one row per bare id', () => {
-    const rows = denyListModels({
+    const rows = modelRows({
       catalog: [
         { id: 'openai/gpt', name: 'GPT' },
         { id: 'openai/gpt:free', name: 'GPT (free)' },
         { id: 'meta/llama', name: 'Llama' },
       ],
       available: [{ id: 'anthropic/claude', name: 'Claude' }],
-      denyList: ['meta/llama', 'gone/model'],
+      configuredIds: ['meta/llama', 'gone/model'],
     });
     expect(rows).toEqual([
       { id: 'anthropic/claude', name: 'Claude' },
@@ -102,25 +135,25 @@ describe('denyListModels', () => {
   });
 
   it('carries a retirement date from the first catalog entry naming one', () => {
-    const rows = denyListModels({
+    const rows = modelRows({
       catalog: [{ id: 'openai/gpt', name: 'GPT', retires_on: '2026-11-20' }],
       available: [],
-      denyList: [],
+      configuredIds: [],
     });
     expect(rows).toEqual([{ id: 'openai/gpt', name: 'GPT', retiresOn: '2026-11-20' }]);
   });
 
   it('leaves retiresOn absent when no entry dates the model', () => {
-    const rows = denyListModels({
+    const rows = modelRows({
       catalog: [{ id: 'openai/gpt', name: 'GPT' }],
       available: [{ id: 'openai/gpt:free', name: 'GPT (free)' }],
-      denyList: [],
+      configuredIds: [],
     });
     expect(rows).toEqual([{ id: 'openai/gpt', name: 'GPT' }]);
   });
 });
 
-describe('denyListRowNote', () => {
+describe('modelRowNote', () => {
   const t = ((key: string, values?: { date?: string }) =>
     key === 'common.modelRetires'
       ? i18n.t('common.modelRetires', { date: values?.date })
@@ -128,7 +161,7 @@ describe('denyListRowNote', () => {
 
   it('states the English note alone, with the UTC short date', async () => {
     await i18n.changeLanguage('en');
-    expect(denyListRowNote({ id: 'z-ai/glm', name: 'Z.ai: GLM', retiresOn: '2026-11-22' }, t)).toBe(
+    expect(modelRowNote({ id: 'z-ai/glm', name: 'Z.ai: GLM', retiresOn: '2026-11-22' }, t)).toBe(
       'Retires Nov 22'
     );
   });
@@ -136,40 +169,56 @@ describe('denyListRowNote', () => {
   it('words the note in the catalog language, from the same date', async () => {
     await i18n.changeLanguage('hi');
     try {
-      expect(
-        denyListRowNote({ id: 'z-ai/glm', name: 'Z.ai: GLM', retiresOn: '2026-11-22' }, t)
-      ).toBe('22 नव॰ को बंद हो जाएगा');
+      expect(modelRowNote({ id: 'z-ai/glm', name: 'Z.ai: GLM', retiresOn: '2026-11-22' }, t)).toBe(
+        '22 नव॰ को बंद हो जाएगा'
+      );
     } finally {
       await i18n.changeLanguage('en');
     }
   });
 
   it('has no note when the entry carries no date', () => {
-    expect(denyListRowNote({ id: 'openai/gpt', name: 'GPT' }, t)).toBeUndefined();
+    expect(modelRowNote({ id: 'openai/gpt', name: 'GPT' }, t)).toBeUndefined();
   });
 });
 
 describe('initialDraft', () => {
-  it('treats an absent provider allow list as every catalog provider', () => {
-    const draft = initialDraft({ model_deny_list: ['openai/gpt:free'] }, ['openai', 'anthropic']);
+  it('uses the normalized catalog minus denied ids only when uninitialized', () => {
+    const draft = initialDraft(
+      { model_deny_list: ['openai/gpt:free'] },
+      ['openai', 'anthropic'],
+      ['openai/gpt', 'anthropic/claude:free', 'anthropic/claude']
+    );
     expect(draft.providerAllowList).toEqual(['anthropic', 'openai']);
-    expect(draft.modelDenyList).toEqual(['openai/gpt']);
+    expect(draft.modelAllowList).toEqual(['anthropic/claude']);
   });
 
-  it('keeps a saved allow list rather than expanding it', () => {
-    const draft = initialDraft({ provider_allow_list: ['anthropic'], model_deny_list: [] }, [
-      'openai',
-      'anthropic',
-    ]);
-    expect(draft.providerAllowList).toEqual(['anthropic']);
-    expect(draft.modelDenyList).toEqual([]);
+  it('keeps normalized saved ids even off catalog, ignoring conflicting deny data', () => {
+    const draft = initialDraft(
+      {
+        provider_allow_list: ['anthropic'],
+        model_allow_list: ['other/model', 'openai/gpt:free', 'openai/gpt'],
+        model_deny_list: ['openai/gpt'],
+      },
+      ['openai', 'anthropic'],
+      ['openai/gpt', 'anthropic/claude']
+    );
+    expect(draft).toEqual({
+      providerAllowList: ['anthropic'],
+      modelAllowList: ['openai/gpt', 'other/model'],
+      pendingAutoEnable: ['anthropic/claude'],
+    });
+  });
+
+  it('treats an empty list as initialized', () => {
+    expect(initialDraft({ model_allow_list: [] }, [], ['openai/gpt']).modelAllowList).toEqual([]);
   });
 });
 
 describe('toggles', () => {
   it('adds and removes a provider, canonicalizing a restored legacy slug', () => {
     const allowed = toggleProvider(
-      { providerAllowList: ['OpenAI'], modelDenyList: [] },
+      { providerAllowList: ['OpenAI'], modelAllowList: [] },
       'anthropic',
       true
     );
@@ -180,37 +229,39 @@ describe('toggles', () => {
 
   it('denies a model by its bare id and allows it again', () => {
     const denied = toggleModel(
-      { providerAllowList: [], modelDenyList: [] },
+      { providerAllowList: [], modelAllowList: ['openai/gpt'] },
       'openai/gpt:free',
       false
     );
-    expect(denied.modelDenyList).toEqual(['openai/gpt']);
-    expect(toggleModel(denied, 'openai/gpt', true).modelDenyList).toEqual([]);
+    expect(denied.modelAllowList).toEqual([]);
+    expect(toggleModel(denied, 'openai/gpt', true).modelAllowList).toEqual(['openai/gpt']);
   });
 
   it('applies one decision to every listed entry, as the bulk actions do', () => {
     const providers = setProvidersAllowed(
-      { providerAllowList: ['OpenAI'], modelDenyList: [] },
+      { providerAllowList: ['OpenAI'], modelAllowList: [] },
       ['openai', 'anthropic'],
       false
     );
     expect(providers.providerAllowList).toEqual([]);
 
     const models = setModelsAllowed(
-      { providerAllowList: [], modelDenyList: ['meta/llama'] },
+      { providerAllowList: [], modelAllowList: ['meta/llama'] },
       ['openai/gpt:free', 'meta/llama'],
-      false
+      true
     );
-    expect(models.modelDenyList).toEqual(['meta/llama', 'openai/gpt']);
+    expect(models.modelAllowList).toEqual(['meta/llama', 'openai/gpt']);
   });
 });
 
 describe('draftsEqual', () => {
   it('compares both lists in order', () => {
-    const draft = { providerAllowList: ['a', 'b'], modelDenyList: [] };
-    expect(draftsEqual(draft, { providerAllowList: ['a', 'b'], modelDenyList: [] })).toBe(true);
-    expect(draftsEqual(draft, { providerAllowList: ['b', 'a'], modelDenyList: [] })).toBe(false);
-    expect(draftsEqual(draft, { providerAllowList: ['a', 'b'], modelDenyList: ['x'] })).toBe(false);
+    const draft = { providerAllowList: ['a', 'b'], modelAllowList: [] };
+    expect(draftsEqual(draft, { providerAllowList: ['a', 'b'], modelAllowList: [] })).toBe(true);
+    expect(draftsEqual(draft, { providerAllowList: ['b', 'a'], modelAllowList: [] })).toBe(false);
+    expect(draftsEqual(draft, { providerAllowList: ['a', 'b'], modelAllowList: ['x'] })).toBe(
+      false
+    );
   });
 });
 
@@ -219,7 +270,10 @@ describe('usableModelIds', () => {
     expect(
       usableModelIds({
         models: MODELS,
-        draft: { providerAllowList: ['anthropic', 'azure'], modelDenyList: ['openai/gpt'] },
+        draft: {
+          providerAllowList: ['anthropic', 'azure'],
+          modelAllowList: ['anthropic/claude', 'meta/llama'],
+        },
       })
     ).toEqual(['anthropic/claude']);
   });
@@ -228,14 +282,14 @@ describe('usableModelIds', () => {
     expect(
       usableModelIds({
         models: [{ id: 'auto', name: 'Auto' }],
-        draft: { providerAllowList: [], modelDenyList: [] },
+        draft: { providerAllowList: [], modelAllowList: ['auto'] },
       })
     ).toEqual(['auto']);
   });
 });
 
 describe('modelAccessSave', () => {
-  const everyModelDenied = MODELS.map(entry => normalizeModelId(entry.id)).sort();
+  const everyModel = MODELS.map(entry => normalizeModelId(entry.id)).sort();
   const everyProvider = ['amazon-bedrock', 'anthropic', 'azure', 'openai'];
   type SaveParams = Parameters<typeof modelAccessSave>[0];
   /** A save with the catalog loaded, the list untouched and every model known. */
@@ -243,7 +297,7 @@ describe('modelAccessSave', () => {
     modelAccessSave({
       savedAllowList: undefined,
       providerCatalogLoaded: true,
-      providerListEdited: false,
+      exemptModelIds: new Set(),
       models: MODELS,
       ...params,
     });
@@ -252,8 +306,8 @@ describe('modelAccessSave', () => {
     expect(
       save({
         savedAllowList: [],
-        baseline: { providerAllowList: [], modelDenyList: [] },
-        draft: { providerAllowList: [], modelDenyList: ['openai/gpt'] },
+        baseline: { providerAllowList: [], modelAllowList: ['openai/gpt'] },
+        draft: { providerAllowList: [], modelAllowList: [] },
       })
     ).toEqual({
       kind: 'ready',
@@ -266,10 +320,13 @@ describe('modelAccessSave', () => {
     expect(
       save({
         savedAllowList: ['anthropic'],
-        baseline: { providerAllowList: ['anthropic'], modelDenyList: [] },
+        baseline: { providerAllowList: ['anthropic'], modelAllowList: everyModel },
         // `meta/llama` is served only by `amazon-bedrock`, which the provider list
         // excludes, and `openai/gpt:free` is denied through its normalized id.
-        draft: { providerAllowList: ['anthropic'], modelDenyList: ['openai/gpt'] },
+        draft: {
+          providerAllowList: ['anthropic'],
+          modelAllowList: ['anthropic/claude', 'meta/llama'],
+        },
       })
     ).toEqual({
       kind: 'ready',
@@ -280,32 +337,35 @@ describe('modelAccessSave', () => {
 
   it('lists each changed id once, sorted', () => {
     const result = save({
-      baseline: { providerAllowList: everyProvider, modelDenyList: ['openai/gpt', 'meta/llama'] },
+      baseline: { providerAllowList: everyProvider, modelAllowList: ['openai/gpt', 'meta/llama'] },
       draft: {
         providerAllowList: everyProvider,
-        modelDenyList: ['openai/gpt', 'x/z', 'a/b', 'x/z'],
+        modelAllowList: ['openai/gpt', 'x/z', 'a/b', 'x/z'],
       },
     });
 
     expect(result).toMatchObject({
-      modelChanges: { enable: ['meta/llama'], disable: ['a/b', 'x/z'] },
+      modelChanges: { enable: ['a/b', 'x/z'], disable: ['meta/llama'] },
     });
   });
 
   it('compares ids by their bare form', () => {
     expect(
       save({
-        baseline: { providerAllowList: everyProvider, modelDenyList: ['x/y:free', 'q/r'] },
-        draft: { providerAllowList: everyProvider, modelDenyList: ['x/y', 'q/r:free', 'n/m:free'] },
+        baseline: { providerAllowList: everyProvider, modelAllowList: ['x/y:free', 'q/r'] },
+        draft: {
+          providerAllowList: everyProvider,
+          modelAllowList: ['x/y', 'q/r:free', 'n/m:free'],
+        },
       })
-    ).toMatchObject({ modelChanges: { enable: [], disable: ['n/m'] } });
+    ).toMatchObject({ modelChanges: { enable: ['n/m'], disable: [] } });
   });
 
   it('allows a model the draft stopped denying while the catalog is unavailable', () => {
     expect(
       save({
-        baseline: { providerAllowList: ['anthropic'], modelDenyList: ['meta/llama', 'openai/gpt'] },
-        draft: { providerAllowList: ['anthropic'], modelDenyList: ['openai/gpt'] },
+        baseline: { providerAllowList: ['anthropic'], modelAllowList: [] },
+        draft: { providerAllowList: ['anthropic'], modelAllowList: ['meta/llama'] },
         models: [],
       })
     ).toMatchObject({
@@ -317,8 +377,8 @@ describe('modelAccessSave', () => {
     expect(
       save({
         savedAllowList: ['anthropic'],
-        baseline: { providerAllowList: ['anthropic', 'openai'], modelDenyList: ['meta/llama'] },
-        draft: { providerAllowList: ['anthropic'], modelDenyList: ['meta/llama'] },
+        baseline: { providerAllowList: ['anthropic', 'openai'], modelAllowList: ['meta/llama'] },
+        draft: { providerAllowList: ['anthropic'], modelAllowList: ['meta/llama'] },
       })
     ).toEqual({
       kind: 'ready',
@@ -331,17 +391,17 @@ describe('modelAccessSave', () => {
     expect(
       save({
         savedAllowList: ['anthropic'],
-        baseline: { providerAllowList: ['anthropic'], modelDenyList: [] },
-        draft: { providerAllowList: [], modelDenyList: [] },
+        baseline: { providerAllowList: ['anthropic'], modelAllowList: [] },
+        draft: { providerAllowList: [], modelAllowList: [] },
       })
     ).toEqual({ kind: 'empty-provider-list' });
   });
 
-  it('refuses a deny list that would leave no model any member could use', () => {
+  it('refuses an edit that would leave no model any member could use', () => {
     expect(
       save({
-        baseline: { providerAllowList: everyProvider, modelDenyList: [] },
-        draft: { providerAllowList: everyProvider, modelDenyList: everyModelDenied },
+        baseline: { providerAllowList: everyProvider, modelAllowList: everyModel },
+        draft: { providerAllowList: everyProvider, modelAllowList: [] },
       })
     ).toEqual({ kind: 'empty-model-list' });
   });
@@ -349,8 +409,8 @@ describe('modelAccessSave', () => {
   it('keeps a policy that already denied every model writable, since the draft does not empty it', () => {
     expect(
       save({
-        baseline: { providerAllowList: everyProvider, modelDenyList: everyModelDenied },
-        draft: { providerAllowList: everyProvider, modelDenyList: everyModelDenied },
+        baseline: { providerAllowList: everyProvider, modelAllowList: [] },
+        draft: { providerAllowList: everyProvider, modelAllowList: [] },
       })
     ).toEqual({
       kind: 'ready',
@@ -362,8 +422,8 @@ describe('modelAccessSave', () => {
   it('leaves the model guard inert while the catalog is unavailable', () => {
     expect(
       save({
-        baseline: { providerAllowList: ['anthropic'], modelDenyList: [] },
-        draft: { providerAllowList: ['anthropic'], modelDenyList: ['meta/llama'] },
+        baseline: { providerAllowList: ['anthropic'], modelAllowList: ['meta/llama'] },
+        draft: { providerAllowList: ['anthropic'], modelAllowList: [] },
         models: [],
       })
     ).toEqual({
@@ -376,8 +436,11 @@ describe('modelAccessSave', () => {
   it('leaves the provider list alone while the catalog is unavailable and the list did not move', () => {
     expect(
       save({
-        baseline: { providerAllowList: ['anthropic'], modelDenyList: [] },
-        draft: { providerAllowList: ['anthropic'], modelDenyList: ['openai/gpt'] },
+        baseline: { providerAllowList: ['anthropic'], modelAllowList: everyModel },
+        draft: {
+          providerAllowList: ['anthropic'],
+          modelAllowList: ['anthropic/claude', 'meta/llama'],
+        },
         providerCatalogLoaded: false,
       })
     ).toEqual({
@@ -390,10 +453,9 @@ describe('modelAccessSave', () => {
   it('refuses a moved provider list while the catalog is unavailable', () => {
     expect(
       save({
-        baseline: { providerAllowList: ['anthropic'], modelDenyList: [] },
-        draft: { providerAllowList: ['openai'], modelDenyList: [] },
+        baseline: { providerAllowList: ['anthropic'], modelAllowList: [] },
+        draft: { providerAllowList: ['openai'], modelAllowList: [] },
         providerCatalogLoaded: false,
-        providerListEdited: true,
       })
     ).toEqual({ kind: 'provider-catalog-unavailable' });
   });
@@ -415,17 +477,26 @@ describe('matchesSearch', () => {
 });
 
 describe('isModelAccessFormDraft', () => {
-  it('accepts the draft the form starts from', () => {
+  it('accepts edits but never interprets an older deny-list snapshot as a choice', () => {
+    const baseline = initialDraft({}, ['anthropic'], ['anthropic/claude']);
     expect(
-      isModelAccessFormDraft(initialDraft({ model_deny_list: ['openai/gpt:free'] }, ['anthropic']))
+      isModelAccessFormDraft(
+        formEdits({ baseline, draft: toggleModel(baseline, 'anthropic/claude', false) })
+      )
     ).toBe(true);
+    expect(
+      isModelAccessFormDraft({ providerAllowList: ['anthropic'], modelDenyList: ['openai/gpt'] })
+    ).toBe(false);
   });
 
   it('rejects a foreign shape: a string list, a nested list, and a missing list', () => {
-    const stringList = { providerAllowList: 'anthropic', modelDenyList: [] };
+    const stringList = {
+      providerAllowList: 'anthropic',
+      modelChanges: { enable: [], disable: [] },
+    };
     expect(isModelAccessFormDraft('anthropic')).toBe(false);
     expect(isModelAccessFormDraft(stringList)).toBe(false);
-    expect(isModelAccessFormDraft({ providerAllowList: [], modelDenyList: [7] })).toBe(false);
+    expect(isModelAccessFormDraft({ modelChanges: { enable: [7], disable: [] } })).toBe(false);
     expect(isModelAccessFormDraft({ providerAllowList: [] })).toBe(false);
   });
 });

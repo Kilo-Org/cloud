@@ -18,13 +18,7 @@ export const KILOCODE_KILO_PROVIDER_PREFIX = 'kilo/';
 export const KILOCLAW_KILO_PROVIDER_PREFIX = 'kilocode/';
 export const KILO_AUTO_MODEL_PREFIX = 'kilo-auto/';
 
-/**
- * Normalize a model ID by removing the `:free`, `:exacto`, etc. suffixes if present.
- */
-export function normalizeModelId(modelId: string): string {
-  const colonIndex = modelId.indexOf(':');
-  return colonIndex >= 0 ? modelId.substring(0, colonIndex) : modelId;
-}
+export { normalizeModelId } from '@kilocode/app-shared/organizations/model-access';
 
 /**
  * The exact gateway model id a snapshot entry is served as. Snapshot slugs are

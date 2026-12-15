@@ -361,7 +361,7 @@ function ignoredTestConfigRanges(text) {
   return ranges;
 }
 
-function relativeReferences(dirs) {
+export function relativeReferences(dirs) {
   let out = '';
   try {
     out = git(

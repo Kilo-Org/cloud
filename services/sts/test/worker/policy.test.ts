@@ -9,7 +9,6 @@ import {
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_PAT_LOOKUP,
   STS_UTS_BOT_KEY_LOOKUP,
-  STS_UTS_SANDBOX_PAT_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
@@ -2061,15 +2060,6 @@ secrets: [APP_TWO_SECRET]
     expect(botGranted[0]?.audiences).toContain(STS_UTS_BOT_KEY_LOOKUP.audience);
   });
 
-  it('grants the sandbox PAT lookup only to Cloud Agent in production, never to Gateway', () => {
-    const granted = policyIndex
-      .forEnvironment('production')
-      .filter(policy => policy.scopes.includes(STS_UTS_SANDBOX_PAT_LOOKUP.scope));
-    expect(granted.map(policy => policy.workload)).toEqual(['cloud-agent-next']);
-    expect(
-      granted.every(policy => policy.audiences.includes(STS_UTS_SANDBOX_PAT_LOOKUP.audience))
-    ).toBe(true);
-  });
 });
 
 describe('dual-accept grants of the shipped policies', () => {
@@ -2178,7 +2168,6 @@ const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> =
     'uts:runtime-handle.issue',
     'uts:runtime-handle.verify',
     'uts:pats.lookup',
-    'uts:sandbox-pats.lookup',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
   ],
@@ -2322,7 +2311,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts-feed:widget-revocations.read': 'UTS',
     [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
     [STS_UTS_BOT_KEY_LOOKUP.scope]: 'UTS Gateway org bot key lookup',
-    [STS_UTS_SANDBOX_PAT_LOOKUP.scope]: 'UTS sandbox PAT lookup',
     'uts:subjects.revoke': 'UTS',
     'uts:authority.sync': 'UTS',
     'uts:browser-sessions.end': 'UTS',
@@ -2798,7 +2786,6 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     'uts:runtime-handle.verify',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
-    'uts:sandbox-pats.lookup',
   ])('binds %s only to Cloud Agent in production', scope => {
     for (const environment of STS_ENVIRONMENTS) {
       const callers = policyIndex

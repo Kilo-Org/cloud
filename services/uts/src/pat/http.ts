@@ -1,7 +1,6 @@
 import {
   STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_PAT_LOOKUP,
-  STS_UTS_SANDBOX_PAT_LOOKUP,
 } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
@@ -246,20 +245,6 @@ export async function handlePatLookup(request: Request, deps: PatLookupRoute): P
   });
 }
 
-/**
- * Legacy `/internal/sandbox-pats/lookup` alias retained during expand-and-contract until Stage 4
- * retires it after `cloud-agent-next` cuts over to `/internal/pats/lookup`.
- */
-export async function handleSandboxPatLookup(
-  request: Request,
-  deps: PatLookupRoute
-): Promise<Response> {
-  return await patLookup(request, deps, {
-    scope: STS_UTS_SANDBOX_PAT_LOOKUP.scope,
-    targetsByWorkload: { [SANDBOX_V1_WORKLOAD]: SANDBOX_V1_PAT_TARGET },
-    allowLocalDevelopment: deps.environment === 'development',
-  });
-}
 
 /** The org bot key lookup route: STS `ai-gateway` only, one inference target. */
 export async function handleBotKeyLookup(

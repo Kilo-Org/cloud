@@ -43,7 +43,6 @@ export const STS_UTS_PREVIEW_SESSION_ISSUE = stsScope('uts', 'preview-session.is
 export const STS_UTS_PREVIEW_SESSION_VERIFY = stsScope('uts', 'preview-session.verify');
 export const STS_UTS_PAT_LOOKUP = stsScope('uts', 'pats.lookup');
 export const STS_UTS_BOT_KEY_LOOKUP = stsScope('uts', 'bot-keys.lookup');
-export const STS_UTS_SANDBOX_PAT_LOOKUP = stsScope('uts', 'sandbox-pats.lookup');
 export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = stsScope(
   'uts',
   'selected-organization-grants.current'

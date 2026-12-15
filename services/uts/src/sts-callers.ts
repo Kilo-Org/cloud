@@ -2,7 +2,6 @@ import {
   STS_ISSUERS,
   STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_PAT_LOOKUP,
-  STS_UTS_SANDBOX_PAT_LOOKUP,
 } from '@kilocode/sts-contracts';
 import {
   DISCORD_RUN_STREAM_PATHS,
@@ -88,7 +87,6 @@ const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
-  STS_UTS_SANDBOX_PAT_LOOKUP.scope,
 ]);
 
 /** Exact caller and scope checks for restricted internal routes. */
@@ -201,7 +199,6 @@ const UTS_STS_SCOPES = [
     UTS_KEYS_REVOKE_KID_SCOPE,
     STS_UTS_PAT_LOOKUP.scope,
     STS_UTS_BOT_KEY_LOOKUP.scope,
-    STS_UTS_SANDBOX_PAT_LOOKUP.scope,
   ]),
 ];
 
@@ -284,7 +281,6 @@ export function deployedStsCallers(
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
   patLookupCallers: ServiceTokenVerifier;
-  sandboxPatLookupCallers: ServiceTokenVerifier;
   runtimeDelegationCallers: ServiceTokenVerifier;
   stsCallers: StsCallerVerifier | null;
 } {
@@ -322,7 +318,6 @@ export function deployedStsCallers(
     serviceTokens,
     botTokenCallers,
     patLookupCallers: botTokenCallers,
-    sandboxPatLookupCallers: serviceTokens,
     runtimeDelegationCallers: serviceTokenCheck(
       (workload, scope) =>
         workload === UTS_RUNTIME_DELEGATION_ACTOR &&

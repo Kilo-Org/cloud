@@ -320,7 +320,6 @@ describe('STS scope registry', () => {
           'uts:preview-session.verify',
           'uts:pats.lookup',
           'uts:bot-keys.lookup',
-          'uts:sandbox-pats.lookup',
           'uts:selected-organization-grants.current',
           'uts:signup-ja4.write',
         ],

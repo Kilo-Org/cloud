@@ -20,7 +20,6 @@ import {
   UTS_RECOVERY_CLEAR_PATH,
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_PAT_LOOKUP_PATH,
-  UTS_SANDBOX_PAT_LOOKUP_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
@@ -101,7 +100,7 @@ import {
   oauthService,
 } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
-import { handleBotKeyLookup, handlePatLookup, handleSandboxPatLookup } from './pat/http';
+import { handleBotKeyLookup, handlePatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
@@ -777,13 +776,10 @@ async function handleMintRequest(
   if (pathname === UTS_SIGNIN_SCRIPT_PATH) return signInScript(request);
   let deployed: ReturnType<typeof deployedStsCallers> | undefined;
   const deployedOf = () => (deployed ??= deployedStsCallers(config, ctx));
-  if (pathname === UTS_PAT_LOOKUP_PATH || pathname === UTS_SANDBOX_PAT_LOOKUP_PATH) {
-    const sandbox = pathname === UTS_SANDBOX_PAT_LOOKUP_PATH;
-    const callers = deployedOf();
-    const handleLookup = sandbox ? handleSandboxPatLookup : handlePatLookup;
-    return await handleLookup(request, {
+  if (pathname === UTS_PAT_LOOKUP_PATH) {
+    return await handlePatLookup(request, {
       environment: config.environment,
-      callers: sandbox ? callers.sandboxPatLookupCallers : callers.patLookupCallers,
+      callers: deployedOf().patLookupCallers,
       lookup: lookupRoute(
         env,
         ctx,

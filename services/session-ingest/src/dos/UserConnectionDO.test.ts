@@ -87,6 +87,8 @@ vi.mock('../services/session-access', () => ({
 }));
 
 import {
+  ALARM_ATTENTION_RESET_BATCH_LIMIT,
+  ALARM_READY_PUSH_BATCH_LIMIT,
   CLI_ABSENCE_ATTENTION_RESET_MS,
   MAX_CATALOG_RESULT_BYTES,
   MAX_DURABLE_RESULT_BYTES,
@@ -3359,6 +3361,40 @@ describe('UserConnectionDO', () => {
       error.mockRestore();
     });
 
+    it('logs a failed queue read as its alarm phase and still runs the later phases', async () => {
+      const { doInstance, ctx } = setup();
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      await ctx.storage.put('readyPush:ses_read', {
+        kiloUserId: 'usr_1',
+        title: 'Read',
+        fireAt: now - 1,
+        attempts: 0,
+      });
+      await ctx.storage.put('attentionReset:ses_hold', {
+        kiloUserId: 'usr_1',
+        dueAt: now - 1,
+        connectionId: 'cli-gone',
+      });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      ctx.storage.get.mockRejectedValueOnce(new Error('storage down'));
+
+      await doInstance.alarm();
+
+      expect(error).toHaveBeenCalledWith('User connection alarm phase failed', {
+        phase: 'ready_pushes',
+        errorClass: 'Error',
+      });
+      expect(JSON.stringify(error.mock.calls)).not.toContain('Failed to list readyPush entries');
+      // The later phase still ran, and the failed tick is re-armed for a retry.
+      expect(sessionIngestMocks.resetAttentionStatusOnCliDisconnect).toHaveBeenCalledWith(
+        'usr_1',
+        'ses_hold'
+      );
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now);
+      error.mockRestore();
+    });
+
     it('rethrows a failed alarm write after both schedulers run', async () => {
       const { doInstance, mockCtx, ctx } = setup();
       const internal = doInstance as unknown as {
@@ -3418,6 +3454,42 @@ describe('UserConnectionDO', () => {
       expect(internal.readyPushRebuilt).toBe(true);
       expect(internal.readyPushFireAt.get('ses_cold')).toBe(now + 2_000);
       expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now + 2_000);
+      clock.mockRestore();
+    });
+
+    it('arms from the attention mirror when the ready-push rebuild fails', async () => {
+      const { doInstance, ctx } = setup();
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      await ctx.storage.put('attentionReset:s1', {
+        kiloUserId: 'usr_1',
+        dueAt: now - 1,
+        connectionId: 'cli-1',
+      });
+      const internal = doInstance as unknown as {
+        readyPushRebuilt: boolean;
+        attentionResetsRebuilt: boolean;
+        pendingAttentionResetAt: Map<string, number>;
+        scheduleNextAlarmNow(at: number): Promise<void>;
+      };
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      // The ready-push prefix read fails; the attention read that follows it succeeds.
+      ctx.storage.list.mockRejectedValueOnce(new Error('readyPush read failed'));
+      ctx.storage.setAlarm.mockClear();
+
+      await expect(internal.scheduleNextAlarmNow(now)).rejects.toThrow('readyPush read failed');
+
+      // The independent attention rebuild still ran and its due hold armed the alarm.
+      expect(internal.attentionResetsRebuilt).toBe(true);
+      expect(internal.pendingAttentionResetAt.get('s1')).toBe(now - 1);
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now);
+      // The failed gate stays false for the next schedule to retry.
+      expect(internal.readyPushRebuilt).toBe(false);
+      expect(error).toHaveBeenCalledWith('Failed to rebuild readyPush mirror', {
+        errorClass: 'Error',
+      });
+
+      error.mockRestore();
       clock.mockRestore();
     });
 
@@ -8886,6 +8958,380 @@ describe('UserConnectionDO', () => {
         role: 'cli',
         kiloUserId: 'usr_1',
       });
+    });
+  });
+
+  describe('bounded alarm queue phases', () => {
+    // The observed large-object shape: 174 CLI sockets advertising 12,180 rows.
+    const SOCKETS = 174;
+    const ROWS_PER_SOCKET = 70;
+    const ROWS = SOCKETS * ROWS_PER_SOCKET;
+    // A reconnect burst larger than one tick's batch.
+    const BURST = 1_200;
+    const PUSH_TICKS = Math.ceil(BURST / ALARM_READY_PUSH_BATCH_LIMIT);
+    const HOLD_TICKS = Math.ceil(BURST / ALARM_ATTENTION_RESET_BATCH_LIMIT);
+    const TICKS = Math.max(PUSH_TICKS, HOLD_TICKS);
+
+    function queueListPrefixes(storage: ReturnType<typeof makeStorageFake>): string[] {
+      return storage.list.mock.calls.map(
+        call => ((call[0] as { prefix?: string } | undefined)?.prefix ?? '') as string
+      );
+    }
+
+    it('fires one bounded batch per phase from the mirrors and drains on later ticks', async () => {
+      const mockCtx = createMockCtx();
+      const ctx = mockCtx.build();
+      const claimSessionReadyPush = vi.fn(
+        async (_kiloUserId: string, _sessionId: string, _title?: string) => {}
+      );
+      const resetAttentionStatusOnCliDisconnect = vi.fn(
+        async (_kiloUserId: string, _sessionId: string) => {}
+      );
+      sessionIngestMocks.getSessionIngestDO.mockReturnValue({
+        claimSessionReadyPush,
+        resetAttentionStatusOnCliDisconnect,
+      });
+      const doInstance = new UserConnectionDO(ctx as never, {} as never);
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+
+      const titleBySession = new Map<string, string>();
+      for (let socket = 0; socket < SOCKETS; socket++) {
+        const sessions = Array.from({ length: ROWS_PER_SOCKET }, (_, row) => {
+          const id = `ses_${socket}_${row}`;
+          titleBySession.set(id, `Title ${socket}/${row}`);
+          return makeSession(id, 'idle', `Title ${socket}/${row}`);
+        });
+        addCliSocket(mockCtx, `cli-${socket}`, sessions, undefined, 'usr_1');
+      }
+      expect(titleBySession.size).toBe(ROWS);
+
+      // A reconnect burst: due pushes for advertised rows, and held clears whose
+      // CLI is gone. The push titles differ from the stored ones, so the claim
+      // must receive the title the per-tick heartbeat index holds.
+      const pushSessions = [...titleBySession.keys()].slice(0, BURST);
+      for (const sessionId of pushSessions) {
+        await ctx.storage.put(`readyPush:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          title: 'Stored',
+          fireAt: now,
+          attempts: 0,
+        });
+      }
+      const heldSessions = Array.from({ length: BURST }, (_, index) => `ses_gone_${index}`);
+      for (const sessionId of heldSessions) {
+        await ctx.storage.put(`attentionReset:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          dueAt: now,
+          connectionId: 'cli-gone',
+        });
+      }
+
+      const internal = doInstance as unknown as {
+        readyPushFireAt: Map<string, number>;
+        pendingAttentionResetAt: Map<string, number>;
+      };
+      const ownershipChecks = vi.spyOn(doInstance, 'hasActiveCliSession');
+      const buildTitles = vi.spyOn(
+        UserConnectionDO.prototype as unknown as {
+          buildHeartbeatTitleIndex(): Map<string, string>;
+        },
+        'buildHeartbeatTitleIndex'
+      );
+
+      // Warm the object just before the queues fall due: the cold wake rebuilds
+      // both mirrors from KV, and nothing is due yet.
+      clock.mockReturnValue(now - 1_000);
+      await doInstance.alarm();
+      expect(claimSessionReadyPush).not.toHaveBeenCalled();
+      expect(resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
+      expect(internal.readyPushFireAt.size).toBe(BURST);
+      expect(internal.pendingAttentionResetAt.size).toBe(BURST);
+
+      const countKeys = (prefix: string) =>
+        [...ctx.storage.store.keys()].filter(key => key.startsWith(prefix)).length;
+      const firedPushes: string[] = [];
+      const firedHolds: string[] = [];
+
+      clock.mockReturnValue(now);
+      for (let tick = 1; tick <= TICKS; tick++) {
+        claimSessionReadyPush.mockClear();
+        resetAttentionStatusOnCliDisconnect.mockClear();
+        buildTitles.mockClear();
+        ownershipChecks.mockClear();
+        ctx.storage.get.mockClear();
+        ctx.storage.list.mockClear();
+        ctx.storage.setAlarm.mockClear();
+
+        await doInstance.alarm();
+
+        const pushes = claimSessionReadyPush.mock.calls.length;
+        const holds = resetAttentionStatusOnCliDisconnect.mock.calls.length;
+        const pushWorkLeft = tick <= PUSH_TICKS;
+        expect(pushes).toBe(pushWorkLeft ? ALARM_READY_PUSH_BATCH_LIMIT : 0);
+        expect(holds).toBe(tick <= HOLD_TICKS ? ALARM_ATTENTION_RESET_BATCH_LIMIT : 0);
+        for (const [kiloUserId, sessionId, freshest] of claimSessionReadyPush.mock.calls) {
+          expect(kiloUserId).toBe('usr_1');
+          expect(freshest).toBe(titleBySession.get(sessionId));
+          firedPushes.push(sessionId);
+        }
+        for (const [kiloUserId, sessionId] of resetAttentionStatusOnCliDisconnect.mock.calls) {
+          expect(kiloUserId).toBe('usr_1');
+          firedHolds.push(sessionId);
+        }
+
+        // A warm tick selects from the mirrors: never a whole-prefix list.
+        expect(queueListPrefixes(ctx.storage)).not.toContain('readyPush:');
+        expect(queueListPrefixes(ctx.storage)).not.toContain('attentionReset:');
+        expect(ctx.storage.list.mock.calls.length).toBeLessThanOrEqual(2);
+        // Per-entry work is bounded too: one ownership check per held entry and
+        // one storage `get` per active phase, not one read or scan per queue entry.
+        expect(ownershipChecks.mock.calls.length).toBeLessThanOrEqual(
+          ALARM_ATTENTION_RESET_BATCH_LIMIT
+        );
+        const keysRead = ctx.storage.get.mock.calls
+          .filter(([key]) => Array.isArray(key))
+          .reduce((count, [key]) => count + (key as string[]).length, 0);
+        expect(keysRead).toBeLessThanOrEqual(
+          (pushWorkLeft ? ALARM_READY_PUSH_BATCH_LIMIT : 0) + ALARM_ATTENTION_RESET_BATCH_LIMIT
+        );
+        expect(ctx.storage.get.mock.calls.filter(([key]) => Array.isArray(key)).length).toBe(
+          pushWorkLeft ? 2 : 1
+        );
+        // One heartbeat-title pass per tick, however many entries fire.
+        expect(buildTitles).toHaveBeenCalledTimes(pushWorkLeft ? 1 : 0);
+
+        if (tick === 1) {
+          // The rest stay durable, and the next tick is already armed at `now`.
+          expect(countKeys('readyPush:')).toBe(BURST - ALARM_READY_PUSH_BATCH_LIMIT);
+          expect(countKeys('attentionReset:')).toBe(BURST - ALARM_ATTENTION_RESET_BATCH_LIMIT);
+        }
+        if (tick < TICKS) expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now);
+      }
+
+      // Every entry fired exactly once, and every durable entry is gone.
+      expect(firedPushes).toHaveLength(BURST);
+      expect(new Set(firedPushes).size).toBe(BURST);
+      expect(firedHolds).toHaveLength(BURST);
+      expect(new Set(firedHolds).size).toBe(BURST);
+      expect(countKeys('readyPush:')).toBe(0);
+      expect(countKeys('attentionReset:')).toBe(0);
+      expect(internal.readyPushFireAt.size).toBe(0);
+      expect(internal.pendingAttentionResetAt.size).toBe(0);
+
+      // The drained object does not hot-loop the alarm.
+      claimSessionReadyPush.mockClear();
+      resetAttentionStatusOnCliDisconnect.mockClear();
+      await doInstance.alarm();
+      expect(claimSessionReadyPush).not.toHaveBeenCalled();
+      expect(resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
+
+      buildTitles.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('lets a later held clear run when a failing batch outlasts the retry backoff', async () => {
+      const mockCtx = createMockCtx();
+      const ctx = mockCtx.build();
+      const failing = Array.from(
+        { length: ALARM_ATTENTION_RESET_BATCH_LIMIT },
+        (_, index) => `ses_failing_${index}`
+      );
+      const resetAttentionStatusOnCliDisconnect = vi.fn(
+        async (_kiloUserId: string, sessionId: string) => {
+          if (failing.includes(sessionId)) throw new Error('delegate down');
+        }
+      );
+      sessionIngestMocks.getSessionIngestDO.mockReturnValue({
+        claimSessionReadyPush: vi.fn(async () => {}),
+        resetAttentionStatusOnCliDisconnect,
+      });
+      const doInstance = new UserConnectionDO(ctx as never, {} as never);
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      for (const sessionId of [...failing, 'ses_late']) {
+        await ctx.storage.put(`attentionReset:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          dueAt: now,
+          connectionId: 'cli-gone',
+        });
+      }
+
+      // A full batch fails and is re-armed five seconds out.
+      await doInstance.alarm();
+      expect(resetAttentionStatusOnCliDisconnect).toHaveBeenCalledTimes(
+        ALARM_ATTENTION_RESET_BATCH_LIMIT
+      );
+      expect(resetAttentionStatusOnCliDisconnect.mock.calls.map(call => call[1])).not.toContain(
+        'ses_late'
+      );
+      for (const sessionId of failing) {
+        expect(ctx.storage.store.get(`attentionReset:${sessionId}`)).toMatchObject({
+          dueAt: now + 5_000,
+        });
+      }
+
+      // The tick took longer than the backoff, so the failed batch is due again.
+      // The clear behind it must still get its turn.
+      clock.mockReturnValue(now + 6_000);
+      resetAttentionStatusOnCliDisconnect.mockClear();
+      await doInstance.alarm();
+
+      expect(resetAttentionStatusOnCliDisconnect.mock.calls.map(call => call[1])).toContain(
+        'ses_late'
+      );
+      expect(ctx.storage.store.has('attentionReset:ses_late')).toBe(false);
+      expect(ctx.storage.store.has('attentionReset:ses_failing_0')).toBe(true);
+
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('lets a later ready push run when a failing batch outlasts the retry backoff', async () => {
+      const mockCtx = createMockCtx();
+      const ctx = mockCtx.build();
+      const failing = Array.from(
+        { length: ALARM_READY_PUSH_BATCH_LIMIT },
+        (_, index) => `ses_push_failing_${index}`
+      );
+      const claimSessionReadyPush = vi.fn(
+        async (_kiloUserId: string, sessionId: string, _title?: string) => {
+          if (failing.includes(sessionId)) throw new Error('claim down');
+        }
+      );
+      sessionIngestMocks.getSessionIngestDO.mockReturnValue({
+        claimSessionReadyPush,
+        resetAttentionStatusOnCliDisconnect: vi.fn(async () => {}),
+      });
+      const doInstance = new UserConnectionDO(ctx as never, {} as never);
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      for (const sessionId of [...failing, 'ses_push_late']) {
+        await ctx.storage.put(`readyPush:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          title: 'Stored',
+          fireAt: now,
+          attempts: 0,
+        });
+      }
+
+      await doInstance.alarm();
+      expect(claimSessionReadyPush).toHaveBeenCalledTimes(ALARM_READY_PUSH_BATCH_LIMIT);
+      expect(claimSessionReadyPush.mock.calls.map(call => call[1])).not.toContain('ses_push_late');
+      expect(ctx.storage.store.get('readyPush:ses_push_failing_0')).toMatchObject({
+        attempts: 1,
+        fireAt: now + 5_000,
+      });
+
+      // The tick outlasted the backoff; the push behind the failing batch runs.
+      clock.mockReturnValue(now + 6_000);
+      claimSessionReadyPush.mockClear();
+      await doInstance.alarm();
+
+      expect(claimSessionReadyPush.mock.calls.map(call => call[1])).toContain('ses_push_late');
+      expect(ctx.storage.store.has('readyPush:ses_push_late')).toBe(false);
+      expect(ctx.storage.store.has('readyPush:ses_push_failing_0')).toBe(true);
+
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('bounds the socket scan of one held-clear batch on the large object', async () => {
+      const mockCtx = createMockCtx();
+      const ctx = mockCtx.build();
+      const resetAttentionStatusOnCliDisconnect = vi.fn(
+        async (_kiloUserId: string, _sessionId: string) => {}
+      );
+      sessionIngestMocks.getSessionIngestDO.mockReturnValue({
+        claimSessionReadyPush: vi.fn(async () => {}),
+        resetAttentionStatusOnCliDisconnect,
+      });
+      const doInstance = new UserConnectionDO(ctx as never, {} as never);
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+
+      // The held sessions are owned by the last socket, so the ownership check
+      // walks every attachment, the expensive path the 25-entry cap exists for.
+      const held = Array.from({ length: 120 }, (_, index) => `ses_owned_${index}`);
+      const cliSockets: MockWS[] = [];
+      for (let socket = 0; socket < SOCKETS - 1; socket++) {
+        cliSockets.push(
+          addCliSocket(
+            mockCtx,
+            `cli-${socket}`,
+            [makeSession(`ses_row_${socket}`)],
+            undefined,
+            'usr_1'
+          )
+        );
+      }
+      cliSockets.push(
+        addCliSocket(
+          mockCtx,
+          `cli-${SOCKETS - 1}`,
+          [makeSession(`ses_row_${SOCKETS - 1}`), ...held.map(id => makeSession(id))],
+          undefined,
+          'usr_1'
+        )
+      );
+      for (const sessionId of held) {
+        await ctx.storage.put(`attentionReset:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          dueAt: now,
+          connectionId: 'cli-gone',
+        });
+      }
+
+      // Reconstruction is not part of a measured tick: it deserializes every
+      // attachment once before the first alarm.
+      expect(doInstance.hasActiveCliSession('ses_none')).toBe(false);
+
+      const lastSocket = cliSockets.at(-1);
+      if (!lastSocket) throw new Error('fixture must create the socket that owns the holds');
+      let attachmentReads = 0;
+      let lastSocketReads = 0;
+      for (const ws of cliSockets) {
+        const original = ws.deserializeAttachment.bind(ws);
+        ws.deserializeAttachment = () => {
+          attachmentReads += 1;
+          if (ws === lastSocket) lastSocketReads += 1;
+          return original();
+        };
+      }
+      const ownershipChecks = vi.spyOn(doInstance, 'hasActiveCliSession');
+
+      let remaining = held.length;
+      const ticks = Math.ceil(held.length / ALARM_ATTENTION_RESET_BATCH_LIMIT);
+      for (let tick = 1; tick <= ticks; tick++) {
+        ownershipChecks.mockClear();
+        ctx.storage.get.mockClear();
+        attachmentReads = 0;
+        lastSocketReads = 0;
+
+        await doInstance.alarm();
+
+        const checked = Math.min(remaining, ALARM_ATTENTION_RESET_BATCH_LIMIT);
+        // A live owner cancels the hold instead of clearing attention, but the
+        // check itself is the per-entry cost the batch bounds.
+        expect(ownershipChecks).toHaveBeenCalledTimes(checked);
+        expect(resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
+        const keysRead = ctx.storage.get.mock.calls
+          .filter(([key]) => Array.isArray(key))
+          .reduce((count, [key]) => count + (key as string[]).length, 0);
+        expect(keysRead).toBe(checked);
+        expect(lastSocketReads).toBe(checked);
+        expect(attachmentReads).toBeLessThanOrEqual(ALARM_ATTENTION_RESET_BATCH_LIMIT * SOCKETS);
+        remaining -= checked;
+      }
+
+      expect(remaining).toBe(0);
+      expect(
+        [...ctx.storage.store.keys()].filter(key => key.startsWith('attentionReset:'))
+      ).toEqual([]);
     });
   });
 

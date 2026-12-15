@@ -57,6 +57,14 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
 jest.mock('./watch-pr-ci-inbox', () => ({
   replayWatchPrCiEvents: jest.fn(async (_tx, _watch, next) => next),
 }));
+const mockLogExceptInTest = jest.fn();
+jest.mock('@kilocode/web-shared/lib/utils.server', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/utils.server') as object;
+  return {
+    ...actual,
+    logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+  };
+});
 
 const ctx = { user: { id: 'oauth/github|watch-owner' } } as Parameters<typeof enableWatchPr>[0];
 const policy = watchPrPolicySchema.parse({
@@ -309,6 +317,12 @@ describe('watch options', () => {
       integrationOptions: [],
     });
     expect(assertGitHubInstallationRuntimeAuthorized).not.toHaveBeenCalled();
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'github.watch_pr_custom_app_denied',
+        reason: 'custom_github_app_unsupported',
+      })
+    );
   });
 });
 
@@ -768,6 +782,12 @@ describe('watch lifecycle authorization', () => {
     });
     expect(generateGitHubInstallationToken).not.toHaveBeenCalled();
     expect(prGet).not.toHaveBeenCalled();
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'github.watch_pr_custom_app_denied',
+        reason: 'custom_github_app_unsupported',
+      })
+    );
   });
 
   it('scopes session and integration reads to the owner rather than trusting identifiers', async () => {

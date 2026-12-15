@@ -4,6 +4,7 @@ import { runWorktreeBranchOperation } from './worktree-branch-operations';
 const mockGetProviderBranchHead = jest.fn();
 const mockListProviderBranches = jest.fn();
 const mockRetarget = jest.fn();
+const mockGetIntegrationsByOrganization = jest.fn();
 
 jest.mock('@/lib/cloud-agent/provider-branch-listing', () => ({
   providerBranchPlatformForGitUrl: () => 'github',
@@ -26,7 +27,7 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
     github_disconnected_at: null,
     github_app_type: 'standard',
   }),
-  getIntegrationsByOrganization: async () => [],
+  getIntegrationsByOrganization: (...args: unknown[]) => mockGetIntegrationsByOrganization(...args),
   getGitHubIntegrationById: async () => null,
 }));
 
@@ -120,6 +121,7 @@ function completed(operation: 'sync' | 'restack', overrides: Record<string, unkn
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetProviderBranchHead.mockResolvedValue({ sha: 'a'.repeat(40) });
+  mockGetIntegrationsByOrganization.mockResolvedValue([]);
 });
 
 describe('runWorktreeBranchOperation', () => {
@@ -252,6 +254,81 @@ describe('runWorktreeBranchOperation', () => {
       baseBranch: 'main',
       baseSha: '2'.repeat(40),
     });
+  });
+
+  it('retargets with the built-in installation when a custom installation ranks first', async () => {
+    const organizationId = 'org_1';
+    const db = database(
+      [
+        [sessionRow],
+        [childRow({ parentWorktreeId, baseSha: null, baseBranch: 'feat-parent' })],
+        [],
+        [{ userId, baseBranch: 'feat-parent', deletionStartedAt: null, deletionCompletedAt: null }],
+        [
+          {
+            cloudAgentSessionId: 'workspace_parent',
+            gitUrl: sessionRow.gitUrl,
+            gitBranch: 'feat-parent',
+          },
+        ],
+        [{ prState: 'merged', prBaseRef: 'main', prHeadSha: '1'.repeat(40) }],
+        [],
+      ],
+      []
+    );
+    const gateway = client();
+    gateway.restackWorktreeBranch.mockResolvedValue(
+      completed('restack', { baseBranch: 'main', baseSha: '2'.repeat(40) })
+    );
+    mockGetIntegrationsByOrganization.mockResolvedValue([
+      {
+        id: 'custom-integration',
+        platform: 'github',
+        platform_installation_id: 'install_custom',
+        integration_status: 'active',
+        suspended_at: null,
+        auth_invalid_at: null,
+        github_disconnected_at: null,
+        github_app_type: 'custom',
+        github_connection_role: 'agent_only',
+        repositories: [{ id: 1, name: 'repo', full_name: 'acme/repo', private: true }],
+      },
+      {
+        id: 'built-in-integration',
+        platform: 'github',
+        platform_installation_id: 'install_builtin',
+        integration_status: 'active',
+        suspended_at: null,
+        auth_invalid_at: null,
+        github_disconnected_at: null,
+        github_app_type: 'standard',
+        github_connection_role: 'workflow',
+        repositories: [{ id: 1, name: 'repo', full_name: 'acme/repo', private: true }],
+      },
+    ]);
+
+    await runWorktreeBranchOperation({
+      db: db as never,
+      client: gateway as never,
+      userId,
+      organizationId,
+      cloudAgentSessionId,
+      operation: 'restack',
+    });
+
+    expect(mockGetIntegrationsByOrganization).toHaveBeenCalledWith(
+      organizationId,
+      'github',
+      'agent'
+    );
+    expect(mockRetarget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        installationId: 'install_builtin',
+        expectedIntegrationId: 'built-in-integration',
+        pullNumber: 7,
+        base: 'main',
+      })
+    );
   });
 
   it('keeps the successful result when a sibling adoption fails', async () => {

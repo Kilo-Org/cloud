@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration } from '@kilocode/db/schema';
-import { isBuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   getIntegrationsByOrganization,
   getIntegrationForOwner,
@@ -12,7 +12,7 @@ import {
   generateGitHubInstallationToken,
   checkExistingFork,
 } from '@/lib/integrations/platforms/github/adapter';
-import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import { logCustomGitHubAppRefusal } from '@/lib/integrations/github/custom-app-telemetry';
 import {
   GITHUB_LISTING_BUDGET_MESSAGE,
   GitHubListingBudgetExceededError,
@@ -230,27 +230,23 @@ export async function fetchAllGitHubRepositoriesForOrganization(
   forceRefresh: boolean = false,
   purpose: 'workflow' | 'agent' | 'code_review' = 'workflow'
 ): Promise<GitHubRepositoriesResult> {
-  // Every stored installation is passed through: an unhealthy one explains why
-  // the list is short, and dropping it before aggregation made a suspended
-  // connection read as "no integration found".
-  const integrations = await getIntegrationsByOrganization(
-    organizationId,
-    PLATFORM.GITHUB,
-    purpose
-  );
+  // Every built-in installation is passed through: an unhealthy one explains
+  // why the list is short, and dropping it before aggregation made a suspended
+  // connection read as "no integration found". Custom GitHub Apps are not
+  // served by these built-in repository listings, so they are filtered before
+  // aggregation and cannot make the result look partial.
+  const integrations = (
+    await getIntegrationsByOrganization(organizationId, PLATFORM.GITHUB, purpose)
+  ).filter(integration => resolveBuiltInGitHubAppType(integration.github_app_type) !== null);
   if (purpose !== 'code_review') {
     return fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
   }
 
-  const builtInIntegrations = integrations.filter(
-    integration =>
-      integration.github_app_type === null || isBuiltInGitHubAppType(integration.github_app_type)
-  );
   // An installation holder keeps the full repository list of its workflow
   // installations: an unassigned repository is still reviewed on its behalf.
   // Its allowlisted agent-only links on other installations serve other
   // automations and never contribute Code Review repositories.
-  const workflowIntegrations = builtInIntegrations.filter(
+  const workflowIntegrations = integrations.filter(
     integration => integration.github_connection_role === 'workflow'
   );
   if (workflowIntegrations.length > 0) {
@@ -259,15 +255,15 @@ export async function fetchAllGitHubRepositoriesForOrganization(
 
   // A delegated organization reviews only the repositories assigned to it, and
   // only when it has its own link to the installation.
-  if (builtInIntegrations.length === 0) {
+  if (integrations.length === 0) {
     return fetchRepositoriesForIntegrations([], forceRefresh, purpose);
   }
   const assignments = await listGitHubReviewRepositoryAssignmentsForOrganization(organizationId);
   if (assignments.length === 0) {
-    return fetchRepositoriesForIntegrations(builtInIntegrations, forceRefresh, purpose);
+    return fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
   }
   const assignedRepositoryIds = new Set(assignments.map(assignment => assignment.repository_id));
-  const result = await fetchRepositoriesForIntegrations(builtInIntegrations, forceRefresh, purpose);
+  const result = await fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
   return {
     ...result,
     repositories: result.repositories.filter(repository =>
@@ -295,6 +291,7 @@ async function readIntegrationRepositories(
   }
   const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
   if (!appType) {
+    logCustomGitHubAppRefusal('github.list_repositories_custom_app_denied');
     return { status: 'unavailable', reason: 'not_configured' };
   }
   const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
@@ -428,6 +425,7 @@ export async function fetchGitHubRepositoriesForUser(
   }
   const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
   if (!appType) {
+    logCustomGitHubAppRefusal('github.list_repositories_custom_app_denied');
     return unavailableIntegrationResponse('not_configured');
   }
 

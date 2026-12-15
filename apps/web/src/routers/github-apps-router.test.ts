@@ -29,7 +29,7 @@ type TestIntegration = {
   id: string;
   platform_installation_id: string;
   platform_account_login: string;
-  github_app_type: GitHubAppType | null;
+  github_app_type: PlatformIntegration['github_app_type'];
   github_connection_role?: 'workflow' | 'agent_only' | null;
   github_disconnected_at?: string | null;
   owned_by_user_id?: string | null;
@@ -823,7 +823,7 @@ describe('githubAppsRouter organization install capability', () => {
     ['Kilo then Custom', false],
     ['Custom then Kilo', true],
   ])(
-    'excludes custom GitHub Apps from admission and primary selection when %s',
+    'excludes custom GitHub Apps from the settings list and admission when %s',
     async (_label, customFirst) => {
       mockEnsureOrganizationAccess.mockResolvedValue('owner');
       process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = '';
@@ -841,19 +841,16 @@ describe('githubAppsRouter organization install capability', () => {
       const listed = await caller.listOrganizationInstallations({ organizationId });
 
       expect(listed.canAdd).toBe(false);
-      expect(listed.installations).toHaveLength(2);
-      expect(listed.installations.find(i => i.id === builtIn.id)).toMatchObject({
-        isPrimary: true,
-      });
-      expect(listed.installations.find(i => i.id === custom.id)).toMatchObject({
-        isPrimary: false,
-      });
+      expect(listed.installations).toHaveLength(1);
+      expect(listed.installations[0]).toMatchObject({ id: builtIn.id, isPrimary: true });
+      expect(listed.installations.find(i => i.id === custom.id)).toBeUndefined();
     }
   );
 
-  it('does not count custom GitHub Apps as an existing built-in installation for admission', async () => {
+  it('lets a custom-only organization add and connect a built-in connection', async () => {
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
     process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = '';
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = organizationId;
     const custom = {
       ...organizationIntegration(),
       id: '00000000-0000-4000-8000-000000000099',
@@ -866,8 +863,12 @@ describe('githubAppsRouter organization install capability', () => {
 
     const listed = await caller.listOrganizationInstallations({ organizationId });
 
-    expect(listed.canAdd).toBe(true);
-    expect(listed.installations[0]).toMatchObject({ id: custom.id, isPrimary: false });
+    expect(listed).toMatchObject({
+      canAdd: true,
+      canConnectExisting: true,
+      existingConnectionAdmission: { allowed: true, reason: null },
+      installations: [],
+    });
   });
 
   it('exposes local disconnect independently from upstream uninstall for an agent connection', async () => {
@@ -1235,6 +1236,31 @@ describe('githubAppsRouter.refreshInstallation', () => {
       expect(mockBindGitHubIntegrationToCanonicalInstallation).not.toHaveBeenCalled();
     }
   );
+
+  it('refuses a custom GitHub App refresh with a countable reason code', async () => {
+    mockGetIntegrationForOwner.mockResolvedValue({
+      id: 'integration-1',
+      platform_installation_id: '98765',
+      platform_account_login: 'custom-owner',
+      github_app_type: 'custom',
+      github_connection_role: 'agent_only',
+      github_disconnected_at: null,
+    });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+
+    await expect(caller.refreshInstallation()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Custom GitHub Apps are not supported by this action',
+    });
+
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'github.refresh_installation_custom_app_denied',
+        reason: 'custom_github_app_unsupported',
+      })
+    );
+    expect(mockFetchGitHubInstallationDetails).not.toHaveBeenCalled();
+  });
 
   it('answers a listing past the pagination budget as PAYLOAD_TOO_LARGE', async () => {
     mockFetchGitHubRepositories.mockRejectedValue(

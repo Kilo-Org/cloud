@@ -20,6 +20,8 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
 import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  github_app_installations,
+  github_custom_apps,
   kilocode_users,
   platform_integrations,
   type PlatformIntegration,
@@ -47,6 +49,7 @@ function repositories(indexes: number[]): PlatformIntegration['repositories'] {
 describe('recoverMissedReviews slice selection against the database', () => {
   let userId: string;
   const integrationIds: string[] = [];
+  const customFixtures: Array<{ canonicalId: string; appId: string }> = [];
 
   beforeAll(async () => {
     const user = await insertTestUser();
@@ -56,6 +59,10 @@ describe('recoverMissedReviews slice selection against the database', () => {
   afterEach(async () => {
     for (const id of integrationIds.splice(0)) {
       await db.delete(platform_integrations).where(eq(platform_integrations.id, id));
+    }
+    for (const { canonicalId, appId } of customFixtures.splice(0)) {
+      await db.delete(github_app_installations).where(eq(github_app_installations.id, canonicalId));
+      await db.delete(github_custom_apps).where(eq(github_custom_apps.id, appId));
     }
   });
 
@@ -80,6 +87,65 @@ describe('recoverMissedReviews slice selection against the database', () => {
       .returning({ id: platform_integrations.id });
     integrationIds.push(row.id);
     return row.id;
+  }
+
+  async function insertCustomIntegration(indexes: number[]): Promise<void> {
+    const installationId = String(
+      950_000 + Math.floor(Math.random() * 1_000_000) + integrationIds.length
+    );
+    const [app] = await db
+      .insert(github_custom_apps)
+      .values({
+        owned_by_user_id: userId,
+        github_app_id: String(980_000 + Math.floor(Math.random() * 1_000_000)),
+        app_slug: 'custom-app',
+        app_name: 'Custom App',
+        app_owner_account_id: '12345',
+        app_owner_account_login: 'owner',
+        app_owner_account_type: 'Organization',
+        bot_login: 'custom-app[bot]',
+        private_key_encrypted: {
+          scheme: 'github_custom_app_private_key',
+          version: 1 as const,
+          keyId: 'key-1',
+          ciphertext: {
+            encryptedData: 'ciphertext',
+            encryptedDEK: 'dek',
+            algorithm: 'rsa-aes-256-gcm' as const,
+            version: 1 as const,
+          },
+        },
+        private_key_fingerprint: 'c'.repeat(64),
+        status: 'active',
+        verified_at: new Date().toISOString(),
+      })
+      .returning({ id: github_custom_apps.id });
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'custom',
+        github_custom_app_id: app.id,
+        installation_id: installationId,
+        lifecycle_state: 'active',
+      })
+      .returning({ id: github_app_installations.id });
+    customFixtures.push({ canonicalId: canonical.id, appId: app.id });
+    const [row] = await db
+      .insert(platform_integrations)
+      .values({
+        platform: 'github',
+        integration_type: 'app',
+        integration_status: 'active',
+        platform_installation_id: installationId,
+        github_app_type: 'custom',
+        github_connection_role: 'agent_only',
+        github_installation_id: canonical.id,
+        owned_by_user_id: userId,
+        kilo_requester_user_id: userId,
+        repositories: repositories(indexes),
+      })
+      .returning({ id: platform_integrations.id });
+    integrationIds.push(row.id);
   }
 
   it('sweeps at most the bound and steps across the fleet in later runs', async () => {
@@ -159,5 +225,16 @@ describe('recoverMissedReviews slice selection against the database', () => {
 
     const summary = await recoverMissedReviews({ now: new Date('2026-11-09T12:00:00Z') });
     expect(summary.repositoriesConsidered).toBe(0);
+  });
+
+  it('excludes custom GitHub App repositories from the count and slice', async () => {
+    await insertIntegration({ repositories: repositories([0]) });
+    await insertCustomIntegration([1, 2]);
+
+    const summary = await recoverMissedReviews({ now: new Date('2026-11-09T12:00:00Z') });
+
+    expect(summary.repositoriesConsidered).toBe(1);
+    expect(summary.unaddressableRepositories).toBe(0);
+    expect(summary.integrationsUnavailable).toBe(0);
   });
 });

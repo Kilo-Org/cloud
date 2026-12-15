@@ -32,6 +32,7 @@ import {
   toGitHubRateLimitError,
 } from '@/lib/integrations/platforms/github/adapter';
 import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import { logCustomGitHubAppRefusal } from '@/lib/integrations/github/custom-app-telemetry';
 import {
   GITHUB_LISTING_BUDGET_MESSAGE,
   GitHubListingBudgetExceededError,
@@ -334,6 +335,7 @@ export async function listRepositories(
   ) {
     const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
     if (!appType) {
+      logCustomGitHubAppRefusal('github.list_repositories_custom_app_denied');
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'Custom GitHub Apps are not supported by this action',
@@ -428,6 +430,7 @@ export async function listBranches(
 
   const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
   if (!appType) {
+    logCustomGitHubAppRefusal('github.list_branches_custom_app_denied');
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'Custom GitHub Apps are not supported by this action',

@@ -122,6 +122,22 @@ describe('github-integration-helpers', () => {
       expect(result.repositories).toEqual([]);
     });
 
+    it('refuses a custom GitHub App integration as not configured for built-in listings', async () => {
+      mockGetIntegrationForOwner.mockResolvedValue(
+        buildIntegration({ github_app_type: 'custom', github_connection_role: 'agent_only' })
+      );
+
+      const { fetchGitHubRepositoriesForUser } = await import('./github-integration-helpers');
+      const result = await fetchGitHubRepositoriesForUser('user-123');
+
+      expect(result).toMatchObject({
+        integrationInstalled: false,
+        repositories: [],
+        unavailableReason: 'not_configured',
+      });
+      expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
+    });
+
     it('returns no repositories when the integration is suspended', async () => {
       mockGetIntegrationForOwner.mockResolvedValue(
         buildIntegration({
@@ -247,6 +263,59 @@ describe('github-integration-helpers', () => {
   });
 
   describe('fetchAllGitHubRepositoriesForOrganization', () => {
+    it('filters custom GitHub Apps before aggregating built-in repository listings', async () => {
+      mockGetIntegrationsByOrganization.mockResolvedValue([
+        buildIntegration({
+          id: 'custom-integration',
+          github_connection_role: 'agent_only',
+          github_app_type: 'custom',
+          repositories: [{ id: 2, name: 'secret', full_name: 'org/secret', private: true }],
+        }),
+        buildIntegration({
+          id: 'built-in-integration',
+          repositories: [{ id: 1, name: 'repo', full_name: 'org/repo', private: false }],
+        }),
+      ]);
+
+      const { fetchAllGitHubRepositoriesForOrganization } =
+        await import('./github-integration-helpers');
+      const result = await fetchAllGitHubRepositoriesForOrganization('org-123');
+
+      expect(result).toMatchObject({
+        integrationInstalled: true,
+        repositories: [
+          expect.objectContaining({
+            fullName: 'org/repo',
+            platformIntegrationId: 'built-in-integration',
+          }),
+        ],
+      });
+      expect(result.partial).toBeUndefined();
+      expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
+    });
+
+    it('treats a custom-only organization as having no built-in GitHub connection', async () => {
+      mockGetIntegrationsByOrganization.mockResolvedValue([
+        buildIntegration({
+          id: 'custom-integration',
+          github_connection_role: 'agent_only',
+          github_app_type: 'custom',
+          repositories: [{ id: 2, name: 'secret', full_name: 'org/secret', private: true }],
+        }),
+      ]);
+
+      const { fetchAllGitHubRepositoriesForOrganization } =
+        await import('./github-integration-helpers');
+      const result = await fetchAllGitHubRepositoriesForOrganization('org-123');
+
+      expect(result).toMatchObject({
+        integrationInstalled: false,
+        repositories: [],
+        errorMessage: 'No GitHub integration found for this organization',
+      });
+      expect(result.partial).toBeUndefined();
+    });
+
     it('excludes custom GitHub Apps from delegated Code Review repository listings', async () => {
       mockGetIntegrationsByOrganization.mockResolvedValue([
         buildIntegration({

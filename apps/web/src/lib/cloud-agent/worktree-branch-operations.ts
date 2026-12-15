@@ -177,9 +177,9 @@ async function resolveGitHubInstallation(
     };
   }
   if (owner.type === 'org') {
-    const integrations = (
-      await getIntegrationsByOrganization(owner.id, PLATFORM.GITHUB, 'agent')
-    ).filter(isPlatformIntegrationHealthy);
+    const integrations = (await getIntegrationsByOrganization(owner.id, PLATFORM.GITHUB, 'agent'))
+      .filter(row => resolveBuiltInGitHubAppType(row.github_app_type) !== null)
+      .filter(isPlatformIntegrationHealthy);
     if (integrations.length === 0) return null;
     const wanted = repositoryFullName.toLowerCase();
     const integration =

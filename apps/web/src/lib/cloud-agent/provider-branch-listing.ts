@@ -34,6 +34,7 @@ import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-erro
 import { fetchGitHubBranchHead } from '@/lib/cloud-agent/github-branch-ops';
 import { isGitHubRateLimitError } from '@/lib/integrations/platforms/github/adapter';
 import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import { logCustomGitHubAppRefusal } from '@/lib/integrations/github/custom-app-telemetry';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import {
   fetchGitLabBranchHead,
@@ -278,11 +279,9 @@ async function listOrganizationGitHubBranches(
   organizationId: string,
   repositoryFullName: string
 ): Promise<ProviderBranchListing> {
-  const integrations = await getIntegrationsByOrganization(
-    organizationId,
-    PLATFORM.GITHUB,
-    'agent'
-  );
+  const integrations = (
+    await getIntegrationsByOrganization(organizationId, PLATFORM.GITHUB, 'agent')
+  ).filter(integration => resolveBuiltInGitHubAppType(integration.github_app_type) !== null);
   const healthy = integrations.filter(isPlatformIntegrationHealthy);
   if (healthy.length === 0) {
     throw new TRPCError({
@@ -623,7 +622,14 @@ async function getGitHubBranchHead(
 ): Promise<ProviderBranchHead> {
   const call = async (integration: GitHubIntegrationRow): Promise<ProviderBranchHead> => {
     const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
-    if (!integration.platform_installation_id || !appType) {
+    if (!appType) {
+      logCustomGitHubAppRefusal('cloud_agent.github_branch_head_denied');
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Custom GitHub Apps are not supported by this action',
+      });
+    }
+    if (!integration.platform_installation_id) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'The GitHub installation for this repository is incomplete. Reconnect GitHub.',
@@ -669,9 +675,9 @@ async function getGitHubBranchHead(
   }
 
   if (owner.type === 'org') {
-    const integrations = (
-      await getIntegrationsByOrganization(owner.id, PLATFORM.GITHUB, 'agent')
-    ).filter(isPlatformIntegrationHealthy);
+    const integrations = (await getIntegrationsByOrganization(owner.id, PLATFORM.GITHUB, 'agent'))
+      .filter(integration => resolveBuiltInGitHubAppType(integration.github_app_type) !== null)
+      .filter(isPlatformIntegrationHealthy);
     if (integrations.length === 0) {
       throw new TRPCError({ code: 'NOT_FOUND', message: missingConnectionMessage('GitHub') });
     }

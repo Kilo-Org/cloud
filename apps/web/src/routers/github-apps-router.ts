@@ -57,6 +57,7 @@ import {
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/app-selector';
 import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import { logCustomGitHubAppRefusal } from '@/lib/integrations/github/custom-app-telemetry';
 import { requireNumericPlatformRepositories } from '@/lib/integrations/core/types';
 import { createGitHubUserAuthorizationState } from '@/lib/integrations/platforms/github/user-authorization-state';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
@@ -435,23 +436,20 @@ export const githubAppsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
-      const integrations = await githubAppsService.listIntegrations({
-        type: 'org',
-        id: input.organizationId,
-      });
+      const integrations = (
+        await githubAppsService.listIntegrations({
+          type: 'org',
+          id: input.organizationId,
+        })
+      ).filter(integration => resolveBuiltInGitHubAppType(integration.github_app_type) !== null);
       // A locally disconnected connection has already relinquished its slot:
       // it must not keep counting toward "this org already has an
       // installation" cardinality checks, or the org would be unable to add
       // or connect anything else after disconnecting.
       const activeIntegrationCount = integrations.filter(
-        integration =>
-          integration.github_app_type !== 'custom' && !integration.github_disconnected_at
+        integration => !integration.github_disconnected_at
       ).length;
-      const primaryId =
-        integrations.find(
-          integration =>
-            integration.github_app_type !== 'custom' && isPlatformIntegrationHealthy(integration)
-        )?.id ?? null;
+      const primaryId = integrations.find(isPlatformIntegrationHealthy)?.id ?? null;
       const canManageModel = canManageOrganizationBilling(role);
       const canManageConnections = canManageOrganization(role);
       const sharingApproved = canOrganizationCreateSharedGitHubConnection(input.organizationId);
@@ -996,6 +994,7 @@ export const githubAppsRouter = createTRPCRouter({
       const installationId = integration.platform_installation_id;
       const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
       if (!appType) {
+        logCustomGitHubAppRefusal('github.refresh_installation_custom_app_denied');
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Custom GitHub Apps are not supported by this action',

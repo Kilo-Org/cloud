@@ -45,6 +45,7 @@ import {
   type OpenPullRequest,
 } from '@/lib/integrations/platforms/github/adapter';
 import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import { builtInGitHubAppTypeCondition } from '@/lib/integrations/db/predicates';
 import { isGitHubRepositoryAccessBlockedError } from '@/lib/integrations/platforms/github/repository-access-blocked';
 import {
   isPlatformIntegrationHealthy,
@@ -221,6 +222,7 @@ function installedRepositoriesSql(): SQL {
     FROM ${platform_integrations}
     CROSS JOIN LATERAL jsonb_array_elements(${platform_integrations.repositories}) AS entry(repository)
     WHERE ${platform_integrations.platform} = ${PLATFORM.GITHUB}
+      AND ${builtInGitHubAppTypeCondition()}
       AND (${platformIntegrationHealthSql()})
       AND ${platform_integrations.platform_installation_id} IS NOT NULL
       AND jsonb_typeof(${platform_integrations.repositories}) = 'array'

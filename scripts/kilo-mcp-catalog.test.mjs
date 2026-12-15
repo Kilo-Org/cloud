@@ -440,7 +440,11 @@ function validate(workflow) {
     'preparation checkout'
   );
   assert.equal(prepareCheckout.env?.BLACKSMITH_VM_ID, '', 'preparation checkout stays mirror-free');
-  assert.equal(prepareCheckout.with?.['fetch-depth'], 2, 'preparation needs only HEAD and its parent');
+  assert.equal(
+    prepareCheckout.with?.['fetch-depth'],
+    2,
+    'preparation needs only HEAD and its parent'
+  );
   assert.equal(prepareCheckout.with?.filter, 'blob:none', 'preparation skips unrelated blobs');
   assert.equal(prepare.if, mergeGate, 'only main pushes prepare a catalog workspace');
   assert.equal(
@@ -787,7 +791,11 @@ function validate(workflow) {
     step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
   );
   assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '', 'index checkout stays mirror-free');
-  assert.equal(checkout?.with?.['fetch-depth'], 0, 'the history walk needs the full commit history');
+  assert.equal(
+    checkout?.with?.['fetch-depth'],
+    0,
+    'the history walk needs the full commit history'
+  );
   assert.equal(checkout.with.filter, 'blob:none', 'skip unrelated blobs, not history');
   assert.equal(
     indexJob['runs-on'],

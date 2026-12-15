@@ -1149,6 +1149,58 @@ describe('sandbox v1 workspace spec', () => {
     wrapper.close();
   });
 
+  it('attaches a chat to an existing AWS BYOC workspace without a placement conflict', async () => {
+    const workspaceSpec = spec({ mode: 'blank', ...ec2Placement });
+    const { stub, provider } = await adoptedStub(workspaceSpec);
+    const { wrapper } = await prepareToReady(stub, provider);
+    const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const sandboxId = 'ses-0123456789abcdef';
+    await runInDurableObject(stub, async instance => {
+      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+        userId: USER_ID,
+        kiloSessionId,
+      }));
+      Object.assign(instance, {
+        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+      });
+    });
+    const metadata = chatMetadata({
+      auth: { principal: { userId: USER_ID, orgId: null } } as never,
+      handle: {
+        row: {
+          worktreeId: WORKSPACE_ID,
+          userId: USER_ID,
+          orgId: null,
+          runtimeLocations: [],
+          gitUrl: null,
+          gitBranch: null,
+          deletionStartedAt: null,
+          deletionCompletedAt: null,
+          createdAt: '2026-12-10T00:00:00.000Z',
+          updatedAt: '2026-12-10T00:00:00.000Z',
+        },
+        control: {} as never,
+        status: 'running',
+        sandboxId: sandboxId as never,
+        runtime: null,
+        summaryUnavailable: false,
+      },
+      spec: workspaceSpec,
+      cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
+      kiloSessionId,
+      runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
+      model: 'kilo/test',
+    });
+    const registration = buildControlPlaneSessionRegistration(
+      metadata,
+      buildControlPlaneSandboxSelection(metadata, env as never, sandboxId as never)
+    );
+    await expect(stub.prepare(registration)).resolves.toMatchObject({ state: 'preparing' });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+    expect(frame).toMatchObject({ type: 'session.prepare', spec: { directory: DIRECTORY } });
+    wrapper.close();
+  });
+
   it('prepares a multi-repository environment under /workspace with its roots', async () => {
     const { stub, provider } = await adoptedStub({
       mode: 'environment',

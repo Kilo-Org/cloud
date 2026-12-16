@@ -24,9 +24,12 @@
 -- - Grants `SELECT` on top-level base and partitioned tables (`relkind IN ('r', 'p') AND NOT
 --   relispartition`) in `public`, EXCEPT an explicit denylist of all auth, session, passkey, OAuth,
 --   BYOK/BYOC, share-token, IP/fingerprint, credential, webhook, payment-instrument, export,
---   the 5 column-excluded tables (`kilocode_users`, `organizations`, `auto_top_up_configs`,
---   `cli_sessions_v2`, `anthropic_user_profile_deletions`), which receive explicit column-level
---   `SELECT` grants excluding sensitive columns. Child partitions receive no
+--   the column-excluded tables (`kilocode_users`, `organizations`, `auto_top_up_configs`,
+--   `cli_sessions_v2`, `anthropic_user_profile_deletions`, `stripe_early_fraud_warning_cases`,
+--   `stripe_dispute_cases`, `stripe_service_fee_assessments`, `impact_advocate_participants`,
+--   `impact_advocate_registration_attempts`, `impact_attribution_touches`, `user_affiliate_events`,
+--   `impact_advocate_reward_redemptions`, `impact_conversion_reports`), which receive explicit
+--   column-level `SELECT` grants excluding denylisted columns. Child partitions receive no
 --   direct grants (reads through granted parents inherit parent ACLs, and partitions of excluded
 --   parents such as `webhook_events_v2` stay unreadable even when queried directly).
 -- - Explicitly revokes both table-level AND column-level grants before re-granting so re-running
@@ -193,6 +196,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('web_browser_authorities'),
   ('web_browser_continuations'),
   ('web_session_signout_attempts'),
+  ('web_session_revoked_sessions'),
   ('uts_guided_subject_reservations'),
   ('auth_audit_logs'),
   ('stytch_fingerprints'),
@@ -290,6 +294,21 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('kilocode_users', 'signup_ip'),
   ('organizations', 'settings'),
   ('organizations', 'anthropic_user_profile_id'),
+  ('organizations', 'stripe_customer_id'),
+  ('stripe_early_fraud_warning_cases', 'stripe_customer_id'),
+  ('stripe_dispute_cases', 'stripe_customer_id'),
+  ('stripe_service_fee_assessments', 'stripe_customer_id'),
+  ('impact_advocate_participants', 'contact_email'),
+  ('impact_advocate_registration_attempts', 'opaque_cookie_value'),
+  ('impact_advocate_registration_attempts', 'request_payload'),
+  ('impact_advocate_registration_attempts', 'response_payload'),
+  ('impact_attribution_touches', 'opaque_tracking_value'),
+  ('user_affiliate_events', 'payload_json'),
+  ('impact_advocate_reward_redemptions', 'request_payload'),
+  ('impact_advocate_reward_redemptions', 'lookup_response_payload'),
+  ('impact_advocate_reward_redemptions', 'redeem_response_payload'),
+  ('impact_conversion_reports', 'request_payload'),
+  ('impact_conversion_reports', 'response_payload'),
   ('auto_top_up_configs', 'stripe_payment_method_id'),
   ('credit_transactions', 'stripe_payment_id'),
   ('security_analysis_queue', 'claim_token'),

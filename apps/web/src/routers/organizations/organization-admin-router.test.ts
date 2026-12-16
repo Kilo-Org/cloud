@@ -224,16 +224,15 @@ describe('organization admin router', () => {
         expect(bySession.get(otherOrgSession)).toBe(otherOrgPublicId);
         expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
           adminUser.id,
-          organization.id
+          organization.id,
+          { allSessions: true }
         );
         expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
           member.id,
-          organization.id
+          organization.id,
+          { allSessions: true }
         );
-        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
-          otherUser.id,
-          organization.id
-        );
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(2);
       } finally {
         await db
           .delete(cli_sessions_v2)

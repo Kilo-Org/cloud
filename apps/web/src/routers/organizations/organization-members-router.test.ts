@@ -2559,7 +2559,8 @@ describe('organizations members trpc router', () => {
       });
       expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
         testMemberUser.id,
-        testOrganization.id
+        testOrganization.id,
+        { allSessions: true }
       );
 
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
@@ -2593,7 +2594,8 @@ describe('organizations members trpc router', () => {
       expect(remainingMembership).toBeUndefined();
       expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
         user.id,
-        testOrganization.id
+        testOrganization.id,
+        { allSessions: true }
       );
     });
 

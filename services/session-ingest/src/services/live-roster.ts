@@ -1,5 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2, organizations } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { InterruptTarget } from '../types/tenant-roster';
@@ -187,15 +187,10 @@ export async function releaseLiveRoster(
   return released.length;
 }
 
-/**
- * Clear every claim a user still holds in one organization after a membership
- * removal. The web app already calls the invalidation route on that change; this
- * makes the loss atomic with it, so a remove/re-add inside the lease window
- * cannot revive the socket's pre-removal claim.
- */
+/** Fence pre-removal claims so re-adding a member cannot revive them within the lease window. */
 export async function clearLiveRosterOrganizationClaims(
   db: WorkerDb,
-  params: { kiloUserId: string; organizationId: string }
+  params: { kiloUserId: string; organizationId: string; allSessions?: true }
 ): Promise<number> {
   const cleared = await db
     .update(cli_sessions_v2)
@@ -207,7 +202,16 @@ export async function clearLiveRosterOrganizationClaims(
     .where(
       and(
         eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
-        eq(cli_sessions_v2.organization_id, params.organizationId),
+        or(
+          eq(cli_sessions_v2.organization_id, params.organizationId),
+          params.allSessions
+            ? sql`${cli_sessions_v2.organization_id} IN (
+                SELECT ${organizations.id}
+                FROM ${organizations}
+                WHERE ${eq(organizations.parent_organization_id, params.organizationId)}
+              )`
+            : undefined
+        ),
         sql`${cli_sessions_v2.live_roster_claim_incarnation} is not null`
       )
     )

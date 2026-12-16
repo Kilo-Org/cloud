@@ -9,6 +9,7 @@ import { type KiloSessionId, type RemoteModelOverride } from '@kilocode/cloud-ag
 
 import { EnvironmentSheet } from '@/components/agents/environment-sheet';
 import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-cloud-environment-row';
+import { PersonalCloudComputeNotice } from '@/components/agents/personal-cloud-compute-notice';
 import { NewSessionConfigureForm } from '@/components/agents/new-session-configure-form';
 import {
   isStoredRepoSelectionGone,
@@ -538,6 +539,24 @@ export function NewSessionScreenBody() {
     !isCloneEntry && isCloudTarget && environmentBlocksStart(environmentSelection);
   // `idle` is a form with no repository yet: the row would have nothing to say
   // and no picker to open, so it appears with the repository it describes.
+  // Only a personal account is told about compute billing, and only once the
+  // sandbox can be resolved: the repository and its environment are known.
+  // Bitbucket has no sandbox selection to read.
+  const computeNotice =
+    organizationId === undefined &&
+    !isCloneEntry &&
+    selectedRepository &&
+    selectedRepository.platform !== 'bitbucket' &&
+    !sessionEnvironment.isError &&
+    sessionEnvironment.environment !== undefined ? (
+      <PersonalCloudComputeNotice
+        sandbox={{
+          repositoryType: selectedRepository.platform,
+          repositoryFullName: selectedRepository.fullName,
+          environmentAllocation: sessionEnvironment.environment?.sandboxAllocation ?? null,
+        }}
+      />
+    ) : undefined;
   const environmentSection =
     isCloneEntry || environmentSelection.status === 'idle' ? undefined : (
       <NewSessionCloudEnvironmentRow
@@ -1555,6 +1574,7 @@ export function NewSessionScreenBody() {
         onOpenRepoDefaults={handleOpenRepoDefaults}
         accountSection={accountSection}
         environmentSection={environmentSection}
+        computeNotice={computeNotice}
         autoCommit={autoCommit}
         onAutoCommitChange={setAutoCommit}
         isStartDisabled={isStartDisabled}

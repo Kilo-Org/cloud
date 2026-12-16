@@ -16734,6 +16734,53 @@
     ],
     "searchBlob": "computeBilling.personalBillingMode Look up the signed-in user's billing mode for a Kilo-hosted container instance: shadow (usage is metered but not charged yet) or paid (usage is charged). computebilling personalbillingmode instance instance"
   },
+  "computeBilling.personalLaunchBillingMode": {
+    "path": "computeBilling.personalLaunchBillingMode",
+    "kind": "query",
+    "summary": "Look up the signed-in user's billing mode for the sandbox a new personal Cloud Agent session in a repository would start in: shadow (metered, not charged yet), paid (charged), or null when Kilo does not meter that sandbox.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "repositoryType": {
+          "type": "string",
+          "enum": [
+            "github",
+            "gitlab"
+          ]
+        },
+        "repositoryFullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "environmentAllocation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "repositoryType",
+        "repositoryFullName",
+        "environmentAllocation"
+      ]
+    },
+    "tags": [
+      "computebilling",
+      "personallaunchbillingmode",
+      "repositorytype",
+      "repositoryfullname",
+      "environmentallocation"
+    ],
+    "searchBlob": "computeBilling.personalLaunchBillingMode Look up the signed-in user's billing mode for the sandbox a new personal Cloud Agent session in a repository would start in: shadow (metered, not charged yet), paid (charged), or null when Kilo does not meter that sandbox. computebilling personallaunchbillingmode repositorytype repositoryfullname environmentallocation repositoryType repositoryFullName environmentAllocation"
+  },
   "computeBilling.rates": {
     "path": "computeBilling.rates",
     "kind": "query",

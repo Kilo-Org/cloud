@@ -97,6 +97,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentProfiles.updateMcp': 'kilo-api:agent-profiles.write',
   'agentProfiles.updateSkill': 'kilo-api:agent-profiles.write',
   // kilo-api:billing.read
+  'computeBilling.personalLaunchBillingMode': 'kilo-api:billing.read',
   'computeBilling.rates': 'kilo-api:billing.read',
   'computeBilling.sessionCharges': 'kilo-api:billing.read',
   'credits.getMobileStoreProducts': 'kilo-api:billing.read',

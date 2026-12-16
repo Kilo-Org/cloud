@@ -74,6 +74,12 @@ type NewSessionProfileOverrideProps = {
    * repository. Cloud-only, like the repository section it follows.
    */
   environmentSection?: React.ReactNode;
+  /**
+   * The compute billing notice of a personal cloud session, under Run on. The
+   * body builds it once it knows the sandbox; a remote target runs no cloud
+   * compute, so it is never drawn there.
+   */
+  computeNotice?: React.ReactNode;
 };
 
 /**
@@ -156,6 +162,7 @@ export function NewSessionConfigureForm({
   onOpenRepoDefaults,
   accountSection,
   environmentSection,
+  computeNotice,
   autoCommit,
   onAutoCommitChange,
   isSpawningRemote,
@@ -332,6 +339,7 @@ export function NewSessionConfigureForm({
           pendingComputer={pendingComputer}
           disabled={isStarting}
         />
+        {isRemote ? null : computeNotice}
       </View>
 
       {isRemote ? (

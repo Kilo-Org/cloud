@@ -2402,7 +2402,7 @@ describe('revokeAllDirectoryMemberships', () => {
     const authorityEnv = {
       UTS_WEB_AUTHORITY_SCRUB: 'on',
       UTS_WEB_AUTHORITY_OUTBOX: 'on',
-      UTS_WEB_ACCOUNT_COPY: 'off',
+      UTS_BROWSER_SESSIONS: 'off',
     };
 
     async function offboardTwoSiblings() {

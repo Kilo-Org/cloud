@@ -552,9 +552,7 @@ test('an unconfirmed initial-binding rollback keeps the pepper and every cookie 
 
 test('a rollback initial binding always confirms UTS, even with the account copy off', async () => {
   const savedSessions = process.env.UTS_BROWSER_SESSIONS;
-  const savedCopy = process.env.UTS_WEB_ACCOUNT_COPY;
   delete process.env.UTS_BROWSER_SESSIONS;
-  delete process.env.UTS_WEB_ACCOUNT_COPY;
   try {
     mockSwitchOff = true;
     const legacy =
@@ -596,8 +594,6 @@ test('a rollback initial binding always confirms UTS, even with the account copy
   } finally {
     if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
     else process.env.UTS_BROWSER_SESSIONS = savedSessions;
-    if (savedCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-    else process.env.UTS_WEB_ACCOUNT_COPY = savedCopy;
   }
 });
 

@@ -6,6 +6,7 @@ import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { sendNewSignInMethodEmail } from '@kilocode/web-shared/lib/email';
 import {
   accountHasVerifiedPrimaryAddress,
@@ -90,6 +91,7 @@ afterEach(async () => {
     .where(inArray(user_auth_provider.kilo_user_id, createdUserIds));
   // A completed link sends a security notice, which claims its key under the user.
   await deleteTransactionalEmailLogForUsers(createdUserIds);
+  await clearUtsCopyFixtures(createdUserIds);
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
   createdUserIds.length = 0;
 });
@@ -192,7 +194,7 @@ describe('pending auth link attach rule', () => {
   it('persists an authenticated staged proof only after the right account finishes linking', async () => {
     const flags = jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'on',
+      UTS_BROWSER_SESSIONS: 'on',
       UTS_ACCOUNT_IMPORT_LAZY: 'off',
     });
     try {

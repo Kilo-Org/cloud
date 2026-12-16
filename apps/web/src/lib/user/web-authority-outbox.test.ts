@@ -29,7 +29,6 @@ import { blockUser } from './block';
 
 const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
 const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
-const copy = process.env.UTS_WEB_ACCOUNT_COPY;
 const browserSessions = process.env.UTS_BROWSER_SESSIONS;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
@@ -43,7 +42,6 @@ async function insertTestUser() {
 
 beforeEach(() => {
   process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_ACCOUNT_COPY = 'off';
   process.env.UTS_BROWSER_SESSIONS = 'off';
 });
 
@@ -52,8 +50,6 @@ afterEach(async () => {
   else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
   if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
   else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
-  if (copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-  else process.env.UTS_WEB_ACCOUNT_COPY = copy;
   if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = browserSessions;
   const ids = fixtureIds.splice(0);
@@ -570,7 +566,7 @@ describe('Web lifecycle authority outbox', () => {
 
   it('requires the writer fence for copy-mode writers while holds may prepare', async () => {
     delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
     try {
       const user = await insertTestUser();

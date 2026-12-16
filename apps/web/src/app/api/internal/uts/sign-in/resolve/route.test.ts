@@ -99,7 +99,6 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
 
 const users: string[] = [];
 const organizationIds: string[] = [];
-const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
 const initialRoleFree = process.env.UTS_WEB_MIRROR_ROLE_FREE;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const admission = jest.mocked(verifyInternalServiceCall);
@@ -129,7 +128,7 @@ const call = (
   );
 
 beforeEach(() => {
-  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
   admission.mockReset().mockResolvedValue({ ok: true, deployment });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
@@ -160,8 +159,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (initialSwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-  else process.env.UTS_WEB_ACCOUNT_COPY = initialSwitch;
   if (initialRoleFree === undefined) delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
   else process.env.UTS_WEB_MIRROR_ROLE_FREE = initialRoleFree;
   if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
@@ -1437,7 +1434,6 @@ it('requires service authorization and enables exact copy at browser cutover', a
     response: new Response(null, { status: 403 }),
   });
   expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(403);
-  delete process.env.UTS_WEB_ACCOUNT_COPY;
   process.env.UTS_BROWSER_SESSIONS = 'off';
   expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(404);
   expect(mockSend).not.toHaveBeenCalled();

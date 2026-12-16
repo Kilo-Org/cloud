@@ -212,7 +212,6 @@ beforeEach(() => {
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
-  // The deployment still serves UTS, so the account-import receipts are recorded as before.
   delete process.env.UTS_BROWSER_SESSIONS;
 });
 afterEach(() => {
@@ -1476,7 +1475,7 @@ describe('sign-in audit rows', () => {
   }
 
   it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
-    process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
     const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
     const subject = randomUUID();

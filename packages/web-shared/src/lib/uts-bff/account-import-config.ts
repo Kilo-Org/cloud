@@ -7,7 +7,7 @@ export type UtsImportScope = { mode: 'all' } | { mode: 'canary'; userId: string 
 export function webAccountCopyEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  return env.UTS_WEB_ACCOUNT_COPY === 'on' || utsBrowserSessionEnvironment(env) !== null;
+  return utsBrowserSessionEnvironment(env) !== null;
 }
 
 export function getWebCopyRpId(): string {

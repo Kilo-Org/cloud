@@ -44,7 +44,7 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_WEB_ACCOUNT_COPY: 'on',
+    UTS_BROWSER_SESSIONS: 'on',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });

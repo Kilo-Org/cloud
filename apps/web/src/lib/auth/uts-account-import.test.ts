@@ -11,6 +11,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
 import { cleanupExpiredPendingAuthLinks } from './pending-link';
 import {
@@ -49,9 +50,8 @@ beforeEach(() => {
     VERCEL_ENV: 'development',
     VERCEL_TARGET_ENV: 'development',
     VERCEL: undefined,
-    UTS_BROWSER_SESSIONS: 'off',
+    UTS_BROWSER_SESSIONS: 'on',
     UTS_ACCOUNT_IMPORT_LAZY: undefined,
-    UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'on',
     UTS_ACCOUNT_IMPORT_SCRUB: 'on',
   });
 });
@@ -168,8 +168,8 @@ it('does not attest a Google mailbox from another OIDC issuer', async () => {
   expect(result).toEqual({ observedAt: expect.any(String) });
 });
 
-it('does not fetch provider proof or run accepted work when the flags are absent', async () => {
-  delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
+it('skips proof and accepted work without browser sessions or lazy import', async () => {
+  delete process.env.UTS_BROWSER_SESSIONS;
   const read = jest.fn(async () => [primary]);
   const observation = jest.fn(async () => undefined);
   await expect(
@@ -234,13 +234,14 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
     });
     expect(sibling?.uts_import_proof).toEqual(siblingProof);
   } finally {
+    await clearUtsCopyFixtures([user.id]);
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
 
 it('enqueues without reading OAuth proof only when the scrub gate is on', async () => {
-  delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
+  delete process.env.UTS_BROWSER_SESSIONS;
   process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
   const user = await insertTestUser();
   const observation = jest.fn(async () => ({ observedAt: new Date().toISOString() }));
@@ -257,9 +258,7 @@ it('enqueues without reading OAuth proof only when the scrub gate is on', async 
     expect(observation).not.toHaveBeenCalled();
     expect(await readQueue()).toMatchObject({ status: 'pending' });
   } finally {
-    await db
-      .delete(uts_account_import_outbox)
-      .where(eq(uts_account_import_outbox.user_id, user.id));
+    await clearUtsCopyFixtures([user.id]);
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
@@ -298,9 +297,7 @@ it('enqueues accepted sign-in independently and consumes a later observation aft
     ).toBeUndefined();
   } finally {
     await db.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.id, id));
-    await db
-      .delete(uts_account_import_outbox)
-      .where(eq(uts_account_import_outbox.user_id, user.id));
+    await clearUtsCopyFixtures([user.id]);
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
@@ -403,9 +400,7 @@ it('keeps proof and accepted settlement available when their joined transaction 
     expect(await getHandoff()).toBeUndefined();
   } finally {
     await db.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.id, id));
-    await db
-      .delete(uts_account_import_outbox)
-      .where(eq(uts_account_import_outbox.user_id, user.id));
+    await clearUtsCopyFixtures([user.id]);
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
@@ -498,7 +493,7 @@ it.each([false, true])(
         email: mailbox,
         avatar_url: '',
       });
-      delete process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF;
+      delete process.env.UTS_BROWSER_SESSIONS;
       delete process.env.UTS_ACCOUNT_IMPORT_LAZY;
       expect(await loadUtsAccountSnapshot(user.id)).toEqual({
         outcome: 'unsupported_snapshot',
@@ -521,7 +516,7 @@ it.each([false, true])(
         await db.query.uts_account_import_outbox.findFirst({
           where: eq(uts_account_import_outbox.user_id, user.id),
         })
-      ).toMatchObject({ status: imported ? 'completed' : 'pending' });
+      ).toMatchObject({ status: 'pending' });
       if (!correction) throw Error('Missing exact correction obligation');
       if (imported) {
         await db
@@ -563,9 +558,7 @@ it.each([false, true])(
       await db
         .delete(uts_auth_import_handoffs)
         .where(eq(uts_auth_import_handoffs.user_id, user.id));
-      await db
-        .delete(uts_account_import_outbox)
-        .where(eq(uts_account_import_outbox.user_id, user.id));
+      await clearUtsCopyFixtures([user.id]);
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     }
@@ -673,9 +666,7 @@ it.each([1, 33])(
       });
     } finally {
       await db.delete(uts_auth_import_handoffs).where(inArray(uts_auth_import_handoffs.id, ids));
-      await db
-        .delete(uts_account_import_outbox)
-        .where(eq(uts_account_import_outbox.user_id, user.id));
+      await clearUtsCopyFixtures([user.id]);
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     }

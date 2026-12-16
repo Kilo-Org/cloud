@@ -13,7 +13,6 @@ import crypto from 'node:crypto';
 import * as Sentry from '@sentry/nextjs';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -80,21 +79,17 @@ async function pollLegacy(
       return NextResponse.json({ status: 'pending' }, { status: 202 });
 
     case 'approved':
-      // The poll consumed the request and minted its 30-day key before this response exists.
-      return withCredentialIssuanceReceipt(
-        NextResponse.json(
-          {
-            status: 'approved',
-            token: result.token,
-            userId: result.userId,
-            userEmail: result.userEmail,
-            requestingClient: result.requestingClient ?? null,
-            clientConfirmed: result.clientConfirmed === true,
-            ...(result.pendingLink ? { pendingLink: result.pendingLink } : {}),
-          },
-          { status: 200, headers: { 'Cache-Control': 'no-store' } }
-        ),
-        { route: 'device_auth_codes', returnedRefresh: false }
+      return NextResponse.json(
+        {
+          status: 'approved',
+          token: result.token,
+          userId: result.userId,
+          userEmail: result.userEmail,
+          requestingClient: result.requestingClient ?? null,
+          clientConfirmed: result.clientConfirmed === true,
+          ...(result.pendingLink ? { pendingLink: result.pendingLink } : {}),
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
       );
 
     case 'denied':

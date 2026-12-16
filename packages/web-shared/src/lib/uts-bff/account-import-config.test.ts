@@ -7,9 +7,8 @@ const production = {
   VERCEL_TARGET_ENV: 'production',
 };
 
-it('cannot serve the production browser cutover without enabling copy, but can copy before cutover', () => {
+it('enables copy only where Web serves UTS browser sessions', () => {
   expect(webAccountCopyEnabled(production)).toBe(false);
-  expect(webAccountCopyEnabled({ ...production, UTS_WEB_ACCOUNT_COPY: 'on' })).toBe(true);
   expect(webAccountCopyEnabled({ ...production, UTS_BROWSER_SESSIONS: 'on' })).toBe(true);
   expect(
     webAccountCopyEnabled({

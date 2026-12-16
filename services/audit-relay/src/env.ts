@@ -32,8 +32,6 @@ export type Env = SecretsEnv & {
    * floor, and the raised floor persists in Durable Object storage.
    */
   AUDIT_LEGACY_FLOOR_OVERRIDES?: string;
-  CREDENTIAL_ISSUANCE_RECEIPTS?: string;
-  CREDENTIAL_ISSUANCE_WEB_QUEUE?: Pick<Queue<Uint8Array>, 'send'>;
 };
 
 /** The jurisdictions an audit Durable Object namespace can be opened in. */

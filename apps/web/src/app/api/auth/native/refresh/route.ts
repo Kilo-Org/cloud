@@ -3,7 +3,6 @@ import * as z from 'zod';
 import { rotateRefreshToken } from '@/lib/auth/device-sessions';
 import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
-import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
@@ -55,16 +54,12 @@ export const POST = withRestTiming('/api/auth/native/refresh', async (request: R
     return NextResponse.json({ error: result.error }, { status: 401 });
   }
 
-  // The rotation committed and signed the new pair before this response exists.
-  return withCredentialIssuanceReceipt(
-    NextResponse.json(
-      {
-        token: result.token,
-        refreshToken: result.refreshToken,
-        expiresIn: result.expiresIn,
-      },
-      { status: 200 }
-    ),
-    { route: 'native_refresh', returnedRefresh: true }
+  return NextResponse.json(
+    {
+      token: result.token,
+      refreshToken: result.refreshToken,
+      expiresIn: result.expiresIn,
+    },
+    { status: 200 }
   );
 });

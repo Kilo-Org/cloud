@@ -74,19 +74,25 @@ Once direct writes begin, roll forward rather than rollback to the old ordered c
 
 ## Credential issuance receipts
 
-The relay accepts `ai.kilo.user_credential.issued` only from its dedicated C4 queues. It checks the exact producer and deployment, source, stream, system actor, and bounded receipt labels. Web can submit an encoded audit batch to `POST /v1/credential-issuance/batches` using `Content-Type: application/gzip` and a Web STS service token for audience `audit-relay` and scope `audit-relay:credential-issuance.publish`. HTTP 202 proves only queue acceptance. The sender keeps its durable outbox rows pending until acceptance, with the same event UUIDs on retry. Web ingress rebuilds the queue message after validation, and R2 stores only the validated receipts' canonical JSON in gzip. A refused C4 delivery retains only refusal metadata, including when a malformed batch carries a C4 marker on a legacy queue.
+The relay accepts `ai.kilo.user_credential.issued` only from its dedicated C4
+queues. It checks the exact producer and deployment, source, stream, system actor, and bounded
+receipt labels. R2 stores only the validated receipts' canonical JSON in gzip. Refused C4
+deliveries retain only refusal metadata.
 
 | Relay deployment | Queue name stem (append `-web` or `-uts` before the suffix) | Suffix | Receipt environment |
 |---|---|---|---|
 | Production | `kilo-audit-credential-issuance` | — | `production` |
 | Local | `kilo-audit-credential-issuance` | `-local` | `development` |
 
-Each queue has its own `-dlq`. The stream is `credential-issuance:<environment>:<producer>`; the event source is `kilo:credential-issuance:<environment>`. Neither the STS nor the existing UTS audit queue carries these receipts. The relay alone binds `CREDENTIAL_ISSUANCE_WEB_QUEUE`; no UTS sender is enrolled here.
+Each queue has its own `-dlq`. The stream is `credential-issuance:<environment>:<producer>`;
+the event source is `kilo:credential-issuance:<environment>`. Neither the STS nor the existing UTS
+audit queue carries these receipts.
 
-`CREDENTIAL_ISSUANCE_RECEIPTS` defaults to `false` in every manifest environment. Hosted queues and sender grants are not configured by this change. To enroll a producer in a separate reviewed rollout, provision the exact primary queue and DLQ first. Add that pair as consumers to its relay environment, with the same settings as that environment's existing UTS audit queue and DLQ. For Web only, add `CREDENTIAL_ISSUANCE_WEB_QUEUE` pointing to the Web primary and grant the publish scope only to the exact Web workload and attested Vercel environment (not generic preview); verify denial before enabling ingress. For UTS, authorize only its exact named deployment to send to its own primary. Keep the existing archive and hot-copy bindings pinned.
-
-Reconcile the outbox high-water mark and exact sequence coverage in R2, and the event UUID sets after hot-copy deduplication. A replay of the same batch is one immutable archive object; the hot copy is at-least-once and must be deduplicated on the original event `id`. A hole scan alone cannot prove a missing tail. On rollback, pause the affected outbox enrollment and close Web admission if affected; keep the existing consumers, DLQs and archive intact to drain accepted receipts.
-
+Reconcile the outbox high-water mark and exact sequence coverage in R2, and the event UUID sets
+after hot-copy deduplication. A replay of the same batch is one immutable archive object; the hot copy is
+at-least-once and must be deduplicated on the original event `id`. A hole scan alone cannot prove a
+missing tail. On rollback, pause the affected producer; keep the existing consumers, DLQs and
+archive intact to drain accepted receipts.
 ## Production paging rollback
 
 Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)

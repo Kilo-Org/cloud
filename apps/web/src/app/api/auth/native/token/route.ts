@@ -62,7 +62,6 @@ import {
   revokeDeviceSession,
   type DeviceSessionClaim,
 } from '@/lib/auth/device-sessions';
-import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import {
   checkNativeTokenUserRateLimit,
   isNativeTokenAddressRateLimited,
@@ -489,29 +488,21 @@ async function deliverNativeSignIn(params: {
       { deviceSessionId: session.sessionId },
       { expiresIn: TOKEN_EXPIRY.thirtyDays, secret: await params.signingSecret }
     );
-    // The session is committed and the 30-day key signed before this response exists.
-    return withCredentialIssuanceReceipt(
-      NextResponse.json(
-        { token, created, ...(pendingLink ? { pendingLink } : {}) },
-        { status: 200 }
-      ),
-      { route: 'native_token', returnedRefresh: false }
+    return NextResponse.json(
+      { token, created, ...(pendingLink ? { pendingLink } : {}) },
+      { status: 200 }
     );
   }
 
-  // The session and its signed pair are committed before this response exists.
-  return withCredentialIssuanceReceipt(
-    NextResponse.json(
-      {
-        token: session.credentials.token,
-        refreshToken: session.credentials.refreshToken,
-        expiresIn: session.credentials.expiresIn,
-        created,
-        ...(pendingLink ? { pendingLink } : {}),
-      },
-      { status: 200 }
-    ),
-    { route: 'native_token', returnedRefresh: true }
+  return NextResponse.json(
+    {
+      token: session.credentials.token,
+      refreshToken: session.credentials.refreshToken,
+      expiresIn: session.credentials.expiresIn,
+      created,
+      ...(pendingLink ? { pendingLink } : {}),
+    },
+    { status: 200 }
   );
 }
 

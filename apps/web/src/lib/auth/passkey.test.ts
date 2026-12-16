@@ -221,7 +221,7 @@ describe('passkey', () => {
     it('captures enrollment and exact removal without keeping an aborted removal', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       try {
         const authenticator = createTestAuthenticator();

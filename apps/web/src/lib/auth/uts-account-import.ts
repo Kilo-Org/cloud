@@ -102,10 +102,7 @@ export function verifiedGitHubPrimary(payload: unknown): string | null {
 }
 
 function readProofEnabled(): boolean {
-  return (
-    (webAccountCopyEnabled() || process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF === 'on') &&
-    utsBrowserSessionServingEnvironment() !== null
-  );
+  return webAccountCopyEnabled();
 }
 
 type Receipt = {

@@ -233,8 +233,8 @@ describe('admin.utsRecovery.clear', () => {
   );
 
   it("clears through UTS with the caller's operation id and the snapshot version", async () => {
-    const previousCopy = process.env.UTS_WEB_ACCOUNT_COPY;
-    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    const previousCopy = process.env.UTS_BROWSER_SESSIONS;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     try {
       await withEnforcedAdminNetwork(() =>
         withAdminStepUpEnabled(async () => {
@@ -264,8 +264,8 @@ describe('admin.utsRecovery.clear', () => {
         })
       );
     } finally {
-      if (previousCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-      else process.env.UTS_WEB_ACCOUNT_COPY = previousCopy;
+      if (previousCopy === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = previousCopy;
     }
   });
 

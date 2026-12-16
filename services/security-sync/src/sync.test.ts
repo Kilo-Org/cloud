@@ -1388,7 +1388,17 @@ describe('owner sync lease', () => {
         owner: { organizationId: 'org-egress' },
         runId: 'run-egress-missing',
         githubEgress: () =>
-          gitHubEgressFetchForOrganization({ GITHUB_EGRESS_ORG_IDS: 'org-egress' }, 'org-egress'),
+          gitHubEgressFetchForOrganization(
+            {},
+            {
+              select: () => ({
+                from: () => ({
+                  where: () => ({ limit: async () => [{ enabled: true }] }),
+                }),
+              }),
+            } as unknown as Parameters<typeof gitHubEgressFetchForOrganization>[1],
+            'org-egress'
+          ),
       })
     ).rejects.toThrow('STS');
 

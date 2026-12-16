@@ -20,8 +20,8 @@
 #
 # Over the same binding it mints the two GitHub egress service tokens. They route only the
 # installation-token mint, the installation lookups, the task-resource REST and GraphQL reads, the
-# installation repository list and the legacy repository check, and only for an organization listed
-# in GITHUB_EGRESS_ORG_IDS. The routes that carry the App client secret stay direct.
+# installation repository list and the legacy repository check, and only for an organization with
+# the GitHub egress admin setting enabled. The routes that carry the App client secret stay direct.
 workload: git-token-service
 environments:
   - production

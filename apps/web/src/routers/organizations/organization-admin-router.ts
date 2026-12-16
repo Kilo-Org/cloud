@@ -206,6 +206,10 @@ const UpdateAllowNonSsoSignInMethodsInputSchema = z.object({
   organizationId: z.uuid(),
   allow_non_sso_sign_in_methods: z.boolean(),
 });
+const UpdateGitHubEgressEnabledInputSchema = z.object({
+  organizationId: z.uuid(),
+  github_egress_enabled: z.boolean(),
+});
 
 const AdminOrganizationDetailsSchema = z.object({
   id: z.string(),
@@ -836,6 +840,47 @@ export const organizationAdminRouter = createTRPCRouter({
         metadata: {
           previousSuppressTrialMessaging,
           suppressTrialMessaging: suppress_trial_messaging,
+        },
+      });
+
+      return successResult();
+    }),
+
+  updateGitHubEgressEnabled: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.github_egress.set'] } })
+    .input(UpdateGitHubEgressEnabledInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
+      const { organizationId, github_egress_enabled } = input;
+      const previousGitHubEgressEnabled = await db.transaction(async tx => {
+        const [organization] = await tx
+          .select({
+            previous: sql<boolean | null>`${organizations.settings}->'github_egress_enabled'`,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .for('update');
+        if (!organization) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+        }
+
+        await tx
+          .update(organizations)
+          .set({
+            settings: sql`${organizations.settings} || ${JSON.stringify({ github_egress_enabled })}::jsonb`,
+          })
+          .where(eq(organizations.id, organizationId));
+
+        return organization.previous;
+      });
+
+      await recordAdminAction(ctx, {
+        action: 'organization.github_egress.set',
+        target: organizationActionTarget(organizationId),
+        message: github_egress_enabled ? 'Enabled GitHub Egress' : 'Disabled GitHub Egress',
+        metadata: {
+          previousGitHubEgressEnabled,
+          githubEgressEnabled: github_egress_enabled,
         },
       });
 

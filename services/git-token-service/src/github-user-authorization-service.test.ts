@@ -383,7 +383,6 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await makeService({
-      GITHUB_EGRESS_ORG_IDS: '11111111-1111-4111-8111-11111111111a',
       GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
     }).selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
 

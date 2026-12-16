@@ -3,8 +3,8 @@
 # web:security-notifications.dispatch token over `STS`; it reads no runtime secret.
 #
 # Over the same binding it mints the two GitHub egress service tokens. The Dependabot alert reads
-# and dismissals use them only for an organization in GITHUB_EGRESS_ORG_IDS; a user-owned job
-# stays direct.
+# and dismissals use them only for an organization with the GitHub egress admin setting enabled;
+# a user-owned job stays direct.
 workload: cloudflare-security-sync
 environments:
   - production

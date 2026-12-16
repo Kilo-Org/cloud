@@ -1383,6 +1383,7 @@ async function launchAttempt(params: {
   if (params.finding.provider_repository_id) {
     const resolved = await resolveFindingRepository({
       env: params.env,
+      db: params.db,
       providerRepositoryId: params.finding.provider_repository_id,
       userId: params.actor.id,
       orgId: params.owner.type === 'org' ? params.owner.id : undefined,
@@ -1824,6 +1825,7 @@ async function getGitHubRepositoryForAttempt(params: {
   if (finding.providerRepositoryId) {
     const resolved = await resolveFindingRepository({
       env: params.env,
+      db: params.db,
       providerRepositoryId: finding.providerRepositoryId,
       userId: actor.id,
       orgId,
@@ -1835,7 +1837,7 @@ async function getGitHubRepositoryForAttempt(params: {
           repoFullName: resolved.fullName,
           apiPath: `repositories/${finding.providerRepositoryId}`,
           repositoryId: Number(finding.providerRepositoryId),
-          githubFetch: gitHubEgressFetchForOrganization(params.env, orgId),
+          githubFetch: resolved.githubFetch,
         }
       : null;
   }
@@ -1852,7 +1854,7 @@ async function getGitHubRepositoryForAttempt(params: {
         repoFullName: params.attempt.repo_full_name,
         apiPath: `repos/${params.attempt.repo_full_name}`,
         repositoryId: null,
-        githubFetch: gitHubEgressFetchForOrganization(params.env, orgId),
+        githubFetch: await gitHubEgressFetchForOrganization(params.env, params.db, orgId),
       }
     : null;
 }

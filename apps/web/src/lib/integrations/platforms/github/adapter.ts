@@ -39,10 +39,10 @@ import {
 export type { GitHubAppType } from './app-selector';
 
 /**
- * The installation's Octokit client. An installation-token call for an organization enrolled in
- * `GITHUB_EGRESS_ORG_IDS` goes through the shared egress; every other installation keeps the
- * direct path. An enrolled installation with no usable egress configuration throws here, before
- * any GitHub request, and never falls back to the direct transport.
+ * The installation's Octokit client. An installation-token call for an organization with the
+ * GitHub egress admin setting enabled goes through the shared egress; every other installation
+ * keeps the direct path. An enabled installation with no usable egress configuration throws
+ * here, before any GitHub request, and never falls back to the direct transport.
  */
 async function installationOctokit(installationId: string, token: string): Promise<Octokit> {
   return createGitHubOctokit({

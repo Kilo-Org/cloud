@@ -385,6 +385,20 @@ export function useUpdateKiloEncrypt() {
   );
 }
 
+export function useUpdateGitHubEgressEnabled() {
+  const trpc = useTRPC();
+  const invalidate = useInvalidateAllOrganizationData();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.admin.updateGitHubEgressEnabled.mutationOptions({
+      onSuccess: () => {
+        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+        void invalidate();
+      },
+    })
+  );
+}
+
 export function useUpdateAllowNonSsoSignInMethods() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();

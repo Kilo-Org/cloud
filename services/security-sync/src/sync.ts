@@ -2270,7 +2270,7 @@ export async function syncOwner(params: {
    * Resolves the job's installation-token GitHub route. Called only in a repository sync, at the
    * first GitHub read, so a disabled or stale no-op never needs egress configuration.
    */
-  githubEgress?: () => GitHubEgressFetch | null;
+  githubEgress?: () => Promise<GitHubEgressFetch | null>;
 }): Promise<SyncResult> {
   const { db: database, gitTokenService, owner, runId, actor, repoFullName } = params;
   const trigger = params.trigger ?? 'scheduled';
@@ -2822,7 +2822,7 @@ async function syncRepo(params: {
   notificationRecipientUserIds: string[];
   autoAnalysisEnabledAt: string | null;
   /** Resolves this repository's installation-token GitHub route at the first read. */
-  githubEgress?: () => GitHubEgressFetch | null;
+  githubEgress?: () => Promise<GitHubEgressFetch | null>;
 }): Promise<SyncResult> {
   const {
     db: database,
@@ -2898,7 +2898,7 @@ async function syncRepo(params: {
   }
   const result = createEmptySyncResult();
 
-  const githubEgress = params.githubEgress?.() ?? null;
+  const githubEgress = (await params.githubEgress?.()) ?? null;
   const fetchResult = await fetchAllDependabotAlerts(
     token,
     repositoryId,

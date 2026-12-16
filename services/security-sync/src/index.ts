@@ -581,7 +581,7 @@ async function processSecurityDismissMessage(
     gitTokenService: env.GIT_TOKEN_SERVICE,
     message: parsed.data,
     githubEgress: () =>
-      gitHubEgressFetchForOrganization(env, parsed.data.owner.organizationId ?? null),
+      gitHubEgressFetchForOrganization(env, db, parsed.data.owner.organizationId ?? null),
   });
   const terminal = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
@@ -690,6 +690,7 @@ async function processSecuritySyncMessage(
     githubEgress: () =>
       gitHubEgressFetchForOrganization(
         env,
+        db,
         'organizationId' in owner ? owner.organizationId : null
       ),
   });

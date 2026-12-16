@@ -9,6 +9,7 @@ import {
   useOrganizationWithMembers,
   useUpdateSuppressTrialMessaging,
   useUpdateKiloEncrypt,
+  useUpdateGitHubEgressEnabled,
   useUpdateAllowNonSsoSignInMethods,
 } from '@/app/api/organizations/hooks';
 import type { OrganizationWithMembersResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -184,6 +185,7 @@ function Inner(props: InnerProps) {
   const updateCompanyDomain = useUpdateCompanyDomain();
   const updateSuppressTrialMessaging = useUpdateSuppressTrialMessaging();
   const updateKiloEncrypt = useUpdateKiloEncrypt();
+  const updateGitHubEgressEnabled = useUpdateGitHubEgressEnabled();
   const updateAllowNonSsoSignInMethods = useUpdateAllowNonSsoSignInMethods();
 
   const expiringCreditGroups = useExpiringCredits(id);
@@ -305,6 +307,17 @@ function Inner(props: InnerProps) {
       });
     } catch (error) {
       console.error('Failed to toggle AI Guardrails:', error);
+    }
+  };
+
+  const handleGitHubEgressEnabledToggle = async () => {
+    try {
+      await updateGitHubEgressEnabled.mutateAsync({
+        organizationId: id,
+        github_egress_enabled: !info.settings?.github_egress_enabled,
+      });
+    } catch (error) {
+      console.error('Failed to toggle GitHub Egress:', error);
     }
   };
 
@@ -574,6 +587,23 @@ function Inner(props: InnerProps) {
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                   title="Toggle AI Guardrails for this organization"
                   aria-label="Toggle AI Guardrails for this organization"
+                >
+                  <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="text-muted-foreground text-sm font-medium">GitHub Egress</label>
+              <div className="mt-1 flex items-center gap-2">
+                <BooleanBadge positive={info.settings?.github_egress_enabled ?? false}>
+                  {info.settings?.github_egress_enabled ? 'Enabled' : 'Disabled'}
+                </BooleanBadge>
+                <button
+                  onClick={handleGitHubEgressEnabledToggle}
+                  disabled={updateGitHubEgressEnabled.isPending}
+                  className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                  title="Toggle GitHub Egress for this organization"
+                  aria-label="Toggle GitHub Egress for this organization"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>

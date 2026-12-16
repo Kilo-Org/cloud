@@ -426,7 +426,7 @@ const BITBUCKET_CLI_ERROR_LINE = /^bb:\s+([a-z][a-z0-9_]*)$/;
 /** A shell diagnostic line; the body is what follows the shell name and position. */
 const BITBUCKET_SHELL_DIAGNOSTIC =
   /^(?:\/[^\s:]*\/)?(?:a|ba|da|k|z)?sh(?::\s*(?:line\s+\d+:|\d+:)?|\s+line\s+\d+:)\s*(.*)$/i;
-const BITBUCKET_SHELL_MISSING_FILE = /no such file(?: or directory)?|cannot open/i;
+const BITBUCKET_SHELL_MISSING_FILE = /no such file(?: or directory)?/i;
 const BITBUCKET_SHELL_ENVIRONMENT =
   /permission denied|command not found|:\s*not found\b|bad interpreter/i;
 

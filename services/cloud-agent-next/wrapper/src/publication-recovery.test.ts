@@ -380,6 +380,7 @@ describe('Bitbucket summary write stop signal', () => {
       [`/bin/bash: line 1: ${SCRATCH}: No such file or directory`, 1, 'invalid_input'],
       [`zsh: no such file or directory: ${SCRATCH}`, 1, 'invalid_input'],
       [`sh: 1: cannot open ${SCRATCH}: No such file`, 1, 'invalid_input'],
+      [`sh: 1: cannot open ${SCRATCH}: Permission denied`, 1, 'environment_error'],
       [`bash: ${SCRATCH}: Permission denied`, 1, 'environment_error'],
       ['bash: bb: command not found', 127, 'environment_error'],
       ['/bin/sh: 1: bb: not found', 127, 'environment_error'],

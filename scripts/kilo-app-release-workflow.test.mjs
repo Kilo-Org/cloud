@@ -636,9 +636,22 @@ function validate(workflow) {
     apkAuth.with.service_account,
     'kwf-e2e-mobile-apk-publisher@kilocode.iam.gserviceaccount.com'
   );
-  assert.match(apkPublish.env.BUNDLETOOL_SHA256, /^[0-9a-f]{64}$/);
+  const inspectSource = readFileSync(
+    new URL('./inspect-mobile-artifacts.mjs', import.meta.url),
+    'utf8'
+  );
+  const pinnedBundletoolSha = /BUNDLETOOL_SHA256\s*=\s*'([0-9a-f]{64})'/.exec(inspectSource)?.[1];
+  assert.equal(
+    apkPublish.env.BUNDLETOOL_SHA256,
+    pinnedBundletoolSha,
+    'publish-kwf-e2e-apk must pin the same bundletool SHA-256 as inspect-mobile-artifacts.mjs'
+  );
   assert.match(apkPublish.run, /sha256sum -c -/);
   assert.match(apkPublish.run, /--mode=universal/);
+  assert.match(apkPublish.run, /cacheControl:"no-cache, max-age=0"/);
+  assert.match(apkPublish.run, /apkSha256:\$apkSha256/);
+  assert.match(apkPublish.run, /tolower\(\$0\) ~ \/\^location:\//);
+  assert.doesNotMatch(apkPublish.run, /IGNORECASE/);
   assert.match(apkPublish.run, /e2e-mobile%2Fkilo-prod-latest\.apk/);
 
   // The version-bump job publishes the branch the changelog section lands on.

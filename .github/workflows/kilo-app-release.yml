@@ -1132,8 +1132,8 @@ jobs:
         timeout-minutes: 10
         env:
           ACCESS_TOKEN: ${{ steps.kwf-e2e-apk-auth.outputs.access_token }}
-          BUNDLETOOL_VERSION: '1.17.2'
-          BUNDLETOOL_SHA256: '2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae'
+          BUNDLETOOL_VERSION: '1.18.3'
+          BUNDLETOOL_SHA256: 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29'
         run: |
           set -euo pipefail
           WORK_DIR="$RUNNER_TEMP/kwf-e2e-apk"
@@ -1162,6 +1162,7 @@ jobs:
             --ks-key-alias=kwfe2e \
             --key-pass=pass:kwfe2esign
           unzip -o -q "$WORK_DIR/app.apks" universal.apk -d "$WORK_DIR"
+          APK_SHA256=$(sha256sum "$WORK_DIR/universal.apk" | awk '{print $1}')
 
           SUMMARY=kwf-e2e-input/mobile-sbom-summary.json
           METADATA_JSON=$(jq -nc \
@@ -1169,8 +1170,9 @@ jobs:
             --arg appBuildVersion "$(jq -r '.android.appBuildVersion' "$SUMMARY")" \
             --arg easBuildId "$(jq -r '.android.easBuildId' "$SUMMARY")" \
             --arg aabSha256 "$(jq -r '.android.artifactSha256' "$SUMMARY")" \
+            --arg apkSha256 "$APK_SHA256" \
             --arg gitCommitHash "$GITHUB_SHA" \
-            '{metadata:{appVersion:$appVersion,appBuildVersion:$appBuildVersion,easBuildId:$easBuildId,aabSha256:$aabSha256,gitCommitHash:$gitCommitHash}}')
+            '{cacheControl:"no-cache, max-age=0",metadata:{appVersion:$appVersion,appBuildVersion:$appBuildVersion,easBuildId:$easBuildId,aabSha256:$aabSha256,apkSha256:$apkSha256,gitCommitHash:$gitCommitHash}}')
 
           UPLOAD_HEADERS="$WORK_DIR/upload-headers.txt"
           curl -fsS --connect-timeout 15 --max-time 30 --retry 2 --retry-connrefused \
@@ -1181,13 +1183,16 @@ jobs:
             -H "X-Upload-Content-Type: application/vnd.android.package-archive" \
             --data "$METADATA_JSON" \
             "https://storage.googleapis.com/upload/storage/v1/b/kwf-artifacts-kilocode/o?uploadType=resumable&name=e2e-mobile%2Fkilo-prod-latest.apk"
-          UPLOAD_URL=$(awk 'BEGIN{IGNORECASE=1} /^location:/ {gsub(/\r/,""); sub(/^[^:]+:[[:space:]]*/,""); print; exit}' "$UPLOAD_HEADERS")
+          UPLOAD_URL=$(awk 'tolower($0) ~ /^location:/ {gsub(/\r/,""); sub(/^[^:]+:[[:space:]]*/,""); print; exit}' "$UPLOAD_HEADERS")
           test -n "$UPLOAD_URL"
 
-          curl -fsS --connect-timeout 15 --max-time 180 --retry 2 --retry-connrefused \
+          # Single-attempt PUT on the resumable session URI: replaying the full
+          # body via curl --retry after a partial write conflicts with GCS
+          # resumable Content-Range semantics.
+          curl -fsS --connect-timeout 15 --max-time 180 \
             -o /dev/null \
             -X PUT \
             -H "Content-Type: application/vnd.android.package-archive" \
             --data-binary "@$WORK_DIR/universal.apk" \
             "$UPLOAD_URL"
-          echo "Published universal APK to gs://kwf-artifacts-kilocode/e2e-mobile/kilo-prod-latest.apk"
+          echo "Published universal APK ($APK_SHA256) to gs://kwf-artifacts-kilocode/e2e-mobile/kilo-prod-latest.apk"

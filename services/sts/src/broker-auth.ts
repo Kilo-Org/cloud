@@ -1,7 +1,8 @@
 import {
   BrokerCallerKeySchema,
   WorkloadNameSchema,
-  verifyBrokerCallerProof,
+  importBrokerCallerKey,
+  verifyBrokerCallerProofWithKeys,
   type BrokerMethod,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -12,7 +13,7 @@ type BrokerCallerConfig =
   | { kind: 'malformed' }
   | {
       kind: 'configured';
-      keys: ReadonlyMap<string, readonly string[]>;
+      keys: ReadonlyMap<string, readonly CryptoKey[]>;
       malformedWorkloads: ReadonlySet<string>;
     };
 
@@ -23,10 +24,32 @@ const CallerKeysSchema = z.union([
   z.array(BrokerCallerKeySchema).min(1).max(2),
 ]);
 
+const TEXT_ENCODER = new TextEncoder();
+
 let warnedInvalidConfig = false;
 const warnedMalformedWorkloads = new Set<string>();
-let cachedRawKeys: string | undefined;
-let cachedConfig: BrokerCallerConfig | undefined;
+let cachedConfigDigest: string | undefined;
+let cachedConfig: Promise<BrokerCallerConfig> | undefined;
+
+function clearCachedConfig(): void {
+  if (cachedConfigDigest !== undefined || cachedConfig !== undefined) {
+    cachedConfigDigest = undefined;
+    cachedConfig = undefined;
+    warnedInvalidConfig = false;
+    warnedMalformedWorkloads.clear();
+  }
+}
+
+async function digestRawKeys(rawKeys: string): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(rawKeys))
+  );
+  let hex = '';
+  for (const byte of digest) {
+    hex += byte.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
 
 function logInvalidConfig(): void {
   if (!warnedInvalidConfig) {
@@ -53,7 +76,7 @@ function logMalformedWorkload(
   }
 }
 
-function parseBrokerCallerConfig(rawKeys: string): BrokerCallerConfig {
+async function parseBrokerCallerConfig(rawKeys: string): Promise<BrokerCallerConfig> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawKeys);
@@ -63,30 +86,44 @@ function parseBrokerCallerConfig(rawKeys: string): BrokerCallerConfig {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return { kind: 'malformed' };
   }
-  const keys = new Map<string, readonly string[]>();
+  const rawEntries: Array<{ workload: string; secrets: readonly string[] }> = [];
   const malformedWorkloads = new Set<string>();
   for (const [workload, value] of Object.entries(parsed)) {
     if (!WorkloadNameSchema.safeParse(workload).success) return { kind: 'malformed' };
     const entry = CallerKeysSchema.safeParse(value);
     if (!entry.success) {
       malformedWorkloads.add(workload);
-      continue;
+    } else {
+      rawEntries.push({ workload, secrets: entry.data });
     }
-    keys.set(workload, entry.data);
   }
+  const keys = new Map<string, readonly CryptoKey[]>();
+  await Promise.all(
+    rawEntries.map(async ({ workload, secrets }) => {
+      const imported = await Promise.all(secrets.map(importBrokerCallerKey));
+      keys.set(workload, imported);
+    })
+  );
   return { kind: 'configured', keys, malformedWorkloads };
 }
 
-function brokerCallerConfig(rawKeys: string): BrokerCallerConfig {
-  if (cachedRawKeys === rawKeys && cachedConfig !== undefined) {
+async function brokerCallerConfig(rawKeys: string): Promise<BrokerCallerConfig> {
+  const digest = await digestRawKeys(rawKeys);
+  if (cachedConfigDigest === digest && cachedConfig !== undefined) {
     return cachedConfig;
   }
-  const config = parseBrokerCallerConfig(rawKeys);
-  cachedRawKeys = rawKeys;
-  cachedConfig = config;
+  const pending = parseBrokerCallerConfig(rawKeys);
+  cachedConfigDigest = digest;
+  cachedConfig = pending;
   warnedInvalidConfig = false;
   warnedMalformedWorkloads.clear();
-  return config;
+  void pending.catch(() => {
+    if (cachedConfig === pending) {
+      cachedConfigDigest = undefined;
+      cachedConfig = undefined;
+    }
+  });
+  return pending;
 }
 
 /** Verifies the proof before any caller policy, signer, bundle or ledger hop. */
@@ -101,6 +138,7 @@ export async function verifyBrokerCaller(
   const { environment, issuer } = config;
   const rawKeys = env.STS_BROKER_CALLER_HMAC_KEYS;
   if (rawKeys === undefined) {
+    clearCachedConfig();
     if (environment === 'development') {
       const origin = issuer.replace(/\/+$/, '');
       if (
@@ -113,7 +151,7 @@ export async function verifyBrokerCaller(
     logInvalidConfig();
     return { mode: 'refused' };
   }
-  const parsed = brokerCallerConfig(rawKeys);
+  const parsed = await brokerCallerConfig(rawKeys);
   if (parsed.kind === 'malformed') {
     logInvalidConfig();
     return { mode: 'refused' };
@@ -125,7 +163,7 @@ export async function verifyBrokerCaller(
   const keys = parsed.keys.get(caller);
   if (
     keys !== undefined &&
-    (await verifyBrokerCallerProof(keys, method, environment, caller, presented, nowMs))
+    (await verifyBrokerCallerProofWithKeys(keys, method, environment, caller, presented, nowMs))
   ) {
     console.info('sts: broker caller proof verified', {
       event: 'sts.broker.caller_verified',

@@ -191,6 +191,14 @@ describe('verifyBrokerCaller', () => {
       verifyBrokerCaller(rotatedEnv, PROD, 'getBundle', 'o11y', rotatedProof, NOW)
     ).resolves.toEqual({ mode: 'verified' });
     expect(parseSpy).toHaveBeenCalledTimes(2);
+
+    await expect(
+      verifyBrokerCaller({}, PROD, 'getBundle', 'o11y', rotatedProof, NOW)
+    ).resolves.toEqual({ mode: 'refused' });
+    await expect(
+      verifyBrokerCaller(rotatedEnv, PROD, 'getBundle', 'o11y', rotatedProof, NOW)
+    ).resolves.toEqual({ mode: 'verified' });
+    expect(parseSpy).toHaveBeenCalledTimes(3);
   });
 
   it('logs distinct refusal reasons for unconfigured callers, missing proofs, and invalid proofs', async () => {

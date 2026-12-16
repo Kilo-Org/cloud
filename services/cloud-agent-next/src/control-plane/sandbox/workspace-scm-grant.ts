@@ -1,0 +1,503 @@
+import { eq } from 'drizzle-orm';
+import type { drizzle } from 'drizzle-orm/durable-sqlite';
+import { z } from 'zod';
+import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import { isValidSandboxId } from '../../sandbox-id.js';
+import { parseControlPlaneCredential } from '../../sandbox-control/managed-credential.js';
+import {
+  EnvironmentMemberCredentialError,
+  grantScmAliases,
+  grantScmEntries,
+  resolveAdditionalMembers,
+  selectScmEntry,
+} from '../../sandbox-control/session-credential-members.js';
+import {
+  canonicalRepositoryUrl,
+  refreshScmCapability,
+  repositorySchema,
+  scmSchema,
+  type AdditionalScmRepository,
+} from '../../sandbox-control/session-credentials.js';
+import { classifyScmAuthorization } from '../../scm-broker/authorization.js';
+import { AwsScmContainmentError, assertAwsScmRepositories } from '../../scm-broker/aws-policy.js';
+import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
+import { hasManagedScmCapability, managedScmHosts } from '../../scm-broker/targets.js';
+import type {
+  ControlPlaneScmForwardAdmission,
+  SandboxPrepareCredentials,
+  SandboxPrepareSpec,
+} from '../../shared/control-plane-protocol.js';
+import type { Env } from '../../types.js';
+import {
+  OrganizationAccessRevokedError,
+  OrganizationMembershipUnavailableError,
+} from './organization-membership.js';
+import { workspaceScmGrant as workspaceScmGrantTable } from './sqlite-schema.js';
+
+/**
+ * The workspace's own repository authority. The Sandbox DO issues it for the repositories the
+ * workspace clones, binds it to one allocation, renews it and revokes it. A sandbox receives only
+ * its placeholder aliases; the contained capabilities behind them never leave the control plane.
+ * It needs no chat, so a workspace with no chat can still clone and fetch.
+ */
+
+export const WORKSPACE_SCM_PROVIDERS = ['aws-ec2', 'cloudflare-containers'] as const;
+export type WorkspaceScmProvider = (typeof WORKSPACE_SCM_PROVIDERS)[number];
+
+/** A workspace repository always has a contained capability, so it is never plain git. */
+type WorkspaceScmRepository = AdditionalScmRepository['repository'];
+
+const workspaceScmShape = z
+  .object({
+    workspaceId: z.string().min(1).max(128),
+    allocationId: z.string().min(1).max(256),
+    sandboxId: z.string().refine(isValidSandboxId),
+    userId: z.string().min(1).max(128),
+    orgId: z.string().min(1).max(128).optional(),
+    provider: z.enum(WORKSPACE_SCM_PROVIDERS),
+    containmentEnabled: z.literal(true),
+    outboundContainerId: z.string().min(1),
+    preparedAt: z.number().int().nonnegative(),
+    expiresAt: z.number().int().positive(),
+    repository: repositorySchema,
+    scm: scmSchema,
+    additionalRepositories: z
+      .array(
+        z
+          .object({
+            repository: repositorySchema.refine(repository => repository.type !== 'git'),
+            scm: scmSchema,
+          })
+          .strict()
+      )
+      .max(100)
+      .optional(),
+  })
+  .strict();
+
+export const workspaceScmGrantSchema = workspaceScmShape.superRefine((grant, ctx) => {
+  if (grant.expiresAt <= grant.preparedAt || !hasManagedScmCapability(grant))
+    ctx.addIssue({ code: 'custom', message: 'Invalid workspace SCM authority' });
+  for (const entry of grantScmEntries(grant)) {
+    const alias = entry.scm.alias ? parseControlPlaneCredential(entry.scm.alias) : null;
+    if (
+      entry.repository.type !== entry.scm.purpose ||
+      entry.scm.nativeToken !== undefined ||
+      !entry.scm.capability ||
+      !entry.scm.capability.credential.startsWith(CURRENT_CAPABILITY_PREFIX[entry.scm.purpose]) ||
+      entry.scm.capability.outboundContainerId !== grant.outboundContainerId ||
+      alias?.sandboxId !== grant.sandboxId ||
+      alias.purpose !== entry.scm.purpose ||
+      (entry.repository.type === 'github' &&
+        (entry.repository.authentication !== 'managed' ||
+          entry.repository.accessPurpose !== 'workflow' ||
+          entry.repository.allowUserAuthorization))
+    )
+      ctx.addIssue({ code: 'custom', message: 'Invalid workspace repository authority' });
+  }
+});
+export type WorkspaceScmGrant = z.infer<typeof workspaceScmGrantSchema>;
+
+/** The workspace names a repository the platform cannot issue a contained capability for. */
+export class WorkspaceScmRefusal extends Error {
+  constructor(readonly reason: 'unsupported_repository_platform' | 'unsupported_repository_host') {
+    super('The workspace repository cannot use a contained credential');
+    this.name = 'WorkspaceScmRefusal';
+  }
+}
+
+/** One repository the preparation clones: its URL as the spec names it, and as the broker does. */
+export type WorkspaceScmTarget = {
+  url: string;
+  platform: 'github' | 'gitlab';
+  repository: WorkspaceScmRepository;
+};
+
+function targetOf(url: string, platform: string | undefined): WorkspaceScmTarget {
+  const parsed = URL.parse(url);
+  if (parsed === null) throw new WorkspaceScmRefusal('unsupported_repository_host');
+  const kind = platform ?? (parsed.host === 'github.com' ? 'github' : undefined);
+  if (kind === 'github') {
+    if (parsed.host !== 'github.com') throw new WorkspaceScmRefusal('unsupported_repository_host');
+    // The exact clone URL the wrapper uses names the repository, never a display name.
+    const repo = new URL(canonicalRepositoryUrl(url, true)).pathname.slice(1).replace(/\.git$/, '');
+    return {
+      url,
+      platform: 'github',
+      repository: {
+        type: 'github',
+        repo,
+        authentication: 'managed',
+        accessPurpose: 'workflow',
+        allowUserAuthorization: false,
+      },
+    };
+  }
+  if (kind === 'gitlab') {
+    return {
+      url,
+      platform: 'gitlab',
+      repository: { type: 'gitlab', url: canonicalRepositoryUrl(url, true) },
+    };
+  }
+  throw new WorkspaceScmRefusal('unsupported_repository_platform');
+}
+
+/** The repositories a preparation clones, the launch repository first, each once. */
+export function workspaceScmTargets(
+  spec: Pick<SandboxPrepareSpec, 'git' | 'roots'>
+): WorkspaceScmTarget[] {
+  const targets: WorkspaceScmTarget[] = [];
+  const seen = new Set<string>();
+  const sources = [
+    ...(spec.git === undefined ? [] : [spec.git]),
+    ...(spec.roots ?? []).map(root => root.git),
+  ];
+  for (const source of sources) {
+    const target = targetOf(source.url, source.platform);
+    const key = JSON.stringify(target.repository);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push(target);
+  }
+  return targets;
+}
+
+/** The grant holds a capability for exactly these repositories, in this order. */
+function coversTargets(grant: WorkspaceScmGrant, targets: readonly WorkspaceScmTarget[]): boolean {
+  const entries = grantScmEntries(grant);
+  return (
+    entries.length === targets.length &&
+    entries.every(
+      (entry, index) =>
+        JSON.stringify(entry.repository) === JSON.stringify(targets[index]?.repository)
+    )
+  );
+}
+
+export type WorkspaceScmOwner = Pick<
+  WorkspaceScmGrant,
+  'workspaceId' | 'allocationId' | 'sandboxId' | 'userId' | 'orgId' | 'provider'
+> & { outboundContainerId: string };
+
+function sameOwner(grant: WorkspaceScmGrant, owner: WorkspaceScmOwner): boolean {
+  return (
+    grant.workspaceId === owner.workspaceId &&
+    grant.allocationId === owner.allocationId &&
+    grant.sandboxId === owner.sandboxId &&
+    grant.userId === owner.userId &&
+    grant.orgId === owner.orgId &&
+    grant.provider === owner.provider &&
+    grant.outboundContainerId === owner.outboundContainerId
+  );
+}
+
+/**
+ * Whether `grant` already serves `owner` for `targets` until at least `until`: a repeated
+ * preparation on the same allocation keeps its aliases and capabilities.
+ */
+export function workspaceScmGrantCurrent(
+  grant: WorkspaceScmGrant | null,
+  owner: WorkspaceScmOwner,
+  targets: readonly WorkspaceScmTarget[],
+  until: number
+): grant is WorkspaceScmGrant {
+  return (
+    grant !== null &&
+    sameOwner(grant, owner) &&
+    coversTargets(grant, targets) &&
+    grant.expiresAt > until
+  );
+}
+
+/** The grant without its cached capabilities, so the next issuance asks the broker again. */
+export function withoutCachedCapabilities(grant: WorkspaceScmGrant): WorkspaceScmGrant {
+  const strip = <T extends { scm: WorkspaceScmGrant['scm'] }>(entry: T): T => ({
+    ...entry,
+    scm: { ...entry.scm, capability: undefined },
+  });
+  return {
+    ...strip(grant),
+    ...(grant.additionalRepositories === undefined
+      ? {}
+      : { additionalRepositories: grant.additionalRepositories.map(strip) }),
+  };
+}
+
+type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
+
+/**
+ * Issues the workspace grant, or renews `existing` when it belongs to the same owner and
+ * repositories: renewal keeps every alias. The caller persists the grant before any alias
+ * reaches the sandbox.
+ */
+export async function issueWorkspaceScmGrant(input: {
+  env: ScmEnv;
+  owner: WorkspaceScmOwner;
+  targets: readonly WorkspaceScmTarget[];
+  existing: WorkspaceScmGrant | null;
+  now: number;
+  expiresAt: number;
+}): Promise<WorkspaceScmGrant> {
+  const [launch, ...additional] = input.targets;
+  if (launch === undefined || input.targets.length > 100)
+    throw new Error('Invalid workspace repositories');
+  const repositories = input.targets.map(target => target.repository);
+  if (input.owner.provider === 'aws-ec2') assertAwsScmRepositories(repositories);
+  const existing =
+    input.existing !== null &&
+    sameOwner(input.existing, input.owner) &&
+    coversTargets(input.existing, input.targets)
+      ? input.existing
+      : undefined;
+  const issue = (
+    repository: WorkspaceScmRepository,
+    existingScm: WorkspaceScmGrant['scm'] | undefined
+  ) =>
+    refreshScmCapability(
+      input.env,
+      input.owner,
+      repository,
+      input.owner.outboundContainerId,
+      input.now,
+      existingScm
+    );
+  const scm = await issue(launch.repository, existing?.scm);
+  const additionalRepositories = await resolveAdditionalMembers({
+    members: additional.map(target => ({
+      repoFullName: new URL(target.url).pathname.slice(1),
+      repository: target.repository,
+    })),
+    launchScm: scm,
+    existing: existing?.additionalRepositories,
+    refresh: issue,
+  });
+  const grant = workspaceScmGrantSchema.parse({
+    workspaceId: input.owner.workspaceId,
+    allocationId: input.owner.allocationId,
+    sandboxId: input.owner.sandboxId,
+    userId: input.owner.userId,
+    ...(input.owner.orgId === undefined ? {} : { orgId: input.owner.orgId }),
+    provider: input.owner.provider,
+    containmentEnabled: true,
+    outboundContainerId: input.owner.outboundContainerId,
+    preparedAt: input.now,
+    expiresAt: input.expiresAt,
+    repository: launch.repository,
+    scm,
+    ...(additionalRepositories.length === 0 ? {} : { additionalRepositories }),
+  });
+  if (managedScmHosts(grant).length === 0) throw new Error('Workspace SCM host is unavailable');
+  return grant;
+}
+
+/** Why an issuance failed, as the preparation records it. The reason never holds a credential. */
+export type WorkspaceScmIssueFailure = {
+  code:
+    | 'repository_access_denied'
+    | 'repository_credential_invalid'
+    | 'repository_credential_unavailable';
+  retryable: boolean;
+  reason: string;
+};
+
+export function workspaceScmIssueFailure(error: unknown): WorkspaceScmIssueFailure {
+  const cause = error instanceof EnvironmentMemberCredentialError ? error.cause : error;
+  const denied = (reason: string): WorkspaceScmIssueFailure => ({
+    code: 'repository_access_denied',
+    retryable: false,
+    reason,
+  });
+  if (cause instanceof AwsScmContainmentError) return denied(cause.reason);
+  if (cause instanceof WorkspaceScmRefusal) return denied(cause.reason);
+  if (cause instanceof OrganizationAccessRevokedError) return denied('organization_access_revoked');
+  if (cause instanceof ScmCapabilityIssueError && cause.kind === 'denied')
+    return denied(cause.githubCapabilityDenialReason ?? 'scm_capability_denied');
+  if (cause instanceof ScmCapabilityIssueError)
+    return {
+      code: 'repository_credential_unavailable',
+      retryable: true,
+      reason: 'scm_capability_unavailable',
+    };
+  if (cause instanceof OrganizationMembershipUnavailableError)
+    return {
+      code: 'repository_credential_unavailable',
+      retryable: true,
+      reason: 'organization_membership_unavailable',
+    };
+  if (cause instanceof Error && cause.message === 'Invalid contained worktree credentials')
+    return {
+      code: 'repository_credential_invalid',
+      retryable: false,
+      reason: 'invalid_repository_credential',
+    };
+  return { code: 'repository_credential_unavailable', retryable: true, reason: 'unknown' };
+}
+
+/**
+ * The Git material of one preparation frame: the alias of each repository, keyed as the wrapper
+ * reads it. The launch repository travels as `git`; every other repository as a host record.
+ */
+export function workspaceScmFrameCredentials(
+  grant: WorkspaceScmGrant,
+  spec: Pick<SandboxPrepareSpec, 'git' | 'roots'>
+): Pick<SandboxPrepareCredentials, 'git' | 'gitCredentials'> {
+  const targets = workspaceScmTargets(spec);
+  if (!coversTargets(grant, targets)) throw new Error('The workspace grant does not match');
+  const entries = grantScmEntries(grant);
+  const aliasOf = (target: WorkspaceScmTarget) => {
+    const alias = entries[targets.indexOf(target)]?.scm.alias;
+    if (alias === undefined) throw new Error('The workspace grant has no alias');
+    return alias;
+  };
+  const [launch, ...additional] = targets;
+  const git =
+    spec.git === undefined || launch === undefined
+      ? undefined
+      : { token: aliasOf(launch), platform: launch.platform };
+  const others = spec.git === undefined ? targets : additional;
+  return {
+    ...(git === undefined ? {} : { git }),
+    ...(others.length === 0
+      ? {}
+      : {
+          gitCredentials: others.map(target => ({
+            url: target.url,
+            token: aliasOf(target),
+            platform: target.platform,
+          })),
+        }),
+  };
+}
+
+const REPOSITORY_ALIAS_PURPOSES: ReadonlySet<string> = new Set(['github', 'gitlab', 'bitbucket']);
+
+/**
+ * True when every Git token a preparation frame carries is a repository alias for this sandbox.
+ * The platform never issues a provider token into a sandbox, so anything else is refused.
+ */
+export function prepareFrameTokensContained(
+  frame: { spec: Pick<SandboxPrepareSpec, 'git'>; credentials?: SandboxPrepareCredentials },
+  sandboxId: string
+): boolean {
+  const tokens = [
+    frame.spec.git?.token,
+    frame.credentials?.git?.token,
+    ...(frame.credentials?.gitCredentials ?? []).map(entry => entry.token),
+  ];
+  return tokens.every(token => {
+    if (token === undefined) return true;
+    const alias = parseControlPlaneCredential(token);
+    return alias?.sandboxId === sandboxId && REPOSITORY_ALIAS_PURPOSES.has(alias.purpose);
+  });
+}
+
+/**
+ * Whether the workspace grant owns an SCM request, so its admission alone decides it: the alias
+ * is one of the grant's, or the request carries no managed credential and the grant serves its
+ * host. This only routes; the admission re-checks the alias and the target.
+ */
+export function workspaceScmClaims(
+  grant: WorkspaceScmGrant,
+  request: Pick<ControlPlaneScmForwardAdmission, 'target' | 'authorization'>
+): boolean {
+  const authorization = classifyScmAuthorization(request.authorization);
+  if (authorization.type === 'managed')
+    return grantScmAliases(grant).includes(authorization.value.capability);
+  if (authorization.type !== 'unmanaged') return false;
+  const host = URL.parse(request.target.url)?.host;
+  return host !== undefined && managedScmHosts(grant).includes(host);
+}
+
+/** Selects and renews the capability behind a workspace alias, with the session routing rules. */
+export async function resolveWorkspaceScmCredential(input: {
+  env: ScmEnv;
+  grant: WorkspaceScmGrant;
+  credential: string;
+  url: string;
+  outboundContainerId: string;
+  now?: number;
+}): Promise<{ grant: WorkspaceScmGrant; credential: string } | null> {
+  const now = input.now ?? Date.now();
+  const parsed = workspaceScmGrantSchema.safeParse(input.grant);
+  const alias = parseControlPlaneCredential(input.credential);
+  if (
+    !parsed.success ||
+    alias?.sandboxId !== parsed.data.sandboxId ||
+    input.outboundContainerId !== parsed.data.outboundContainerId ||
+    now < parsed.data.preparedAt ||
+    now >= parsed.data.expiresAt
+  )
+    return null;
+  try {
+    const url = new URL(input.url);
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null;
+    const entry = selectScmEntry(parsed.data, input.credential, url);
+    if (!entry || entry.scm.purpose !== alias.purpose || entry.repository.type === 'git')
+      return null;
+    const scm = await refreshScmCapability(
+      input.env,
+      parsed.data,
+      entry.repository,
+      input.outboundContainerId,
+      now,
+      entry.scm
+    );
+    const grant = workspaceScmGrantSchema.parse({
+      ...parsed.data,
+      ...(entry.additionalIndex === undefined
+        ? { scm }
+        : {
+            additionalRepositories: parsed.data.additionalRepositories?.map((value, index) =>
+              index === entry.additionalIndex ? { ...value, scm } : value
+            ),
+          }),
+    });
+    return scm.capability ? { grant, credential: scm.capability.credential } : null;
+  } catch {
+    return null;
+  }
+}
+
+export type WorkspaceScmDatabase = ReturnType<typeof drizzle>;
+
+const ROW_ID = 'current';
+
+export function readWorkspaceScmGrant(db: WorkspaceScmDatabase): WorkspaceScmGrant | null {
+  const row = db
+    .select()
+    .from(workspaceScmGrantTable)
+    .where(eq(workspaceScmGrantTable.id, ROW_ID))
+    .get();
+  if (row === undefined) return null;
+  try {
+    const parsed = workspaceScmGrantSchema.safeParse(JSON.parse(row.grant_json));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeWorkspaceScmGrant(db: WorkspaceScmDatabase, grant: WorkspaceScmGrant): void {
+  const row = {
+    id: ROW_ID,
+    workspace_id: grant.workspaceId,
+    allocation_id: grant.allocationId,
+    expires_at: grant.expiresAt,
+    grant_json: JSON.stringify(workspaceScmGrantSchema.parse(grant)),
+  };
+  db.insert(workspaceScmGrantTable)
+    .values(row)
+    .onConflictDoUpdate({ target: workspaceScmGrantTable.id, set: row })
+    .run();
+}
+
+/** Drops the grant. Its aliases stop resolving at once; nothing else holds them. */
+export function revokeWorkspaceScmGrant(db: WorkspaceScmDatabase): boolean {
+  const removed = db
+    .delete(workspaceScmGrantTable)
+    .where(eq(workspaceScmGrantTable.id, ROW_ID))
+    .returning({ id: workspaceScmGrantTable.id })
+    .all();
+  return removed.length > 0;
+}

@@ -140,6 +140,18 @@ export const workspacePrepareGrant = sqliteTable('workspace_prepare_grant', {
 });
 
 /**
+ * The workspace's repository authority, one row: placeholder aliases and the contained
+ * capabilities behind them, bound to one allocation. The sandbox receives only the aliases.
+ */
+export const workspaceScmGrant = sqliteTable('workspace_scm_grant', {
+  id: text('id').primaryKey(),
+  workspace_id: text('workspace_id').notNull(),
+  allocation_id: text('allocation_id').notNull(),
+  expires_at: integer('expires_at').notNull(),
+  grant_json: text('grant_json').notNull(),
+});
+
+/**
  * Durable process handles. The wrapper owns the live processes and their disk
  * rings; this table is the eviction-proof record the DO reconciles from the
  * wrapper's hello/heartbeat inventory. The idle check reads it, never memory.

@@ -700,7 +700,8 @@ function runtimeProxyTargets(env: CredentialEnv): z.infer<typeof targetsSchema> 
   return deriveRuntimeProxyTargets(targets) ? targets : null;
 }
 
-function canonicalRepositoryUrl(
+/** The canonical https form of a repository URL; a managed one ends in `.git`. */
+export function canonicalRepositoryUrl(
   value: string,
   managed = false,
   diagnostic?: GrantDiagnostic

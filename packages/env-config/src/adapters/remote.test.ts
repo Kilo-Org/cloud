@@ -968,5 +968,22 @@ vars:
       )
     ).toBe(0);
     expect(out.pop()).toBe('true');
+    // Explicit --target that does not intersect --kind must still fail closed (exit 1).
+    expect(
+      await runCli(
+        [
+          'has-targets',
+          '--manifest',
+          'config/env',
+          '--repo-root',
+          dir,
+          '--kind',
+          'vercel',
+          '--target',
+          'github:repo',
+        ],
+        io
+      )
+    ).toBe(1);
   });
 });

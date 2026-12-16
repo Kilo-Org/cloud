@@ -355,6 +355,10 @@ export async function runCli(
       if (kindFilter && !kindFilter.has(kind)) continue;
       matched++;
     }
+    if (args.targetFlagProvided && matched === 0) {
+      io.stderr('No remote target matched the provided --target / --kind filter');
+      return 1;
+    }
     io.stdout(matched > 0 ? 'true' : 'false');
     return 0;
   }

@@ -42,6 +42,17 @@ function feedReads() {
       calls.push(`list ${feed}`);
       return hash === listHash ? { status: 'ok', list: LIST } : { status: 'not_found' };
     },
+    lists: async (feed, hashes) => {
+      calls.push(`lists ${feed}`);
+      return {
+        status: 'ok',
+        lists: hashes.map(hash =>
+          hash === listHash
+            ? { status: 'ok' as const, list: LIST }
+            : { status: 'not_found' as const }
+        ),
+      };
+    },
   };
   return { binding, calls, headOptions };
 }
@@ -407,6 +418,11 @@ describe('the production feed as deployed', () => {
           await listGate.promise;
           return await answer;
         },
+        lists: async (feed, hashes) => {
+          const answer = reads.binding.lists(feed, hashes);
+          await listGate.promise;
+          return await answer;
+        },
       }
     );
     const headers = await bearer({ issuer, environment: 'production', workload: 'ai-gateway' });
@@ -457,6 +473,8 @@ describe('the production feed as deployed', () => {
         {
           head: reads.binding.head,
           list: (feed, hash) => reads.binding.list(feed, available ? hash : 'A'.repeat(43)),
+          lists: (feed, hashes) =>
+            reads.binding.lists(feed, available ? hashes : hashes.map(() => 'A'.repeat(43))),
         }
       );
       const headers = await bearer();

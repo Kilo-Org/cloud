@@ -1,8 +1,10 @@
 import {
   encodeBase64Url,
+  FeedListHashesSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_HEAD_AGE_HEADER,
   UTS_FEED_HEAD_PATH,
+  UTS_FEED_LISTS_PATH,
   UTS_FEED_LIST_PATH_PREFIX,
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -23,6 +25,7 @@ import {
   FEED_RETRY_AFTER_SECONDS,
   serveHead,
   serveList,
+  serveLists,
   type FeedUnavailable,
 } from './revocation';
 
@@ -111,12 +114,23 @@ function feedFailure(read: FeedUnavailable | { status: 'misconfigured' }): Respo
  * - list: named by its hash, so it never changes: `max-age=600, immutable` and the hash as a
  *   strong `ETag`. The route reads the list before deciding a conditional answer, so a match on an
  *   absent list answers 404, never 304.
+ * - lists: batched list read by comma-separated hashes, answered as NDJSON with one line per hash
+ *   in request order (the list JSON, or `null` when every object holds no such list); the same
+ *   `max-age=600, immutable` because every requested hash names its immutable bytes.
  * - bootstrap: `no-store`; it runs once per cold verifier.
  */
-type FeedRoute = { kind: 'head' } | { kind: 'list'; hash: string } | { kind: 'bootstrap' };
+type FeedRoute =
+  | { kind: 'head' }
+  | { kind: 'list'; hash: string }
+  | { kind: 'lists'; hashes: string[] }
+  | { kind: 'bootstrap' };
 
-function feedRoute(pathname: string): FeedRoute | null {
+function feedRoute(url: URL): FeedRoute | null {
+  const { pathname } = url;
   if (pathname === UTS_FEED_HEAD_PATH) return { kind: 'head' };
+  if (pathname === UTS_FEED_LISTS_PATH) {
+    return { kind: 'lists', hashes: (url.searchParams.get('hashes') ?? '').split(',') };
+  }
   if (pathname === UTS_BOOTSTRAP_PATH) return { kind: 'bootstrap' };
   if (pathname.startsWith(UTS_FEED_LIST_PATH_PREFIX)) {
     return { kind: 'list', hash: pathname.slice(UTS_FEED_LIST_PATH_PREFIX.length) };
@@ -128,6 +142,7 @@ const NO_STORE = { 'Cache-Control': 'no-store' };
 const HEAD_CACHE = { 'Cache-Control': 'private, no-cache' };
 const LIST_CACHE = { 'Cache-Control': `private, max-age=${FEED_LIST_CACHE_SECONDS}, immutable` };
 const HTTPS_FEED_RETRY_HEADERS = { 'Retry-After': '10' };
+const UTF8_DECODER = new TextDecoder();
 
 /**
  * Whether `If-None-Match` names `etag`, by the weak comparison RFC 9110 section 13.1.2 prescribes
@@ -153,7 +168,11 @@ async function revocationFeed(
   ctx: ExecutionContext,
   workload: string
 ): Promise<Response> {
-  const https = { limiter: env.HTTPS_FEED_UPSTREAM_LIMITER, workload, route: route.kind };
+  const https = {
+    limiter: env.HTTPS_FEED_UPSTREAM_LIMITER,
+    workload,
+    route: route.kind === 'lists' ? 'list' : route.kind,
+  };
   switch (route.kind) {
     case 'head': {
       const read = await serveHead(env.UTS_FEED_READS, config, ctx, https);
@@ -180,6 +199,19 @@ async function revocationFeed(
       }
       return new Response(read.bytes, {
         headers: { 'Content-Type': 'application/json', ETag: etag, ...LIST_CACHE },
+      });
+    }
+    case 'lists': {
+      const hashes = FeedListHashesSchema.safeParse(route.hashes);
+      if (!hashes.success) return jsonError('not_found', 404);
+      const read = await serveLists(env.UTS_FEED_READS, config, hashes.data, ctx, https);
+      if (read.status === 'too_large') return jsonError('payload_too_large', 413);
+      if (read.status !== 'ok') return feedFailure(read);
+      const body = read.lists
+        .map(entry => (entry.status === 'ok' ? UTF8_DECODER.decode(entry.bytes) : 'null'))
+        .join('\n');
+      return new Response(body, {
+        headers: { 'Content-Type': 'application/x-ndjson', ...LIST_CACHE },
       });
     }
     case 'bootstrap': {
@@ -222,8 +254,9 @@ export async function handleRequest(
   env: Env,
   ctx: ExecutionContext
 ): Promise<Response> {
-  const { pathname } = new URL(request.url);
-  const route = feedRoute(pathname);
+  const url = new URL(request.url);
+  const { pathname } = url;
+  const route = feedRoute(url);
   if (pathname !== UTS_JWKS_PATH && route === null) return jsonError('not_found', 404);
   if (route === null) {
     if (request.method === 'OPTIONS') {

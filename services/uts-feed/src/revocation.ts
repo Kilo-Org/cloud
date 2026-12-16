@@ -1,13 +1,16 @@
 import {
+  FEED_LISTS_MAX_TOTAL_BYTES,
   FeedListHashSchema,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
+  FeedReadsListsSchema,
   UTS_FEED_COUNT,
   UTS_FEED_LIST_BODY_LIMIT,
   encodeBase64Url,
   feedListHash,
   readCapped,
   type FeedReadsBinding,
+  type FeedReadsLists,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { FeedConfig } from './env';
@@ -428,6 +431,84 @@ function pruneCompletedSlots<T extends HeadRead | ListRead>(
   }
 }
 
+/** Marks a fill slot abandoned and drops it from the map when it is still the mapped slot. */
+function abandonSlot<T extends HeadRead | ListRead>(
+  slots: Map<string, ReadSlot<T>>,
+  key: string,
+  slot: ReadSlot<T>
+): void {
+  slot.abandoned = true;
+  if (slots.get(key) === slot) slots.delete(key);
+}
+
+/** Counts the active fills in `slots` held by `workload` at `now`. */
+function activeSlotsForWorkload<T extends HeadRead | ListRead>(
+  slots: Map<string, ReadSlot<T>>,
+  workload: string,
+  now: number
+): number {
+  let active = 0;
+  for (const other of slots.values()) {
+    if (
+      other.workload === workload &&
+      other.result === undefined &&
+      !other.abandoned &&
+      now < other.deadline
+    ) {
+      active += 1;
+    }
+  }
+  return active;
+}
+
+/**
+ * Records `value` as the result of `slot`, keeping it in `slots` for `HTTPS_RESULT_MS` only when
+ * it is a verified list within the held-bytes cap; otherwise the slot leaves the map. Waiters
+ * that hold the slot reference still see `slot.result`.
+ */
+function completeSlot<T extends HeadRead | ListRead>(
+  slots: Map<string, ReadSlot<T>>,
+  key: string,
+  slot: ReadSlot<T>,
+  value: T | FeedUnavailable,
+  completedAt: number
+): void {
+  slot.result = { value, until: completedAt + HTTPS_RESULT_MS };
+  if (slots.get(key) !== slot) return;
+  if (
+    value.status !== 'ok' ||
+    ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES) ||
+    ('listBytes' in value &&
+      value.listBytes !== undefined &&
+      value.listBytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)
+  ) {
+    slots.delete(key);
+  } else {
+    // Move to the tail so completed-slot eviction stays oldest-completed-first.
+    slots.delete(key);
+    slots.set(key, slot);
+  }
+}
+
+/**
+ * Drops completed entries from `slots` (never an active fill, and never a key in `skip`) until
+ * `fits` holds; false when no completed entry can free more space.
+ */
+function evictCompletedUntil<T extends HeadRead | ListRead>(
+  slots: Map<string, ReadSlot<T>>,
+  skip: ReadonlySet<string> | undefined,
+  fits: () => boolean
+): boolean {
+  while (!fits()) {
+    const completed = [...slots].find(
+      ([key, slot]) => slot.result !== undefined && skip?.has(key) !== true
+    );
+    if (completed === undefined) return false;
+    slots.delete(completed[0]);
+  }
+  return true;
+}
+
 /** Workers cannot await another request's I/O; join a fill by polling plain isolate state. */
 async function coalesceRead<T extends HeadRead | ListRead>(
   slots: Map<string, ReadSlot<T>>,
@@ -456,31 +537,16 @@ async function coalesceRead<T extends HeadRead | ListRead>(
     }
     if (held === undefined && slots.size >= maxSlots) {
       pruneCompletedSlots(slots, now);
-      if (slots.size >= maxSlots) {
-        // Never evict an active fill to admit a different hash.
-        for (const [otherKey, other] of slots) {
-          if (other.result !== undefined) {
-            slots.delete(otherKey);
-            break;
-          }
-        }
+      if (!evictCompletedUntil(slots, undefined, () => slots.size < maxSlots)) {
+        return UPSTREAM_BUSY;
       }
-      if (slots.size >= maxSlots) return UPSTREAM_BUSY;
     }
-    if (workload !== undefined) {
+    if (
+      workload !== undefined &&
       // Per-workload occupancy is decided BEFORE reserving from the shared pool.
-      let heldByWorkload = 0;
-      for (const other of slots.values()) {
-        if (
-          other.workload === workload &&
-          other.result === undefined &&
-          !other.abandoned &&
-          now < other.deadline
-        ) {
-          heldByWorkload += 1;
-        }
-      }
-      if (heldByWorkload >= MAX_LIST_SLOTS_PER_WORKLOAD) return UPSTREAM_BUSY;
+      activeSlotsForWorkload(slots, workload, now) >= MAX_LIST_SLOTS_PER_WORKLOAD
+    ) {
+      return UPSTREAM_BUSY;
     }
     // Reserve the slot synchronously before awaiting the limiter so concurrent misses coalesce.
     // Re-insert so `Map` iteration order stays oldest-first for completed-slot eviction.
@@ -490,38 +556,20 @@ async function coalesceRead<T extends HeadRead | ListRead>(
     const pending = (async () => {
       try {
         if (!(await admit())) {
-          slot.abandoned = true;
-          if (slots.get(key) === slot) slots.delete(key);
+          abandonSlot(slots, key, slot);
           return UPSTREAM_BUSY;
         }
         const value = await read(slot.deadline);
         if (value === ADMISSION_DENIED) {
-          slot.abandoned = true;
-          if (slots.get(key) === slot) slots.delete(key);
+          abandonSlot(slots, key, slot);
           return UPSTREAM_BUSY;
         }
         const completedAt = Date.now();
-        slot.result = { value, until: completedAt + HTTPS_RESULT_MS };
-        if (slots.get(key) === slot) {
-          if (
-            value.status !== 'ok' ||
-            ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES) ||
-            ('listBytes' in value &&
-              value.listBytes !== undefined &&
-              value.listBytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)
-          ) {
-            slots.delete(key);
-          } else {
-            // Move to the tail so completed-slot eviction stays oldest-completed-first.
-            slots.delete(key);
-            slots.set(key, slot);
-          }
-        }
+        completeSlot(slots, key, slot, value, completedAt);
         pruneCompletedSlots(slots, completedAt);
         return value;
       } catch {
-        slot.abandoned = true;
-        if (slots.get(key) === slot) slots.delete(key);
+        abandonSlot(slots, key, slot);
         return UNAVAILABLE;
       }
     })();
@@ -617,14 +665,12 @@ async function fillHead(
   if (result.status === 'ok' && result.listBytes !== undefined) {
     // The verified list beside the head: cache it exactly as a `serveList` fill does, so the
     // next list read for this hash answers from cache without another object call.
-    listL1Put(listL1Key(config, result.listHash), result.listBytes);
-    ctx.waitUntil(
-      caches.default.put(
-        feedCacheKey(config, `list/${result.listHash}`),
-        new Response(result.listBytes, {
-          headers: { 'Cache-Control': `max-age=${FEED_LIST_CACHE_SECONDS}` },
-        })
-      )
+    cacheVerifiedList(
+      config,
+      result.listHash,
+      result.listBytes,
+      feedCacheKey(config, `list/${result.listHash}`),
+      ctx
     );
   }
   if (result.status === 'ok') {
@@ -691,10 +737,9 @@ export async function serveHead(
 }
 
 /**
- * The list with hash `listHash`: the data center's cached bytes when they still match the hash,
- * otherwise a read of the feed objects, skipped ones last. An object's list is served and cached
- * only when its bytes hash to `listHash`. `not_found` only when every object answered that it holds
- * no such list.
+ * The list with hash `listHash`: one batched list read of that single hash, so single and batched
+ * reads share one owner for the isolate copy, the data center cache, failover and verification.
+ * `not_found` only when every object answered that it holds no such list.
  */
 export async function serveList(
   reads: FeedReadsBinding,
@@ -707,135 +752,506 @@ export async function serveList(
   if (config.feedRpcKey.status === 'misconfigured') return UNAVAILABLE;
   const hash = FeedListHashSchema.safeParse(listHash);
   if (!hash.success) return { status: 'not_found' };
-  const l1Key = listL1Key(config, hash.data);
-  const held = listL1Get(l1Key);
-  if (held !== null) return { status: 'ok', bytes: held };
-  const key = feedCacheKey(config, `list/${hash.data}`);
-  const read = (deadline?: number) =>
-    listFromCacheOrObjects(reads, config, hash.data, l1Key, key, ctx, https, deadline);
-  if (https === undefined) {
-    return await coalesceRead(
-      rpcStateFor(config).lists,
-      hash.data,
-      HTTPS_LIST_SLOTS,
-      ctx,
-      async () => true,
-      read,
-      owner
-    );
-  }
-  // Upstream fill admission is charged inside `listFromCacheOrObjects` only when the zone cache
-  // cannot satisfy the read and an authoritative feed-object RPC is required.
-  return await coalesceRead(
-    httpsStateFor(config).lists,
-    hash.data,
-    HTTPS_LIST_SLOTS,
-    ctx,
-    async () => true,
-    read,
-    https.workload
+  const read = await serveLists(reads, config, [hash.data], ctx, https, owner);
+  if (read.status === 'too_large') return UNAVAILABLE;
+  if (read.status !== 'ok') return read;
+  return read.lists[0] ?? UNAVAILABLE;
+}
+
+/** Keeps a hash-verified list in the isolate copy and schedules the data center cache write. */
+function cacheVerifiedList(
+  config: FeedConfig,
+  hash: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  key: Request,
+  ctx: ExecutionContext
+): void {
+  listL1Put(listL1Key(config, hash), bytes);
+  ctx.waitUntil(
+    caches.default.put(
+      key,
+      new Response(bytes, {
+        headers: { 'Cache-Control': `max-age=${FEED_LIST_CACHE_SECONDS}` },
+      })
+    )
   );
 }
 
-async function listFromCacheOrObjects(
+/**
+ * The answer of one batched list read: `ok` carries one entry per requested hash in request
+ * order (`not_found` only for a hash every feed object holds no list for), or the call fails as a
+ * whole into `unavailable` / `misconfigured`.
+ */
+export type ListsRead =
+  | {
+      status: 'ok';
+      lists: readonly (
+        | { status: 'ok'; bytes: Uint8Array<ArrayBuffer> }
+        | { status: 'not_found' }
+      )[];
+    }
+  | FeedUnavailable
+  | { status: 'misconfigured' }
+  | { status: 'too_large' };
+
+/** Signals that collecting batched list bytes reached the batch byte budget. */
+const LISTS_TOO_LARGE = Symbol('lists-too-large');
+
+/** Bytes still available while collecting one batched request's distinct list results. */
+type ListByteBudget = { remaining: number };
+
+/**
+ * The lists named by `listHashes`, answered together with one entry per hash in request order.
+ * Each hash resolves from the isolate copy, the data center's cache when its bytes still hash to
+ * the name, or the feed objects; every returned list is verified against its hash. All misses of
+ * one call share at most one feed-object list RPC per object, so a full sharded refresh costs at
+ * most two object RPCs instead of one per changed shard.
+ */
+export async function serveLists(
   reads: FeedReadsBinding,
   config: FeedConfig,
-  hash: string,
-  l1Key: string,
-  key: Request,
+  listHashes: readonly string[],
   ctx: ExecutionContext,
   https?: HttpsReadOptions,
-  deadline?: number
-): Promise<ListRead | typeof ADMISSION_DENIED> {
-  // Zone-cache validation runs inside `coalesceRead` so same-hash misses share one fill, and
-  // concurrent different-hash misses share a tight isolate-wide cap on unverified cache bytes;
-  // when that cap is busy, skip the zone cache and go straight to authoritative feed objects.
+  owner?: string
+): Promise<ListsRead> {
+  if (config.feedRpcKey.status === 'misconfigured') return UNAVAILABLE;
+  const parsed = listHashes.map(listHash => FeedListHashSchema.safeParse(listHash));
+  const unique: string[] = [];
+  for (const hash of parsed) {
+    if (!hash.success || unique.includes(hash.data)) continue;
+    unique.push(hash.data);
+  }
+  const batch = parsed.length > 1;
+  const budget: ListByteBudget | undefined = batch
+    ? { remaining: FEED_LISTS_MAX_TOTAL_BYTES }
+    : undefined;
+  const outcomes = new Map<string, ListRead>();
+  const pending: string[] = [];
+  for (const hash of unique) {
+    const held = listL1Get(listL1Key(config, hash));
+    if (held !== null) {
+      if (budget !== undefined) {
+        budget.remaining -= held.byteLength;
+        if (held.byteLength > UTS_FEED_LIST_BODY_LIMIT || budget.remaining < 0) {
+          return { status: 'too_large' };
+        }
+      }
+      outcomes.set(hash, { status: 'ok', bytes: held });
+    } else pending.push(hash);
+  }
+  if (pending.length > 0) {
+    const slots = (https === undefined ? rpcStateFor(config) : httpsStateFor(config)).lists;
+    const resolved = await coalesceLists(
+      slots,
+      pending,
+      HTTPS_LIST_SLOTS,
+      ctx,
+      https === undefined ? owner : https.workload,
+      budget,
+      async (hashes, deadline, readBudget) =>
+        await listsFromCacheOrObjects(reads, config, hashes, ctx, https, deadline, readBudget)
+    );
+    if (!(resolved instanceof Map)) return resolved;
+    for (const [hash, outcome] of resolved) outcomes.set(hash, outcome);
+  }
+  const lists: Array<{ status: 'ok'; bytes: Uint8Array<ArrayBuffer> } | { status: 'not_found' }> =
+    [];
+  let totalBytes = 0;
+  let unavailable: FeedUnavailable | null = null;
+  let misconfigured = false;
+  for (const hash of parsed) {
+    if (!hash.success) {
+      lists.push({ status: 'not_found' });
+      continue;
+    }
+    const outcome = outcomes.get(hash.data);
+    if (outcome?.status === 'ok' || outcome?.status === 'not_found') {
+      if (outcome.status === 'ok' && batch) {
+        totalBytes += outcome.bytes.byteLength;
+        if (
+          outcome.bytes.byteLength > UTS_FEED_LIST_BODY_LIMIT ||
+          totalBytes > FEED_LISTS_MAX_TOTAL_BYTES
+        ) {
+          return { status: 'too_large' };
+        }
+      }
+      lists.push(outcome);
+    } else if (outcome?.status === 'misconfigured') {
+      misconfigured = true;
+    } else {
+      unavailable ??= outcome ?? UNAVAILABLE;
+    }
+  }
+  if (unavailable !== null) return unavailable;
+  if (misconfigured) return { status: 'misconfigured' };
+  return { status: 'ok', lists };
+}
+
+type ListSlots = Map<string, ReadSlot<ListRead>>;
+
+/**
+ * Joins concurrent requests for the same hashes: an active fill's slot is waited on rather than
+ * repeated, and a completed result is reused for `HTTPS_RESULT_MS`. Misses this call owns reserve
+ * one slot per hash synchronously before awaiting, then fill together in one batched read.
+ */
+async function coalesceLists(
+  slots: ListSlots,
+  hashes: readonly string[],
+  maxSlots: number,
+  ctx: ExecutionContext,
+  workload: string | undefined,
+  budget: ListByteBudget | undefined,
+  read: (
+    hashes: readonly string[],
+    deadline: number,
+    budget: ListByteBudget | undefined
+  ) => Promise<Map<string, ListRead> | typeof ADMISSION_DENIED | typeof LISTS_TOO_LARGE>
+): Promise<Map<string, ListRead> | FeedUnavailable | { status: 'too_large' }> {
+  const outcomes = new Map<string, ListRead>();
+  let pending = [...hashes];
+  for (let attempt = 0; attempt < 4 && pending.length > 0; attempt += 1) {
+    const now = Date.now();
+    const waiting: Array<{ hash: string; slot: ReadSlot<ListRead> }> = [];
+    const owned: string[] = [];
+    for (const hash of pending) {
+      const held = slots.get(hash);
+      const result = held?.result;
+      if (
+        result !== undefined &&
+        now < result.until &&
+        (result.value.status === 'ok' || result.value.status === 'not_found')
+      ) {
+        outcomes.set(hash, result.value);
+        continue;
+      }
+      if (
+        held !== undefined &&
+        !held.abandoned &&
+        held.result === undefined &&
+        now < held.deadline
+      ) {
+        waiting.push({ hash, slot: held });
+        continue;
+      }
+      owned.push(hash);
+    }
+    let fill: Promise<void> | null = null;
+    let tooLarge = false;
+    if (owned.length > 0) {
+      const reserved = reserveListSlots(slots, owned, maxSlots, workload, now);
+      if (reserved === null) return UPSTREAM_BUSY;
+      const deadline = now + HTTPS_READ_DEADLINE_MS;
+      fill = (async () => {
+        try {
+          const readOutcomes = await read(owned, deadline, budget);
+          if (readOutcomes === LISTS_TOO_LARGE) {
+            for (const hash of owned) {
+              const slot = reserved.get(hash);
+              if (slot !== undefined) abandonSlot(slots, hash, slot);
+            }
+            tooLarge = true;
+            return;
+          }
+          const completedAt = Date.now();
+          for (const hash of owned) {
+            const slot = reserved.get(hash);
+            if (slot === undefined) continue;
+            if (readOutcomes === ADMISSION_DENIED) {
+              abandonSlot(slots, hash, slot);
+              outcomes.set(hash, UPSTREAM_BUSY);
+              continue;
+            }
+            const value = readOutcomes.get(hash) ?? UNAVAILABLE;
+            completeSlot(slots, hash, slot, value, completedAt);
+            outcomes.set(hash, value);
+          }
+          if (readOutcomes !== ADMISSION_DENIED) pruneCompletedSlots(slots, completedAt);
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              event: 'uts_feed.lists.fill_failed',
+              count: owned.length,
+              error: error instanceof Error ? error.name : typeof error,
+            })
+          );
+          for (const hash of owned) {
+            const slot = reserved.get(hash);
+            if (slot === undefined) continue;
+            abandonSlot(slots, hash, slot);
+            outcomes.set(hash, UNAVAILABLE);
+          }
+        }
+      })();
+      ctx.waitUntil(fill);
+    }
+    const waits = Promise.all(
+      waiting.map(async ({ hash, slot }) => ({ hash, result: await waitForHttpsRead(slot) }))
+    );
+    if (fill !== null) await fill;
+    if (tooLarge) {
+      void waits.catch(() => undefined);
+      return { status: 'too_large' };
+    }
+    const waited = await waits;
+    const retry: string[] = [];
+    for (const { hash, result } of waited) {
+      if (typeof result === 'symbol') retry.push(hash);
+      else outcomes.set(hash, result);
+    }
+    pending = retry;
+  }
+  for (const hash of hashes) {
+    if (!outcomes.has(hash)) outcomes.set(hash, UPSTREAM_BUSY);
+  }
+  return outcomes;
+}
+
+/**
+ * Reserves one fill slot per owned hash, enforcing the shared pool, the per-workload occupancy
+ * cap and evicting completed entries (oldest first) the same way a single list fill does.
+ */
+function reserveListSlots(
+  slots: ListSlots,
+  hashes: readonly string[],
+  maxSlots: number,
+  workload: string | undefined,
+  now: number
+): ListSlots | null {
+  const owned = new Set(hashes);
+  const fits = () => slots.size + hashes.filter(hash => !slots.has(hash)).length <= maxSlots;
+  if (!fits()) {
+    pruneCompletedSlots(slots, now);
+    if (!evictCompletedUntil(slots, owned, fits)) return null;
+  }
+  if (
+    workload !== undefined &&
+    activeSlotsForWorkload(slots, workload, now) + hashes.length > MAX_LIST_SLOTS_PER_WORKLOAD
+  ) {
+    return null;
+  }
+  const reserved: ListSlots = new Map();
+  for (const hash of hashes) {
+    const slot: ReadSlot<ListRead> = { deadline: now + HTTPS_READ_DEADLINE_MS, workload };
+    slots.delete(hash);
+    slots.set(hash, slot);
+    reserved.set(hash, slot);
+  }
+  return reserved;
+}
+
+async function listsFromCacheOrObjects(
+  reads: FeedReadsBinding,
+  config: FeedConfig,
+  hashes: readonly string[],
+  ctx: ExecutionContext,
+  https: HttpsReadOptions | undefined,
+  deadline: number,
+  budget: ListByteBudget | undefined
+): Promise<Map<string, ListRead> | typeof ADMISSION_DENIED | typeof LISTS_TOO_LARGE> {
+  const outcomes = new Map<string, ListRead>();
+  let misses = [...hashes];
+  // Zone-cache validation runs under the same single unverified-cache slot as a single list
+  // read; a hit never spends upstream fill admission or a feed-object call. A batched read caps
+  // each cache body by the remaining batch budget before buffering it.
   if (zoneCacheListReadsInFlight < MAX_CONCURRENT_ZONE_CACHE_LIST_READS) {
     zoneCacheListReadsInFlight += 1;
     try {
-      const cached = await caches.default.match(key);
-      if (cached !== undefined) {
-        const bytes = await readCapped(cached, UTS_FEED_LIST_BODY_LIMIT);
-        if ((await feedListHash(bytes)) === hash) {
-          // The same bytes are cached in the isolate and served: their hash is verified above,
-          // and no caller mutates a verified list, so no copy is made for either store.
-          listL1Put(l1Key, bytes);
-          return { status: 'ok', bytes };
+      const remaining: string[] = [];
+      for (const hash of hashes) {
+        const cap =
+          budget === undefined
+            ? UTS_FEED_LIST_BODY_LIMIT
+            : Math.min(UTS_FEED_LIST_BODY_LIMIT, budget.remaining);
+        if (cap <= 0) return LISTS_TOO_LARGE;
+        try {
+          const cached = await caches.default.match(feedCacheKey(config, `list/${hash}`));
+          if (cached !== undefined) {
+            const bytes = await readCapped(cached, cap);
+            if ((await feedListHash(bytes)) === hash) {
+              if (budget !== undefined) {
+                if (
+                  bytes.byteLength > UTS_FEED_LIST_BODY_LIMIT ||
+                  bytes.byteLength > budget.remaining
+                ) {
+                  return LISTS_TOO_LARGE;
+                }
+                budget.remaining -= bytes.byteLength;
+              }
+              listL1Put(listL1Key(config, hash), bytes);
+              outcomes.set(hash, { status: 'ok', bytes });
+              continue;
+            }
+          }
+        } catch {
+          // A batch that cannot fit the next cached body in its remaining budget refuses as
+          // too large; otherwise this is an oversized or malformed entry and objects answer.
+          if (budget !== undefined && cap < UTS_FEED_LIST_BODY_LIMIT) return LISTS_TOO_LARGE;
         }
+        remaining.push(hash);
       }
-    } catch {
-      // Oversized or malformed zone-cache entry: fall through to authoritative feed objects.
+      misses = remaining;
     } finally {
       zoneCacheListReadsInFlight -= 1;
     }
   }
+  if (misses.length === 0) return outcomes;
   if (https !== undefined && !(await allowHttpsFill(config, https))) {
     return ADMISSION_DENIED;
   }
-  return await listFromObjects(reads, config, hash, key, ctx, deadline);
+  const fromObjects = await listsFromObjects(reads, config, misses, ctx, deadline, budget);
+  if (fromObjects === LISTS_TOO_LARGE) return LISTS_TOO_LARGE;
+  for (const [hash, value] of fromObjects) outcomes.set(hash, value);
+  return outcomes;
 }
 
-async function listFromObjects(
+/**
+ * One feed object's list read for `requested`: a single hash uses the single-list RPC so a
+ * one-hash miss keeps that wire path, and two or more hashes use one batched `reads.lists` call.
+ * Both answers normalize to the batch entry shape; a failed or invalid call is `null`.
+ */
+async function readListsFromObject(
   reads: FeedReadsBinding,
   config: FeedConfig,
-  hash: string,
-  key: Request,
-  ctx: ExecutionContext,
-  deadline?: number
-): Promise<ListRead> {
-  const state = failuresFor(config.environment);
-  const order = readOrder(state, Date.now());
-  let notFound = 0;
-  let misconfigured = 0;
-  for (const feed of order) {
-    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
-      return UNAVAILABLE;
+  feed: number,
+  requested: readonly string[]
+): Promise<FeedReadsLists | null> {
+  const only = requested.length === 1 ? requested[0] : undefined;
+  if (only === undefined) {
     const timed = await timedRpcCall(
       () =>
-        callWithFeedRpcProof(config, { entrypoint: 'FeedReads', method: 'list' }, (...auth) =>
-          reads.list(feed, hash, ...auth)
+        callWithFeedRpcProof(config, { entrypoint: 'FeedReads', method: 'lists' }, (...auth) =>
+          reads.lists(feed, requested, ...auth)
         ),
-      FeedReadsListSchema,
+      FeedReadsListsSchema,
       FEED_OBJECT_TIMEOUT_MS,
       'uts_feed.list'
     );
-    const answer = timed.status === 'ok' ? timed.data : null;
+    return timed.status === 'ok' ? timed.data : null;
+  }
+  const timed = await timedRpcCall(
+    () =>
+      callWithFeedRpcProof(config, { entrypoint: 'FeedReads', method: 'list' }, (...auth) =>
+        reads.list(feed, only, ...auth)
+      ),
+    FeedReadsListSchema,
+    FEED_OBJECT_TIMEOUT_MS,
+    'uts_feed.list'
+  );
+  if (timed.status !== 'ok') return null;
+  const answer = timed.data;
+  if (answer.status === 'not_found') return { status: 'ok', lists: [{ status: 'not_found' }] };
+  if (answer.status !== 'ok') return answer;
+  return { status: 'ok', lists: [answer] };
+}
+
+/**
+ * Reads the unresolved hashes from the feed objects: one list call per object that still has a
+ * chance to answer, with the same fail-over order, failure skip, hash verification and per-hash
+ * `not_found` semantics for both single and batched reads.
+ */
+async function listsFromObjects(
+  reads: FeedReadsBinding,
+  config: FeedConfig,
+  hashes: readonly string[],
+  ctx: ExecutionContext,
+  deadline?: number,
+  budget?: ListByteBudget
+): Promise<Map<string, ListRead> | typeof LISTS_TOO_LARGE> {
+  const state = failuresFor(config.environment);
+  const order = readOrder(state, Date.now());
+  const outcomes = new Map<string, ListRead>();
+  let remaining = [...hashes];
+  const allNotFound = new Set(remaining);
+  const allMisconfigured = new Set(remaining);
+  for (const feed of order) {
+    if (remaining.length === 0) break;
+    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline) {
+      for (const hash of remaining) {
+        allNotFound.delete(hash);
+        allMisconfigured.delete(hash);
+      }
+      break;
+    }
+    const requested = [...remaining];
+    const answer = await readListsFromObject(reads, config, feed, requested);
     if (answer?.status === 'ok') {
-      // Reject an over-limit list before encoding or hashing it; UTF-8 byte length is
-      // always >= UTF-16 code-unit length. The wire schema already caps the string,
-      // so this guards the encode even if a caller bypasses that parse.
-      if (answer.list.length > UTS_FEED_LIST_BODY_LIMIT) {
-        console.error(JSON.stringify({ event: 'uts_feed.list.too_large', feed }));
+      if (answer.lists.length !== requested.length) {
+        console.error(JSON.stringify({ event: 'uts_feed.list.invalid_answer' }));
+        for (const hash of remaining) {
+          allNotFound.delete(hash);
+          allMisconfigured.delete(hash);
+        }
         state.failedAt[feed] = Date.now();
         continue;
       }
-      // `encodeUtf8` narrows the TextEncoder output's ArrayBuffer without copying;
-      // the same bytes are cached in the isolate and served, with no copy for either.
-      const bytes = encodeUtf8(answer.list);
-      if ((await feedListHash(bytes)) === hash) {
-        listL1Put(listL1Key(config, hash), bytes);
-        ctx.waitUntil(
-          caches.default.put(
-            key,
-            new Response(bytes, {
-              headers: { 'Cache-Control': `max-age=${FEED_LIST_CACHE_SECONDS}` },
-            })
-          )
-        );
-        state.failedAt[feed] = null;
-        return { status: 'ok', bytes };
+      let verifiedAny = false;
+      let failedAny = false;
+      for (let index = 0; index < requested.length; index += 1) {
+        const hash = requested[index];
+        const entry = answer.lists[index];
+        if (hash === undefined || entry === undefined) continue;
+        if (entry.status === 'not_found') {
+          allMisconfigured.delete(hash);
+          continue;
+        }
+        if (budget !== undefined) {
+          // Refuse over-budget batch content as a size refusal before encoding or caching it;
+          // the feed object is healthy, not failed.
+          if (
+            entry.list.length > UTS_FEED_LIST_BODY_LIMIT ||
+            entry.list.length > budget.remaining
+          ) {
+            return LISTS_TOO_LARGE;
+          }
+        } else if (entry.list.length > UTS_FEED_LIST_BODY_LIMIT) {
+          console.error(JSON.stringify({ event: 'uts_feed.list.too_large', feed }));
+          allNotFound.delete(hash);
+          allMisconfigured.delete(hash);
+          failedAny = true;
+          continue;
+        }
+        const bytes = encodeUtf8(entry.list);
+        if (
+          budget !== undefined &&
+          (bytes.byteLength > UTS_FEED_LIST_BODY_LIMIT || bytes.byteLength > budget.remaining)
+        ) {
+          return LISTS_TOO_LARGE;
+        }
+        if ((await feedListHash(bytes)) === hash) {
+          if (budget !== undefined) budget.remaining -= bytes.byteLength;
+          cacheVerifiedList(config, hash, bytes, feedCacheKey(config, `list/${hash}`), ctx);
+          outcomes.set(hash, { status: 'ok', bytes });
+          verifiedAny = true;
+        } else {
+          console.error(JSON.stringify({ event: 'uts_feed.list.hash_mismatch', feed }));
+          allNotFound.delete(hash);
+          allMisconfigured.delete(hash);
+          failedAny = true;
+        }
       }
-      console.error(JSON.stringify({ event: 'uts_feed.list.hash_mismatch', feed }));
-    } else if (answer?.status === 'not_found') {
-      notFound += 1;
-      continue;
+      if (failedAny) state.failedAt[feed] = Date.now();
+      else if (verifiedAny) state.failedAt[feed] = null;
+    } else if (answer?.status === 'too_large') {
+      return LISTS_TOO_LARGE;
     } else if (answer?.status === 'misconfigured' || answer?.status === 'refused') {
-      misconfigured += 1;
+      for (const hash of remaining) allNotFound.delete(hash);
+      state.failedAt[feed] = Date.now();
+    } else {
+      for (const hash of remaining) {
+        allNotFound.delete(hash);
+        allMisconfigured.delete(hash);
+      }
+      state.failedAt[feed] = Date.now();
     }
-    state.failedAt[feed] = Date.now();
+    remaining = remaining.filter(hash => !outcomes.has(hash));
   }
-  if (notFound === order.length) return { status: 'not_found' };
-  return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
+  for (const hash of remaining) {
+    if (allNotFound.has(hash)) outcomes.set(hash, { status: 'not_found' });
+    else if (allMisconfigured.has(hash)) outcomes.set(hash, { status: 'misconfigured' });
+    else outcomes.set(hash, UNAVAILABLE);
+  }
+  return outcomes;
 }
 
 /** Test seam: clears the state that a new isolate would not have, L1 copies included. */

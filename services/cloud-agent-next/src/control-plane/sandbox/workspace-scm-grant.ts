@@ -106,6 +106,26 @@ export class WorkspaceScmIssueTimeout extends Error {
   }
 }
 
+/**
+ * Settles with `work`, or rejects with a timeout once `deadlineAt` passes. A membership read or a
+ * broker call that never answers then cannot hold the work that waits on it; its late answer is
+ * ignored.
+ */
+export async function beforeDeadline<T>(work: Promise<T>, deadlineAt: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new WorkspaceScmIssueTimeout()),
+      Math.max(0, deadlineAt - Date.now())
+    );
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The workspace names a repository the platform cannot issue a contained capability for. */
 export class WorkspaceScmRefusal extends Error {
   constructor(readonly reason: 'unsupported_repository_platform' | 'unsupported_repository_host') {
@@ -466,6 +486,11 @@ export async function resolveWorkspaceScmCredential(input: {
   credential: string;
   url: string;
   outboundContainerId: string;
+  /**
+   * When the broker must have answered a refresh. Admission runs on the serial queue, so a broker
+   * that does not answer must not hold stop, delete or the alarm.
+   */
+  deadlineAt: number;
   now?: number;
 }): Promise<{ grant: WorkspaceScmGrant; credential: string } | null> {
   const now = input.now ?? Date.now();
@@ -485,13 +510,16 @@ export async function resolveWorkspaceScmCredential(input: {
     const entry = selectScmEntry(parsed.data, input.credential, url);
     if (!entry || entry.scm.purpose !== alias.purpose || entry.repository.type === 'git')
       return null;
-    const scm = await refreshScmCapability(
-      input.env,
-      parsed.data,
-      entry.repository,
-      input.outboundContainerId,
-      now,
-      entry.scm
+    const scm = await beforeDeadline(
+      refreshScmCapability(
+        input.env,
+        parsed.data,
+        entry.repository,
+        input.outboundContainerId,
+        now,
+        entry.scm
+      ),
+      input.deadlineAt
     );
     const grant = workspaceScmGrantSchema.parse({
       ...parsed.data,

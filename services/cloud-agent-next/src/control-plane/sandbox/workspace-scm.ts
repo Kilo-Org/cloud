@@ -19,7 +19,7 @@ import {
   workspaceScmGrantCurrent,
   workspaceScmIssueFailure,
   workspaceScmTargets,
-  WorkspaceScmIssueTimeout,
+  beforeDeadline,
   WorkspaceScmRefusal,
   writeWorkspaceScmGrant,
   type WorkspaceScmDatabase,
@@ -80,29 +80,6 @@ export function revokeStaleWorkspaceScmGrant(
 
 type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
 
-/**
- * Settles with `work`, or rejects with a timeout once `deadlineAt` passes. A membership read or a
- * broker call that never answers then cannot hold the work that waits on it; its late answer is
- * ignored.
- */
-async function beforeDeadline<T>(work: Promise<T>, deadlineAt: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () => reject(new WorkspaceScmIssueTimeout()),
-      Math.max(0, deadlineAt - Date.now())
-    );
-  });
-  try {
-    return await Promise.race([work, expired]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** How long one alarm renewal may wait for the broker before the alarm backs off. */
-const RENEWAL_TIMEOUT_MS = 30_000;
-
 /** Issuance attempts for one preparation; a refusal is never retried. */
 const ISSUE_ATTEMPTS = 3;
 const ISSUE_RETRY_DELAYS_MS = [500, 1500] as const;
@@ -116,6 +93,8 @@ export function createWorkspaceScm(
     outboundContainerId(): string | null;
     membership(userId: string, organizationId: string): Promise<boolean>;
     allocation(): Promise<Pick<AllocationState, 'kind' | 'allocationId'>>;
+    /** How long one broker exchange may take: a renewal, as an issuance or an admission. */
+    issueMs(): number;
   }
 ) {
   /** The owner a grant for `workspace` on `allocationId` is issued to. */
@@ -264,7 +243,7 @@ export function createWorkspaceScm(
           workspaceScmTargets(persisted),
           withoutCachedCapabilities(grant)
         ),
-        Math.min(grant.expiresAt, Date.now() + RENEWAL_TIMEOUT_MS)
+        Math.min(grant.expiresAt, Date.now() + deps.issueMs())
       );
     } catch (error) {
       const failure = workspaceScmIssueFailure(error);

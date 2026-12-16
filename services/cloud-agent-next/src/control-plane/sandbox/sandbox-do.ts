@@ -574,6 +574,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       membership: (userId, organizationId) =>
         this.organizationMembershipFor(userId, organizationId),
       allocation: (): Promise<AllocationState> => this.owners.allocation.read(),
+      issueMs: (): number => this.workspaceScmIssueMs(),
     }),
     wakeup: {
       earlyCapture: () => this.wakeupPolicy().read(Date.now()).earlyCapture,
@@ -1570,10 +1571,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
           credential: request.credential,
           url: request.url,
           outboundContainerId: request.outboundContainerId,
+          deadlineAt: Date.now() + this.workspaceScmIssueMs(),
         }),
       persist: (grant: WorkspaceScmGrant) => this.owners.workspaceScm.persist(grant),
       memberIds: (grant: WorkspaceScmGrant) => [grant.workspaceId],
     };
+  }
+
+  /** The bound on one workspace broker exchange: the session grant issuance bound. */
+  private workspaceScmIssueMs(): number {
+    return this.timerOverrides?.grantIssueMs ?? this.sandboxTimers().providerStopAttemptMs;
   }
 
   private async readWorkspaceScmAdmissionContext() {

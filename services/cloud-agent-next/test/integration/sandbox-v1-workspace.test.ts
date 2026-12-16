@@ -4025,6 +4025,41 @@ describe('sandbox v1 workspace SCM admission', () => {
       await expect(admit(alias)).resolves.toEqual(refused);
     });
 
+    it('refuses an admission whose capability refresh the broker never answers, in bound', async () => {
+      let issued = 0;
+      const broker = createFakeCredentialBroker();
+      const { stub, alias, admit, refused } = await readySandbox('kilo-managed', {
+        GIT_TOKEN_SERVICE: {
+          issueGitHubSessionCapability: (params: { githubRepo?: string }) =>
+            (issued += 1) === 1
+              ? broker.issueGitHubSessionCapability(params)
+              : new Promise(() => {}),
+        },
+      });
+      await runInDurableObject(stub, async instance => {
+        setTimers(instance, { grantIssueMs: 500 });
+      });
+      // The cached capability expired, so admission asks the broker again.
+      await changeGrant(stub, grant => ({
+        ...grant,
+        scm: {
+          ...grant.scm,
+          capability: grant.scm.capability && {
+            ...grant.scm.capability,
+            issuedAt: Date.now() - 2_000,
+            expiresAt: Date.now() - 1_000,
+          },
+        },
+      }));
+      const stalled = new Promise(resolve => setTimeout(() => resolve('stalled'), 5_000));
+      await expect(Promise.race([admit(alias), stalled])).resolves.toEqual(refused);
+      expect(issued).toBe(2);
+      // The lifecycle queue is free again: a stop goes through.
+      await expect(Promise.race([stub.stopWorkspaceSandbox(), stalled])).resolves.toMatchObject({
+        stopRequested: true,
+      });
+    });
+
     it('keeps the grant when its renewal fails for a while, so the alarm retries', async () => {
       let issued = 0;
       const broker = createFakeCredentialBroker();

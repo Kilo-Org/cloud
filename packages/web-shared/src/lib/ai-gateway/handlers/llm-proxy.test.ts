@@ -6124,7 +6124,8 @@ describe('kilo-auto/efficient classifier billing', () => {
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
-      expect(response.ok).toBe(false);
+      expect(response.status).toBe(502);
+      await expect(response.text()).resolves.toContain('upstream failed with 502');
       expect(fallbackResolver).toHaveBeenCalledTimes(1);
       expect(mockedUpstreamRequest).toHaveBeenCalledTimes(2);
       expect(mockedUpstreamRequest.mock.calls[1]?.[0].request.body.model).toBe(secondModel);
@@ -6140,7 +6141,7 @@ describe('kilo-auto/efficient classifier billing', () => {
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
-      expect(response.ok).toBe(false);
+      expect(response.status).toBe(503);
       expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
     });
 
@@ -6160,10 +6161,35 @@ describe('kilo-auto/efficient classifier billing', () => {
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
-      expect(response.ok).toBe(false);
+      expect(response.status).toBe(503);
       expect(fallbackResolver).toHaveBeenCalledTimes(1);
       expect(mockedGetProvider).toHaveBeenCalledTimes(2);
       expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the first attempt error body readable for proxy error capture on the fallback path', async () => {
+      mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503)).mockResolvedValueOnce({
+        type: 'success',
+        response: upstreamJsonResponse({
+          id: 'chatcmpl-2',
+          model: secondModel,
+          choices: [],
+        }),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+      await response.text();
+
+      const firstFailureLog = mockedCaptureProxyError.mock.calls.find(
+        ([params]) =>
+          (params as { model?: string }).model === firstModel &&
+          (params as { errorMessage?: string }).errorMessage === 'openrouter returned error 503'
+      )?.[0] as { response: Response } | undefined;
+      expect(firstFailureLog).toBeDefined();
+      expect(firstFailureLog?.response.bodyUsed).toBe(false);
+      await expect(firstFailureLog?.response.clone().text()).resolves.toContain(
+        'upstream failed with 503'
+      );
     });
 
     it('archives the original routing decision when the prepared fallback is not sent', async () => {

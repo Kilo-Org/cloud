@@ -870,8 +870,9 @@ export async function handleLlmProxyRequest(
       if (fallback && retryBudgetMs >= MIN_RETRY_BUDGET_MS && !request.signal.aborted) {
         const failedModel = effectiveModelIdLowerCased;
         const failedStatus = attempt.response.status;
+        const failedResponse = attempt.response.clone();
         await applyUpstreamErrorPolicy({
-          response: attempt.response,
+          response: failedResponse,
           providerId: providerContext.provider.type,
           isUserByok: !!providerContext.userByok,
           user,

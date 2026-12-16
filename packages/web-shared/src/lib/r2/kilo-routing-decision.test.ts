@@ -268,6 +268,31 @@ test('replaces the routing decision on a retry and keeps one archive with that r
   });
 });
 
+test('replacing the routing decision keeps created_at and clears record-level fields', async () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+    capture?.captureRoutingDecision(decision);
+    capture?.captureUpstreamErrorCode('subscription_sharing_usage_limit_exceeded');
+    jest.setSystemTime(new Date('2026-01-01T00:01:00.000Z'));
+    const replaced = { ...decision, requested_model: 'fallback/model:free' };
+    capture?.captureRoutingDecision(replaced, { replace: true });
+    expect(mockedAfter).toHaveBeenCalledTimes(1);
+
+    await runScheduledUpload();
+
+    const record = archivedRecord();
+    expect(record).toMatchObject({
+      ...replaced,
+      created_at: '2026-01-01T00:00:00.000Z',
+    });
+    expect(record.upstream_error_code).toBeUndefined();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test('archives the final stream error reported after the ChatGPT routing decision', async () => {
   const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision({

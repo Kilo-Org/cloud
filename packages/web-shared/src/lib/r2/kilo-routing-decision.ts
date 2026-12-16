@@ -20,6 +20,10 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 const LOG_SOURCE = 'kilo-routing-decision';
 
 export type AiProviderMetadataCapture = UpstreamIdCapture & {
+  /**
+   * With `replace: true` the record is rebuilt from the new decision and keeps only `created_at`;
+   * other record-level fields, such as `upstream_error_code`, are cleared.
+   */
   captureRoutingDecision: (
     decision: ProviderRoutingDecision,
     options?: { replace?: boolean }

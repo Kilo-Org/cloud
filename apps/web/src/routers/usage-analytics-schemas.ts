@@ -139,7 +139,7 @@ const FiltersShape = {
 } as const;
 
 /** Half-open window refinement shared by every filters-derived input. */
-const refineUsageWindow = <T extends z.ZodType<{ startDate: string; endDate: string }>>(
+export const refineUsageWindow = <T extends z.ZodType<{ startDate: string; endDate: string }>>(
   schema: T
 ) =>
   schema.refine(input => new Date(input.startDate).getTime() <= new Date(input.endDate).getTime(), {

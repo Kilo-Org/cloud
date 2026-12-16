@@ -4389,6 +4389,221 @@
     ],
     "searchBlob": "autoRoutingAnalytics.getBreakdown Rank usage by Auto routing task type, subtask type or another usage dimension (model, autoModel, user, project, feature, mode, provider, inferenceProvider, organization) by cost, requests or tokens. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes dimension metric limit"
   },
+  "autoRoutingAnalytics.getDailySavings": {
+    "path": "autoRoutingAnalytics.getDailySavings",
+    "kind": "query",
+    "summary": "Estimate daily and cumulative Auto routing savings per UTC day, subtask and router, with hour coverage per day, the baselines used and the billed cost that has no estimate. Input: startDate and endDate (at most 93 days apart), the scope fields (organizationId, organizationIds, personalScope, viewAs) and the usage dimension filters and their excluded* forms. Savings compare the billed cost of confirmed Auto answers with a baseline: the answer count times the average benchmark cost of the baseline model for the subtask and router, rounded to whole microdollars per answer, so totals can differ slightly from answers times the average cost. They are estimates, not billing. Negative savings and totals are kept. One current baseline, read from the previous 30 complete UTC days, applies to every day, so past days change when the baseline changes. The baseline is Kilo-wide: scope and filters narrow the answers and their billed cost, never the baseline. `kilo-auto/balanced` answers are estimated against the Efficient baseline, while the Auto/manual summary reports Balanced as unknown. Answers leave out classifier calls, BYOK, free usage, fallbacks and errors without output, so billed cost does not reconcile with Usage totals. Only hours built with the savings measures and compatible with the current general usage build are read; other hours, including live ones, are uncovered. A day with some uncovered hours is estimated over its covered hours and flagged `partial`, and a later rebuild can make a past day partial again. A day with no covered hour has null daily figures, never zero, while the cumulative figure carries over; it is null before data is available. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session; token callers, including MCP, and every other caller get the same figures without it.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "startDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationIds": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "personalScope": {
+          "default": "personal-only",
+          "type": "string",
+          "enum": [
+            "personal-only",
+            "include-orgs"
+          ]
+        },
+        "viewAs": {
+          "default": "self",
+          "type": "string",
+          "enum": [
+            "self",
+            "org-wide"
+          ]
+        },
+        "features": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "models": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "autoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "modes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "userIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "providers": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "inferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "projects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
+        "excludedFeatures": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedAutoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedUserIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedInferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProjects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      },
+      "required": [
+        "startDate",
+        "endDate"
+      ]
+    },
+    "tags": [
+      "autoroutinganalytics",
+      "getdailysavings",
+      "startdate",
+      "enddate",
+      "organizationid",
+      "organizationids",
+      "personalscope",
+      "viewas",
+      "features",
+      "models",
+      "automodels",
+      "modes",
+      "userids",
+      "providers",
+      "inferenceproviders",
+      "projects",
+      "allowpartialhistory",
+      "excludedfeatures",
+      "excludedmodels",
+      "excludedautomodels",
+      "excludedmodes",
+      "excludeduserids",
+      "excludedproviders",
+      "excludedinferenceproviders",
+      "excludedprojects"
+    ],
+    "searchBlob": "autoRoutingAnalytics.getDailySavings Estimate daily and cumulative Auto routing savings per UTC day, subtask and router, with hour coverage per day, the baselines used and the billed cost that has no estimate. Input: startDate and endDate (at most 93 days apart), the scope fields (organizationId, organizationIds, personalScope, viewAs) and the usage dimension filters and their excluded* forms. Savings compare the billed cost of confirmed Auto answers with a baseline: the answer count times the average benchmark cost of the baseline model for the subtask and router, rounded to whole microdollars per answer, so totals can differ slightly from answers times the average cost. They are estimates, not billing. Negative savings and totals are kept. One current baseline, read from the previous 30 complete UTC days, applies to every day, so past days change when the baseline changes. The baseline is Kilo-wide: scope and filters narrow the answers and their billed cost, never the baseline. `kilo-auto/balanced` answers are estimated against the Efficient baseline, while the Auto/manual summary reports Balanced as unknown. Answers leave out classifier calls, BYOK, free usage, fallbacks and errors without output, so billed cost does not reconcile with Usage totals. Only hours built with the savings measures and compatible with the current general usage build are read; other hours, including live ones, are uncovered. A day with some uncovered hours is estimated over its covered hours and flagged `partial`, and a later rebuild can make a past day partial again. A day with no covered hour has null daily figures, never zero, while the cumulative figure carries over; it is null before data is available. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session; token callers, including MCP, and every other caller get the same figures without it. autoroutinganalytics getdailysavings startdate enddate organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
+  },
   "autoRoutingAnalytics.getSummary": {
     "path": "autoRoutingAnalytics.getSummary",
     "kind": "query",

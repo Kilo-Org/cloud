@@ -647,7 +647,7 @@ export const codingPlansRouter = createTRPCRouter({
             userId: subscription.userId,
             userName: subscription.userName,
             userEmail: subscription.userEmail,
-            inventoryKeyId: subscription.inventoryKeyId,
+            inventoryKeyId: subscription.keyInventoryId,
             upstreamPlanId: subscription.upstreamPlanId,
           }))
         ),

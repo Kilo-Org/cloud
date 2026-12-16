@@ -777,6 +777,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | Variable | Targets | Dev | Production | Description |
 |---|---|---|---|---|
 | `AGENT_ENV_VARS_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3M…` | Production non-secret Vercel config for AGENT_ENV_VARS_PUBLIC_KEY. |
+| `ANACONDA_CLIENT_ID` | `vercel:kilocode-app` | — | `8272288e-e862-4a1d-b31f-f06974b24c3f` | Production Anaconda OAuth client identifier. |
 | `API_URL` | `worker:code-review-infra` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `API_URL`. |
 | `APNS_KEY_ID` | `worker:notifications` | — | `KRYMZL626P` | Cloudflare Worker Wrangler non-secret variable `APNS_KEY_ID`. |
 | `APNS_TEAM_ID` | `worker:notifications` | — | `X96D76J65Z` | Cloudflare Worker Wrangler non-secret variable `APNS_TEAM_ID`. |
@@ -1054,6 +1055,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `MINTING_MANAGER_IDENTITY_ID_STS_LOCAL` | `worker:sts-local` (`MINTING_MANAGER_IDENTITY_ID`) | — | `sts-local-minting` | Cloudflare Worker Wrangler non-secret variable `MINTING_MANAGER_IDENTITY_ID`. |
 | `MIN_APP_VERSION` | `worker:latency-ingest`, `worker:latency-ingest-local` | — | `1.0.11` | Cloudflare Worker Wrangler non-secret variable `MIN_APP_VERSION`. |
 | `MODELS_HEALTH_CHECK_ENABLED` | `worker:models-health-check` | — | `true` | Cloudflare Worker Wrangler non-secret variable `MODELS_HEALTH_CHECK_ENABLED`. |
+| `MODEL_EVAL_INGEST_URL` | `vercel:kilocode-app` | — | `https://model-eval-ingest.engineering-e11.workers.dev` | Production endpoint for the Model Eval Ingest Worker. |
 | `NEXTAUTH_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://app.kilo.ai` | Production non-secret Vercel config for NEXTAUTH_URL. |
 | `NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_AI_GATEWAY` | `vercel:kilocode-ai-gateway` (`NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT`) | — | `https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/in…` | Vercel Axiom integration web-vitals ingest endpoint for kilocode-ai-gateway. |
 | `NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT_APP` | `vercel:kilocode-app` (`NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT`) | — | `https://us-east-1.aws.edge.axiom.co/v1/integrations/vercel/in…` | Vercel Axiom integration web-vitals ingest endpoint for kilocode-app. |
@@ -1090,6 +1092,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `O11Y_SERVICE_URL_AI_GATEWAY` | `vercel:kilocode-ai-gateway` (`O11Y_SERVICE_URL`) | — | `https://o11y.kiloapps.io` | Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-ai-gateway). |
 | `O11Y_SERVICE_URL_APP` | `vercel:kilocode-app` (`O11Y_SERVICE_URL`) | — | `https://o11y.kiloapps.io` | Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-app). |
 | `OIDC_AUDIENCE_BASE` | `worker:gmail-push` | — | `https://kiloclaw-gmail.kiloapps.io` | Cloudflare Worker Wrangler non-secret variable `OIDC_AUDIENCE_BASE`. |
+| `OPENAI_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ` | Production OpenAI OAuth client identifier. |
 | `OPENCLAW_ALLOWED_ORIGINS` | `worker:kiloclaw` | — | `https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `OPENCLAW_ALLOWED_ORIGINS`. |
 | `OPENROUTER_ORG_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `org_2uwFc1szZKyZweUX7pX97kXQf2O` | Production non-secret Vercel config for OPENROUTER_ORG_ID. |
 | `ORGANIZATION_TENANT_BYTES` | `worker:session-sync`, `worker:session-sync-local` | — | `2199023255552` | Cloudflare Worker Wrangler non-secret variable `ORGANIZATION_TENANT_BYTES`. |
@@ -1231,6 +1234,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `TOOL_CGROUP_RESERVE_MB` | `worker:cloud-agent-next` | — | `2048` | Cloudflare Worker Wrangler non-secret variable `TOOL_CGROUP_RESERVE_MB`. |
 | `TOOL_CGROUP_SERVER_CPU_WEIGHT` | `worker:cloud-agent-next` | — | `75` | Cloudflare Worker Wrangler non-secret variable `TOOL_CGROUP_SERVER_CPU_WEIGHT`. |
 | `TRPC_TIMING_LOGGING` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `1` | Production non-secret Vercel config for TRPC_TIMING_LOGGING. |
+| `UPSTASH_REDIS_REST_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://vocal-donkey-63721.upstash.io` | Production Upstash Redis REST endpoint. |
 | `USAGE_INGEST_HEDGE_DELAY_MS` | `worker:usage-ingest` | — | `1000` | Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_DELAY_MS`. |
 | `USAGE_INGEST_HEDGE_MODE` | `worker:usage-ingest` | — | `on` | Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_MODE`. |
 | `USAGE_INGEST_HEDGE_PERCENT` | `worker:usage-ingest` | — | `100` | Cloudflare Worker Wrangler non-secret variable `USAGE_INGEST_HEDGE_PERCENT`. |
@@ -1248,6 +1252,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY` | `worker:git-token-service` | — | `LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3M…` | Cloudflare Worker Wrangler non-secret variable `USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY`. |
 | `USER_TENANT_BYTES` | `worker:session-sync`, `worker:session-sync-local` | — | `107374182400` | Cloudflare Worker Wrangler non-secret variable `USER_TENANT_BYTES`. |
 | `USER_TENANT_SESSIONS` | `worker:session-sync`, `worker:session-sync-local` | — | `10000` | Cloudflare Worker Wrangler non-secret variable `USER_TENANT_SESSIONS`. |
+| `UTS_ACCOUNT_IMPORT_DRAIN` | `vercel:kilocode-app` | — | `all` | Production UTS account import drain mode. |
 | `UTS_ACCOUNT_IMPORT_PROVIDERS` | `vercel:kilocode-app` | — | `apple,claude,openai,anaconda,linkedin` | Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `{"apple":{"sourceEnvironment":"production","basis":"same_regi…` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` | `worker:uts` | — | `{"apple":"sha256:2ad932c7c220f3d6c0a8b0a743f2f0cb0ae2c74fb70f…` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`. |

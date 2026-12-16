@@ -195,12 +195,16 @@ describe('Coding Plan usage capability', () => {
     await expect(canQueryCodingPlanUsage({ ...byteplus, hasUpstreamUsageId: false })).resolves.toBe(
       false
     );
-    await expect(canQueryCodingPlanUsage({ ...byteplus, keyInventoryId: null })).resolves.toBe(false);
+    await expect(canQueryCodingPlanUsage({ ...byteplus, keyInventoryId: null })).resolves.toBe(
+      false
+    );
   });
 
   it('requires a live subscription, retained assignment, and registered adapter', async () => {
     await expect(canQueryCodingPlanUsage(subscription)).resolves.toBe(true);
-    await expect(canQueryCodingPlanUsage({ ...subscription, status: 'canceled' })).resolves.toBe(false);
+    await expect(canQueryCodingPlanUsage({ ...subscription, status: 'canceled' })).resolves.toBe(
+      false
+    );
     await expect(canQueryCodingPlanUsage({ ...subscription, keyInventoryId: null })).resolves.toBe(
       false
     );

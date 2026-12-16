@@ -4,7 +4,7 @@ import { UTS_SIGN_IN_RESOLVE_SCOPE } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../src/env';
-import { signInResolver } from '../../src/signin/lazy-import';
+import { signInResolver as createSignInResolver } from '../../src/signin/lazy-import';
 import { config } from '../runtime/test-env';
 
 /**
@@ -14,6 +14,19 @@ import { config } from '../runtime/test-env';
  */
 
 type StsBinding = NonNullable<Env['STS']>;
+
+type SignInResolverArgs = Parameters<typeof createSignInResolver>;
+function signInResolver(
+  binding: SignInResolverArgs[0],
+  config: SignInResolverArgs[1],
+  ctx: SignInResolverArgs[2]
+) {
+  return createSignInResolver(binding, config, ctx, {
+    key: 'synthetic-uts-signin-test-broker-key',
+    caller: 'uts',
+    environment: config.environment,
+  });
+}
 
 /** An STS binding that mints `answer`; its bundle is never read here. */
 function sts(answer: MintResult): StsBinding {

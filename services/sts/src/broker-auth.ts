@@ -16,7 +16,7 @@ type BrokerCallerConfig =
       malformedWorkloads: ReadonlySet<string>;
     };
 
-type BrokerCallerVerdict = { mode: 'verified' } | { mode: 'local' } | { mode: 'refused' };
+type BrokerCallerVerdict = { mode: 'verified' } | { mode: 'refused' };
 
 const CallerKeysSchema = z.union([
   BrokerCallerKeySchema.transform(key => [key]),
@@ -78,24 +78,15 @@ function brokerCallerConfig(rawKeys: string): BrokerCallerConfig {
 /** Verifies the proof before any caller policy, signer, bundle or ledger hop. */
 export async function verifyBrokerCaller(
   env: Pick<Env, 'STS_BROKER_CALLER_HMAC_KEYS'>,
-  config: Pick<StsConfig, 'environment' | 'issuer'>,
+  config: Pick<StsConfig, 'environment'>,
   method: BrokerMethod,
   caller: string,
   presented: unknown,
   nowMs: number = Date.now()
 ): Promise<BrokerCallerVerdict> {
-  const { environment, issuer } = config;
+  const { environment } = config;
   const rawKeys = env.STS_BROKER_CALLER_HMAC_KEYS;
   if (rawKeys === undefined) {
-    if (environment === 'development') {
-      const origin = issuer.replace(/\/+$/, '');
-      if (
-        origin === 'https://sts.sts-test.invalid' ||
-        /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin)
-      ) {
-        return { mode: 'local' };
-      }
-    }
     logInvalidConfig();
     return { mode: 'refused' };
   }

@@ -21,6 +21,10 @@ const deliveryHeaders = (attempt: number) => ({
 });
 
 const MINTED = 'minted.callback.token';
+const PRODUCTION = {
+  ENVIRONMENT: 'production',
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+} as const;
 const BOT_URL = 'https://app.kilo.ai/api/internal/bot-session-callback/bot-1?currentStep=2';
 const SECURITY_URL = 'https://app.kilo.ai/api/internal/security-analysis-callback/finding-1';
 const REVIEW_URL = 'https://app.kilo.ai/api/internal/code-review-status/review_1';
@@ -118,7 +122,7 @@ describe('callbackAuth', () => {
     const STS = mintBinding();
     const headers = { Authorization: 'theirs', 'X-Bot-Callback-Proof': 'proof' };
 
-    expect(await callbackAuth({ STS, ENVIRONMENT: 'production' }, { url, headers })).toEqual({
+    expect(await callbackAuth({ STS, ...PRODUCTION }, { url, headers })).toEqual({
       kind: 'headers',
       headers: { 'Content-Type': 'application/json', ...headers },
     });
@@ -132,7 +136,7 @@ describe('callbackAuth', () => {
 
       expect(
         await callbackAuth(
-          { ENVIRONMENT: 'production', STS },
+          { ...PRODUCTION, STS },
           { url, headers: { 'X-Callback-Token': 'derived' } }
         )
       ).toEqual({
@@ -173,7 +177,7 @@ describe('callbackAuth', () => {
     expect(pinned).toBe('sts');
 
     expect(
-      await callbackAuth({ ENVIRONMENT: 'production', STS }, target, undefined, pinned)
+      await callbackAuth({ ...PRODUCTION, STS }, target, undefined, pinned)
     ).toEqual({
       kind: 'headers',
       headers: {
@@ -182,14 +186,17 @@ describe('callbackAuth', () => {
         Authorization: `Bearer ${MINTED}`,
       },
     });
-    expect(STS.mintTokens).toHaveBeenCalledWith({
-      tokens: [
-        {
-          audience: 'webhook-agent-ingest',
-          scope: 'webhook-agent-ingest:execution.callback',
-        },
-      ],
-    });
+    expect(STS.mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [
+          {
+            audience: 'webhook-agent-ingest',
+            scope: 'webhook-agent-ingest:execution.callback',
+          },
+        ],
+      },
+      expect.any(String)
+    );
   });
 
   it('delivers local webhook callbacks over HTTP without minting', async () => {
@@ -245,7 +252,7 @@ describe('callbackAuth', () => {
 
     expect(
       await callbackAuth(
-        { STS, ENVIRONMENT: 'production' },
+        { STS, ...PRODUCTION },
         target,
         undefined,
         selectWebhookCallbackAuth('sts', target)
@@ -261,14 +268,17 @@ describe('callbackAuth', () => {
         Authorization: `Bearer ${MINTED}`,
       },
     });
-    expect(STS.mintTokens).toHaveBeenCalledWith({
-      tokens: [
-        {
-          audience: 'webhook-agent-ingest',
-          scope: 'webhook-agent-ingest:execution.callback',
-        },
-      ],
-    });
+    expect(STS.mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [
+          {
+            audience: 'webhook-agent-ingest',
+            scope: 'webhook-agent-ingest:execution.callback',
+          },
+        ],
+      },
+      expect.any(String)
+    );
   });
 
   it.each<[string, Record<string, string>]>([
@@ -302,7 +312,7 @@ describe('callbackAuth', () => {
       expect(webhookAuth).toBeUndefined();
       await expect(
         deliverCallbackJob(target, payload, 1, {
-          env: { STS, ENVIRONMENT: 'production' },
+          env: { STS, ...PRODUCTION },
           webhookAuth,
         })
       ).resolves.toEqual({
@@ -325,7 +335,7 @@ describe('callbackAuth', () => {
 
     await expect(
       deliverCallbackJob(target, payload, 1, {
-        env: { STS, ENVIRONMENT: 'production' },
+        env: { STS, ...PRODUCTION },
         webhookAuth: 'legacy',
       })
     ).resolves.toEqual({
@@ -362,7 +372,7 @@ describe('callbackAuth', () => {
         },
         payload,
         1,
-        { env: { STS, ENVIRONMENT: 'production' }, webhookAuth: 'sts' }
+        { env: { STS, ...PRODUCTION }, webhookAuth: 'sts' }
       )
     ).toMatchObject({ type: 'retry' });
     expect(STS.mintTokens).toHaveBeenCalledOnce();
@@ -391,7 +401,7 @@ describe('callbackAuth', () => {
         payload,
         webhookAuth: selectWebhookCallbackAuth('sts', target),
       };
-      const env = { STS, ENVIRONMENT: 'production' };
+      const env = { STS, ...PRODUCTION };
       expect(
         await deliverCallbackJob(job.target, job.payload, 1, {
           env,
@@ -435,7 +445,7 @@ describe('callbackAuth', () => {
       headers: { 'Content-Type': 'application/json', ...headers },
     });
     expect(STS.mintTokens).not.toHaveBeenCalled();
-    expect(await callbackAuth({ STS, ENVIRONMENT: 'production' }, target)).toEqual({
+    expect(await callbackAuth({ STS, ...PRODUCTION }, target)).toEqual({
       kind: 'headers',
       headers: {
         'Content-Type': 'application/json',
@@ -451,7 +461,7 @@ describe('callbackAuth', () => {
       reason: 'sts_binding_missing',
     });
     expect(
-      await callbackAuth({ STS: mintBinding(deny), ENVIRONMENT: 'production' }, { url: REVIEW_URL })
+      await callbackAuth({ STS: mintBinding(deny), ...PRODUCTION }, { url: REVIEW_URL })
     ).toEqual({
       kind: 'unavailable',
       reason: 'token_denied',
@@ -486,13 +496,16 @@ describe('deliverCallbackJob under sts', () => {
         payload,
         1,
         {
-          env: { STS, ENVIRONMENT: 'production' },
+          env: { STS, ...PRODUCTION },
           ctx: { waitUntil: vi.fn() },
         }
       );
 
       expect(result).toEqual({ type: 'success' });
-      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [{ audience: 'web', scope }] });
+      expect(STS.mintTokens).toHaveBeenCalledWith(
+        { tokens: [{ audience: 'web', scope }] },
+        expect.any(String)
+      );
       expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
         url,
         expect.objectContaining({
@@ -519,7 +532,7 @@ describe('deliverCallbackJob under sts', () => {
         { url, headers: { [legacyHeader]: 'derived', [proofHeader]: 'proof' } },
         payload,
         1,
-        { env: { STS, ENVIRONMENT: 'production' } }
+        { env: { STS, ...PRODUCTION } }
       );
 
       expect(result).toEqual({ type: 'retry', delaySeconds: 60 });
@@ -539,7 +552,7 @@ describe('deliverCallbackJob under sts', () => {
       for (const headers of [stored, { ...stored, [proofHeader]: ' ' }]) {
         fetchMock.mockClear();
         const result = await deliverCallbackJob({ url, headers }, payload, 1, {
-          env: { STS, ENVIRONMENT: 'production' },
+          env: { STS, ...PRODUCTION },
         });
 
         expect(result).toEqual({
@@ -568,7 +581,7 @@ describe('deliverCallbackJob under sts', () => {
       },
       payload,
       1,
-      { env: { STS, ENVIRONMENT: 'production' } }
+      { env: { STS, ...PRODUCTION } }
     );
 
     expect(result).toEqual({
@@ -584,7 +597,7 @@ describe('deliverCallbackJob under sts', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await deliverCallbackJob({ url: REVIEW_URL }, payload, 1, {
-      env: { STS: mintBinding(deny), ENVIRONMENT: 'production' },
+      env: { STS: mintBinding(deny), ...PRODUCTION },
     });
 
     expect(result).toEqual({ type: 'retry', delaySeconds: 60 });

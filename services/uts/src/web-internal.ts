@@ -11,7 +11,7 @@ import type { UtsConfig } from './env';
  */
 
 /** The mint surface of the `STS` binding the Web calls read. */
-type WebMintBinding = { mintTokens(request: MintRequest): Promise<MintResult> };
+type WebMintBinding = { mintTokens(request: MintRequest, proof: string): Promise<MintResult> };
 
 function canMint(binding: Partial<WebMintBinding> | undefined): binding is WebMintBinding {
   return typeof binding?.mintTokens === 'function';
@@ -33,8 +33,8 @@ export type WebPostCall = {
   headers?: Record<string, string>;
   /** Defaults to the authority and sign-in calls' 8 seconds. */
   timeoutMs?: number;
-  /** The per-workload broker caller proof settings the `mintTokens` call carries, when provisioned. */
-  brokerProof?: BrokerProofOptions;
+  /** The per-workload broker caller proof settings the `mintTokens` call carries. */
+  brokerProof: BrokerProofOptions;
 };
 
 export async function postWeb(
@@ -56,7 +56,7 @@ export async function postWeb(
   let read;
   try {
     read = await readStsToken(binding, { audience: 'web', scope: call.scope }, context, {
-      ...(call.brokerProof === undefined ? {} : { brokerProof: call.brokerProof }),
+      brokerProof: call.brokerProof,
     });
   } catch {
     return { status: 'token_failed', reason: 'threw' };

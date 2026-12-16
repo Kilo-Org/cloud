@@ -42,6 +42,16 @@ type LocalWorker = {
   vars?: Record<string, string | number | boolean>;
 };
 
+export function localBrokerCallerKey(caller: string): string {
+  return `synthetic-local-sts-broker-caller-key-${caller}`;
+}
+
+export const localDirectBrokerCallers: Readonly<Record<string, string>> = {
+  'cloud-agent-next': 'cloud-agent-next',
+  'cloud-agent-next-http': 'cloud-agent-next',
+  'cloudflare-o11y': 'o11y',
+};
+
 export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   sts: { profile: 'local' },
   uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true' } },
@@ -265,6 +275,19 @@ export function renderLocalWorker(
   if (service === 'kilo-mcp') {
     vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;
+  }
+  if (service === 'sts') {
+    const callers = new Set([
+      ...Object.values(localDirectBrokerCallers),
+      ...Object.values(localWorkers).flatMap(worker =>
+        worker.caller === undefined ? [] : [worker.caller]
+      ),
+    ]);
+    vars.STS_BROKER_CALLER_HMAC_KEYS = JSON.stringify(
+      Object.fromEntries([...callers].map(caller => [caller, localBrokerCallerKey(caller)]))
+    );
+  } else if (local.caller !== undefined) {
+    vars.STS_BROKER_CALLER_HMAC_KEY = localBrokerCallerKey(local.caller);
   }
   const bindings = (config.services ?? []).filter(
     binding => binding.binding !== 'STS' && binding.binding !== 'UTS_FEED'

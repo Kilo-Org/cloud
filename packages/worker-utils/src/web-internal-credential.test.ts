@@ -12,9 +12,26 @@ import {
   STS_WEB_USER_DATA_EXPORT_READY,
   isWebProductionOrigin,
   productionWebInternalAuth,
-  webInternalCredential,
+  webInternalCredential as resolveCredential,
   webStsCredential,
 } from './web-internal-credential';
+
+const BROKER_PROOF: BrokerProofOptions = {
+  key: 'web-test-broker-key-that-is-long-enough-01234567890',
+  caller: 'web-credential-test',
+  environment: 'production',
+};
+
+type CredentialArgs = Parameters<typeof resolveCredential>;
+function webInternalCredential(
+  env: CredentialArgs[0],
+  target: CredentialArgs[1],
+  legacy: CredentialArgs[2],
+  url?: CredentialArgs[3],
+  options?: Partial<CredentialArgs[4]>
+) {
+  return resolveCredential(env, target, legacy, url, { brokerProof: BROKER_PROOF, ...options });
+}
 
 function issuing(): MintBinding & { requests: MintRequest[] } {
   const requests: MintRequest[] = [];

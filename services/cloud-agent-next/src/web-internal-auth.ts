@@ -59,7 +59,7 @@ function unavailableReason(reason: WebInternalCredentialFailure): WebInternalUna
 export async function webInternalCredential(input: {
   auth: string | undefined;
   sts: MintBinding | undefined;
-  brokerProof?: BrokerProofOptions;
+  brokerProof: BrokerProofOptions;
   stsIssuer?: string;
   production: boolean;
   url: string;
@@ -104,7 +104,7 @@ export async function webInternalCredential(input: {
 export async function prefetchWebInternalTokens(input: {
   auth: string | undefined;
   sts: MintBinding | undefined;
-  brokerProof?: BrokerProofOptions;
+  brokerProof: BrokerProofOptions;
   url: string;
   tokens: readonly ServiceTokenRequest[];
   ctx?: ServiceTokensExecutionContext;

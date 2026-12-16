@@ -58,7 +58,11 @@ function legacyEnv(
 ): CloudAgentNextSecretsEnv {
   const bindings: Partial<Record<CloudAgentNextSecretName, LegacyValue>> = {};
   bindings[name] = value;
-  return { ...bindings, ...extra };
+  return {
+    ...bindings,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    ...extra,
+  };
 }
 
 describe('secretsSource', () => {

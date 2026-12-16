@@ -153,11 +153,13 @@ describe('broker caller proof', () => {
 });
 
 describe('brokerProofFromEnv', () => {
-  it('reads absent and empty as unprovisioned', () => {
-    expect(brokerProofFromEnv({}, 'o11y', 'production')).toBeUndefined();
-    expect(
+  it('throws on an absent or empty key', () => {
+    expect(() => brokerProofFromEnv({}, 'o11y', 'production')).toThrow(
+      /STS_BROKER_CALLER_HMAC_KEY is missing/
+    );
+    expect(() =>
       brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: '' }, 'o11y', 'production')
-    ).toBeUndefined();
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is missing/);
   });
 
   it('throws on a present-but-malformed key without naming it', () => {

@@ -30,14 +30,14 @@ async function requestWorkGrantWeb(
   path: string,
   scope: string,
   input: unknown,
-  brokerProof?: BrokerProofOptions
+  brokerProof: BrokerProofOptions
 ): Promise<Response | null> {
   const posted = await postWeb(binding, config, context, {
     scope,
     path,
     body: input,
     timeoutMs: 5_000,
-    ...(brokerProof === undefined ? {} : { brokerProof }),
+    brokerProof,
   });
   return posted.status === 'sent' ? posted.response : null;
 }
@@ -46,7 +46,7 @@ export function securityPrincipalResolver(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: BrokerProofOptions
 ): SecurityPrincipalResolver {
   return async input => {
     try {
@@ -78,7 +78,7 @@ export function workGrantLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: BrokerProofOptions
 ): WorkGrantLinkValidator & WebWorkGrantRevokeValidator {
   return async (input: Parameters<WorkGrantLinkValidator | WebWorkGrantRevokeValidator>[0]) => {
     try {
@@ -105,7 +105,7 @@ export function botRuntimeLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: BrokerProofOptions
 ): ValidateBotRuntimeLink {
   return async input => {
     try {
@@ -137,7 +137,7 @@ export function automationRuntimeLinkValidator(
   config: UtsConfig,
   ctx: ExecutionContext,
   webhook: WebhookRuntimeAdmissionBinding | undefined,
-  brokerProof?: BrokerProofOptions
+  brokerProof: BrokerProofOptions
 ): NonNullable<BotRuntime['validateAutomation']> {
   return async (source, cloudAgentSessionId, phase) => {
     try {

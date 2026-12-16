@@ -256,13 +256,17 @@ describe('AWS BYOC connection authority', () => {
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
         ENVIRONMENT: 'production',
         INTERNAL_API_SECRET_PROD: { get: internal },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
         STS,
       } as Env;
 
       await expect(resolveAwsEc2ByocConfiguration(stsEnv, source)).resolves.toEqual(
         EC2_TEST_CONFIG
       );
-      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [STS_WEB_BYOC_CREDENTIALS_READ] });
+      expect(STS.mintTokens).toHaveBeenCalledWith(
+        { tokens: [STS_WEB_BYOC_CREDENTIALS_READ] },
+        expect.any(String)
+      );
       expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual({
         authorization: `Bearer ${MINTED}`,
       });

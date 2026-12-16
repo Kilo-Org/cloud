@@ -315,6 +315,7 @@ function sourceDispatchEnv(source: string | undefined, getBundle?: BundleBinding
     HYPERDRIVE: { connectionString: 'postgres://worker' },
     BACKEND_API_URL: 'https://web.test',
     INTERNAL_API_SECRET: { get: storeGet },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-sync-test-broker-key',
     ...(getBundle === undefined ? {} : { STS: { getBundle, mintTokens } }),
   };
   return { env, storeGet, mintTokens };
@@ -404,6 +405,7 @@ describe('runSecurityNotificationSweep secrets source', () => {
       WEB_INTERNAL_AUTH: 'legacy',
       INTERNAL_API_SECRET: { get: secret },
       STS: { mintTokens },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-sync-test-broker-key',
     });
 
     expect(result).toMatchObject({ processed: 1, sent: 1 });
@@ -604,6 +606,7 @@ describe('runSecurityNotificationSweep dispatch credential', () => {
       INTERNAL_API_SECRET: { get: secret },
       WEB_INTERNAL_AUTH: 'sts',
       STS: { mintTokens },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-sync-test-broker-key',
     });
 
     expect(mintTokens).toHaveBeenCalledTimes(1);

@@ -9,7 +9,7 @@ import { getBundleStub, getDenialStub } from '../../src/dos/stubs';
 import { servedPolicies } from '../fixtures/served-policies';
 import { stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, fixtureBrokerEnv, fixtureBrokerProof } from './test-env';
 import type { Env } from '../../src/env';
 
 const O11Y_BROKER_KEY = 'o11y-broker-key-that-is-long-enough-0123456789';
@@ -63,6 +63,9 @@ function bindingContext(caller: string): ExecutionContext {
   return ctx as ExecutionContext;
 }
 
+const bundleBrokerEnv = fixtureBrokerEnv('o11y', 'not-a-workload');
+const bundleProof = () => fixtureBrokerProof('getBundle', 'o11y');
+
 describe('SecretsBroker', () => {
   it('answers a plain copy and disposes the bundle object result', async () => {
     await getBundleStub(env, config, 'o11y').putBundleV2({
@@ -94,8 +97,8 @@ describe('SecretsBroker', () => {
       return wrapper as unknown as DurableObjectStub<BundleDO>;
     });
 
-    const broker = new SecretsBroker(bindingContext('o11y'), env);
-    const result = await broker.getBundle({});
+    const broker = new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv);
+    const result = await broker.getBundle({}, await bundleProof());
 
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.secrets.O11Y_CF_AE_API_TOKEN).toEqual({ value: 'ae-token', version: 7 });
@@ -108,14 +111,22 @@ describe('SecretsBroker', () => {
   it('answers unavailable at the deadline when the bundle object never answers', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const pending = Promise.withResolvers<BundleResult>();
-    standInBundleObject(() => pending.promise);
+    const started = Promise.withResolvers<void>();
+    standInBundleObject(() => {
+      started.resolve();
+      return pending.promise;
+    });
     vi.useFakeTimers();
 
-    const answer = new SecretsBroker(bindingContext('o11y'), env).getBundle({});
+    const answer = new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      {},
+      await bundleProof()
+    );
     let settled = false;
     void answer.then(() => {
       settled = true;
     });
+    await started.promise;
     await vi.advanceTimersByTimeAsync(BUNDLE_OBJECT_DEADLINE_MS - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
@@ -138,7 +149,10 @@ describe('SecretsBroker', () => {
     });
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const result = await new SecretsBroker(bindingContext('o11y'), env).getBundle({});
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      {},
+      await bundleProof()
+    );
 
     expect(result).toEqual({
       status: 'unavailable',
@@ -160,9 +174,10 @@ describe('SecretsBroker', () => {
     const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
 
     // A Worker binding's request crosses RPC unchecked: the entry point parses it itself.
-    const result = await new SecretsBroker(bindingContext('o11y'), env).getBundle({
-      ifNoneMatch: 'not-an-etag',
-    });
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      { ifNoneMatch: 'not-an-etag' },
+      await bundleProof()
+    );
     expect(result).toEqual({
       status: 'unavailable',
       reason: 'internal',
@@ -188,7 +203,10 @@ describe('SecretsBroker', () => {
     } as unknown as ExecutionContext;
 
     // The policy refusal comes first, so the malformed body is never read and still costs no hop.
-    const result = await new SecretsBroker(ctx, env).getBundle({ ifNoneMatch: 'not-an-etag' });
+    const result = await new SecretsBroker(ctx, bundleBrokerEnv).getBundle(
+      { ifNoneMatch: 'not-an-etag' },
+      await fixtureBrokerProof('getBundle', 'not-a-workload')
+    );
     await Promise.all(hops);
 
     expect(result).toEqual({ status: 'denied', reason: 'unknown_workload' });
@@ -216,7 +234,10 @@ describe('SecretsBroker', () => {
   it('clears the deadline timer when the bundle object answers in time', async () => {
     standInBundleObject(async () => OK_BUNDLE);
     vi.useFakeTimers();
-    const answer = await new SecretsBroker(bindingContext('o11y'), env).getBundle({});
+    const answer = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      {},
+      await bundleProof()
+    );
     expect(answer).toEqual(OK_BUNDLE);
     expect(vi.getTimerCount()).toBe(0);
   });

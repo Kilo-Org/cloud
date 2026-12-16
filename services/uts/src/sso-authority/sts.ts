@@ -65,14 +65,11 @@ async function readWebAnswer(
   context: WaitUntil,
   call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
-  brokerProof?: BrokerProofOptions
+  brokerProof: BrokerProofOptions
 ): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
-  const posted = await postWeb(binding, config, context, {
-    ...call,
-    ...(brokerProof === undefined ? {} : { brokerProof }),
-  });
+  const posted = await postWeb(binding, config, context, { ...call, brokerProof });
   if (posted.status === 'unavailable') {
     logAuthorityFailed(event, {
       stage: 'unavailable',
@@ -139,7 +136,7 @@ export function stsSsoAuthority(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof?: BrokerProofOptions
+  brokerProof: BrokerProofOptions
 ): SsoAuthority {
   return async input => {
     const answer = await readWebAnswer(
@@ -174,7 +171,7 @@ export function stsOrgsDirectory(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof?: BrokerProofOptions
+  brokerProof: BrokerProofOptions
 ): OrgsDirectory {
   return async input => {
     const answer = await readWebAnswer(
@@ -209,7 +206,7 @@ export function stsSignInOrgAdmission(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof?: BrokerProofOptions
+  brokerProof: BrokerProofOptions
 ): SignInOrgAdmission {
   return async input => {
     const answer = await readWebAnswer(

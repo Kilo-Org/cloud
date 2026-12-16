@@ -8,6 +8,7 @@
     // Not production: this fixture binds no STS bundle. Only `development` changes a runtime
     // token's env claim, so `test` keeps production semantics while reading the plain secret below.
     "ENVIRONMENT": "test",
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-cloud-agent-next-test-broker-key",
     "CLOUD_WAKEUP_ORG_IDS": "",
     "CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED": "true",
     "WORKER_URL": "https://worker.example.com",

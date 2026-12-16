@@ -15,6 +15,11 @@ const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const OTHER_ORGANIZATION = '22222222-2222-4222-8222-22222222222b';
 const STS = { mintTokens: vi.fn() } as unknown as CloudflareEnv['STS'];
 
+const key = 'synthetic-security-auto-analysis-test-broker-key';
+const callerProof = {
+  brokerProof: { key, caller: 'security-auto-analysis', environment: 'production' },
+};
+
 function dbWithSetting(enabled: boolean, onSelect = vi.fn()): GitHubEgressRouteDb {
   return {
     select: () => {
@@ -67,6 +72,7 @@ describe('gitHubEgressFetchForOrganization', () => {
           GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} `,
           GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
           STS,
+          STS_BROKER_CALLER_HMAC_KEY: key,
         },
         dbWithSetting(false),
         ORGANIZATION
@@ -79,7 +85,8 @@ describe('gitHubEgressFetchForOrganization', () => {
         STS,
       }),
       'security-auto-analysis',
-      ORGANIZATION
+      ORGANIZATION,
+      callerProof
     );
   });
 
@@ -92,6 +99,7 @@ describe('gitHubEgressFetchForOrganization', () => {
         {
           GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
           STS,
+          STS_BROKER_CALLER_HMAC_KEY: key,
         },
         dbWithSetting(true),
         ORGANIZATION
@@ -100,12 +108,12 @@ describe('gitHubEgressFetchForOrganization', () => {
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
       expect.objectContaining({ GITHUB_EGRESS_ORIGIN: 'https://egress.example.com', STS }),
       'security-auto-analysis',
-      ORGANIZATION
+      ORGANIZATION,
+      callerProof
     );
   });
 
   it('passes the configured proof to the egress client', async () => {
-    const key = 'security-auto-analysis-test-broker-key-0123456789';
     await gitHubEgressFetchForOrganization(
       {
         ENVIRONMENT: 'development',
@@ -156,7 +164,11 @@ describe('gitHubEgressFetchForOrganization', () => {
     });
 
     await expect(
-      gitHubEgressFetchForOrganization({ STS }, dbWithSetting(true), ORGANIZATION)
+      gitHubEgressFetchForOrganization(
+        { STS, STS_BROKER_CALLER_HMAC_KEY: key },
+        dbWithSetting(true),
+        ORGANIZATION
+      )
     ).rejects.toThrow(TypeError);
   });
 });

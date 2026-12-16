@@ -251,7 +251,7 @@ describe('claim_code_attestation', () => {
     );
   });
 
-  it('claims and settles keyless e2e_ed25519 attestations cleanly against code_attestations_key_shape', async () => {
+  it('claims and settles keyless e2e_ed25519 attestations (attested and terminal refused) cleanly', async () => {
     const fixture = await mobileCode();
     const { claimId, result } = await claimAs(fixture, { type: 'e2e_ed25519', keyId: null });
     expect(result.outcome).toBe('claimed');
@@ -263,6 +263,28 @@ describe('claim_code_attestation', () => {
         result: { kind: 'attested', publicKey: null, signCount: null },
       })
     ).toBe('attested');
+
+    for (const reason of [
+      'synthetic_disabled',
+      'synthetic_client_not_allowed',
+      'synthetic_account_not_allowed',
+      'synthetic_signature_invalid',
+    ]) {
+      const denied = await mobileCode();
+      const claimed = await claimAs(denied, { type: 'e2e_ed25519', keyId: null });
+      expect(claimed.result.outcome).toBe('claimed');
+      expect(
+        await attestations.settle({
+          environment,
+          codeHash: denied.codeHash,
+          claimId: claimed.claimId,
+          result: { kind: 'refused', reason },
+        })
+      ).toBe('refused');
+      expect(await claim(denied, { type: 'e2e_ed25519', keyId: null })).toEqual({
+        outcome: 'refused',
+      });
+    }
   });
 });
 

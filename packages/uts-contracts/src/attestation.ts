@@ -68,10 +68,7 @@ export const UTS_EMAIL_START_ATTESTATION_TYPES = [
 export const UtsEmailStartAttestationTypeSchema = z.enum(UTS_EMAIL_START_ATTESTATION_TYPES);
 export type UtsEmailStartAttestationType = z.infer<typeof UtsEmailStartAttestationTypeSchema>;
 
-export const UTS_ATTESTATION_TYPES = [
-  ...UTS_EMAIL_START_ATTESTATION_TYPES,
-  'e2e_ed25519',
-] as const;
+export const UTS_ATTESTATION_TYPES = [...UTS_EMAIL_START_ATTESTATION_TYPES, 'e2e_ed25519'] as const;
 export const UtsAttestationTypeSchema = z.enum(UTS_ATTESTATION_TYPES);
 export type UtsAttestationType = z.infer<typeof UtsAttestationTypeSchema>;
 

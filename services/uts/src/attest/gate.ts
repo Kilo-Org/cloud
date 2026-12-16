@@ -256,10 +256,12 @@ async function verifyE2eEd25519(
   deps: AttestationGateDeps
 ): Promise<ProofVerdict> {
   const e2e = deps.settings.e2e;
-  if (e2e === null) return { kind: 'refused', reason: 'e2e_disabled' };
-  if (clientId !== KILO_MOBILE_CLIENT_ID) return { kind: 'refused', reason: 'e2e_client_not_allowed' };
+  if (e2e === null) return { kind: 'refused', reason: 'synthetic_disabled' };
+  if (clientId !== KILO_MOBILE_CLIENT_ID) {
+    return { kind: 'refused', reason: 'synthetic_client_not_allowed' };
+  }
   if (accountId === null || !e2e.allowedAccountIds.has(accountId.toLowerCase())) {
-    return { kind: 'refused', reason: 'e2e_account_not_allowed' };
+    return { kind: 'refused', reason: 'synthetic_account_not_allowed' };
   }
   try {
     const key = await crypto.subtle.importKey(
@@ -275,9 +277,11 @@ async function verifyE2eEd25519(
       signature,
       new TextEncoder().encode(challenge)
     );
-    return valid ? { kind: 'e2e_ed25519' } : { kind: 'refused', reason: 'e2e_signature_invalid' };
+    return valid
+      ? { kind: 'e2e_ed25519' }
+      : { kind: 'refused', reason: 'synthetic_signature_invalid' };
   } catch {
-    return { kind: 'refused', reason: 'e2e_signature_invalid' };
+    return { kind: 'refused', reason: 'synthetic_signature_invalid' };
   }
 }
 
@@ -584,7 +588,7 @@ export async function attestEmailStart(input: {
     return 'refused';
   }
   if (proof.type === 'e2e_ed25519') {
-    logEmailStartRefusal(input.attestation.type, 'e2e_not_allowed_for_email_start');
+    logEmailStartRefusal(input.attestation.type, 'synthetic_not_allowed_for_email_start');
     return 'refused';
   }
   const target = await challengeOf(emailStartAttestationChallengeInput(input.challenge));

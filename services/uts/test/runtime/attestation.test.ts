@@ -892,7 +892,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     expect(r1.status).toBe(400);
     expect(wrongAccountStore.settles[0].result).toEqual({
       kind: 'refused',
-      reason: 'e2e_account_not_allowed',
+      reason: 'synthetic_account_not_allowed',
     });
 
     // Disabled config refused
@@ -906,7 +906,10 @@ describe('token endpoint: kilo-mobile code exchange', () => {
       oauthDeps(issuingGrants().access, { attestation: svc2.attestation })
     );
     expect(r2.status).toBe(400);
-    expect(disabledStore.settles[0].result).toEqual({ kind: 'refused', reason: 'e2e_disabled' });
+    expect(disabledStore.settles[0].result).toEqual({
+      kind: 'refused',
+      reason: 'synthetic_disabled',
+    });
 
     // Invalid signature refused
     const badSig = Buffer.alloc(64, 0x42).toString('base64url');
@@ -925,7 +928,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     expect(r3.status).toBe(400);
     expect(badSigStore.settles[0].result).toEqual({
       kind: 'refused',
-      reason: 'e2e_signature_invalid',
+      reason: 'synthetic_signature_invalid',
     });
   });
 });

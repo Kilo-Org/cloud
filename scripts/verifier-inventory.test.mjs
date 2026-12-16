@@ -651,6 +651,14 @@ const EXCEPTIONS = {
       "{ name: 'ECDSA', hash: 'SHA-256' }, key, raw, nonce",
     ],
   },
+  'services/uts/src/attest/gate.ts': {
+    reason:
+      'UTS mobile E2E attestation (design section 5.5): verifies an Ed25519 signature pinned to ATTEST_E2E_ED25519_PUBLIC_KEY over the single-use kilo-mobile code challenge for allowlisted synthetic E2E accounts only; not a Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "crypto.subtle.verify(\n      'Ed25519',\n      key,\n      signature,\n      new TextEncoder().encode(challenge)\n    )",
+    ],
+  },
   'services/uts/src/signin/device/continuation.ts': {
     reason:
       'UTS, the issuer: verifies the HMAC-SHA-256 tag on its own HttpOnly typed device continuation cookie so a typed code stays bound to one account and pending row across SSO; not a Kilo API credential accepted by a phase 4 verifier',

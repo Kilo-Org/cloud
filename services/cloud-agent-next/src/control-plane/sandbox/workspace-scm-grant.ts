@@ -8,7 +8,7 @@ import {
   EnvironmentMemberCredentialError,
   grantScmAliases,
   grantScmEntries,
-  resolveAdditionalMembers,
+  shareMemberAliases,
   selectScmEntry,
 } from '../../sandbox-control/session-credential-members.js';
 import {
@@ -336,16 +336,39 @@ export async function issueWorkspaceScmGrant(input: {
       input.now,
       existingScm
     );
-  const scm = await issue(launch.repository, existing?.scm);
-  const additionalRepositories = await resolveAdditionalMembers({
-    members: additional.map(target => ({
-      repoFullName: new URL(target.url).pathname.slice(1),
-      repository: target.repository,
-    })),
-    launchScm: scm,
-    existing: existing?.additionalRepositories,
-    refresh: issue,
+  // Every repository is issued together. A final refusal of any repository decides the outcome
+  // over a transient failure of another, so the grant is revoked rather than retried in vain.
+  const settled = await Promise.allSettled([
+    issue(launch.repository, existing?.scm),
+    ...additional.map((target, index) =>
+      issue(target.repository, existing?.additionalRepositories?.[index]?.scm)
+    ),
+  ]);
+  const failures = settled.flatMap((result, index) => {
+    if (result.status === 'fulfilled') return [];
+    const target = input.targets[index];
+    return index === 0 || target === undefined
+      ? [result.reason]
+      : [
+          new EnvironmentMemberCredentialError(new URL(target.url).pathname.slice(1), {
+            cause: result.reason,
+          }),
+        ];
   });
+  const failure = failures.find(error => !workspaceScmIssueFailure(error).retryable) ?? failures[0];
+  if (failure !== undefined) throw failure;
+  const [scm, ...issued] = settled.flatMap(result =>
+    result.status === 'fulfilled' ? [result.value] : []
+  );
+  if (scm === undefined || issued.length !== additional.length)
+    throw new Error('A capability is missing');
+  const additionalRepositories = shareMemberAliases(
+    scm,
+    additional.map((target, index) => ({
+      repository: target.repository,
+      scm: issued[index] ?? scm,
+    }))
+  );
   const grant = workspaceScmGrantSchema.parse({
     workspaceId: input.owner.workspaceId,
     allocationId: input.owner.allocationId,

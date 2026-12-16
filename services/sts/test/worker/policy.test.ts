@@ -2557,21 +2557,23 @@ describe('the shipped KWF security workload policies', () => {
     'Kilo-Org/cloud': true,
     'Kilo-Org/bouncer': true,
   };
-  const kwfReadonlyGrants = (permissions: Record<string, 'read'>) =>
+  const kwfReadonlyGrants = (permissions: Record<string, 'read'>, maxPerHour: number) =>
     ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
       grant: 'github-app-token',
       installation: 'kwf-readonly',
       repositories: [repository],
       permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
-      maxPerHour: 30,
+      maxPerHour,
     }));
-  const scannerGrants = kwfReadonlyGrants({ contents: 'read', pull_requests: 'read' });
-  const fixerGrants = kwfReadonlyGrants({
+  const scannerGrants = kwfReadonlyGrants({ contents: 'read', pull_requests: 'read' }, 60);
+  const fixerPermissions: Record<string, 'read'> = {
     contents: 'read',
     pull_requests: 'read',
     checks: 'read',
     statuses: 'read',
-  });
+  };
+  const fixerGrants = kwfReadonlyGrants(fixerPermissions, 240);
+  const launcherGrants = kwfReadonlyGrants(fixerPermissions, 120);
   const publisherGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(
     repository => ({
       grant: 'github-app-token',
@@ -2593,7 +2595,7 @@ describe('the shipped KWF security workload policies', () => {
             checks: 'read',
             statuses: 'read',
           },
-      maxPerHour: 30,
+      maxPerHour: 60,
     })
   );
 
@@ -2616,7 +2618,7 @@ describe('the shipped KWF security workload policies', () => {
       'kwf-fixer-launcher',
       '100757197578204354553',
       [],
-      fixerGrants,
+      launcherGrants,
       ['KWF_EVGENY_REVIEW_SECRET', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [

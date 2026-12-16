@@ -618,10 +618,31 @@ export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 /** The most mints a GitHub job's grant may allow per hour, and per run attempt under `maxPerRun`. */
 export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
 /**
- * The most mints a read-only Vercel grant may allow per hour: an admin page on a quiet deployment
- * cold starts a fresh function instance, and each instance mints once per token lifetime.
+ * The most mints a read-only Vercel or non-fleet GCP grant (and kwf-publisher write grant) may
+ * allow per hour.
  */
 export const GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING = 60;
+/**
+ * The most mints the pinned read-only KWF fixer fleet (`kwf-fixer` / `kwf-fixer-launcher` on
+ * `kwf-readonly`) may allow per hour at 64-worker / 120-launches-per-hour scale.
+ */
+export const KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING = 240;
+export const KWF_READONLY_FLEET_WORKLOADS: readonly Readonly<{
+  workload: string;
+  serviceAccountEmail: string;
+  subject: string;
+}>[] = [
+  {
+    workload: 'kwf-fixer',
+    serviceAccountEmail: 'kwf-fixer@kilocode.iam.gserviceaccount.com',
+    subject: '102614159542622075779',
+  },
+  {
+    workload: 'kwf-fixer-launcher',
+    serviceAccountEmail: 'kwf-fixer-launcher@kilocode.iam.gserviceaccount.com',
+    subject: '100757197578204354553',
+  },
+];
 export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
 /** The most disjoint `github-app-token` entries one policy may list. */
 export const GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY = 4;
@@ -730,7 +751,7 @@ export const GithubAppTokenGrantSchema = z.strictObject({
   installation: z.enum(GITHUB_APP_INSTALLATION_NAMES),
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
   permissions: GithubAppPermissionMapSchema,
-  maxPerHour: z.number().int().min(1).max(GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING),
+  maxPerHour: z.number().int().min(1).max(KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING),
   /** Counts each GitHub run attempt instead, and allows it this many mints per hour. */
   maxPerRun: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING).optional(),
 });
@@ -1107,6 +1128,15 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     policy.workload === KWF_PUBLISHER_WORKLOAD &&
     identity.serviceAccountEmail === KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL &&
     identity.subject === KWF_PUBLISHER_GCP_SUBJECT;
+  const isKwfReadonlyFleetGrant =
+    entry.installation === 'kwf-readonly' &&
+    identity.kind === 'gcp-oidc' &&
+    KWF_READONLY_FLEET_WORKLOADS.some(
+      pinned =>
+        pinned.workload === policy.workload &&
+        pinned.serviceAccountEmail === identity.serviceAccountEmail &&
+        pinned.subject === identity.subject
+    );
   if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
     problems.push(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc workload`
@@ -1237,6 +1267,14 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     if (entry.maxPerRun !== undefined) {
       problems.push(
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy names no run, so it cannot set maxPerRun`
+      );
+    }
+    const maxAllowedPerHour = isKwfReadonlyFleetGrant
+      ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
+      : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
+    if (entry.maxPerHour > maxAllowedPerHour) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy allows at most ${String(maxAllowedPerHour)} mints per hour`
       );
     }
     for (const [name, level] of Object.entries(entry.permissions)) {

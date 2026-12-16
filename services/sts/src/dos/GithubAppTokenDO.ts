@@ -45,6 +45,8 @@ import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
+  KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING,
+  KWF_READONLY_FLEET_WORKLOADS,
   GithubAppTokenGrantSchema,
   KILOCODE_RELEASE_COMMITTER_REPOSITORY,
   KILOCODE_RELEASE_COMMITTER_WORKLOAD,
@@ -428,7 +430,14 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       const holdsWrite = [grant.permissions, input.permissions].some(permissions =>
         Object.values(permissions).some(level => level !== 'read')
       );
-      if (grant.maxPerHour > GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING || holdsWrite) {
+      const isKwfReadonlyFleetGrant =
+        caller.identity === 'gcp' &&
+        grant.installation === 'kwf-readonly' &&
+        KWF_READONLY_FLEET_WORKLOADS.some(pinned => pinned.workload === caller.workload);
+      const maxPerHourCeiling = isKwfReadonlyFleetGrant
+        ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
+        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
+      if (grant.maxPerHour > maxPerHourCeiling || holdsWrite) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     }

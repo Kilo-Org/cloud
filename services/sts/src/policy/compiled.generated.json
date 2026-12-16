@@ -3012,7 +3012,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 120
       },
       {
         "grant": "github-app-token",
@@ -3027,7 +3027,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 120
       },
       {
         "grant": "github-app-token",
@@ -3041,7 +3041,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 120
       }
     ]
   },
@@ -3076,7 +3076,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 240
       },
       {
         "grant": "github-app-token",
@@ -3091,7 +3091,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 240
       },
       {
         "grant": "github-app-token",
@@ -3105,7 +3105,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 240
       }
     ]
   },
@@ -3142,7 +3142,7 @@
           "statuses": "read",
           "workflows": "write"
         },
-        "maxPerHour": 30
+        "maxPerHour": 60
       },
       {
         "grant": "github-app-token",
@@ -3158,7 +3158,7 @@
           "statuses": "read",
           "workflows": "write"
         },
-        "maxPerHour": 30
+        "maxPerHour": 60
       },
       {
         "grant": "github-app-token",
@@ -3173,7 +3173,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 60
       }
     ]
   },
@@ -3208,7 +3208,7 @@
           "contents": "read",
           "pull_requests": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 60
       },
       {
         "grant": "github-app-token",
@@ -3221,7 +3221,7 @@
           "contents": "read",
           "pull_requests": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 60
       },
       {
         "grant": "github-app-token",
@@ -3233,7 +3233,7 @@
           "contents": "read",
           "pull_requests": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 60
       }
     ]
   },

@@ -1899,7 +1899,7 @@ dynamic:
       pull_requests: read
       checks: read
       statuses: read
-    maxPerHour: 30
+    maxPerHour: 240
 `,
     });
     const policy = kwfIndex.get('production', 'kwf-fixer');
@@ -1948,6 +1948,54 @@ dynamic:
         grant: kwfGrant,
         repositories: ['Kilo-Org/bouncer'],
         permissions: { contents: 'write' },
+        requestedAt: Date.now(),
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    // Even if a non-fleet GCP caller bypasses the loader with maxPerHour > 60, the DO denies it.
+    const scannerIndex = loadPolicies({
+      'kwf-scanner.yaml': `
+workload: kwf-scanner
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
+  subject: '106644449633204944029'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-readonly
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: read
+    maxPerHour: 60
+`,
+    });
+    const scannerPolicy = scannerIndex.get('production', 'kwf-scanner');
+    if (scannerPolicy === null) throw new Error('no scanner policy');
+    const scannerGrant = githubAppTokenGrant(scannerPolicy);
+    if (scannerGrant === undefined) throw new Error('no scanner grant');
+    const widenedScannerPolicy = {
+      ...scannerPolicy,
+      dynamic: [{ ...scannerGrant, maxPerHour: 61 }],
+    };
+    const widenedIndex = {
+      ...scannerIndex,
+      get: (_environment: Parameters<typeof scannerIndex.get>[0], workload: string) =>
+        workload === 'kwf-scanner' ? widenedScannerPolicy : null,
+    };
+    GithubAppTokenDO.policyIndexOverride = widenedIndex;
+    expect(
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          widenedIndex,
+          'production',
+          'kwf-scanner'
+        ),
+        caller: { ...caller, workload: 'kwf-scanner' },
+        grant: { ...scannerGrant, maxPerHour: 61 },
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { contents: 'read' },
         requestedAt: Date.now(),
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });

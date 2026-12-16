@@ -102,8 +102,8 @@ describe('github-app-token grant schema', () => {
       '    installation: someone-else\n    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }',
     ],
     [
-      'more than the read-only hourly ceiling',
-      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 61',
+      'more than the KWF read-only fleet hourly ceiling',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 241',
     ],
     [
       'more than the per-run ceiling',
@@ -970,5 +970,87 @@ ${permissions}
     ).toContain(
       'secret KILO_ENV_SYNC_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
     );
+  });
+
+  it('allows up to 240 mints/hr only for pinned kwf-fixer and kwf-fixer-launcher kwf-readonly grants and caps other GCP/publisher grants at 60', () => {
+    const gcpPolicy = (
+      workload: string,
+      email: string,
+      subject: string,
+      installation: string,
+      maxPerHour: number,
+      permissions = '      contents: read'
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: ${email}
+  subject: '${subject}'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: ${installation}
+    repositories: [Kilo-Org/cloud]
+    permissions:
+${permissions}
+    maxPerHour: ${String(maxPerHour)}
+`;
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-fixer',
+          'kwf-fixer@kilocode.iam.gserviceaccount.com',
+          '102614159542622075779',
+          'kwf-readonly',
+          240
+        )
+      )
+    ).toEqual([]);
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-fixer-launcher',
+          'kwf-fixer-launcher@kilocode.iam.gserviceaccount.com',
+          '100757197578204354553',
+          'kwf-readonly',
+          120
+        )
+      )
+    ).toEqual([]);
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-fixer',
+          'other@kilocode.iam.gserviceaccount.com',
+          '102614159542622075779',
+          'kwf-readonly',
+          61
+        )
+      )
+    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-scanner',
+          'kwf-scanner@kilocode.iam.gserviceaccount.com',
+          '106644449633204944029',
+          'kwf-readonly',
+          61
+        )
+      )
+    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-publisher',
+          'kwf-publisher@kilocode.iam.gserviceaccount.com',
+          '105242345012212103847',
+          'kwf-publisher',
+          61,
+          '      contents: write'
+        )
+      )
+    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
   });
 });

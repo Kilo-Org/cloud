@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MirrorPayloadSchema, type MirrorPayload } from '@kilocode/auto-routing-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { toUsageRecordWireBody, UsageRecordRequestSchema } from '@kilocode/usage-contracts';
 import {
   buildClassifierUsage,
@@ -372,7 +373,7 @@ describe('classifier usage delivery', () => {
     expect(record).toHaveBeenCalledTimes(1);
   });
 
-  it('posts the usage contract with the internal secret while WEB_INTERNAL_AUTH is unset', async () => {
+  it('posts the usage contract with the internal secret outside production and the local stack', async () => {
     const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     fetchMock.mockResolvedValueOnce(
       Response.json({
@@ -417,7 +418,7 @@ describe('classifier usage delivery', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('presents a web:usage.classifier.record STS token under sts, never the secret', async () => {
+  it('presents a web:usage.classifier.record STS token on the local stack, never the secret', async () => {
     const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     fetchMock.mockResolvedValueOnce(
       Response.json({
@@ -431,7 +432,7 @@ describe('classifier usage delivery', () => {
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
-        WEB_INTERNAL_AUTH: 'sts',
+        STS_ISSUER: LOCAL_STS_ISSUER,
         STS: {
           getBundle: readBundle,
           async mintTokens(request) {
@@ -466,7 +467,7 @@ describe('classifier usage delivery', () => {
     ]);
   });
 
-  it('mints the classifier token in production whatever WEB_INTERNAL_AUTH says', async () => {
+  it('mints the classifier token in production', async () => {
     const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     fetchMock.mockResolvedValueOnce(
       Response.json({
@@ -481,7 +482,6 @@ describe('classifier usage delivery', () => {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
         STS_ENVIRONMENT: 'production',
-        WEB_INTERNAL_AUTH: 'legacy',
         STS: {
           getBundle: readBundle,
           async mintTokens(request) {
@@ -515,7 +515,7 @@ describe('classifier usage delivery', () => {
     ]);
   });
 
-  it('returns unavailable without a request when sts has no STS binding', async () => {
+  it('returns unavailable without a request when production has no STS binding', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     await expect(
@@ -523,7 +523,7 @@ describe('classifier usage delivery', () => {
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
-          WEB_INTERNAL_AUTH: 'sts',
+          STS_ENVIRONMENT: 'production',
         },
         usage
       )

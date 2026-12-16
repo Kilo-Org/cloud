@@ -10,6 +10,8 @@ import {
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_OPERATOR_READ,
+  STS_WEB_OPERATOR_WRITE,
   STS_WEB_MODELS_HEALTH_READ,
   STS_WEB_CODE_REVIEWS_HEALTH_READ,
   STS_WEB_DISPATCH_HEALTH_READ,
@@ -463,6 +465,20 @@ const RECEIVER_EDGES = {
       },
     ],
   },
+  operator: {
+    grants: [
+      {
+        scope: STS_WEB_OPERATOR_READ.scope,
+        workload: 'ci-prod-operator-read',
+        caller: 'ci-prod-operator-read',
+      },
+      {
+        scope: STS_WEB_OPERATOR_WRITE.scope,
+        workload: 'ci-prod-operator-write',
+        caller: 'ci-prod-operator-write',
+      },
+    ],
+  },
   models_health: {
     legacyHeaders: ['authorization'],
     bearerSecret: true,
@@ -548,6 +564,12 @@ export type InternalServiceEdge = keyof typeof RECEIVER_EDGES;
 export const SECURITY_NOTIFICATIONS_SCOPES = {
   dispatch: STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope,
   lifecycle: STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope,
+} as const;
+
+/** The two scopes of internal operator routes; each route binds mode to its scope. */
+export const OPERATOR_SCOPES = {
+  read: STS_WEB_OPERATOR_READ.scope,
+  write: STS_WEB_OPERATOR_WRITE.scope,
 } as const;
 
 /** How an admitted request authenticated: the route's legacy check, or an STS token's scope. */

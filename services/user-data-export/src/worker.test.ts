@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { testSts } from './sts-test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -900,7 +901,7 @@ describe('dispatchReadyNotifications', () => {
     },
   });
 
-  it('sends each ready callback with a web:user-data-exports.ready STS token under sts', async () => {
+  it('sends each ready callback with a web:user-data-exports.ready STS token on the local stack', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const minted: unknown[] = [];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
@@ -908,7 +909,7 @@ describe('dispatchReadyNotifications', () => {
     await dispatchReadyNotifications(
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
-        WEB_INTERNAL_AUTH: 'sts',
+        STS_ISSUER: LOCAL_STS_ISSUER,
         STS: sts(minted),
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
@@ -930,7 +931,7 @@ describe('dispatchReadyNotifications', () => {
     ]);
   });
 
-  it('sends the internal secret, and mints nothing, while WEB_INTERNAL_AUTH is unset', async () => {
+  it('sends the internal secret, and mints nothing, outside production and the local stack', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const minted: unknown[] = [];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
@@ -973,7 +974,7 @@ describe('dispatchReadyNotifications', () => {
     await dispatchReadyNotifications(
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
-        WEB_INTERNAL_AUTH: 'sts',
+        WORKER_ENV: 'production',
       },
       pending
     );
@@ -1020,7 +1021,6 @@ describe('dispatchReadyNotifications', () => {
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         WORKER_ENV: 'production',
-        WEB_INTERNAL_AUTH: 'legacy',
         STS: { getBundle, mintTokens },
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },

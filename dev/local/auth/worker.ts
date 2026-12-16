@@ -48,15 +48,8 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true' } },
   'uts-feed': { profile: 'local' },
   'fake-llm': { feed: true, vars: { LOCAL_DEV_STS: 'true' } },
-  'auto-routing': {
-    caller: 'auto-routing',
-    feed: true,
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
-  'auto-routing-benchmark': {
-    caller: 'auto-routing-benchmark',
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
+  'auto-routing': { caller: 'auto-routing', feed: true },
+  'auto-routing-benchmark': { caller: 'auto-routing-benchmark' },
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
     vars: {
@@ -72,11 +65,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   },
   'event-service': { caller: 'event-service', feed: true },
   notifications: { caller: 'notifications', feed: true },
-  'container-usage-meter': {
-    caller: 'container-usage-meter',
-    useDevVars: true,
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
+  'container-usage-meter': { caller: 'container-usage-meter', useDevVars: true },
   'git-token-service': {
     caller: 'git-token-service-dev',
     feed: true,
@@ -96,17 +85,9 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: { KILO_MCP_AUTHORIZATION_SERVER: 'uts' },
   },
   'kiloclaw-billing': { caller: 'kiloclaw-billing' },
-  'security-auto-analysis': {
-    caller: 'security-auto-analysis',
-    profile: 'dev',
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
+  'security-auto-analysis': { caller: 'security-auto-analysis', profile: 'dev' },
   'model-eval-ingest': { profile: 'dev' },
-  'security-sync': {
-    caller: 'cloudflare-security-sync',
-    profile: 'dev',
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
+  'security-sync': { caller: 'cloudflare-security-sync', profile: 'dev' },
   'session-ingest': { caller: 'session-ingest', feed: true },
   'session-sync': {
     caller: 'session-sync',
@@ -119,11 +100,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'local',
     useDevVars: true,
   },
-  'user-data-export': {
-    caller: 'user-data-export',
-    feed: true,
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
+  'user-data-export': { caller: 'user-data-export', feed: true },
 };
 
 // Wrangler environments do not inherit these bindings from the deployed profile.

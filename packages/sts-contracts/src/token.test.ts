@@ -268,6 +268,8 @@ describe('STS scope registry', () => {
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
+          'web:operator.read',
+          'web:operator.write',
           'web:models-health.read',
           'web:uptime.read',
           'web:code-reviews-health.read',

@@ -8,6 +8,7 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -64,6 +65,7 @@ type CliRelayBatch = {
   done: PromiseWithResolvers<void>;
 };
 type CliRelay = { generation: number; pending?: CliRelayBatch };
+type SocketTag = 'cli' | 'uts-cli' | 'web';
 
 /**
  * A released frame could not be written to a viewer socket. The fence already
@@ -612,6 +614,10 @@ export class UserConnectionDO extends DurableObject<Env> {
   private cliRelay?: CliRelay;
   // Live session snapshots from heartbeats and authoritative status notifications.
   private connectionSessions = new Map<string, HeartbeatSession[]>();
+  private connectionSessionsRowCount = 0;
+  private readonly socketTagsBySocket = new WeakMap<WebSocket, readonly SocketTag[]>();
+  private readonly socketsByTag: Record<SocketTag, number> = { cli: 0, 'uts-cli': 0, web: 0 };
+  private objectFingerprintPromise?: Promise<string>;
   // Protocol version per CLI connection (from heartbeat); absent = legacy CLI
   private connectionProtocolVersion = new Map<string, string | undefined>();
   // Capabilities per CLI connection (from heartbeat); absent = legacy CLI
@@ -657,6 +663,50 @@ export class UserConnectionDO extends DurableObject<Env> {
   private stateReconstructed = false;
   private readonly latestPersonalHeartbeat = new WeakMap<WebSocket, object>();
 
+  private getObjectFingerprint(): Promise<string> {
+    this.objectFingerprintPromise ??= sha256Hex(this.ctx.id.toString()).then(hash =>
+      hash.slice(0, 16)
+    );
+    return this.objectFingerprintPromise;
+  }
+
+  private trackSocket(ws: WebSocket, tags: readonly string[]): void {
+    if (this.socketTagsBySocket.has(ws)) return;
+    const knownTags = tags.filter(
+      (tag): tag is SocketTag => tag === 'cli' || tag === 'uts-cli' || tag === 'web'
+    );
+    this.socketTagsBySocket.set(ws, knownTags);
+    for (const tag of knownTags) this.socketsByTag[tag] += 1;
+  }
+
+  private untrackSocket(ws: WebSocket): void {
+    const tags = this.socketTagsBySocket.get(ws);
+    if (!tags) return;
+    this.socketTagsBySocket.delete(ws);
+    for (const tag of tags) this.socketsByTag[tag] -= 1;
+  }
+
+  private acceptSocket(ws: WebSocket, tags: readonly SocketTag[]): void {
+    this.ctx.acceptWebSocket(ws, [...tags]);
+    this.trackSocket(ws, tags);
+  }
+
+  private closeSocket(ws: WebSocket, code: number, reason: string): void {
+    this.untrackSocket(ws);
+    ws.close(code, reason);
+  }
+
+  private setConnectionSessions(connectionId: string, sessions: HeartbeatSession[]): void {
+    this.connectionSessionsRowCount -= this.connectionSessions.get(connectionId)?.length ?? 0;
+    this.connectionSessions.set(connectionId, sessions);
+    this.connectionSessionsRowCount += sessions.length;
+  }
+
+  private deleteConnectionSessions(connectionId: string): void {
+    this.connectionSessionsRowCount -= this.connectionSessions.get(connectionId)?.length ?? 0;
+    this.connectionSessions.delete(connectionId);
+  }
+
   private ensureState(): void {
     if (this.stateReconstructed) return;
 
@@ -667,6 +717,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     const sockets = this.ctx.getWebSockets();
     const openCliConnectionIds = new Set<string>();
     for (const ws of sockets) {
+      const tags = typeof this.ctx.getTags === 'function' ? this.ctx.getTags(ws) : [];
+      this.trackSocket(ws, tags);
       if (ws.readyState !== WebSocket.OPEN) continue;
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role === 'cli') openCliConnectionIds.add(attachment.connectionId);
@@ -686,7 +738,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           connectionId,
           attachment.grant ? { ws, grant: attachment.grant } : { ws }
         );
-        this.connectionSessions.set(connectionId, sessions);
+        this.setConnectionSessions(connectionId, sessions);
         this.connectionProtocolVersion.set(connectionId, protocolVersion);
         this.connectionCapabilities.set(connectionId, capabilities);
         sessionCount += sessions.length;
@@ -797,7 +849,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         ...(deviceSessionId ? { deviceSessionId } : {}),
         ...(grant ? { grant } : {}),
       };
-      this.ctx.acceptWebSocket(server, grant ? ['cli', 'uts-cli'] : ['cli']);
+      this.acceptSocket(server, grant ? ['cli', 'uts-cli'] : ['cli']);
       server.serializeAttachment(attachment);
       // The replacement takes the connection id before the closing socket's
       // close event runs, so that event can see it was replaced.
@@ -868,7 +920,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         ...(deviceSessionId ? { deviceSessionId } : {}),
         ...(grant ? { grant, grantCheckBy } : {}),
       };
-      this.ctx.acceptWebSocket(server, ['web']);
+      this.acceptSocket(server, ['web']);
       server.serializeAttachment(attachment);
       if (grant) this.scheduleNextAlarm(Date.now());
 
@@ -929,6 +981,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   ): void | Promise<void> {
     try {
       this.ensureState();
+      this.untrackSocket(ws);
 
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (!attachment) return;
@@ -956,9 +1009,20 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    const objectFingerprint = await this.getObjectFingerprint();
+    if (!this.stateReconstructed) {
+      console.log('User connection alarm reconstruction started', {
+        stage: 'state_reconstruction',
+        objectFingerprint,
+      });
+    }
     this.ensureState();
 
     const now = Date.now();
+    console.log('User connection alarm started', {
+      objectFingerprint,
+      ...this.alarmStateCounters(),
+    });
     let schedulingError: unknown;
     try {
       // Both queue phases select their batch from these mirrors, so a cold
@@ -998,14 +1062,41 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private async runAlarmPhase(name: string, phase: () => void | Promise<void>): Promise<void> {
+    const startedAt = Date.now();
     try {
       await phase();
     } catch (error) {
+      const durationMs = Date.now() - startedAt;
       console.error('User connection alarm phase failed', {
         phase: name,
+        durationMs,
         errorClass: errorClass(error),
+        objectFingerprint: await this.getObjectFingerprint(),
+        ...this.alarmStateCounters(),
       });
     }
+  }
+
+  /**
+   * State counters for alarm attribution, read from counters maintained by the
+   * state owners. No storage scan, socket enumeration, attachment
+   * deserialization, or raw ids.
+   */
+  private alarmStateCounters() {
+    return {
+      socketsByTag: { ...this.socketsByTag },
+      liveCliSockets: this.liveCliSockets.size,
+      connectionSessions: this.connectionSessions.size,
+      connectionSessionsRowCount: this.connectionSessionsRowCount,
+      sessionOwners: this.sessionOwners.size,
+      readyPushFireAt: this.readyPushFireAt.size,
+      pendingAttentionResetAt: this.pendingAttentionResetAt.size,
+      pendingCommands: this.pendingCommands.size,
+      completedCorrelationIds: this.completedCorrelationIds.size,
+      pendingInitialCommandWrites: this.pendingInitialCommandWrites.size,
+      terminalDuringInitialWrite: this.terminalDuringInitialWrite.size,
+      webSubscriptions: this.webSubscriptions.size,
+    };
   }
 
   private closeExpiredRelayGrants(): void {
@@ -1035,7 +1126,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       // heartbeat that is already in flight must not restore it.
       this.liveCliSockets.delete(connectionId);
       this.retiredSockets.add(entry.ws);
-      entry.ws.close(4408, 'heartbeat timeout');
+      this.closeSocket(entry.ws, 4408, 'heartbeat timeout');
     }
   }
 
@@ -1251,7 +1342,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       );
     }
 
-    this.connectionSessions.set(connectionId, sessions);
+    this.setConnectionSessions(connectionId, sessions);
     for (const session of sessions) {
       const previousOwner = this.sessionOwners.get(session.id);
       if (previousOwner && previousOwner !== connectionId) {
@@ -1801,7 +1892,9 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
     this.webSubscriptions.clear();
     for (const ws of this.activeWebSockets()) {
-      if (ws.readyState === WebSocket.OPEN) ws.close(1012, 'session stream resync required');
+      if (ws.readyState === WebSocket.OPEN) {
+        this.closeSocket(ws, 1012, 'session stream resync required');
+      }
     }
   }
 
@@ -2895,7 +2988,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       ownedSessions.add(sessionId);
       this.sessionOwners.delete(sessionId);
     }
-    this.connectionSessions.delete(connectionId);
+    this.deleteConnectionSessions(connectionId);
     this.connectionProtocolVersion.delete(connectionId);
     this.connectionCapabilities.delete(connectionId);
     this.lastHeartbeatAt.delete(connectionId);
@@ -3220,7 +3313,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   closeViewerSockets(): number {
     const sockets = this.ctx.getWebSockets('web');
     for (const ws of sockets) {
-      ws.close(1000, 'session access revoked');
+      this.closeSocket(ws, 1000, 'session access revoked');
     }
     return sockets.length;
   }
@@ -3238,7 +3331,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.deviceSessionId !== deviceSessionId) continue;
       this.retiredSockets.add(ws);
-      ws.close(1000, 'device session revoked');
+      this.closeSocket(ws, 1000, 'device session revoked');
       closedSockets.add(ws);
       closed++;
     }
@@ -3252,7 +3345,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const sockets = this.ctx.getWebSockets();
     for (const ws of sockets) {
       this.retiredSockets.add(ws);
-      ws.close(1000, 'device session revoked');
+      this.closeSocket(ws, 1000, 'device session revoked');
     }
     this.liveCliSockets.clear();
     return sockets.length;
@@ -3296,7 +3389,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (parsed.success && parsed.data.sessionId === sessionId) this.ctx.storage.kv.delete(key);
     }
     for (const [id, sessions] of this.connectionSessions) {
-      this.connectionSessions.set(
+      this.setConnectionSessions(
         id,
         sessions.filter(session => session.id !== sessionId)
       );
@@ -3387,7 +3480,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           };
         });
         this.persistCliAttachment(socket, { ...attachment, sessions }, false);
-        this.connectionSessions.set(attachment.connectionId, sessions);
+        this.setConnectionSessions(attachment.connectionId, sessions);
 
         const currentRoots = this.aggregateSessions();
         const effectiveRootStatus = currentRoots.find(session => session.id === sessionId)?.status;
@@ -3691,7 +3784,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private isLiveGrantSocket(ws: WebSocket, grant: CliRelayGrant): boolean {
     if (ws.readyState !== WebSocket.OPEN) return false;
     if (Date.now() < grant.expiresAt) return true;
-    ws.close(4001, 'renew relay token');
+    this.closeSocket(ws, 4001, 'renew relay token');
     return false;
   }
 
@@ -3704,7 +3797,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     );
     if (!this.isLiveGrantSocket(ws, grant)) return false;
     if (!result.ok) {
-      ws.close(result.status === 401 ? 4401 : 1013, 'relay authorization failed');
+      this.closeSocket(ws, result.status === 401 ? 4401 : 1013, 'relay authorization failed');
       return false;
     }
     return true;
@@ -4011,7 +4104,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       );
       // Preserve session ownership — the reconnecting CLI still owns these sessions
       this.retiredSockets.add(ws);
-      ws.close(1000, 'replaced by reconnect');
+      this.closeSocket(ws, 1000, 'replaced by reconnect');
     }
     return found;
   }
@@ -4030,7 +4123,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
       ws.serializeAttachment({ ...attachment, replaced: true });
       this.handleWebDisconnect(ws);
-      ws.close(1000, 'replaced by reconnect');
+      this.closeSocket(ws, 1000, 'replaced by reconnect');
     }
   }
 
@@ -4119,7 +4212,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (attachment?.role !== 'web' || attachment.replaced === true) return;
     ws.serializeAttachment({ ...attachment, replaced: true });
     this.handleWebDisconnect(ws);
-    ws.close(
+    this.closeSocket(
+      ws,
       reason === 'unavailable' ? 1013 : 1008,
       reason === 'unavailable' ? 'Sign-in unavailable' : 'Sign-in ended'
     );
@@ -4174,6 +4268,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         // Without a persisted retry the socket would re-arm an immediate alarm forever, so end
         // it; the next viewer in this loop still records its own backoff.
         console.error('Failed to defer web grant retry', { errorClass: errorClass(error) });
+        this.untrackSocket(entry.ws);
         closeWebSocketQuietly(entry.ws, 1011, 'Grant state unavailable');
       }
     }

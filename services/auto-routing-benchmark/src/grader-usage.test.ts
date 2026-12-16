@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
@@ -37,7 +38,7 @@ afterEach(() => {
 });
 
 describe('writeGraderUsage', () => {
-  it('posts with the internal secret while WEB_INTERNAL_AUTH is unset', async () => {
+  it('posts with the internal secret outside production and the local stack', async () => {
     const usage = await graderUsage();
     fetchMock.mockResolvedValueOnce(recorded(usage));
     const outcome = await writeGraderUsage(
@@ -71,7 +72,7 @@ describe('writeGraderUsage', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('presents a web:usage.benchmark-grader.record STS token under sts, never the secret', async () => {
+  it('presents a web:usage.benchmark-grader.record STS token on the local stack, never the secret', async () => {
     const usage = await graderUsage();
     fetchMock.mockResolvedValueOnce(recorded(usage));
     const readBundle = vi.fn();
@@ -80,7 +81,7 @@ describe('writeGraderUsage', () => {
       {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-        WEB_INTERNAL_AUTH: 'sts',
+        STS_ISSUER: LOCAL_STS_ISSUER,
         STS: {
           getBundle: readBundle,
           async mintTokens(request) {
@@ -112,7 +113,7 @@ describe('writeGraderUsage', () => {
     ]);
   });
 
-  it('mints the grader token in production whatever WEB_INTERNAL_AUTH says', async () => {
+  it('mints the grader token in production', async () => {
     const usage = await graderUsage();
     fetchMock.mockResolvedValueOnce(recorded(usage));
     const readBundle = vi.fn();
@@ -122,7 +123,6 @@ describe('writeGraderUsage', () => {
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         STS_ENVIRONMENT: 'production',
-        WEB_INTERNAL_AUTH: 'legacy',
         STS: {
           getBundle: readBundle,
           async mintTokens(request) {
@@ -154,7 +154,7 @@ describe('writeGraderUsage', () => {
     ]);
   });
 
-  it('returns unavailable without a request when sts has no STS binding', async () => {
+  it('returns unavailable without a request when production has no STS binding', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const usage = await graderUsage();
     await expect(
@@ -162,7 +162,7 @@ describe('writeGraderUsage', () => {
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-          WEB_INTERNAL_AUTH: 'sts',
+          STS_ENVIRONMENT: 'production',
         },
         usage
       )

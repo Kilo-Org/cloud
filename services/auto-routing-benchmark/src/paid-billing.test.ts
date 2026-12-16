@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import {
@@ -362,7 +363,7 @@ describe('paid billing outbox', () => {
       }) as typeof fetch;
     }
 
-    it('sends the internal secret while WEB_INTERNAL_AUTH is unset', async () => {
+    it('sends the internal secret outside production and the local stack', async () => {
       seedPinIntent();
       const seen: Headers[] = [];
       const summary = await drainPaidBillingOutbox(env(), {
@@ -375,7 +376,7 @@ describe('paid billing outbox', () => {
       expect(seen[0]?.has('authorization')).toBe(false);
     });
 
-    it('sends a web:auto-routing.pool-pins.write STS token under sts, never the secret', async () => {
+    it('sends a web:auto-routing.pool-pins.write STS token on the local stack, never the secret', async () => {
       seedPinIntent();
       const seen: Headers[] = [];
       const readBundle = vi.fn();
@@ -383,7 +384,7 @@ describe('paid billing outbox', () => {
       const summary = await drainPaidBillingOutbox(
         {
           ...env(),
-          WEB_INTERNAL_AUTH: 'sts',
+          STS_ISSUER: LOCAL_STS_ISSUER,
           STS: {
             getBundle: readBundle,
             async mintTokens(request) {
@@ -414,7 +415,7 @@ describe('paid billing outbox', () => {
       ]);
     });
 
-    it('mints the pool-pins token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    it('mints the pool-pins token in production', async () => {
       seedPinIntent();
       const seen: Headers[] = [];
       const readBundle = vi.fn();
@@ -423,7 +424,6 @@ describe('paid billing outbox', () => {
         {
           ...env(),
           STS_ENVIRONMENT: 'production',
-          WEB_INTERNAL_AUTH: 'legacy',
           STS: {
             getBundle: readBundle,
             async mintTokens(request) {
@@ -454,12 +454,12 @@ describe('paid billing outbox', () => {
       ]);
     });
 
-    it('keeps the intent pending without a request when sts has no STS binding', async () => {
+    it('keeps the intent pending without a request when production has no STS binding', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       seedPinIntent();
       const seen: Headers[] = [];
       const summary = await drainPaidBillingOutbox(
-        { ...env(), WEB_INTERNAL_AUTH: 'sts' },
+        { ...env(), STS_ENVIRONMENT: 'production', STS: undefined },
         { limit: 5, fetchImpl: recordingFetch(seen), now: 1_000 }
       );
       expect(summary.retried).toBe(1);

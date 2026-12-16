@@ -6,6 +6,14 @@ targets:
   github:repo:
     kind: github-repo
     repository: Kilo-Org/cloud
+  github-env:byoc-image-bake:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: byoc-image-bake
+  github-env:byoc-image-publication:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: byoc-image-publication
   vercel:kilocode-app:
     kind: vercel
     projectName: kilocode-app

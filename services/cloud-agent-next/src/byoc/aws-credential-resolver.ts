@@ -18,7 +18,7 @@ import {
 import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
 import { STS_WEB_BYOC_CREDENTIALS_READ } from '@kilocode/sts-contracts';
-import { webInternalCredential, webSenderAuth } from '../web-internal-auth.js';
+import { webInternalCredential } from '../web-internal-auth.js';
 
 export { ByocAwsProviderError } from './aws-errors.js';
 export { assumeAwsKiloRole } from './aws-account-access.js';
@@ -65,10 +65,8 @@ export async function fetchAwsByocConnection(
   });
   const url = `${base}/api/internal/byoc/connections?${query.toString()}`;
   const credential = await webInternalCredential({
-    auth: webSenderAuth(env),
     sts: env.STS,
     brokerProof: () => stsBrokerProof(env),
-    stsIssuer: env.STS_ISSUER,
     production: env.ENVIRONMENT === 'production',
     url,
     token: STS_WEB_BYOC_CREDENTIALS_READ,

@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
@@ -1377,7 +1378,7 @@ describe('receipt reconciliation', () => {
       };
     }
 
-    it('sends the internal secret while WEB_INTERNAL_AUTH is unset', async () => {
+    it('sends the internal secret outside production and the local stack', async () => {
       seedOne();
       const seen: Headers[] = [];
       const summary = await reconcilePaidUsageReceipts(paidBindings(db), {
@@ -1389,7 +1390,7 @@ describe('receipt reconciliation', () => {
       expect(seen[0]?.has('authorization')).toBe(false);
     });
 
-    it('sends a web:usage.receipts.read STS token under sts, never the secret', async () => {
+    it('sends a web:usage.receipts.read STS token on the local stack, never the secret', async () => {
       seedOne();
       const seen: Headers[] = [];
       const readBundle = vi.fn();
@@ -1398,7 +1399,7 @@ describe('receipt reconciliation', () => {
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...paidBindings(db),
-          WEB_INTERNAL_AUTH: 'sts',
+          STS_ISSUER: LOCAL_STS_ISSUER,
           STS: {
             ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
             getBundle: readBundle,
@@ -1428,7 +1429,7 @@ describe('receipt reconciliation', () => {
       expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
     });
 
-    it('mints the receipts token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    it('mints the receipts token in production', async () => {
       seedOne();
       const seen: Headers[] = [];
       const readBundle = vi.fn();
@@ -1438,7 +1439,6 @@ describe('receipt reconciliation', () => {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...paidBindings(db),
           STS_ENVIRONMENT: 'production',
-          WEB_INTERNAL_AUTH: 'legacy',
           STS: {
             ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
             getBundle: readBundle,
@@ -1468,12 +1468,12 @@ describe('receipt reconciliation', () => {
       expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
     });
 
-    it('books nothing and sends nothing when sts has no STS binding', async () => {
+    it('books nothing and sends nothing when production has no STS binding', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       seedOne();
       const seen: Headers[] = [];
       const summary = await reconcilePaidUsageReceipts(
-        { ...paidBindings(db), WEB_INTERNAL_AUTH: 'sts' },
+        { ...paidBindings(db), STS_ENVIRONMENT: 'production', STS: undefined },
         { fetchImpl: receiptsFetch(seen) }
       );
       expect(summary.recorded).toBe(0);

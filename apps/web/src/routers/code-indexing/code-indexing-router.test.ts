@@ -5,6 +5,7 @@ import {
   admin_action_audit_logs,
   code_indexing_manifest,
   kilocode_users,
+  organization_audit_logs,
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Organization, User } from '@kilocode/db/schema';
@@ -84,7 +85,7 @@ async function manifestFiles(organizationId: string): Promise<string[]> {
   return rows.map(row => row.filePath).sort();
 }
 
-describe('codeIndexing.deleteBeforeDate authorization', () => {
+describe('code index delete authorization', () => {
   let owner: User;
   let member: User;
   let admin: User;
@@ -154,6 +155,77 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
           admin.id,
         ])
       );
+  });
+
+  test.each([
+    { filePaths: ['src/old.ts'] },
+    { gitBranch: 'main' },
+    { gitBranch: 'main', filePaths: [] },
+  ])('refuses a member bulk delete with filters %j', async filters => {
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+
+    const caller = await createCallerForUser(member.id);
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        ...filters,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('lets an owner delete a whole project, returning and auditing the actual row count', async () => {
+    for (const [projectId, filePath] of [
+      ['acme/app', 'src/old.ts'],
+      ['acme/app', 'src/recent.ts'],
+      ['acme/other', 'src/unrelated.ts'],
+    ] as const) {
+      await insertManifestRow({
+        organizationId: organization.id,
+        kiloUserId: owner.id,
+        projectId,
+        filePath,
+        createdAt: OLD,
+      });
+    }
+
+    const caller = await createCallerForUser(owner.id);
+    await expect(
+      caller.codeIndexing.delete({ organizationId: organization.id, projectId: 'acme/app' })
+    ).resolves.toEqual({ success: true, deletedFiles: 2 });
+
+    expect(await manifestFiles(organization.id)).toEqual(['src/unrelated.ts']);
+    expect(milvusDeletes()).toEqual([
+      {
+        collection_name: 'org_code_indexing',
+        filter: `organization_id == "${organization.id}" && project_id == "acme/app"`,
+      },
+    ]);
+    await expect(
+      db
+        .select({
+          actorId: organization_audit_logs.actor_id,
+          message: organization_audit_logs.message,
+        })
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.code_index.delete')
+          )
+        )
+    ).resolves.toEqual([
+      { actorId: owner.id, message: 'Deleted 2 indexed files from project acme/app' },
+    ]);
   });
 
   test('refuses an ordinary organization member and leaves the index intact', async () => {

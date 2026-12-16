@@ -200,7 +200,11 @@ function isKnownPublicKeyName(key: string): boolean {
  * after the URL token are permitted. Descriptions that mention both a credential-free DB URL and
  * a contact email can terminate the URL with `/` (e.g. `redis://localhost:6379/`).
  */
-function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: boolean): boolean {
+function hasForbiddenDatabaseCredentialUri(
+  value: string,
+  allowDevLoopback: boolean,
+  isProse: boolean
+): boolean {
   DB_URI_SCHEME_PREFIX.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = DB_URI_SCHEME_PREFIX.exec(value)) !== null) {
@@ -231,11 +235,10 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
     // Reject database connection URIs carrying password query parameters (e.g. PostgreSQL
     // `?password=...`, `?passfile=...`, `?sslpassword=...`, `?pwd=...`) before any dev-host
     // exception.
-    // Bound query scanning at whitespace / `"` / `` ` `` / `<` / `>` (not `'`, which is legal in
-    // RFC 3986 query values), and check BOTH raw and URLSearchParams-decoded names from that same
-    // bounded query slice so percent-encoded password keys after an apostrophe are caught while
-    // adjacent Markdown links after a closing backtick stay ignored.
-    const queryTokenEnd = tail.search(/[\s"`<>]/);
+    // Standalone env var values inspect the complete query string up to `#` with zero delimiter
+    // truncation. Descriptions apply Markdown token boundaries (`/[\s"`<>]/`) so adjacent links
+    // after a closing backtick stay ignored while apostrophes inside RFC 3986 queries stay scanned.
+    const queryTokenEnd = isProse ? tail.search(/[\s"`<>]/) : -1;
     const queryToken = queryTokenEnd === -1 ? tail : tail.slice(0, queryTokenEnd);
     const rawQueryIdx = queryToken.indexOf('?');
     if (rawQueryIdx !== -1) {
@@ -274,7 +277,8 @@ function checkValueContent(
   sourceFile: string,
   value: string,
   allowDevLoopback: boolean,
-  violations: SecretGuardViolation[]
+  violations: SecretGuardViolation[],
+  isProse = false
 ): void {
   for (const pattern of SECRET_VALUE_PATTERNS) {
     if (pattern.regex.test(value)) {
@@ -288,7 +292,7 @@ function checkValueContent(
       });
     }
   }
-  if (hasForbiddenDatabaseCredentialUri(value, allowDevLoopback)) {
+  if (hasForbiddenDatabaseCredentialUri(value, allowDevLoopback, isProse)) {
     violations.push({
       kind: 'secret_value_pattern',
       target: targetId,
@@ -413,7 +417,8 @@ function checkCatalogEntry(
     entry.sourceFile,
     entry.description,
     false,
-    violations
+    violations,
+    true
   );
 
   const allKeys = new Set<string>([entry.canonicalKey]);

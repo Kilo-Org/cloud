@@ -229,7 +229,7 @@ vars:
       'postgresql',
       '://',
       'db.prod.example:5432/app',
-      "?app=it's&%70ass",
+      "?app=it's`tick&%70ass",
       'word=secret123',
     ].join('');
     const fakeDescQuotedSpaceDb = [

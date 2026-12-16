@@ -149,6 +149,12 @@ export type AdmitExecutionOutcome =
   | { status: 'revoked_coverage_gap' }
   | { status: 'rate_limited'; retryAfterSeconds: number };
 
+/** Workload (STS JWT) admission on the service ledger: expiry check, per-workload rate window, lease, and optional audit. */
+export type AdmitWorkloadExecutionOutcome =
+  | { status: 'acquired'; leaseId: string; expiresAtMs: number; admittedRecorded?: true }
+  | { status: 'expired' }
+  | { status: 'rate_limited'; retryAfterSeconds: number };
+
 /** Combined warm-path auth + rate consume + watermark advance + lease + admitted audit in one transaction. */
 export type AuthenticateAdmitOutcome =
   | {
@@ -1249,6 +1255,85 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { outcomeRecorded: false };
     }
     this.#scheduleRelay(input.nowMs ?? Date.now());
+    return live === undefined ? { outcomeRecorded: true } : { outcomeRecorded: true, live };
+  }
+
+  /**
+   * Admits an STS workload execution on this service's ledger: expiry check, per-workload rate
+   * window (`workload:<name>:<service>`), concurrency lease (`workload-inflight:<name>`), and
+   * optional `admittedEvent` outbox append in ONE synchronous transaction.
+   */
+  async admitWorkloadExecution(
+    input: {
+      workload: string;
+      service: 'axiom' | 'db';
+      notAfterMs?: number;
+      admittedEvent?: AuditEvent;
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<AdmitWorkloadExecutionOutcome> {
+    const authz = await this.#authorizeRpc('admitWorkloadExecution', auth);
+    if (authz.mode === 'refused') throw new Error('do_rpc_auth_refused');
+    if (authz.mode === 'unavailable') throw new Error('do_rpc_auth_unavailable');
+    const now = input.nowMs ?? Date.now();
+    let needsAlarm = false;
+    const outcome = this.#transactionSync((): AdmitWorkloadExecutionOutcome => {
+      if (input.notAfterMs !== undefined && now >= input.notAfterMs) {
+        return { status: 'expired' };
+      }
+      this.#bindStream(input.service);
+      const rateLimit = this.#consumeRateWindowSync(
+        `workload:${input.workload}:${input.service}`,
+        now
+      );
+      if (rateLimit !== null) return rateLimit;
+      const lease = this.#acquireLeaseSync(`workload-inflight:${input.workload}`, now);
+      if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
+      if (input.admittedEvent !== undefined) {
+        this.#outbox.appendSync(input.admittedEvent);
+        needsAlarm = true;
+        return { status: 'acquired', ...lease, admittedRecorded: true };
+      }
+      return { status: 'acquired', ...lease };
+    });
+    if (needsAlarm) this.#scheduleRelay(now);
+    return outcome;
+  }
+
+  async releaseWorkloadLease(
+    input: {
+      workload: string;
+      leaseId: string;
+      service?: 'axiom' | 'db';
+      outcomeEvent?: AuditEvent;
+      notAfterMs?: number;
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<{ outcomeRecorded: boolean; live?: boolean }> {
+    const authz = await this.#authorizeRpc('releaseWorkloadLease', auth);
+    if (authz.mode === 'refused' || authz.mode === 'unavailable') {
+      return { outcomeRecorded: false, live: false };
+    }
+    const { service, outcomeEvent, leaseId } = input;
+    const kvKey = `workload-inflight:${input.workload}`;
+    const now = input.nowMs ?? Date.now();
+    const live = input.notAfterMs === undefined ? undefined : now < input.notAfterMs;
+    if (outcomeEvent === undefined || service === undefined) {
+      this.#deleteLeaseSync(kvKey, leaseId);
+      return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
+    }
+    try {
+      this.#transactionSync(() => {
+        this.#deleteLeaseSync(kvKey, leaseId);
+        this.#bindStream(service);
+        this.#outbox.appendSync(outcomeEvent);
+      });
+    } catch {
+      return { outcomeRecorded: false };
+    }
+    this.#scheduleRelay(now);
     return live === undefined ? { outcomeRecorded: true } : { outcomeRecorded: true, live };
   }
 

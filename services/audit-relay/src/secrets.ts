@@ -1,6 +1,8 @@
 import {
   SecretUnavailableError,
+  brokerProofFromEnv,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
@@ -19,7 +21,7 @@ export type SecretReader = {
 };
 
 /** The STS service binding and the local-run override. */
-export type SecretsEnv = {
+export type SecretsEnv = BrokerProofEnv & {
   AUDIT_ENVIRONMENT: string;
   AUDIT_RELAY_LOCAL_SECRETS?: string;
   STS: BundleBinding;
@@ -31,7 +33,13 @@ export function secretsFor(env: SecretsEnv): SecretReader {
   }
   // The shared client holds the bundle and its ETag, so every later batch, Durable Object request
   // and scheduled run in the isolate revalidates with `If-None-Match` instead of refetching it.
-  return workerSecretsFor(env.STS);
+  return workerSecretsFor(env.STS, {
+    brokerProof: brokerProofFromEnv(
+      env,
+      'audit-relay',
+      env.AUDIT_ENVIRONMENT === 'development' ? 'development' : 'production'
+    ),
+  });
 }
 
 const LocalSecretsSchema = z.record(z.string(), z.string());

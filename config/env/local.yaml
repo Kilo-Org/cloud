@@ -1,0 +1,449 @@
+# Centralized non-secret local development defaults for Next.js (`apps/web/.env.development.local`)
+# and Expo Mobile (`apps/mobile/.env.local`).
+# Local secrets (`@from CALLBACK_TOKEN_SECRET`, `@from CRON_SECRET`, OAuth client secrets, etc.)
+# stay strictly in `.env.local` / Infisical and are NEVER stored here.
+
+vars:
+  LOCAL_WEB_CLOUD_AGENT_NEXT_API_URL:
+    description: Local Cloud Agent Next Worker URL for Next.js dev server.
+    dev: http://localhost:8794
+    targets:
+      - target: local:web
+        as: CLOUD_AGENT_NEXT_API_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloud-agent-next
+
+  LOCAL_WEB_FAKE_LLM_URL:
+    description: Local fake LLM stand-in URL for Next.js dev server.
+    dev: http://localhost:8811
+    targets:
+      - target: local:web
+        as: FAKE_LLM_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: fake-llm
+
+  LOCAL_WEB_CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME:
+    description: Local dev R2 attachments bucket override for Cloud Agent.
+    dev: cloud-agent-attachments-dev
+    targets:
+      - target: local:web
+        as: CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME
+        only: [dev]
+        localDerivation:
+          kind: override
+
+  LOCAL_WEB_CODE_REVIEW_WORKER_URL:
+    description: Local Code Review Infra Worker URL for Next.js dev server.
+    dev: http://localhost:8789
+    targets:
+      - target: local:web
+        as: CODE_REVIEW_WORKER_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-code-review-infra
+
+  LOCAL_WEB_AUTO_ROUTING_WORKER_URL:
+    description: Local Auto-Routing Worker URL for Next.js dev server.
+    dev: http://localhost:8810
+    targets:
+      - target: local:web
+        as: AUTO_ROUTING_WORKER_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: auto-routing
+
+  LOCAL_WEB_AUTO_ROUTING_BENCHMARK_WORKER_URL:
+    description: Local Auto-Routing Benchmark Worker URL for Next.js dev server.
+    dev: http://localhost:8814
+    targets:
+      - target: local:web
+        as: AUTO_ROUTING_BENCHMARK_WORKER_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: auto-routing-benchmark
+
+  LOCAL_WEB_SECURITY_SYNC_WORKER_URL:
+    description: Local Security Sync Worker URL for Next.js dev server.
+    dev: http://localhost:8812
+    targets:
+      - target: local:web
+        as: SECURITY_SYNC_WORKER_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-security-sync
+
+  LOCAL_WEB_SECURITY_AUTO_ANALYSIS_WORKER_URL:
+    description: Local Security Auto-Analysis Worker URL for Next.js dev server.
+    dev: http://localhost:8797
+    targets:
+      - target: local:web
+        as: SECURITY_AUTO_ANALYSIS_WORKER_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-security-auto-analysis
+
+  LOCAL_WEB_SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START:
+    description: Earliest timestamp from which Security Agent Audit Report activity coverage is reliable.
+    dev: '2026-06-17T00:00:00.000Z'
+    targets:
+      - target: local:web
+        as: SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START
+        only: [dev]
+
+  LOCAL_WEB_KILOCLAW_API_URL:
+    description: Local KiloClaw Worker API URL for Next.js dev server.
+    dev: http://localhost:8795
+    targets:
+      - target: local:web
+        as: KILOCLAW_API_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: kiloclaw
+
+  LOCAL_WEB_KILOCLAW_INSTANCE_URL_TEMPLATE:
+    description: Local per-instance KiloClaw host template.
+    dev: http://{label}.kiloclaw.localhost:8795
+    targets:
+      - target: local:web
+        as: KILOCLAW_INSTANCE_URL_TEMPLATE
+        only: [dev]
+
+  LOCAL_WEB_GIT_TOKEN_SERVICE_API_URL:
+    description: Local Git Token Service Worker URL for Next.js dev server.
+    dev: http://localhost:8802
+    targets:
+      - target: local:web
+        as: GIT_TOKEN_SERVICE_API_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-git-token-service
+
+  LOCAL_WEB_BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL:
+    description: Optional public HTTPS tunnel origin for local Bitbucket Code Reviewer webhooks.
+    dev: ''
+    targets:
+      - target: local:web
+        as: BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL
+        only: [dev]
+
+  LOCAL_WEB_SESSION_INGEST_WORKER_URL:
+    description: Local Session Ingest Worker URL for Next.js dev server.
+    dev: http://localhost:8821
+    targets:
+      - target: local:web
+        as: SESSION_INGEST_WORKER_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-session-ingest
+
+  LOCAL_WEB_SESSION_SYNC_WORKER_URL:
+    description: Local Session Sync Worker URL for Next.js dev server.
+    dev: http://localhost:8817
+    targets:
+      - target: local:web
+        as: SESSION_SYNC_WORKER_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-session-sync
+
+  LOCAL_WEB_NOTIFICATIONS_WORKER_URL:
+    description: Local Notifications Worker URL for Next.js dev server.
+    dev: http://localhost:8804
+    targets:
+      - target: local:web
+        as: NOTIFICATIONS_WORKER_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: notifications
+
+  LOCAL_WEB_USER_DATA_EXPORT_WORKER_URL:
+    description: Local User Data Export Worker URL for Next.js dev server.
+    dev: http://localhost:8818
+    targets:
+      - target: local:web
+        as: USER_DATA_EXPORT_WORKER_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: user-data-export
+
+  LOCAL_WEB_NEXT_PUBLIC_SESSION_INGEST_WS_URL:
+    description: Local Session Ingest WebSocket URL for Next.js browser clients.
+    dev: ws://localhost:8821
+    targets:
+      - target: local:web
+        as: NEXT_PUBLIC_SESSION_INGEST_WS_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-session-ingest
+
+  LOCAL_WEB_WEBHOOK_AGENT_URL:
+    description: Local Webhook Agent Ingest Worker URL for Next.js dev server.
+    dev: http://localhost:8793
+    targets:
+      - target: local:web
+        as: WEBHOOK_AGENT_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-webhook-agent-ingest
+
+  LOCAL_WEB_MODEL_EVAL_INGEST_URL:
+    description: Local Model Eval Ingest Worker URL for Next.js dev server.
+    dev: http://localhost:8798
+    targets:
+      - target: local:web
+        as: MODEL_EVAL_INGEST_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-model-eval-ingest
+
+  LOCAL_WEB_O11Y_SERVICE_URL:
+    description: Local Observability Worker URL for Next.js dev server.
+    dev: http://localhost:8829
+    targets:
+      - target: local:web
+        as: O11Y_SERVICE_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloudflare-o11y
+
+  LOCAL_WEB_NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL:
+    description: Local Cloud Agent Next WebSocket URL for Next.js browser clients.
+    dev: ws://localhost:8794
+    targets:
+      - target: local:web
+        as: NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: cloud-agent-next
+
+  LOCAL_WEB_NEXT_PUBLIC_KILO_CHAT_URL:
+    description: Local Kilo Chat Worker URL for Next.js browser clients.
+    dev: http://localhost:8808
+    targets:
+      - target: local:web
+        as: NEXT_PUBLIC_KILO_CHAT_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: kilo-chat
+
+  LOCAL_WEB_KILO_CHAT_INTERNAL_URL:
+    description: Local server-side Kilo Chat Worker URL for Next.js dev server.
+    dev: http://localhost:8808
+    targets:
+      - target: local:web
+        as: KILO_CHAT_INTERNAL_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: kilo-chat
+
+  LOCAL_WEB_NEXT_PUBLIC_EVENT_SERVICE_URL:
+    description: Local Event Service WebSocket URL for Next.js browser clients.
+    dev: ws://localhost:8809
+    targets:
+      - target: local:web
+        as: NEXT_PUBLIC_EVENT_SERVICE_URL
+        only: [dev]
+        localDerivation:
+          kind: url
+          service: event-service
+
+  LOCAL_WEB_STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID:
+    description: Local test Stripe price ID for legacy KiloClaw 2026-03-19 Standard Intro tier.
+    dev: price_test_kiloclaw_2026_03_19_standard_intro
+    targets:
+      - target: local:web
+        as: STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID
+        only: [dev]
+
+  LOCAL_WEB_STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID:
+    description: Local test Stripe price ID for legacy KiloClaw 2026-03-19 Standard tier.
+    dev: price_test_kiloclaw_2026_03_19_standard
+    targets:
+      - target: local:web
+        as: STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID
+        only: [dev]
+
+  LOCAL_WEB_STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID:
+    description: Local test Stripe price ID for legacy KiloClaw 2026-03-19 Commit tier.
+    dev: price_test_kiloclaw_2026_03_19_commit
+    targets:
+      - target: local:web
+        as: STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID
+        only: [dev]
+
+  LOCAL_WEB_STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID:
+    description: Local test Stripe price ID for current KiloClaw 2026-05-10 Standard tier.
+    dev: price_test_kiloclaw_2026_05_10_standard
+    targets:
+      - target: local:web
+        as: STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID
+        only: [dev]
+
+  LOCAL_WEB_STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID:
+    description: Local test Stripe price ID for current KiloClaw 2026-05-10 Commit tier.
+    dev: price_test_kiloclaw_2026_05_10_commit
+    targets:
+      - target: local:web
+        as: STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID
+        only: [dev]
+
+  LOCAL_WEB_BENCHMARK_CATALOG_BEARER_ACCEPT:
+    description: Local benchmark catalog bearer acceptance mode for AI Gateway.
+    dev: legacy-and-uts
+    targets:
+      - target: local:web
+        as: BENCHMARK_CATALOG_BEARER_ACCEPT
+        only: [dev]
+
+  LOCAL_WEB_KILO_GATEWAY_BEARER_ACCEPT:
+    description: Local split inference bearer acceptance mode for AI Gateway.
+    dev: legacy-and-uts-additive
+    targets:
+      - target: local:web
+        as: KILO_GATEWAY_BEARER_ACCEPT
+        only: [dev]
+
+  LOCAL_WEB_KILO_API_BEARER_ACCEPT:
+    description: Local Kilo API bearer acceptance mode for Next.js dev server.
+    dev: legacy-and-uts-additive
+    targets:
+      - target: local:web
+        as: KILO_API_BEARER_ACCEPT
+        only: [dev]
+
+  LOCAL_WEB_SANDBOX_V1_ENABLED_IDS:
+    description: Local wildcard override enabling /v1 Sandbox API PAT minting for QA.
+    dev: '*'
+    targets:
+      - target: local:web
+        as: SANDBOX_V1_ENABLED_IDS
+        only: [dev]
+
+  # --- Mobile local dev defaults (apps/mobile/.env.local) ---
+  LOCAL_MOBILE_API_BASE_URL:
+    description: Local Next.js API base URL for Expo mobile dev client.
+    dev: http://localhost:3000
+    targets:
+      - target: local:mobile
+        as: API_BASE_URL
+        only: [dev]
+
+  LOCAL_MOBILE_WEB_BASE_URL:
+    description: Local Next.js web origin for Expo mobile dev client.
+    dev: http://localhost:3000
+    targets:
+      - target: local:mobile
+        as: WEB_BASE_URL
+        only: [dev]
+
+  LOCAL_MOBILE_CLOUD_AGENT_WS_URL:
+    description: Local Cloud Agent Next WebSocket URL for Expo mobile dev client.
+    dev: ws://localhost:8794
+    targets:
+      - target: local:mobile
+        as: CLOUD_AGENT_WS_URL
+        only: [dev]
+
+  LOCAL_MOBILE_SESSION_INGEST_WS_URL:
+    description: Local Session Ingest WebSocket URL for Expo mobile dev client.
+    dev: ws://localhost:8821
+    targets:
+      - target: local:mobile
+        as: SESSION_INGEST_WS_URL
+        only: [dev]
+
+  LOCAL_MOBILE_APPSFLYER_DEV_KEY:
+    description: Public client-side AppsFlyer SDK key bundled into the mobile app binary.
+    allowPublicName: Public mobile SDK attribution key bundled into iOS/Android client binaries.
+    dev: jnoVs6KzXanpbKrqXckPu9
+    targets:
+      - target: local:mobile
+        as: APPSFLYER_DEV_KEY
+        only: [dev]
+
+  LOCAL_MOBILE_APPSFLYER_APP_ID:
+    description: Public Apple App Store numeric app ID for AppsFlyer attribution.
+    dev: '6761193135'
+    targets:
+      - target: local:mobile
+        as: APPSFLYER_APP_ID
+        only: [dev]
+
+  LOCAL_MOBILE_KILO_MCP_URL:
+    description: Local Kilo MCP Worker URL for Expo mobile dev client.
+    dev: http://localhost:8815
+    targets:
+      - target: local:mobile
+        as: KILO_MCP_URL
+        only: [dev]
+
+  LOCAL_MOBILE_EVENT_SERVICE_URL:
+    description: Local Event Service WebSocket URL for Expo mobile dev client.
+    dev: ws://localhost:8809
+    targets:
+      - target: local:mobile
+        as: EVENT_SERVICE_URL
+        only: [dev]
+
+  LOCAL_MOBILE_NOTIFICATIONS_URL:
+    description: Local Notifications Worker URL for Expo mobile dev client.
+    dev: http://localhost:8804
+    targets:
+      - target: local:mobile
+        as: NOTIFICATIONS_URL
+        only: [dev]
+
+  LOCAL_MOBILE_LATENCY_INGEST_URL:
+    description: Local Latency Ingest Worker URL for Expo mobile dev client.
+    dev: http://localhost:8816
+    targets:
+      - target: local:mobile
+        as: LATENCY_INGEST_URL
+        only: [dev]
+
+  LOCAL_MOBILE_EXPO_PUBLIC_SESSION_SYNC_URL:
+    description: Local Session Sync Worker URL for dev-only mobile remote preview relay.
+    dev: http://localhost:8817
+    targets:
+      - target: local:mobile
+        as: EXPO_PUBLIC_SESSION_SYNC_URL
+        only: [dev]
+
+  LOCAL_MOBILE_POSTHOG_API_KEY:
+    description: Public client-side PostHog project key bundled into mobile app builds.
+    allowPublicName: Public client-side PostHog project key (phc_ prefix) bundled into mobile binaries.
+    dev: phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z
+    targets:
+      - target: local:mobile
+        as: POSTHOG_API_KEY
+        only: [dev]
+
+  LOCAL_MOBILE_NATIVE_ADMISSION_DEV_SENTINEL:
+    description: Local dev-only admission sentinel accepted by non-production servers for simulators/emulators.
+    dev: 'true'
+    targets:
+      - target: local:mobile
+        as: NATIVE_ADMISSION_DEV_SENTINEL
+        only: [dev]

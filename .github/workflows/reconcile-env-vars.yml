@@ -1,0 +1,433 @@
+name: Reconcile Non-Secret Env Vars
+
+# Reusable remote reconciliation workflow (`plan` and `apply`) callable by Kilo-Org/cloud and
+# sibling Kilo-Org repos pinned by SHA:
+#   uses: Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@<sha>
+#
+# Security & OIDC isolation model:
+# 1. `prepare-engine` (permissions: {}) requires an immutable 40-hex `engine_ref` commit SHA,
+#    installs `@kilocode/env-config` with `--frozen-lockfile --ignore-scripts`, packs a
+#    self-contained tarball, and uploads it under a per-invocation unique artifact name with its
+#    SHA-256 digest. Zero OIDC tokens exist during package installation.
+# 2. `reconcile` (permissions: contents: read, id-token: write) independently verifies that
+#    `engine_ref` is an ancestor of `Kilo-Org/cloud`'s protected `main` branch before minting any
+#    OIDC token, verifies the artifact SHA-256 before unpacking, rejects stale automatic `push`
+#    applies whenever a newer `main` commit modified the manifest, mints only the single
+#    least-privilege OIDC token required for `inputs.kind` (`read` for `plan`, `write` for `apply`),
+#    and unsets `ACTIONS_ID_TOKEN_REQUEST_TOKEN` / `ACTIONS_ID_TOKEN_REQUEST_URL` before running
+#    the CLI.
+# 3. `kind` accepts `github-repo`, `vercel`, or `eas` (environment-scoped `github-env` requires a
+#    separate `environments` grant and is explicitly refused here).
+# 4. Read-only PR validation lives in the OIDC-free `.github/workflows/validate-env-vars.yml`.
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: 'Execution mode: plan or apply'
+        required: true
+        type: string
+      engine_ref:
+        description: 'Immutable 40-hex commit SHA of Kilo-Org/cloud (must be on main) providing @kilocode/env-config and OIDC actions'
+        required: true
+        type: string
+      manifest_path:
+        description: 'Path to the env manifest directory or YAML file inside the calling repo'
+        required: false
+        default: config/env
+        type: string
+      visibility:
+        description: 'Enforced repository visibility (public only for Kilo-Org repos)'
+        required: false
+        default: public
+        type: string
+      kind:
+        description: 'Remote platform kind to reconcile: github-repo, vercel, or eas'
+        required: true
+        type: string
+      target:
+        description: 'Optional comma-separated target IDs to narrow reconciliation'
+        required: false
+        default: ''
+        type: string
+      source_sha:
+        description: 'Exact commit SHA of the calling repo to reconcile (defaults to github.sha)'
+        required: false
+        default: ''
+        type: string
+      fail_on_diff:
+        description: 'Exit non-zero when plan finds drift (plan mode only)'
+        required: false
+        default: false
+        type: boolean
+      allow_eas_prune:
+        description: 'Allow pruning unmanaged plaintext EAS env vars'
+        required: false
+        default: false
+        type: boolean
+      protected_keys:
+        description: 'Comma-separated control-plane env var names that reconciliation must never write or prune'
+        required: false
+        default: ''
+        type: string
+      target_environment:
+        description: 'GitHub Actions environment name bound to the STS or Vercel OIDC policy (required)'
+        required: true
+        type: string
+      sts_workload:
+        description: 'STS workload name for EAS bundle mint (required for kind=eas)'
+        required: false
+        default: ''
+        type: string
+      sts_bundle_key:
+        description: 'Secret key name inside the STS bundle carrying EXPO_TOKEN (for kind=eas)'
+        required: false
+        default: EXPO_TOKEN
+        type: string
+      vercel_oidc_policy_id:
+        description: 'Vercel OIDC policy ID (required for kind=vercel)'
+        required: false
+        default: ''
+        type: string
+      vercel_team_id:
+        description: 'Vercel team ID (required for kind=vercel)'
+        required: false
+        default: ''
+        type: string
+      sts_url:
+        description: 'STS base URL'
+        required: false
+        default: https://sts.kilo-sts.dev
+        type: string
+
+permissions: {}
+
+concurrency:
+  # Separate `plan` from `apply` so routine scheduled drift checks can never displace a pending
+  # apply in GitHub Actions' single pending-job slot.
+  group: env-config-${{ inputs.mode }}-${{ github.repository }}-${{ inputs.kind }}-${{ inputs.target || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  # Phase 1: Install and pack `@kilocode/env-config` with ZERO OIDC permissions.
+  prepare-engine:
+    if: >-
+      github.repository_owner == 'Kilo-Org' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') &&
+      github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact_name: ${{ steps.pack.outputs.artifact_name }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Validate reconciliation inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+          VISIBILITY: ${{ inputs.visibility }}
+          KIND: ${{ inputs.kind }}
+          FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_WORKLOAD: ${{ inputs.sts_workload }}
+          VERCEL_OIDC_POLICY_ID: ${{ inputs.vercel_oidc_policy_id }}
+          VERCEL_TEAM_ID: ${{ inputs.vercel_team_id }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" != "plan" && "$MODE" != "apply" ]]; then
+            echo "::error::Invalid mode '$MODE' (expected plan or apply)" >&2
+            exit 1
+          fi
+          if [[ ! "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::engine_ref must be an immutable 40-character commit SHA (got '$ENGINE_REF')" >&2
+            exit 1
+          fi
+          if [[ "$VISIBILITY" != "public" ]]; then
+            echo "::error::visibility must be 'public' (got '$VISIBILITY')" >&2
+            exit 1
+          fi
+          if [[ "$MODE" == "apply" && "$FAIL_ON_DIFF" == "true" ]]; then
+            echo "::error::fail_on_diff is only valid in plan mode" >&2
+            exit 1
+          fi
+          if [[ -z "$TARGET_ENVIRONMENT" ]]; then
+            echo "::error::target_environment is required for remote reconciliation" >&2
+            exit 1
+          fi
+          case "$KIND" in
+            github-repo)
+              ;;
+            eas)
+              if [[ -z "$STS_WORKLOAD" ]]; then
+                echo "::error::sts_workload is required for kind='eas'" >&2
+                exit 1
+              fi
+              ;;
+            vercel)
+              if [[ -z "$VERCEL_OIDC_POLICY_ID" || -z "$VERCEL_TEAM_ID" ]]; then
+                echo "::error::vercel_oidc_policy_id and vercel_team_id are required for kind='vercel'" >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Invalid kind '$KIND' (expected github-repo, vercel, or eas)" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout engine at pinned SHA
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          repository: Kilo-Org/cloud
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: engine/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: engine/.nvmrc
+          cache: 'pnpm'
+          cache-dependency-path: engine/pnpm-lock.yaml
+
+      - name: Install env-config engine
+        run: pnpm --dir engine install --frozen-lockfile --ignore-scripts --filter @kilocode/env-config --filter kilocode-monorepo
+
+      - name: Pack verified engine artifact
+        id: pack
+        run: |
+          set -euo pipefail
+          nonce=$(openssl rand -hex 6)
+          artifact_name="env-config-engine-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${nonce}"
+          tar -czf "$RUNNER_TEMP/env-config-engine.tgz" -C engine packages/env-config node_modules package.json
+          echo "artifact_name=$artifact_name" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/env-config-engine.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload engine artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.pack.outputs.artifact_name }}
+          path: ${{ runner.temp }}/env-config-engine.tgz
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+  # Phase 2: Verify `engine_ref` provenance against `Kilo-Org/cloud` `main`, verify artifact digest,
+  # enforce manifest freshness on automatic push applies, mint the single OIDC token, scrub OIDC
+  # request env vars, and execute.
+  reconcile:
+    needs: prepare-engine
+    if: >-
+      github.repository_owner == 'Kilo-Org' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') &&
+      github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.target_environment }}
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify engine_ref provenance on Kilo-Org/cloud main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::engine_ref must be a 40-hex commit SHA" >&2
+            exit 1
+          fi
+          status=$(gh api "repos/Kilo-Org/cloud/compare/${ENGINE_REF}...main" --jq '.status')
+          if [[ "$status" != "identical" && "$status" != "ahead" ]]; then
+            echo "::error::Refusing untrusted engine_ref '$ENGINE_REF' (compare status against Kilo-Org/cloud main: '$status')" >&2
+            exit 1
+          fi
+
+      - name: Checkout target repo manifest (read-only)
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          path: target-repo
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Enforce manifest freshness for automatic push apply
+        if: inputs.mode == 'apply' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ inputs.source_sha || github.sha }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          set -euo pipefail
+          # Full tree-only local diff against live origin/main with rename detection disabled:
+          # immune to GitHub Compare's 300-file cap and catches manifest shards moved out of
+          # MANIFEST_PATH. Uses transient GIT_CONFIG_* env auth (never persisted to .git/config,
+          # never passed to CLI) so private sibling repos also work. Runs BEFORE minting any OIDC token.
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          GIT_TERMINAL_PROMPT=0 \
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+          GIT_CONFIG_VALUE_0="$auth_header" \
+            git -C target-repo fetch --no-tags --filter=blob:none origin refs/heads/main:refs/remotes/origin/main
+          live_main=$(git -C target-repo rev-parse refs/remotes/origin/main)
+          if [[ "$TARGET_SHA" == "$live_main" ]]; then
+            exit 0
+          fi
+          if ! git -C target-repo merge-base --is-ancestor "$TARGET_SHA" "$live_main"; then
+            echo "::error::Refusing automatic apply for non-ancestor SHA $TARGET_SHA (live main is $live_main)" >&2
+            exit 1
+          fi
+          if ! git -C target-repo diff --no-renames --quiet "$TARGET_SHA" "$live_main" -- "${MANIFEST_PATH%/}" packages/env-config; then
+            echo "::error::Refusing stale automatic apply for $TARGET_SHA: a newer commit on main ($live_main) modified $MANIFEST_PATH or packages/env-config. Use manual workflow_dispatch for explicit rollback." >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted OIDC action helpers at verified engine_ref
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          repository: Kilo-Org/cloud
+          ref: ${{ inputs.engine_ref }}
+          path: engine-actions
+          sparse-checkout: |
+            .github/actions
+            .nvmrc
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: engine-actions/.nvmrc
+
+      - name: Download verified engine artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.0
+        with:
+          name: ${{ needs.prepare-engine.outputs.artifact_name }}
+          path: ${{ runner.temp }}/engine-pkg
+
+      - name: Verify engine artifact SHA-256 and unpack
+        env:
+          EXPECTED_SHA256: ${{ needs.prepare-engine.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          actual=$(sha256sum "$RUNNER_TEMP/engine-pkg/env-config-engine.tgz" | cut -d' ' -f1)
+          if [[ "$actual" != "$EXPECTED_SHA256" ]]; then
+            echo "::error::Engine artifact SHA-256 mismatch (expected $EXPECTED_SHA256, got $actual)" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/engine"
+          tar -xzf "$RUNNER_TEMP/engine-pkg/env-config-engine.tgz" -C "$RUNNER_TEMP/engine"
+
+      - name: Check whether manifest declares matching targets
+        id: targets
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          VISIBILITY: ${{ inputs.visibility }}
+          KIND: ${{ inputs.kind }}
+          TARGET_FILTER: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          args=(
+            --manifest "$MANIFEST_PATH"
+            --repo-root target-repo
+            --visibility "$VISIBILITY"
+            --kind "$KIND"
+          )
+          if [[ -d target-repo/services/sts/policy ]]; then
+            args+=(--sts-policy-dir services/sts/policy)
+          fi
+          if [[ -n "$TARGET_FILTER" ]]; then
+            args+=(--target "$TARGET_FILTER")
+          fi
+          has_targets=$("$RUNNER_TEMP/engine/node_modules/.bin/tsx" "$RUNNER_TEMP/engine/packages/env-config/src/cli.ts" has-targets "${args[@]}")
+          echo "has_targets=$has_targets" >> "$GITHUB_OUTPUT"
+          if [[ "$has_targets" != "true" ]]; then
+            echo "::notice::No '$KIND' targets declared in $MANIFEST_PATH; skipping OIDC mint and reconciliation."
+          fi
+
+      - name: Mint GitHub App token (actions_variables) via STS
+        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'github-repo'
+        id: gh-token
+        uses: ./engine-actions/.github/actions/sts-github-app-token
+        with:
+          repositories: ${{ github.repository }}
+          permissions: "${{ inputs.mode == 'apply' && 'actions_variables: write' || 'actions_variables: read' }}"
+          sts-url: ${{ inputs.sts_url }}
+
+      - name: Mint Vercel OIDC token
+        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'vercel'
+        id: vercel-token
+        uses: ./engine-actions/.github/actions/vercel-oidc-token
+        with:
+          policy-id: ${{ inputs.vercel_oidc_policy_id }}
+          team-id: ${{ inputs.vercel_team_id }}
+
+      - name: Mint EAS bundle via STS
+        if: steps.targets.outputs.has_targets == 'true' && inputs.kind == 'eas'
+        id: eas-bundle
+        uses: ./engine-actions/.github/actions/sts-bundle
+        with:
+          workload: ${{ inputs.sts_workload }}
+          secrets: ${{ inputs.sts_bundle_key }}
+          sts-url: ${{ inputs.sts_url }}
+
+      - name: Run remote env reconciliation
+        if: steps.targets.outputs.has_targets == 'true'
+        env:
+          MODE: ${{ inputs.mode }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          VISIBILITY: ${{ inputs.visibility }}
+          KIND: ${{ inputs.kind }}
+          TARGET_FILTER: ${{ inputs.target }}
+          PROTECTED_KEYS: ${{ inputs.protected_keys }}
+          FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
+          ALLOW_EAS_PRUNE: ${{ inputs.allow_eas_prune }}
+          GITHUB_TOKEN: ${{ steps.gh-token.outputs.token }}
+          VERCEL_TOKEN: ${{ steps.vercel-token.outputs.token }}
+          VERCEL_TEAM_ID: ${{ inputs.vercel_team_id }}
+          EXPO_TOKEN: ${{ inputs.kind == 'eas' && steps.eas-bundle.outputs[inputs.sts_bundle_key] || '' }}
+        run: |
+          set -euo pipefail
+          # Keep the runner's raw OIDC request capability out of the CLI and its dependencies.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+
+          args=(
+            --manifest "$MANIFEST_PATH"
+            --repo-root target-repo
+            --visibility "$VISIBILITY"
+            --kind "$KIND"
+          )
+          if [[ -d target-repo/services/sts/policy ]]; then
+            args+=(--sts-policy-dir services/sts/policy)
+          fi
+          if [[ -n "$TARGET_FILTER" ]]; then
+            args+=(--target "$TARGET_FILTER")
+          fi
+          if [[ -n "$PROTECTED_KEYS" ]]; then
+            args+=(--protect-key "$PROTECTED_KEYS")
+          fi
+          if [[ "$MODE" == "plan" && "$FAIL_ON_DIFF" == "true" ]]; then
+            args+=(--fail-on-diff)
+          fi
+          if [[ "$ALLOW_EAS_PRUNE" == "true" ]]; then
+            args+=(--allow-eas-prune)
+          fi
+
+          "$RUNNER_TEMP/engine/node_modules/.bin/tsx" "$RUNNER_TEMP/engine/packages/env-config/src/cli.ts" "$MODE" "${args[@]}"

@@ -1,5 +1,10 @@
-import type { MintBinding } from '@kilocode/service-token-client';
-import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
+import type { BrokerProofOptions, MintBinding } from '@kilocode/service-token-client';
+import {
+  LOCAL_STS_ISSUER,
+  verifyBrokerCallerProof,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { senderAuth } from './sts-sender';
 import {
@@ -8,6 +13,7 @@ import {
   isWebProductionOrigin,
   productionWebInternalAuth,
   webInternalCredential,
+  webStsCredential,
 } from './web-internal-credential';
 
 function issuing(): MintBinding & { requests: MintRequest[] } {
@@ -83,6 +89,46 @@ describe('isWebProductionOrigin', () => {
     { url: 'not a url', expected: false },
   ])('reads $url as $expected', ({ url, expected }) => {
     expect(isWebProductionOrigin(url)).toBe(expected);
+  });
+});
+
+describe('web credential broker proofs', () => {
+  it.each([
+    {
+      name: 'webStsCredential',
+      resolve: (binding: MintBinding, brokerProof: BrokerProofOptions) =>
+        webStsCredential({ STS: binding }, STS_WEB_SCIM_SYNC, 'https://app.kilo.ai', {
+          brokerProof,
+        }),
+    },
+    {
+      name: 'webInternalCredential',
+      resolve: (binding: MintBinding, brokerProof: BrokerProofOptions) =>
+        webInternalCredential(
+          { WEB_INTERNAL_AUTH: 'sts', STS: binding },
+          STS_WEB_SCIM_SYNC,
+          legacySecret('shared-secret'),
+          'https://app.kilo.ai',
+          { brokerProof }
+        ),
+    },
+  ])('$name mints with a valid proof for its caller', async ({ resolve }) => {
+    const key = 'web-test-broker-key-that-is-long-enough-01234567890';
+    const caller = 'web-credential-test';
+    const environment = 'production';
+    const issuer = issuing();
+    const mintTokens: MintBinding['mintTokens'] = async (request, proof) => {
+      if (!(await verifyBrokerCallerProof(key, 'mintTokens', environment, caller, proof))) {
+        return { status: 'identity_rejected' };
+      }
+      return issuer.mintTokens(request);
+    };
+
+    await expect(resolve({ mintTokens }, { key, caller, environment })).resolves.toEqual({
+      kind: 'ready',
+      header: 'authorization',
+      value: 'Bearer token-for-web:scim.sync',
+    });
   });
 });
 

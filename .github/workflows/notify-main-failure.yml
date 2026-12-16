@@ -14,6 +14,7 @@ on:
       - mobile-native-build
       - SBOM
       - Secret Scanning
+      - Sync Non-Secret Env Vars
     types: [completed]
     branches: [main]
 
@@ -32,7 +33,8 @@ jobs:
       (
         github.event.workflow_run.event == 'push' ||
         (github.event.workflow_run.event == 'schedule' &&
-        github.event.workflow_run.name == 'kilo-app Release')
+        (github.event.workflow_run.name == 'kilo-app Release' ||
+        github.event.workflow_run.name == 'Sync Non-Secret Env Vars'))
       ) &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository

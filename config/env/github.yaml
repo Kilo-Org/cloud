@@ -1,0 +1,10 @@
+# Application-level non-secret GitHub Actions repository variables.
+# Infrastructure and deployment control-plane variables remain protected in sync-env-vars.yml.
+
+vars:
+  VITE_POSTHOG_API_KEY:
+    description: Public PostHog project API key embedded into browser extension release builds.
+    allowPublicName: Public client-side PostHog project key (phc_ prefix) embedded in browser extension bundles.
+    production: phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z
+    targets:
+      - github:repo

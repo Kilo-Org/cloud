@@ -4,7 +4,11 @@ import {
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
-import { readContainerUsageMeterSecret, type ContainerUsageMeterSecretsEnv } from './secrets';
+import {
+  containerUsageMeterBrokerProof,
+  readContainerUsageMeterSecret,
+  type ContainerUsageMeterSecretsEnv,
+} from './secrets';
 
 export async function notifyOrganizationBalanceAlert(
   env: Pick<Cloudflare.Env, 'KILOCODE_BACKEND_BASE_URL'> &
@@ -27,7 +31,8 @@ export async function notifyOrganizationBalanceAlert(
         header: 'X-Internal-Secret',
         secret: () => readContainerUsageMeterSecret(env),
       },
-      url.href
+      url.href,
+      { brokerProof: containerUsageMeterBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') {
       throw new Error('Internal service authentication is unavailable');

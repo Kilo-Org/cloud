@@ -18,6 +18,7 @@ import {
   type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   adminAuditErrorCode,
   organizationActionTarget,
@@ -254,6 +255,15 @@ type CodeIndexAccessResolution = {
   staffTarget: AdminActionTarget | null;
 };
 
+function requestedCodeIndexOrganizationId(ctx: CodeIndexContext, input: Input) {
+  // A verified UTS bearer already bound the request's organization at the gate, in canonical
+  // spelling. The index namespace is a case-sensitive string key, so every index operation uses
+  // that spelling; a personal UTS token and every legacy credential keep the request's own value.
+  return ctx.userBearerFamily === 'uts'
+    ? (ctx.organizationId ?? input.organizationId)
+    : input.organizationId;
+}
+
 async function resolveCodeIndexOrganization(
   ctx: CodeIndexContext,
   input: Input,
@@ -263,13 +273,7 @@ async function resolveCodeIndexOrganization(
     throw codeIndexingNotAvailable();
   }
 
-  // A verified UTS bearer already bound the request's organization at the gate, in canonical
-  // spelling. The index namespace is a case-sensitive string key, so every index operation uses
-  // that spelling; a personal UTS token and every legacy credential keep the request's own value.
-  const organizationId =
-    ctx.userBearerFamily === 'uts'
-      ? (ctx.organizationId ?? input.organizationId)
-      : input.organizationId;
+  const organizationId = requestedCodeIndexOrganizationId(ctx, input);
   if (organizationId) {
     const resolved = await resolveOrganizationAccessAndFetchOrg(ctx, organizationId, {
       roles: access.roles,
@@ -335,8 +339,8 @@ async function recordCodeIndexStaffAction(
 /**
  * Deletes indexed files of one project, for `codeIndexing.delete` and for
  * `POST /api/code-indexing/delete` with that route's own REST context. An
- * ordinary failure answers `{ success: false }`; a staff refusal is rethrown
- * so the transport answers with it.
+ * ordinary failure answers `{ success: false }`; bulk organization role denials
+ * and staff refusals reach the transport as typed errors.
  */
 export async function deleteCodeIndexFiles(
   ctx: CodeIndexContext,
@@ -345,6 +349,9 @@ export async function deleteCodeIndexFiles(
   // Resolved once: a second resolution would ask a REST staff caller for a
   // second proof and record a second elevation.
   let resolution: CodeIndexAccessResolution | undefined;
+  const bulkOrganizationDelete =
+    !!requestedCodeIndexOrganizationId(ctx, input) &&
+    (!input.gitBranch || !input.filePaths?.length);
   const auditMetadata = {
     projectId: input.projectId,
     gitBranch: input.gitBranch,
@@ -352,8 +359,29 @@ export async function deleteCodeIndexFiles(
   try {
     resolution = await resolveCodeIndexOrganization(ctx, input, {
       actionClass: 'platform_write',
+      roles: bulkOrganizationDelete ? ORGANIZATION_MANAGE_ROLES : undefined,
     });
     const organizationId = resolution.organizationId;
+
+    // Recorded before the delete: a failed audit write aborts with nothing
+    // deleted, so no bulk delete can complete unaudited.
+    if (bulkOrganizationDelete) {
+      await createAuditLog({
+        organization_id: organizationId,
+        action: 'organization.code_index.delete',
+        actor_id: ctx.user.id,
+        actor_email: ctx.user.google_user_email,
+        actor_name: ctx.user.google_user_name,
+        details: {
+          id: 'codeIndex.deleteRequested',
+          projectId: input.projectId,
+          ...(input.gitBranch ? { gitBranch: input.gitBranch } : {}),
+        },
+        message: `Requested deletion of indexed files from project ${input.projectId}${
+          input.gitBranch ? ` on branch ${input.gitBranch}` : ''
+        }`,
+      });
+    }
 
     const deletedFiles = await getStorage().delete({
       organizationId,
@@ -383,9 +411,15 @@ export async function deleteCodeIndexFiles(
 
     return { success: true, deletedFiles };
   } catch (e) {
-    // A staff guard refusal reaches the client as a typed error; the
-    // ordinary failures below keep returning `{ success: false }`.
     if (isStaffAuthorityRefusal(e)) throw e;
+    if (
+      bulkOrganizationDelete &&
+      !resolution &&
+      e instanceof TRPCError &&
+      e.code === 'UNAUTHORIZED'
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: e.message, cause: e });
+    }
     if (e instanceof Error) {
       errorLogger(e.message);
     } else {

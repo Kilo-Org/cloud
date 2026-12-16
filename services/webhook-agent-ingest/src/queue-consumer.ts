@@ -68,16 +68,9 @@ const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
 
 const MAX_RETRY_ATTEMPTS = 3;
 
-function tokenCacheKey(
-  triggerConfig: TriggerConfig,
-  sharedResourceTokensEnabled: string | boolean | undefined
-): string {
+function tokenCacheKey(triggerConfig: TriggerConfig): string {
   const principal = triggerConfig.userId ?? triggerConfig.orgId;
-  const format =
-    sharedResourceTokensEnabled === true || sharedResourceTokensEnabled === 'true'
-      ? 'modern'
-      : 'legacy';
-  return `webhook-token:${format}:${principal}`;
+  return `webhook-token:modern:${principal}`;
 }
 
 const PrepareSessionResponseSchema = z.object({
@@ -148,7 +141,7 @@ async function getOrMintToken(
     });
     return { token: result.token, cached: false };
   }
-  const cacheKey = tokenCacheKey(triggerConfig, env.SHARED_RESOURCE_TOKENS_ENABLED);
+  const cacheKey = tokenCacheKey(triggerConfig);
 
   const cachedToken = await env.WEBHOOK_TOKEN_CACHE.get(cacheKey);
   if (cachedToken) {

@@ -99,6 +99,15 @@ export const STS_INTERNAL_READ_PROXY_SENTRY_READ = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'sentry.read'
 );
+export const STS_INTERNAL_READ_PROXY_AXIOM_READ = stsScope(
+  INTERNAL_READ_PROXY_AUDIENCE,
+  'axiom.read'
+);
+export const STS_INTERNAL_READ_PROXY_DB_EXPLAIN = stsScope(
+  INTERNAL_READ_PROXY_AUDIENCE,
+  'db.explain'
+);
+
 export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = stsScope(
   'web',
   'internal-read-proxy.eligibility.read'

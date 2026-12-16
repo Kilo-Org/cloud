@@ -1,0 +1,124 @@
+name: Validate Non-Secret Env Vars
+
+# Read-only reusable validation workflow (zero OIDC / id-token permissions) callable by
+# Kilo-Org/cloud and sibling Kilo-Org repos pinned by SHA:
+#   uses: Kilo-Org/cloud/.github/workflows/validate-env-vars.yml@<sha>
+#
+# Runs `@kilocode/env-config` from `engine_ref` (an independently trusted revision of
+# Kilo-Org/cloud, never candidate PR code) and reads the target repository's manifest as pure data.
+on:
+  workflow_call:
+    inputs:
+      engine_ref:
+        description: 'Trusted immutable commit SHA (or main) of Kilo-Org/cloud providing @kilocode/env-config'
+        required: false
+        default: 'main'
+        type: string
+      manifest_path:
+        description: 'Repo-relative manifest directory or single env.yaml path'
+        required: false
+        default: 'config/env'
+        type: string
+      docs_path:
+        description: 'Optional repo-relative Markdown catalog file to verify (e.g. ENVIRONMENT.md)'
+        required: false
+        default: ''
+        type: string
+      visibility:
+        description: 'Caller-enforced repository visibility ceiling: public | private'
+        required: false
+        default: 'public'
+        type: string
+      target:
+        description: 'Optional comma-separated target ID filter for manifest validation'
+        required: false
+        default: ''
+        type: string
+      check_tracked_files:
+        description: 'Run check-files against Worker wrangler.jsonc and optional docs_path'
+        required: false
+        default: true
+        type: boolean
+      source_sha:
+        description: 'Caller commit SHA to read manifest data from (defaults to github.sha)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout trusted env-config engine
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          repository: Kilo-Org/cloud
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout target repository as data
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          path: target-repo
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: engine/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: engine/.nvmrc
+          cache: 'pnpm'
+          cache-dependency-path: engine/pnpm-lock.yaml
+
+      - name: Install env-config engine dependencies
+        working-directory: engine
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @kilocode/env-config --filter kilocode-monorepo
+
+      - name: Validate manifest, secret-leak guardrails, and tracked files
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          DOCS_PATH: ${{ inputs.docs_path }}
+          VISIBILITY: ${{ inputs.visibility }}
+          TARGET_FILTER: ${{ inputs.target }}
+          CHECK_TRACKED_FILES: ${{ inputs.check_tracked_files }}
+        run: |
+          set -euo pipefail
+          target_root="$PWD/target-repo"
+          base_args=(--repo-root "$target_root" --manifest "$MANIFEST_PATH" --visibility "$VISIBILITY")
+          if [ -d "$target_root/services/sts/policy" ]; then
+            base_args+=(--sts-policy-dir "$target_root/services/sts/policy")
+          fi
+
+          validate_args=("${base_args[@]}")
+          if [ -n "$TARGET_FILTER" ]; then
+            validate_args+=(--target "$TARGET_FILTER")
+          fi
+          engine/node_modules/.bin/tsx engine/packages/env-config/src/cli.ts validate "${validate_args[@]}"
+
+          if [ "$CHECK_TRACKED_FILES" = "true" ]; then
+            # Run tracked-file checks independently of remote-only target filters.
+            check_args=("${base_args[@]}")
+            if [ -n "$DOCS_PATH" ]; then
+              check_args+=(--docs "$DOCS_PATH")
+            fi
+            engine/node_modules/.bin/tsx engine/packages/env-config/src/cli.ts check-files "${check_args[@]}"
+          fi

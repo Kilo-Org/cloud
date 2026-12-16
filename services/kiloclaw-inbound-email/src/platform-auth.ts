@@ -5,7 +5,7 @@ import {
   senderAuth,
   type StsTokenUnavailableReason,
 } from '@kilocode/worker-utils/sts-sender';
-import { readKiloclawInboundEmailSecret } from './secrets';
+import { kiloclawInboundEmailBrokerProof, readKiloclawInboundEmailSecret } from './secrets';
 import type { AppEnv } from './types';
 
 /** The resolved credential as the header a request carries. */
@@ -50,7 +50,9 @@ export async function kiloclawPlatformCredential(
     if (!secret) throw new PlatformCredentialError('secret_missing', false);
     return { header: 'x-internal-api-key', value: secret };
   }
-  const read = await readStsToken(env.STS, STS_KILOCLAW_PLATFORM_INBOUND_EMAIL_DELIVER, ctx);
+  const read = await readStsToken(env.STS, STS_KILOCLAW_PLATFORM_INBOUND_EMAIL_DELIVER, ctx, {
+    brokerProof: kiloclawInboundEmailBrokerProof(env),
+  });
   if (read.kind === 'unavailable') {
     throw new PlatformCredentialError(read.reason, read.reason === 'token_unavailable');
   }

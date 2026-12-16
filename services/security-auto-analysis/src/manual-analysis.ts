@@ -326,7 +326,6 @@ export async function processManualAnalysisStart(params: {
       actor,
       nextAuthSecret,
       resolveRuntimeEnvironment(params.env.ENVIRONMENT),
-      params.env.SHARED_RESOURCE_TOKENS_ENABLED,
       owner.type === 'org' ? owner.id : undefined
     );
     const restart = await prepareActiveAnalysisRestart(params.db, {

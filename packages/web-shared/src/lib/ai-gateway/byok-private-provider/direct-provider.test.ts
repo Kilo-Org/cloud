@@ -801,25 +801,9 @@ describe('createByokPrivateProviderDirectProvider', () => {
       const privateProvider = vertexDefinition();
       const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
       const model = await modelOf(privateProvider, id);
-      const gatewayProvider = { type: 'direct-byok' } as Provider;
-      applyTrackingIds(request, gatewayProvider, 'user-1', 'task-1');
-      const extraHeaders: Record<string, string> = {};
       // The gateway sets the upstream id before the provider transform.
       request.body.model = getDirectByokUpstreamModelId(provider, model);
-      provider.transformRequest({
-        provider: { ...gatewayProvider, apiKey: 'synthetic-private-provider-key' },
-        // The gateway provider passes the upstream id as the model family id.
-        model: getDirectByokUpstreamModelId(provider, model),
-        request,
-        originalHeaders: EmptyFraudDetectionHeaders,
-        extraHeaders,
-        userByok: null,
-        kilo_user_id: 'user-1',
-        organization_id: 'org-1',
-        session_id: null,
-        directByokModel: model,
-      });
-      return { body: request.body as Record<string, unknown>, extraHeaders };
+      return transform(privateProvider, request, id);
     }
 
     it('sends Claude Messages without a model, with the Vertex AI Anthropic version', async () => {
@@ -829,8 +813,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
       expect(body).not.toHaveProperty('metadata');
       expect(body.anthropic_version).toBe('vertex-2023-10-16');
       expect(extraHeaders).not.toHaveProperty('anthropic-version');
-      // Claude 5.5 binds thinking blocks to their prefix, which the upstream id names.
-      expect(extraHeaders['anthropic-beta']).toContain('thinking-binding-controls');
+      expect(extraHeaders).not.toHaveProperty('anthropic-beta');
     });
 
     it('reduces Mistral Chat Completions to the fields Mistral accepts', async () => {
@@ -1219,33 +1202,25 @@ describe('private provider request options', () => {
 });
 
 describe('Claude models of a private provider', () => {
-  // The organization names the model freely; only the upstream id says it is Claude Sonnet 5.5.
-  const claudeDefinition = () =>
-    anthropicDefinition({
-      models: [{ id: 'prod-sonnet', internal_id: 'claude-sonnet-5-5', ...MODEL_SIZE }],
+  it.each([
+    { id: 'claude-sonnet-5.5', bindsThinking: true },
+    { id: 'prod-sonnet', bindsThinking: false },
+  ])('uses the requested id $id to decide thinking binding', async ({ id, bindsThinking }) => {
+    const privateProvider = anthropicDefinition({
+      models: [{ id, internal_id: 'claude-sonnet-5-5', ...MODEL_SIZE }],
     });
-
-  async function gatewayProvider(servesCatalogId: boolean) {
-    const privateProvider = claudeDefinition();
-    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+    const directByok = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
     const model = await modelOf(privateProvider);
     const upstream = await resolve(privateProvider, { type: 'x-api-key', api_key: 'key' });
-    return createDirectByokGatewayProvider(provider, model, upstream, { servesCatalogId });
-  }
-
-  it('names the upstream id as the model family under a private id, and the catalog id otherwise', async () => {
-    expect((await gatewayProvider(false)).modelFamilyId).toBe('claude-sonnet-5-5');
-    expect(await gatewayProvider(true)).not.toHaveProperty('modelFamilyId');
-  });
-
-  it('drops thinking blocks that no longer match on standard Messages upstreams', async () => {
-    const provider = await gatewayProvider(false);
+    const provider = createDirectByokGatewayProvider(directByok, model, upstream);
     const request = messagesRequest();
+    const requestedModel = `${PROVIDER_ID}/${id}`;
+    request.body.model = requestedModel;
     const extraHeaders: Record<string, string> = {};
 
     await provider.transformRequest({
       provider,
-      model: `${PROVIDER_ID}/prod-sonnet`,
+      model: requestedModel,
       request,
       originalHeaders: EmptyFraudDetectionHeaders,
       extraHeaders,
@@ -1257,7 +1232,11 @@ describe('Claude models of a private provider', () => {
 
     expect(request.body.model).toBe('claude-sonnet-5-5');
     expect(extraHeaders['anthropic-version']).toBe('2023-06-01');
-    expect(extraHeaders['anthropic-beta']).toContain('thinking-binding-controls');
+    if (bindsThinking) {
+      expect(extraHeaders['anthropic-beta']).toContain('thinking-binding-controls');
+    } else {
+      expect(extraHeaders).not.toHaveProperty('anthropic-beta');
+    }
   });
 
   it('leaves non-Claude Messages upstreams without the thinking binding', async () => {

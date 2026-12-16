@@ -299,8 +299,6 @@ function createProvider(
         case 'full-url':
           if (request.kind === 'messages') {
             extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
-            // `model` names the served model (`modelFamilyId`), so newer Claude models keep working
-            // after Kilo clients change the system prompt, tools or history.
             dropThinkingBlocksOnPrefixMismatch({ model, request, extraHeaders });
           }
           break;

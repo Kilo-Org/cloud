@@ -30,6 +30,7 @@ import {
 } from '@kilocode/encryption/ssh-signing';
 import { availableAccountCondition } from './account-availability.js';
 import {
+  COMMIT_SIGNING_KMS_BUDGET_MS,
   KmsCommitSigningError,
   createGitHubCommitSignerFromEnv,
   type KmsCommitSigner,
@@ -121,7 +122,9 @@ function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
 
 export type GitHubUserAuthorizationDependencies = {
   /** Test seam: a simulated KMS commit signer or a lazy factory for it. */
-  kmsCommitSigner?: KmsCommitSigner | (() => Promise<KmsCommitSigner>);
+  kmsCommitSigner?: KmsCommitSigner | ((signal: AbortSignal) => Promise<KmsCommitSigner>);
+  /** Test seam: override the shared KMS deadline budget (defaults to 10 seconds). */
+  kmsSignBudgetMs?: number;
 };
 
 export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle {
@@ -135,12 +138,17 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     super(env, ctx);
   }
 
-  private async resolveKmsCommitSigner(): Promise<KmsCommitSigner> {
+  private async resolveKmsCommitSigner(signal: AbortSignal): Promise<KmsCommitSigner> {
     const provided = this.dependencies?.kmsCommitSigner;
     if (provided !== undefined) {
-      return typeof provided === 'function' ? provided() : provided;
+      return typeof provided === 'function' ? provided(signal) : provided;
     }
-    this.cachedKmsCommitSigner ??= await createGitHubCommitSignerFromEnv(this.env, this.ctx);
+    this.cachedKmsCommitSigner ??= await createGitHubCommitSignerFromEnv(
+      this.env,
+      this.ctx,
+      undefined,
+      signal
+    );
     return this.cachedKmsCommitSigner;
   }
 
@@ -395,13 +403,21 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     }
 
     if (authorization.signing_key_kms_key_arn === null) return deny('stale_grant');
+    const kmsBudgetMs = Math.max(
+      1,
+      Math.floor(this.dependencies?.kmsSignBudgetMs ?? COMMIT_SIGNING_KMS_BUDGET_MS)
+    );
+    const deadline = AbortSignal.timeout(kmsBudgetMs);
     try {
-      const kmsSigner = await this.resolveKmsCommitSigner();
-      const signature = await kmsSigner.signCommit({
-        keyArn: authorization.signing_key_kms_key_arn,
-        publicKey: authorization.signing_public_key,
-        commitBytes: params.commitBytes,
-      });
+      const kmsSigner = await this.resolveKmsCommitSigner(deadline);
+      const signature = await kmsSigner.signCommit(
+        {
+          keyArn: authorization.signing_key_kms_key_arn,
+          publicKey: authorization.signing_public_key,
+          commitBytes: params.commitBytes,
+        },
+        { signal: deadline }
+      );
       return { ok: true, signature };
     } catch (error) {
       if (error instanceof KmsCommitSigningError) {

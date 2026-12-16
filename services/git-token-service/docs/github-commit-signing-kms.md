@@ -23,7 +23,9 @@ signing key and the existing signing endpoint.
    signed-data preimage (`SSHSIG`, `git`, empty reserved field, `sha512`, commit SHA-512
    digest). It verifies the raw signature against the stored public key, then returns the
    `-----BEGIN SSH SIGNATURE-----` armor. Commit bytes never reach KMS (4096-byte limit) and
-   no private key exists outside KMS.
+   no private key exists outside KMS. Credential/cache reads, role assumption and signing
+   share one 10-second deadline, below the sandbox helper's 15-second request timeout, so a
+   slow AWS call returns a typed refusal instead of making Git time out.
 
 Existing uploaded OpenSSH keys stay supported by the legacy local signer without an identity
 change. New and replacement keys are KMS-only; the private-key upload mutation and UI are
@@ -58,9 +60,9 @@ a KMS key, never both.
   `softDeleteUser` clear/delete the active key and enqueue its ARN in the same transaction.
 - **Lost access:** disabled, pending-deletion or missing KMS keys fail closed as
   `key_unavailable`; the shim exits non-zero so Git aborts the commit. There is no fallback
-  key and no unsigned commit. IAM/transport/config/throttling failures return
-  `signing_unavailable` (HTTP 503). The user can replace or remove the key; cleanup treats
-  missing/pending-deletion keys as terminal.
+  key and no unsigned commit. IAM/transport/config/throttling failures and the shared KMS
+  deadline return `signing_unavailable` (HTTP 503). The user can replace or remove the key;
+  cleanup treats missing/pending-deletion keys as terminal.
 - **Cleanup retry:** `GET /api/cron/cleanup-github-signing-keys` (hourly Vercel schedule,
   `CRON_SECRET`) processes due outbox rows in a bounded batch. Success or terminal
   NotFound/InvalidState deletes the row; retryable failures back off from 1 hour to 24 hours.

@@ -12,7 +12,7 @@ import {
 } from '@kilocode/encryption';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { testSts } from './sts-test-fixture';
-import { createKmsCommitSigner } from './github-commit-signing-kms.js';
+import { KmsCommitSigningError, createKmsCommitSigner } from './github-commit-signing-kms.js';
 import type { GitHubUserAuthorizationDependencies } from './github-user-authorization-service.js';
 
 const database = vi.hoisted(() => ({
@@ -718,6 +718,90 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       ).resolves.toEqual({ ok: false, reason: 'key_mismatch' });
       expect(calls).toHaveLength(1);
       expect((await prepareKmsKey()).startsWith('ssh-ed25519 ')).toBe(true);
+    });
+
+    it('uses one shared deadline across signer resolution and signing, returning before Git times out (simulated delay)', async () => {
+      await prepareKmsKey();
+      const request = {
+        kiloUserId: KILO_USER_ID,
+        githubUserId: GITHUB_USER_ID,
+        authorizationId: AUTHORIZATION_ID,
+        connectionGeneration: CONNECTION_GENERATION,
+        signingKeyVersion: SIGNING_KEY_VERSION,
+        commitBytes: makeCommit(),
+      };
+      let resolutionSignal: AbortSignal | undefined;
+      let signingSignal: AbortSignal | undefined;
+      let signCalls = 0;
+      const started = Date.now();
+      const dependencies: GitHubUserAuthorizationDependencies = {
+        kmsSignBudgetMs: 100,
+        kmsCommitSigner: async signal => {
+          resolutionSignal = signal;
+          await new Promise<void>(resolve => setTimeout(resolve, 60));
+          return {
+            async signCommit(_input, options) {
+              signCalls += 1;
+              signingSignal = options?.signal;
+              if (options?.signal?.aborted) {
+                throw new KmsCommitSigningError('signing_unavailable', 'KmsDeadlineExceeded');
+              }
+              await new Promise<never>((_, reject) => {
+                options?.signal?.addEventListener(
+                  'abort',
+                  () =>
+                    reject(new KmsCommitSigningError('signing_unavailable', 'KmsDeadlineExceeded')),
+                  { once: true }
+                );
+              });
+              throw new Error('unreachable');
+            },
+          };
+        },
+      };
+      await expect(createService({}, {}, dependencies).signCommitForUser(request)).resolves.toEqual(
+        { ok: false, reason: 'signing_unavailable' }
+      );
+      expect(signCalls).toBe(1);
+      expect(signingSignal).toBe(resolutionSignal);
+      expect(resolutionSignal?.aborted).toBe(true);
+      expect(Date.now() - started).toBeLessThan(500);
+    });
+
+    it('does not call signing after signer resolution consumes the shared deadline', async () => {
+      await prepareKmsKey();
+      let signCalls = 0;
+      const started = Date.now();
+      const dependencies: GitHubUserAuthorizationDependencies = {
+        kmsSignBudgetMs: 40,
+        kmsCommitSigner: async signal => {
+          await new Promise<never>((_, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => reject(new KmsCommitSigningError('signing_unavailable', 'KmsDeadlineExceeded')),
+              { once: true }
+            );
+          });
+          return {
+            async signCommit() {
+              signCalls += 1;
+              return '';
+            },
+          };
+        },
+      };
+      await expect(
+        createService({}, {}, dependencies).signCommitForUser({
+          kiloUserId: KILO_USER_ID,
+          githubUserId: GITHUB_USER_ID,
+          authorizationId: AUTHORIZATION_ID,
+          connectionGeneration: CONNECTION_GENERATION,
+          signingKeyVersion: SIGNING_KEY_VERSION,
+          commitBytes: makeCommit(),
+        })
+      ).resolves.toEqual({ ok: false, reason: 'signing_unavailable' });
+      expect(signCalls).toBe(0);
+      expect(Date.now() - started).toBeLessThan(500);
     });
   });
 });

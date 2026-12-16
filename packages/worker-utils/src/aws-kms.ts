@@ -142,7 +142,8 @@ export function createAwsKmsClient(options: AwsKmsClientOptions) {
   async function call(
     region: string,
     operation: 'Sign' | 'GetPublicKey' | 'CreateKey' | 'ScheduleKeyDeletion' | 'TagResource',
-    body: Record<string, unknown>
+    body: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<unknown> {
     const { client, region: regionValue } = clientFor(region);
     const response = await client.request(`https://kms.${regionValue}.amazonaws.com/`, {
@@ -153,7 +154,7 @@ export function createAwsKmsClient(options: AwsKmsClientOptions) {
         'x-amz-target': `${KMS_TARGET_PREFIX}${operation}`,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+      signal: signal ?? AbortSignal.timeout(10_000),
     });
     const text = await readAwsResponse(response, MAX_RESPONSE_BYTES);
     let parsed: unknown;
@@ -170,17 +171,26 @@ export function createAwsKmsClient(options: AwsKmsClientOptions) {
 
   return {
     /** Signs a raw message with pure Ed25519 (KMS `ED25519_SHA_512` + `RAW`). */
-    async signEd25519(keyArn: string, message: Uint8Array): Promise<Uint8Array> {
+    async signEd25519(
+      keyArn: string,
+      message: Uint8Array,
+      options?: { signal?: AbortSignal }
+    ): Promise<Uint8Array> {
       const { region } = parseKmsKeyArn(keyArn);
       if (message.length === 0 || message.length > 4096) {
         throw new AwsRequestError(0, 'InvalidKmsMessage');
       }
-      const raw = await call(region, 'Sign', {
-        KeyId: keyArn,
-        Message: bytesToBase64(message),
-        MessageType: 'RAW',
-        SigningAlgorithm: KMS_ED25519_SIGNING_ALGORITHM,
-      });
+      const raw = await call(
+        region,
+        'Sign',
+        {
+          KeyId: keyArn,
+          Message: bytesToBase64(message),
+          MessageType: 'RAW',
+          SigningAlgorithm: KMS_ED25519_SIGNING_ALGORITHM,
+        },
+        options?.signal
+      );
       const parsed = signResponseSchema.safeParse(raw);
       if (!parsed.success) throw new AwsRequestError(0, 'InvalidKmsResponse');
       if (parsed.data.KeyId !== keyArn) throw new AwsRequestError(0, 'KmsKeyMismatch');

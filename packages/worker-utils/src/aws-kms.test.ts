@@ -153,6 +153,27 @@ describe('createAwsKmsClient (simulated KMS responses)', () => {
     expect(calls.map(call => call.operation)).toEqual(['CreateKey', 'GetPublicKey']);
   });
 
+  it('passes a caller signal into the KMS Sign request so a shared deadline can abort it', async () => {
+    const controller = new AbortController();
+    let requestSignal: AbortSignal | undefined;
+    const fetch = async (request: Request): Promise<Response> => {
+      requestSignal = request.signal;
+      await new Promise<never>((_, reject) => {
+        request.signal.addEventListener('abort', () => reject(new Error('aborted')), {
+          once: true,
+        });
+      });
+      return Response.json({});
+    };
+    const client = createAwsKmsClient({ credentials: CREDENTIALS, fetch });
+    const pending = client.signEd25519(KEY_ARN, new Uint8Array([1]), {
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 10);
+    await expect(pending).rejects.toBeInstanceOf(AwsRequestError);
+    expect(requestSignal?.aborted).toBe(true);
+  });
+
   it('schedules deletion and reports only bounded AWS error codes', async () => {
     const { calls, fetch } = recordingFetch((operation, body) => {
       expect(operation).toBe('ScheduleKeyDeletion');

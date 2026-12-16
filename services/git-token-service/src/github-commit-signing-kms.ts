@@ -29,12 +29,19 @@ export class KmsCommitSigningError extends Error {
 }
 
 export type KmsCommitSigner = {
-  signCommit(input: {
-    keyArn: string;
-    publicKey: string;
-    commitBytes: Uint8Array;
-  }): Promise<string>;
+  signCommit(
+    input: {
+      keyArn: string;
+      publicKey: string;
+      commitBytes: Uint8Array;
+    },
+    options?: { signal?: AbortSignal }
+  ): Promise<string>;
 };
+
+/** One shared deadline for the whole KMS path (secrets, role assumption and signing),
+ * below the sandbox shim's 15-second HTTP timeout so Git receives a typed refusal. */
+export const COMMIT_SIGNING_KMS_BUDGET_MS = 10_000;
 
 const SAFE_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/;
 
@@ -65,13 +72,17 @@ function mapKmsRequestError(error: AwsRequestError): KmsCommitSigningError {
 export function createKmsCommitSigner(input: {
   allowedAccountId: string;
   allowedRegion?: string;
-  signEd25519: (keyArn: string, message: Uint8Array) => Promise<Uint8Array>;
+  signEd25519: (
+    keyArn: string,
+    message: Uint8Array,
+    options?: { signal?: AbortSignal }
+  ) => Promise<Uint8Array>;
 }): KmsCommitSigner {
   if (!/^[0-9]{12}$/.test(input.allowedAccountId)) {
     throw new KmsCommitSigningError('signing_unavailable', 'InvalidSigningAccount');
   }
   return {
-    async signCommit({ keyArn, publicKey, commitBytes }) {
+    async signCommit({ keyArn, publicKey, commitBytes }, options) {
       let fields: ReturnType<typeof parseKmsKeyArn>;
       try {
         fields = parseKmsKeyArn(keyArn);
@@ -86,7 +97,7 @@ export function createKmsCommitSigner(input: {
       }
       try {
         return await signGitCommitSshSigWithRawSigner(publicKey, commitBytes, message =>
-          input.signEd25519(keyArn, message)
+          input.signEd25519(keyArn, message, options)
         );
       } catch (error) {
         if (error instanceof KmsCommitSigningError) throw error;
@@ -116,24 +127,55 @@ type SignerCache = {
 
 let signerCache: SignerCache | undefined;
 
+function deadlineExceeded(): KmsCommitSigningError {
+  return new KmsCommitSigningError('signing_unavailable', 'KmsDeadlineExceeded');
+}
+
+/** Rejects a pending promise when the shared request deadline aborts. */
+function withinDeadline<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) return Promise.reject(deadlineExceeded());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(deadlineExceeded());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
 /**
  * Production signer: reads the signer STS credentials and role once per credential rotation,
  * assumes the role, caches the derived KMS client in this isolate, and maps every failure to
- * a fixed reason plus bounded error code. No credential, ARN, commit or AWS message is logged.
+ * a fixed reason plus bounded error code. The optional signal is a shared request deadline
+ * that bounds secret/cache reads, role assumption and later signing together. No credential,
+ * ARN, commit or AWS message is logged.
  */
 export async function createGitHubCommitSignerFromEnv(
   env: GitTokenServiceSecretsEnv,
   ctx?: SecretsExecutionContext,
-  fetchImpl?: AwsFetch
+  fetchImpl?: AwsFetch,
+  signal?: AbortSignal
 ): Promise<KmsCommitSigner> {
   let rawCredentials: string;
   let roleArn: string;
   try {
-    [rawCredentials, roleArn] = await Promise.all([
-      readGitTokenServiceSecret(env, 'GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS', ctx),
-      readGitTokenServiceSecret(env, 'GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN', ctx),
-    ]);
-  } catch {
+    [rawCredentials, roleArn] = await withinDeadline(
+      Promise.all([
+        readGitTokenServiceSecret(env, 'GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS', ctx),
+        readGitTokenServiceSecret(env, 'GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN', ctx),
+      ]),
+      signal
+    );
+  } catch (error) {
+    if (error instanceof KmsCommitSigningError) throw error;
     throw new KmsCommitSigningError('signing_unavailable', 'KmsConfigurationUnavailable');
   }
   const roleMatch = ROLE_ARN_PATTERN.exec(roleArn);
@@ -169,8 +211,10 @@ export async function createGitHubCommitSignerFromEnv(
       region: 'us-east-1',
       roleArn,
       fetch: fetchImpl,
+      signal,
     });
   } catch (error) {
+    if (signal?.aborted) throw deadlineExceeded();
     throw new KmsCommitSigningError(
       'signing_unavailable',
       error instanceof AwsRequestError
@@ -181,7 +225,7 @@ export async function createGitHubCommitSignerFromEnv(
   const kms = createAwsKmsClient({ credentials: assumed, fetch: fetchImpl });
   const signer = createKmsCommitSigner({
     allowedAccountId: roleMatch[1],
-    signEd25519: (keyArn, message) => kms.signEd25519(keyArn, message),
+    signEd25519: (keyArn, message, options) => kms.signEd25519(keyArn, message, options),
   });
   signerCache = {
     cacheKey,

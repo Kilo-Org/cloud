@@ -52,6 +52,24 @@ function makeFetch(pair: { privateKey: KeyObject }, seen: Array<Record<string, u
 
 const pair = generateKeyPairSync('ed25519');
 
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('aborted'));
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        reject(new Error('aborted'));
+      },
+      { once: true }
+    );
+  });
+}
+
 describe('git-token-service KMS signer configuration (simulated STS and KMS)', () => {
   it('assumes the signer role, signs the SSHSIG preimage, and returns valid armor', async () => {
     const spki = pair.publicKey.export({ type: 'spki', format: 'der' });
@@ -108,5 +126,77 @@ describe('git-token-service KMS signer configuration (simulated STS and KMS)', (
     expect(error).toBeInstanceOf(KmsCommitSigningError);
     expect((error as KmsCommitSigningError).reason).toBe('signing_unavailable');
     expect((error as Error).message).not.toContain('synthetic');
+  });
+
+  it('aborts a delayed STS response at the shared deadline with a typed error', async () => {
+    const deadlineCredentials = JSON.stringify({
+      accessKeyId: 'TESTACCESSKEY000004',
+      secretAccessKey: 'synthetic-bootstrap-secret',
+    });
+    const fetch = async (request: Request): Promise<Response> => {
+      await delay(500, request.signal);
+      return new Response(assumeRoleXml(), { status: 200 });
+    };
+    const started = Date.now();
+    const error = await createGitHubCommitSignerFromEnv(
+      envWithSecrets({
+        GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS: deadlineCredentials,
+        GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN: ROLE_ARN,
+      }),
+      undefined,
+      fetch,
+      AbortSignal.timeout(40)
+    ).catch(value => value);
+    expect(error).toBeInstanceOf(KmsCommitSigningError);
+    expect((error as KmsCommitSigningError).reason).toBe('signing_unavailable');
+    expect((error as KmsCommitSigningError).errorCode).toBe('KmsDeadlineExceeded');
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('bounds role assumption and KMS signing under one abort deadline', async () => {
+    const spki = pair.publicKey.export({ type: 'spki', format: 'der' });
+    const publicKey = await sshEd25519PublicKeyFromSpkiDer(new Uint8Array(spki));
+    const deadlineCredentials = JSON.stringify({
+      accessKeyId: 'TESTACCESSKEY000005',
+      secretAccessKey: 'synthetic-bootstrap-secret',
+    });
+    const controller = new AbortController();
+    let kmsRequestStarted = false;
+    const fetch = async (request: Request): Promise<Response> => {
+      if (request.url.startsWith('https://sts.')) {
+        await delay(10, request.signal);
+        return new Response(assumeRoleXml(), { status: 200 });
+      }
+      kmsRequestStarted = true;
+      await delay(500, request.signal);
+      return Response.json({});
+    };
+    const signer = await createGitHubCommitSignerFromEnv(
+      envWithSecrets({
+        GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS: deadlineCredentials,
+        GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN: ROLE_ARN,
+      }),
+      undefined,
+      fetch,
+      controller.signal
+    );
+    setTimeout(() => controller.abort(), 30);
+    const started = Date.now();
+    const error = await signer
+      .signCommit(
+        {
+          keyArn: KEY_ARN,
+          publicKey,
+          commitBytes: new TextEncoder().encode(
+            'tree 0123456789abcdef0123456789abcdef01234567\n\nbody\n'
+          ),
+        },
+        { signal: controller.signal }
+      )
+      .catch(value => value);
+    expect(error).toBeInstanceOf(KmsCommitSigningError);
+    expect((error as KmsCommitSigningError).reason).toBe('signing_unavailable');
+    expect(kmsRequestStarted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(500);
   });
 });

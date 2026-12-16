@@ -135,7 +135,7 @@ describe('Token Functions', () => {
       expect(isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })).toBe(false);
     });
 
-    it.each([SESSION_INGEST_AUDIENCE, GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE])(
+    it.each([SESSION_INGEST_AUDIENCE, GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE] as const)(
       'uses the exact audience %s',
       async audience => {
         const token = await generateBoundedInternalServiceToken(mockUser.id, {

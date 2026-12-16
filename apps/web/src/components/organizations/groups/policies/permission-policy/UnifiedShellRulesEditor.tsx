@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -35,6 +35,7 @@ export function UnifiedShellRulesEditor({
   onChange: (document: AgentPermissionsV2Document) => void;
 }) {
   const id = useId();
+  const osFilter = useRef<HTMLButtonElement>(null);
   const [filter, setFilter] = useState<PermissionScope>('all');
   const [patternOrder, setPatternOrder] = useState<V2ShellRule[]>([]);
   const [moveError, setMoveError] = useState<string | null>(null);
@@ -72,6 +73,9 @@ export function UnifiedShellRulesEditor({
     }
     setMoveError(null);
     onChange(moved.value);
+    if (filter !== 'all' && destination !== filter) {
+      requestAnimationFrame(() => osFilter.current?.focus({ preventScroll: true }));
+    }
   }
 
   return (
@@ -89,6 +93,7 @@ export function UnifiedShellRulesEditor({
         <Label htmlFor={`${id}-scope`}>Operating system</Label>
         <OsFilter
           id={`${id}-scope`}
+          triggerRef={osFilter}
           value={filter}
           disabled={disabled}
           onChange={scope => {
@@ -153,7 +158,10 @@ export function UnifiedShellRulesEditor({
             value={displayedShell.fallback}
             options={permissionActions}
             disabled={disabled}
-            onChange={fallback => updateShell(filter, { ...displayedShell, fallback })}
+            onChange={fallback => {
+              if (fallback === displayedShell.fallback) return;
+              updateShell(filter, { ...displayedShell, fallback });
+            }}
             onReset={() => updateShell(filter, undefined)}
             resetDisabled={!persistedShell}
             resetTooltip={

@@ -113,9 +113,15 @@ describe('named policy JSON', () => {
       policy: { client_configuration: { disable_auto_approve: true, disable_client_byok: true } },
     };
     expect(NamedMemberPermissionPolicyV2Schema.safeParse(response).success).toBe(true);
-    expect(MemberPermissionPolicySchema.safeParse(response).success).toBe(false);
+    expect(MemberPermissionPolicySchema.safeParse({ ...response, schema_version: 1 }).success).toBe(
+      false
+    );
     expect(
-      NamedMemberPermissionPolicyV2Schema.safeParse({ ...response, managed: false }).success
+      NamedMemberPermissionPolicyV2Schema.safeParse({
+        ...response,
+        schema_version: 1,
+        managed: false,
+      }).success
     ).toBe(false);
     expect(
       NamedMemberPermissionPolicyV2Schema.safeParse({

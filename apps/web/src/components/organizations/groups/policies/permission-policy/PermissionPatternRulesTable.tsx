@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { useRef, useState, type PointerEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Apple,
@@ -176,11 +176,13 @@ export function OsFilter({
   disabled,
   onChange,
   id,
+  triggerRef,
 }: {
   value: PermissionScope;
   disabled: boolean;
   onChange: (value: PermissionScope) => void;
   id: string;
+  triggerRef?: Ref<HTMLButtonElement>;
 }) {
   return (
     <Select
@@ -191,7 +193,12 @@ export function OsFilter({
         if (option !== undefined) onChange(option);
       }}
     >
-      <SelectTrigger id={id} size="sm" className="w-full pointer-coarse:data-[size=sm]:h-11">
+      <SelectTrigger
+        ref={triggerRef}
+        id={id}
+        size="sm"
+        className="w-full pointer-coarse:data-[size=sm]:h-11"
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent className="z-[70]">

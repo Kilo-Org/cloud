@@ -553,8 +553,35 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(
         button(canceledEditor, 'Ask default for shell commands in All OS')
       ).toHaveAttribute('aria-pressed', 'true');
+      await button(canceledEditor, 'Ask default for shell commands in All OS').click();
+      await expect(
+        button(canceledEditor, 'Reset default for shell commands in All OS')
+      ).toBeDisabled();
       expect(JSON.parse(await (await openPolicyJson(canceledEditor)).inputValue())).toEqual({});
       await canceledEditor.getByRole('tab', { name: 'Rules', exact: true }).click();
+      const canceledOsFilter = canceledEditor.getByLabel('Operating system', { exact: true });
+      await canceledOsFilter.click();
+      await page.getByRole('option', { name: 'Linux', exact: true }).click();
+      await button(canceledEditor, 'Add command').click();
+      const canceledRuleTable = canceledEditor.getByRole('table', {
+        name: 'Shell commands rules',
+        exact: true,
+      });
+      await canceledRuleTable
+        .getByRole('textbox', { name: 'Pattern 1 for Shell commands', exact: true })
+        .fill('npm *');
+      await button(
+        canceledRuleTable,
+        'Operating system for pattern 1 for Shell commands: Linux'
+      ).click();
+      await page.getByRole('menuitemradio', { name: 'Windows', exact: true }).click();
+      await expect(
+        canceledRuleTable.getByRole('textbox', {
+          name: 'Pattern 1 for Shell commands',
+          exact: true,
+        })
+      ).toHaveCount(0);
+      await expect(canceledOsFilter).toBeFocused();
       await canceledEditor.getByLabel('Name', { exact: true }).fill(canceledName);
       await button(canceledEditor, 'Cancel').click();
       await expect(activeDrawer(page)).toHaveCount(0);

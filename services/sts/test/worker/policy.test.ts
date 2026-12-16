@@ -2606,13 +2606,18 @@ describe('the shipped KWF security workload policies', () => {
     [
       'kwf-scanner',
       '106644449633204944029',
-      ['uts:bot-token.mint'],
+      [
+        'uts:bot-token.mint',
+        STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
+        STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
+      ],
       scannerGrants,
       ['KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
   ])(
     'limits %s to its own production identity and grants',
     (workload, subject, scopes, dynamic, secrets) => {
+      const audiences = [...new Set(scopes.map(scope => scope.split(':')[0]))];
       expect(policyIndex.get('production', workload)).toEqual({
         workload,
         environments: ['production'],
@@ -2623,7 +2628,7 @@ describe('the shipped KWF security workload policies', () => {
           subject,
         },
         secrets,
-        audiences: scopes.length === 0 ? [] : ['uts'],
+        audiences,
         scopes,
         dynamic,
         environmentGrants: {},

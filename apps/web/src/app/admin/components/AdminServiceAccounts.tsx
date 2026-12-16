@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, Pause, Play, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -36,6 +36,8 @@ export function AdminServiceAccounts() {
 
   const [orgInput, setOrgInput] = useState('');
   const [selectedOrgId, setSelectedOrgId] = useState<string | null>(null);
+  const selectedOrgIdRef = useRef<string | null>(null);
+  selectedOrgIdRef.current = selectedOrgId;
   const [orgError, setOrgError] = useState<string | null>(null);
 
   const [showCreate, setShowCreate] = useState(false);
@@ -52,41 +54,65 @@ export function AdminServiceAccounts() {
   );
   const listQuery = useQuery(listQueryOptions);
 
-  const invalidate = () => {
-    if (selectedOrgId) {
-      void queryClient.invalidateQueries({ queryKey: listQueryOptions.queryKey });
-    }
+  const invalidateOrg = (organizationId: string) => {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.admin.serviceAccounts.list.queryOptions({ organizationId }).queryKey,
+    });
   };
 
   const createMutation = useMutation(
     trpc.admin.serviceAccounts.create.mutationOptions({
-      onSuccess: () => {
-        setName('');
-        setDescription('');
-        setDailyLimit('');
-        setMonthlyLimit('');
-        setFormError(null);
-        setShowCreate(false);
-        invalidate();
+      onSuccess: (_data, variables) => {
+        invalidateOrg(variables.organizationId);
+        if (variables.organizationId === selectedOrgIdRef.current) {
+          setName('');
+          setDescription('');
+          setDailyLimit('');
+          setMonthlyLimit('');
+          setFormError(null);
+          setShowCreate(false);
+        }
       },
-      onError: err => setFormError(err.message),
+      onError: (err, variables) => {
+        if (variables.organizationId === selectedOrgIdRef.current) {
+          setFormError(err.message);
+        }
+      },
     })
   );
 
   const setStatusMutation = useMutation(
     trpc.admin.serviceAccounts.setStatus.mutationOptions({
-      onSuccess: invalidate,
-      onError: err => setFormError(err.message),
+      onMutate: () => setFormError(null),
+      onSuccess: (_data, variables) => {
+        invalidateOrg(variables.organizationId);
+        if (variables.organizationId === selectedOrgIdRef.current) {
+          setFormError(null);
+        }
+      },
+      onError: (err, variables) => {
+        if (variables.organizationId === selectedOrgIdRef.current) {
+          setFormError(err.message);
+        }
+      },
     })
   );
 
   const deleteMutation = useMutation(
     trpc.admin.serviceAccounts.delete.mutationOptions({
-      onSuccess: () => {
-        setConfirmDeleteId(null);
-        invalidate();
+      onMutate: () => setFormError(null),
+      onSuccess: (_data, variables) => {
+        invalidateOrg(variables.organizationId);
+        if (variables.organizationId === selectedOrgIdRef.current) {
+          setConfirmDeleteId(null);
+          setFormError(null);
+        }
       },
-      onError: err => setFormError(err.message),
+      onError: (err, variables) => {
+        if (variables.organizationId === selectedOrgIdRef.current) {
+          setFormError(err.message);
+        }
+      },
     })
   );
 

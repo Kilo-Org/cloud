@@ -75,9 +75,6 @@ does not read the internal API secret. The binding declares the logical caller
 `cloud-agent-next` in every environment, and Session Ingest authorizes the call
 on that caller.
 
-Session Ingest's HTTP receiver must accept binding callers; its separate RPC
-setting does not change how HTTP is authenticated.
-
 ## API Documentation
 
 ### Overview

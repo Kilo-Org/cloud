@@ -181,7 +181,7 @@ describe('UTS grants of the shipped web policy', () => {
         headers: { authorization: `Bearer ${preview}` },
         body: '{}',
       }),
-      { ...env, STS_ENVIRONMENT: 'production' },
+      { ...env, STS_ENVIRONMENT: 'production', STS_DO_CAPABILITY_KEY: TEST_DO_CAPABILITY_KEY },
       ctx as unknown as ExecutionContext,
       defaultMintAuthority
     );

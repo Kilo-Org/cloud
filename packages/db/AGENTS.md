@@ -165,6 +165,14 @@ to the source rows that need it, and handle erasure there (`softDeleteUser`) if
 it stores user-linked identifiers. `auto_routing_usage_hourly` is the exception:
 like `usage_hourly`, it is derived billing data and keeps erased users' ids.
 
+`auto_routing_session_hourly` (marker `auto_routing_session_hourly_hours`) is
+the separate rollup for distinct session counts: requests per hour,
+organization, user, session key and routing type, with no other dimensions.
+It covers all usage, personal and organization, and keeps rows like
+`usage_hourly`, but it is not derived billing data: account erasure
+(`softDeleteUser`) must delete the user's rows by `user_numeric_id`. Its
+monthly partitions are kept ahead by `usage-partition-maintenance`.
+
 Proposals beyond this must include measured row and byte growth and the latency
 of existing reads.
 

@@ -81,24 +81,48 @@ export type ListRead =
   | FeedUnavailable
   | { status: 'misconfigured' };
 
-/** When each feed object last failed, per isolate and environment, as plain data. */
-type FeedFailures = { environment: UtsEnvironment; failedAt: Array<number | null> };
+/**
+ * When each feed object last failed, per isolate and environment, as plain data, and the feed
+ * object this isolate reads first while it is healthy.
+ */
+type FeedFailures = {
+  environment: UtsEnvironment;
+  startFeed: number;
+  failedAt: Array<number | null>;
+};
 
 let failures: FeedFailures | null = null;
+/** Test seam: the start feed for new isolate state; `null` chooses one at random. */
+let startFeedOverride: number | null = null;
+
+function chooseStartFeed(): number {
+  if (startFeedOverride !== null) return startFeedOverride;
+  const byte = new Uint8Array(1);
+  crypto.getRandomValues(byte);
+  return byte[0] % UTS_FEED_COUNT;
+}
 
 function failuresFor(environment: UtsEnvironment): FeedFailures {
   if (failures === null || failures.environment !== environment) {
-    failures = { environment, failedAt: Array.from({ length: UTS_FEED_COUNT }, () => null) };
+    failures = {
+      environment,
+      startFeed: chooseStartFeed(),
+      failedAt: Array.from({ length: UTS_FEED_COUNT }, () => null),
+    };
   }
   return failures;
 }
 
 /**
- * The objects to read, in order: those that have not failed in the last 30 seconds, feed 0 first,
- * then the skipped ones, which are read only when every other one fails or holds no such list.
+ * The objects to read, in order: those that have not failed in the last 30 seconds, starting at
+ * the isolate's start feed, then the skipped ones, which are read only when every other one fails
+ * or holds no such list.
  */
 function readOrder(state: FeedFailures, now: number): number[] {
-  const all = Array.from({ length: UTS_FEED_COUNT }, (_, feed) => feed);
+  const all = Array.from(
+    { length: UTS_FEED_COUNT },
+    (_, index) => (state.startFeed + index) % UTS_FEED_COUNT
+  );
   const healthy = (feed: number) => {
     const failedAt = state.failedAt[feed] ?? null;
     return failedAt === null || now - failedAt >= FEED_FAILED_OBJECT_MS;
@@ -809,9 +833,13 @@ async function listFromObjects(
   return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
 }
 
-/** Test seam: clears the state that a new isolate would not have, L1 copies included. */
-export function resetFeedFailures(): void {
+/**
+ * Test seam: clears the state that a new isolate would not have, L1 copies included, and selects
+ * the start feed that new state uses.
+ */
+export function resetFeedFailures(startFeed = 0): void {
   failures = null;
+  startFeedOverride = startFeed;
   httpsState = undefined;
   rpcState = undefined;
   headL1 = null;

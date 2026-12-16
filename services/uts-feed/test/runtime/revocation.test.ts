@@ -174,6 +174,53 @@ describe('head', () => {
     }
   });
 
+  it('reads feed 1 first when the isolate starts at feed 1, and fails over to feed 0', async () => {
+    resetFeedFailures(1);
+    const reads = feedReads([okHead('head-0'), okHead('head-1')]);
+    expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+    expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+    expect(reads.calls).toEqual(['head 1']);
+
+    const stale = okHead('stale', nowSeconds() - FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
+    for (const first of [failing, unavailable, stale]) {
+      resetFeedFailures(1);
+      const failedOver = feedReads([okHead('head-0'), first]);
+      expect(await head(failedOver.binding)).toMatchObject({
+        status: 'ok',
+        head: named('head-0'),
+      });
+      expect(failedOver.calls).toEqual(['head 1', 'head 0']);
+    }
+  });
+
+  it('skips a failed start feed for 30 seconds, then starts at it again', async () => {
+    const t0 = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+    resetFeedFailures(1);
+    const reads = feedReads([okHead('head-0', Math.floor(t0 / 1000)), failing]);
+    expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-0') });
+    expect(reads.calls).toEqual(['head 1', 'head 0']);
+
+    clock.mockReturnValue(t0 + FEED_FAILED_OBJECT_MS - 1);
+    const skippedAt = t0 + FEED_FAILED_OBJECT_MS - 1;
+    const again = feedReads([
+      okHead('head-0', Math.floor(skippedAt / 1000)),
+      okHead('head-1', Math.floor(skippedAt / 1000)),
+    ]);
+    expect(await head(again.binding)).toMatchObject({ status: 'ok', head: named('head-0') });
+    expect(again.calls).toEqual(['head 0']);
+
+    // Past both the 30s failed-object backoff and the 5s L1 head TTL of the read above.
+    const retryAt = t0 + FEED_FAILED_OBJECT_MS + 5_000;
+    clock.mockReturnValue(retryAt);
+    const retried = feedReads([
+      okHead('head-0', Math.floor(retryAt / 1000)),
+      okHead('head-1', Math.floor(retryAt / 1000)),
+    ]);
+    expect(await head(retried.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+    expect(retried.calls).toEqual(['head 1']);
+  });
+
   it('gives feed 0 one second, then reads feed 1', async () => {
     const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
     const started = Date.now();
@@ -266,6 +313,23 @@ describe('list', () => {
     const reads = feedReads([], [wrong, okList]);
     expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
     expect(reads.calls).toEqual(['list 0', 'list 1']);
+  });
+
+  it('reads feed 1 first when the isolate starts at feed 1, and fails over to feed 0', async () => {
+    resetFeedFailures(1);
+    const reads = feedReads([], [okList, okList]);
+    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    expect(reads.calls).toEqual(['list 1']);
+
+    const wrong = async () => ({ status: 'ok', list: '{"other":true}' });
+    const unavailableList = async () => ({ status: 'unavailable' });
+    for (const first of [wrong, unavailableList]) {
+      resetFeedFailures(1);
+      await caches.default.delete(feedCacheKey(config, `list/${listHash}`));
+      const failedOver = feedReads([], [okList, first]);
+      expect(await list(failedOver.binding, listHash)).toMatchObject({ status: 'ok' });
+      expect(failedOver.calls).toEqual(['list 1', 'list 0']);
+    }
   });
 
   it('answers not_found only when both objects hold no such list, and nothing for a bad hash', async () => {

@@ -276,7 +276,7 @@ describe('recordEnkryptUsage through the usage queue', () => {
   });
 });
 
-describe('recordEnkryptUsage under USAGE_PUBLISHER_AUTH=sts', () => {
+describe('recordEnkryptUsage with an STS publisher', () => {
   it.each(['sts_token_denied', 'sts_token_unavailable'] as const)(
     'writes locally in Frankfurt when no request was launched (%s)',
     async reason => {

@@ -119,7 +119,6 @@ beforeAll(async () => {
   process.env.VERCEL_TARGET_ENV = 'production';
   process.env.KILO_STS_WORKLOAD = 'web';
   process.env.CLOUD_AGENT_NEXT_API_URL = canonicalUrl;
-  process.env.CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH = 'sts';
   process.env.NEXT_PUBLIC_SENTRY_DSN = 'https://fakepublickey@o0.ingest.example.invalid/0';
 
   // Silence the sender and router logs before init, as the SDK pipeline test does.
@@ -147,7 +146,6 @@ afterAll(async () => {
   delete process.env.VERCEL_TARGET_ENV;
   delete process.env.KILO_STS_WORKLOAD;
   delete process.env.CLOUD_AGENT_NEXT_API_URL;
-  delete process.env.CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH;
   delete process.env.NEXT_PUBLIC_SENTRY_DSN;
 });
 

@@ -126,7 +126,6 @@ beforeEach(() => {
   process.env = { ...originalEnv, INTERNAL_API_SECRET: ENV_SECRET };
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
-  delete process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
   delete process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
@@ -247,7 +246,6 @@ describe('denied-models service-token admission', () => {
 
   beforeEach(() => {
     process.env.VERCEL_ENV = 'production';
-    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'legacy-and-sts';
     installServerSecretRead(installedRead);
   });
 
@@ -271,66 +269,21 @@ describe('denied-models service-token admission', () => {
     return `Bearer ${signed}`;
   }
 
-  it.each(['legacy-and-sts', 'sts-only'])(
-    'admits the signed workload in %s without reading the legacy secret',
-    async mode => {
-      process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = mode;
-      jest.mocked(deniedAutoRoutingModelIdsForMember).mockResolvedValue(['fixture/model']);
-      const response = await deniedModels(await bearer(), JSON.stringify(request));
-      expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
-      expect(deniedAutoRoutingModelIdsForMember).toHaveBeenCalledWith(request);
-      expect(installedRead).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([
-    undefined,
-    '',
-    'legacy',
-    'legacy-only',
-    'legacy-and-sts',
-    'sts-only',
-    'disabled',
-    'invalid',
-  ])('pins production to the signed workload whatever %s says', async configured => {
-    if (configured === undefined) {
-      delete process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
-    } else {
-      process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = configured;
-    }
+  it('admits only the scoped workload in production without reading the shared secret', async () => {
     jest.mocked(deniedAutoRoutingModelIdsForMember).mockResolvedValue(['fixture/model']);
-
-    // The shared secret is refused without being read: the pin wins over the configured mode.
-    const refused = await deniedModels(`Bearer ${DELIVERED}`, JSON.stringify(request));
-    expect(refused.status).toBe(401);
-    expect(installedRead).not.toHaveBeenCalled();
-
-    // The metadata advertises the STS arm, and the scoped token is admitted.
-    expect(handleAutoRoutingDeniedModelsMetadata().status).toBe(200);
-    const admitted = await deniedModels(await bearer(), JSON.stringify(request));
-    expect(admitted.status).toBe(200);
-    await expect(admitted.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
+    const body = JSON.stringify(request);
+    expect((await deniedModels(`Bearer ${DELIVERED}`, body)).status).toBe(401);
+    const response = await deniedModels(await bearer(), body);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
+    expect(deniedAutoRoutingModelIdsForMember).toHaveBeenCalledWith(request);
     expect(installedRead).not.toHaveBeenCalled();
   });
 
-  it('honors the configured mode outside production', async () => {
+  it('accepts the legacy bearer in preview', async () => {
     process.env.VERCEL_ENV = 'preview';
-
-    // Dual admission still reads and accepts the shared secret.
-    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'legacy-and-sts';
     expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(400);
-    expect(installedRead).toHaveBeenCalledTimes(1);
-
-    // Strict admission never reads it, and the STS arm stays unavailable off production.
-    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'sts-only';
-    expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(500);
-    expect(installedRead).toHaveBeenCalledTimes(1);
-
-    // `disabled` refuses everything, unlike the production pin.
-    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'disabled';
     expect((await deniedModels(await bearer())).status).toBe(401);
-    expect(installedRead).toHaveBeenCalledTimes(1);
   });
 
   it('refuses another workload, scope, or a repeated bearer before checking the shared secret', async () => {
@@ -479,8 +432,7 @@ describe('denied-models service-token admission', () => {
     });
     process.env.VERCEL_ENV = 'preview';
     expect(handleAutoRoutingDeniedModelsMetadata().status).toBe(404);
-    expect((await deniedModels(await bearer())).status).toBe(500);
-    expect(installedRead).not.toHaveBeenCalled();
+    expect((await deniedModels(await bearer())).status).toBe(401);
   });
 
   it('publishes the benchmark metadata with a public cache lifetime', () => {

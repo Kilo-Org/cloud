@@ -139,6 +139,7 @@ import {
   rewriteModelResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse';
 import type * as RewriteModelResponseModule from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse';
+import type * as ProxyErrorCaptureModule from '@kilocode/web-shared/lib/ai-gateway/proxy-error-capture';
 import {
   getDynamicRequestLoggingMode,
   type RequestLoggingMode,
@@ -470,6 +471,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture', () => {
     ...actual,
     captureProxyError: jest.fn(),
   };
+});
+jest.mock('@kilocode/web-shared/lib/utils.server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/utils.server'
+  );
+  return { ...actual, errorExceptInTest: jest.fn() };
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-decision');
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
@@ -6167,29 +6174,58 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps the first attempt error body readable for proxy error capture on the fallback path', async () => {
-      mockedUpstreamRequest.mockResolvedValueOnce(upstreamError(503)).mockResolvedValueOnce({
-        type: 'success',
-        response: upstreamJsonResponse({
-          id: 'chatcmpl-2',
-          model: secondModel,
-          choices: [],
-        }),
-      });
+    it('logs failed first candidate diagnostics despite the response cancel on the fallback path', async () => {
+      const { captureProxyError: actualCaptureProxyError } = jest.requireActual<
+        typeof ProxyErrorCaptureModule
+      >('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture');
+      const { errorExceptInTest: mockedErrorExceptInTest } = jest.requireMock<{
+        errorExceptInTest: jest.Mock;
+      }>('@kilocode/web-shared/lib/utils.server');
+      mockedCaptureProxyError.mockImplementation(actualCaptureProxyError);
+      try {
+        mockedUpstreamRequest
+          .mockResolvedValueOnce({
+            type: 'success',
+            response: upstreamJsonResponse(
+              {
+                error: {
+                  message: 'upstream failed with 503',
+                  code: 'provider_unavailable',
+                  type: 'server_error',
+                  metadata: { provider_name: 'synthetic-provider' },
+                },
+              },
+              503
+            ),
+          })
+          .mockResolvedValueOnce({
+            type: 'success',
+            response: upstreamJsonResponse({
+              id: 'chatcmpl-2',
+              model: secondModel,
+              choices: [],
+            }),
+          });
 
-      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
-      await response.text();
+        const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+        await response.text();
+        await runAfterTasks();
 
-      const firstFailureLog = mockedCaptureProxyError.mock.calls.find(
-        ([params]) =>
-          (params as { model?: string }).model === firstModel &&
-          (params as { errorMessage?: string }).errorMessage === 'openrouter returned error 503'
-      )?.[0] as { response: Response } | undefined;
-      expect(firstFailureLog).toBeDefined();
-      expect(firstFailureLog?.response.bodyUsed).toBe(false);
-      await expect(firstFailureLog?.response.clone().text()).resolves.toContain(
-        'upstream failed with 503'
-      );
+        expect(response.status).toBe(200);
+        const logged = mockedErrorExceptInTest.mock.calls.find(
+          ([message]) => message === 'openrouter returned error 503'
+        )?.[1] as Record<string, unknown> | undefined;
+        expect(logged).toMatchObject({
+          status: 503,
+          upstreamErrorCode: 'provider_unavailable',
+          upstreamErrorType: 'server_error',
+          upstreamProviderName: 'synthetic-provider',
+        });
+        expect(logged?.responseBodyReadLength).toBeGreaterThan(0);
+        expect(logged?.first4kOfResponse).toContain('"message":"upstream failed with 503"');
+      } finally {
+        mockedCaptureProxyError.mockReset();
+      }
     });
 
     it('archives the original routing decision when the prepared fallback is not sent', async () => {

@@ -67,7 +67,7 @@ export type GatewayBearer =
        */
       interactiveSso?: GatewayInteractiveSso;
     }
-  | { kind: 'uts-org-bot'; organizationId: string }
+  | { kind: 'uts-org-bot'; organizationId: string; botUserId?: string }
   | {
       kind: 'uts-cimd';
       subject: string;
@@ -453,6 +453,9 @@ async function authorizePresentedBearer(
     const requested = requestedOrganizationId(headers);
     if (requested !== null && requested.toLowerCase() !== bearer.organizationId) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'bot_key_org' });
+    }
+    if (bearer.botUserId !== undefined) {
+      return getGatewayUtsAccount(bearer.botUserId, bearer.organizationId);
     }
     return getGatewayUtsOrganizationBot(bearer.organizationId);
   }

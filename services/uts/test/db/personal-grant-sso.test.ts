@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { identityStoreAttestations } from '../../src/attest/store';
 import { IdentityStore } from '../../src/db/client';
 import {
   type DeviceContext,
@@ -113,7 +114,7 @@ async function issuePersonalCode(
   scopes: readonly string[] = ['gateway:models.read'],
   clientId: 'kilo-cli' | 'kilo-mobile' = 'kilo-cli'
 ): Promise<CodeFixture> {
-  const code = token();
+  const codeHash = sha256(token());
   const verifier = token();
   const challenge = sha256(verifier).toString('base64url');
   const jkt = randomBytes(32);
@@ -123,7 +124,7 @@ async function issuePersonalCode(
       : 'http://127.0.0.1:4100/callback';
   const outcome = await grants.issueCode({
     environment,
-    codeHash: sha256(code),
+    codeHash,
     client: { kind: 'first_party', clientId, dpopJkt: jkt },
     accountId,
     browserSessionId: session?.id ?? null,
@@ -136,12 +137,14 @@ async function issuePersonalCode(
     amr: session?.amr ?? ['passkey'],
   });
   expect(outcome).toMatchObject({ outcome: 'issued' });
+  if (clientId === 'kilo-mobile')
+    await identityStoreAttestations(new IdentityStore(app)).exempt({ environment, codeHash });
   const refreshToken = `kilo_rt_${token()}`;
   return {
     jkt,
     exchange: {
       environment,
-      codeHash: sha256(code),
+      codeHash,
       clientId,
       redirectUri,
       codeChallenge: challenge,

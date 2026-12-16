@@ -153,7 +153,7 @@ export type ResponseUsage = {
   completion_tokens_details?: { reasoning_tokens?: number };
   input_tokens?: number | null;
   output_tokens?: number;
-  output_tokens_details?: { reasoning_tokens?: number };
+  output_tokens_details?: { reasoning_tokens?: number; thinking_tokens?: number };
   input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
@@ -670,9 +670,10 @@ export function rewriteUsage(
       outputTokens: isChat ? (usage.completion_tokens ?? 0) : (usage.output_tokens ?? 0),
       reasoningTokens: isChat
         ? usage.completion_tokens_details?.reasoning_tokens
-        : context.api_kind === 'responses'
-          ? usage.output_tokens_details?.reasoning_tokens
-          : undefined,
+        : isMessages
+          ? (usage.output_tokens_details?.thinking_tokens ??
+            startUsage?.output_tokens_details?.thinking_tokens)
+          : usage.output_tokens_details?.reasoning_tokens,
       cacheHitTokens,
       cacheWriteTokens,
     },

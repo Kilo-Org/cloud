@@ -2435,12 +2435,13 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           ...shape.tokens,
           ...(shape.kind === 'chat_completions' && { completion_tokens_details: reasoning }),
           ...(shape.kind === 'responses' && { output_tokens_details: reasoning }),
+          ...(shape.kind === 'messages' && { output_tokens_details: { thinking_tokens: 100_000 } }),
         }
       );
       expect(payload.usage).toMatchObject({
         cost: 0,
         is_byok: true,
-        cost_details: { upstream_inference_cost: shape.kind === 'messages' ? 2.419167 : 2.519167 },
+        cost_details: { upstream_inference_cost: 2.519167 },
       });
     });
 

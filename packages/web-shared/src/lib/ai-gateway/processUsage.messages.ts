@@ -28,6 +28,10 @@ import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system
 const messagesUsageSchema = usageCostSchema.extend({
   input_tokens: z.number().nullish(),
   output_tokens: z.number().nullish(),
+  output_tokens_details: z
+    .object({ thinking_tokens: z.number().nullish() })
+    .nullish()
+    .catch(undefined),
   cache_creation_input_tokens: z.number().nullish(),
   cache_read_input_tokens: z.number().nullish(),
 });
@@ -94,6 +98,10 @@ function mergeMessageDeltaUsage(
   if (!startUsage) return deltaUsage;
   return {
     ...deltaUsage,
+    output_tokens_details:
+      deltaUsage.output_tokens_details?.thinking_tokens != null
+        ? deltaUsage.output_tokens_details
+        : startUsage.output_tokens_details,
     input_tokens: deltaUsage.input_tokens ?? startUsage.input_tokens,
     cache_creation_input_tokens:
       deltaUsage.cache_creation_input_tokens ?? startUsage.cache_creation_input_tokens,
@@ -130,7 +138,8 @@ export function processMessagesApiUsage(
     'messages_sse_processing',
     provider
   );
-  return { inputTokens, outputTokens, cacheHitTokens, cacheWriteTokens, ...costs };
+  const reasoningTokens = usage?.output_tokens_details?.thinking_tokens ?? undefined;
+  return { inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheWriteTokens, ...costs };
 }
 
 export async function parseMessagesMicrodollarUsageFromStream(

@@ -3289,7 +3289,11 @@ describe('logMicrodollarUsage', () => {
         model: 'upstream-model',
         content: [{ type: 'text', text: 'hi' }],
         stop_reason: 'end_turn',
-        usage: { input_tokens: 10, output_tokens: 2 },
+        usage: {
+          input_tokens: 10,
+          output_tokens: 2,
+          output_tokens_details: { thinking_tokens: 1 },
+        },
       },
     },
     {
@@ -3383,7 +3387,7 @@ describe('logMicrodollarUsage', () => {
         });
         expect(metadata).toMatchObject({
           is_user_byok: true,
-          market_cost: apiKind === 'messages' ? 14 : 20,
+          market_cost: 20,
         });
       }
     );

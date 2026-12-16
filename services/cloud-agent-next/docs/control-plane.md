@@ -1589,10 +1589,11 @@ the legacy profile restrictions.
   request, otherwise the last matching attempt's exit class (`attempted_exit_zero`,
   `attempted_exit_nonzero`, or `attempted_no_exit` when the tool reported no exit status). An
   `attempted_exit_nonzero` warning also carries `reviewPublicationSummaryWriteErrorClass`, one fixed
-  class derived only from the trusted CLI's own `bb: <code>` line or a shell or file marker:
-  `diffstat_limit`, `comment_list_limit`, `invalid_input`, `summary_exists`, `comment_not_owned`,
-  `head_or_state_refusal`, `provider_status`, `provider_unavailable`, `environment_error`, or
-  `unknown` for an unrecognized code or output with no marker. The Sandbox DO logs `summaryWrite` with
+  class derived from the trusted CLI's own `bb: <code>` line, a shell or file marker, or an exit
+  status of 126 or 127 (`environment_error`); `unknown` is for an unrecognized code, or output with
+  no marker and another exit status. The classes are `diffstat_limit`, `comment_list_limit`,
+  `invalid_input`, `summary_exists`, `comment_not_owned`, `head_or_state_refusal`, `provider_status`,
+  `provider_unavailable`, `environment_error`, and `unknown`. The Sandbox DO logs `summaryWrite` with
   the cloud session id on the Bitbucket row, logs `summaryWriteErrorClass` only for a valid
   `attempted_exit_nonzero` Bitbucket row, and strips both values before forwarding, so they never
   become session content. They never carry command text, a raw CLI code, a path, a comment body or

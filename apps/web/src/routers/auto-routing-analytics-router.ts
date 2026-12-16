@@ -15,8 +15,16 @@ import { estimateSavingsBreakdown } from '@/lib/auto-routing-analytics/savings-b
 import {
   baselineCostPerAnswerMicrodollars,
   estimateDailySavings,
+  savingsRouter,
+  type SavingsAnswerRow,
   type SavingsCell,
+  type SavingsEstimate,
 } from '@/lib/auto-routing-analytics/savings-estimate';
+import {
+  estimatePeriodSavings,
+  type PeriodClassifierCharges,
+  type PeriodSavings,
+} from '@/lib/auto-routing-analytics/savings-period';
 import {
   readSavingsCoverage,
   readSavingsStart,
@@ -63,6 +71,8 @@ import {
   DailySavingsOutputSchema,
   SavingsBreakdownInputSchema,
   SavingsBreakdownOutputSchema,
+  SavingsInputSchema,
+  SavingsOutputSchema,
   USAGE_SELECTIONS,
   type AutoRoutingBreakdownDimension,
   type AutoRoutingDimension,
@@ -70,6 +80,7 @@ import {
   type AutoRoutingSummaryOutput,
   type DailySavingsOutput,
   type SavingsBreakdownOutput,
+  type SavingsOutput,
   type UsageSelection,
   type UsageSelectionBucket,
   type UsageSelectionUserBucket,
@@ -286,27 +297,60 @@ async function baselinesOutput(
   });
 }
 
+const USAGE_READ_FAILED = 'Usage data temporarily unavailable';
+
+/**
+ * `isSalesDemoScope` with a failure logged without its message and returned as the generic read
+ * error of `timedUsageQuery`, since a database error message names the query and its parameters.
+ */
+async function readIsSalesDemoScope(
+  organizationIds: string[],
+  route: string,
+  queryLabel: string
+): Promise<boolean> {
+  try {
+    return await isSalesDemoScope(organizationIds);
+  } catch {
+    console.error(
+      JSON.stringify({
+        type: 'usage_query_error',
+        route,
+        queryLabel: `${queryLabel}_sales_demo`,
+        scope: 'org',
+        reason: 'query_failed',
+      })
+    );
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: USAGE_READ_FAILED });
+  }
+}
+
 /**
  * The confirmed answers and hour coverage of a savings read, from one
  * statement, with the current baselines. Access is decided by
  * `authorizeAndPlan` alone, and the window ends at the built end. A live
  * window and a sales demo scope read as empty without a savings start; a
- * window without built hours reads as empty with it.
+ * window without built hours reads as empty with it. The window is widened to
+ * whole UTC days unless `granularity` is `hour`. With `classifierCharges`, the
+ * same statement also reads the classifier charges.
  */
 async function readSavings(
   ctx: TRPCContext,
   input: z.infer<typeof DailySavingsInputSchema>,
   route: string,
   queryLabel: string,
-  split?: SavingsSplit
+  {
+    split,
+    classifierCharges = false,
+    granularity = 'day',
+  }: { split?: SavingsSplit; classifierCharges?: boolean; granularity?: 'hour' | 'day' } = {}
 ) {
-  const filters: UsageAnalyticsFilters = { ...input, granularity: 'day', costSource: 'cost' };
+  const filters: UsageAnalyticsFilters = { ...input, granularity, costSource: 'cost' };
   const plan = await authorizeAndPlan(ctx, filters, route);
   if (plan?.mode === 'live') return { empty: true as const, dataAvailableSince: null };
   if (!plan) {
     // A null plan is also how a sales demo scope reads a window without live hours.
     const organizationIds = scopeOrganizationIds(filters);
-    if (organizationIds && (await isSalesDemoScope(organizationIds))) {
+    if (organizationIds && (await readIsSalesDemoScope(organizationIds, route, queryLabel))) {
       return { empty: true as const, dataAvailableSince: null };
     }
     return { empty: true as const, dataAvailableSince: await readSavingsStart() };
@@ -318,7 +362,7 @@ async function readSavings(
     readSavingsStart(),
     getCachedSavingsBaselines(),
   ]);
-  const read = savingsRead(built, savingsStart, { split });
+  const read = savingsRead(built, savingsStart, { split, classifierCharges });
   const rows = await queryUsage(
     {
       ctx,
@@ -331,9 +375,11 @@ async function readSavings(
     },
     read.statement
   );
-  // A scope that matches nothing reads no answers, so its coverage cannot disagree with them.
-  const { answers, coverage } = read.result(rows) ?? {
+  // A scope that matches nothing has no rows, so it has no answers or classifier charges, and its
+  // coverage cannot disagree with them.
+  const result = read.result(rows) ?? {
     answers: [],
+    classifierCharges: [],
     coverage: await timedUsageQuery(
       {
         db: readDb,
@@ -348,7 +394,145 @@ async function readSavings(
   };
   const routerBaselines =
     baselines.status === 'ok' ? baselines.baselines : { efficient: null, frontier: null };
-  return { empty: false as const, answers, coverage, savingsStart, baselines, routerBaselines };
+  return { empty: false as const, ...result, built, savingsStart, baselines, routerBaselines };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+type ShownBaseline = Awaited<ReturnType<typeof baselinesOutput>>[number];
+
+/** The baseline model key of `baselinesOutput`, which is present only for an admitted admin. */
+function baselineModelKey(shown: ShownBaseline | undefined): { model?: string } {
+  if (!shown) return {};
+  const {
+    router: _router,
+    benchmarkVersion: _version,
+    minAccuracy: _bar,
+    subtasks: _s,
+    ...key
+  } = shown;
+  return key;
+}
+
+/**
+ * Rethrows the partial history refusal of `authorizeAndPlan` with a way to recover that
+ * `getSavings` accepts: it has no `allowPartialHistory`, so the only one is a later start, with an
+ * end after it, since a range wholly before coverage needs a new end too. Any other error is
+ * rethrown as is.
+ */
+function rephrasePartialHistoryRefusal(error: unknown): never {
+  if (!(error instanceof TRPCError) || error.code !== 'PRECONDITION_FAILED') throw error;
+  const coverageStart = /available from (\S+?),/.exec(error.message)?.[1];
+  throw new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message: coverageStart
+      ? `Usage history is only available from ${coverageStart}, so savings from an earlier startDate would be incomplete. Choose a window that starts on or after ${coverageStart} and ends after its start.`
+      : 'Usage history does not reach back to this startDate, so savings would be incomplete. Choose a window that starts on or after the date usage history begins and ends after its start.',
+  });
+}
+
+const sumCost = (answers: readonly SavingsAnswerRow[]) =>
+  answers.reduce((sum, answer) => sum + answer.answerCostMicrodollars, 0);
+
+/**
+ * The `getSavings` output for `router`, from one period estimate. A tier is unavailable when a
+ * built day has a null cumulative cost, which `buildPeriodSavings` gives only for an unavailable
+ * baseline or no match with paid answers; the daily series then starts at null instead of zero.
+ */
+function savingsOutput(input: {
+  router: AutoRouter;
+  window: { startDate: string; endDate: string };
+  built: { start: string; end: string };
+  savingsStart: string | null;
+  answers: readonly SavingsAnswerRow[];
+  estimate: SavingsEstimate;
+  period: PeriodSavings;
+  charges: PeriodClassifierCharges;
+  baseline: SavingsBaseline | null;
+  shown: ShownBaseline | undefined;
+  baselineUnavailableReason: SavingsOutput['baselineUnavailableReason'];
+}): SavingsOutput {
+  const { router, window, period, charges } = input;
+  const tierAnswers = input.answers.filter(answer => savingsRouter(answer.autoModel) === router);
+  const answerSpend = sumCost(tierAnswers);
+  const { summary, days } = period.routers[router];
+  const unavailable = days.some(
+    day => day.builtHourCount > 0 && day.cumulativeActualAnswerCostMicrodollars === null
+  );
+  const matchedByDay = new Map<string, number>();
+  for (const cell of input.estimate.cells) {
+    if (cell.router !== router || cell.baselineCostMicrodollars === null) continue;
+    matchedByDay.set(cell.day, (matchedByDay.get(cell.day) ?? 0) + (cell.answerCount ?? 0));
+  }
+  let matched = 0;
+  const daily = days.map(day => {
+    matched += matchedByDay.get(day.day) ?? 0;
+    const cumulativeActual = day.cumulativeActualAnswerCostMicrodollars;
+    return {
+      day: day.day,
+      at: new Date(
+        Math.min(Date.parse(`${day.day}T00:00:00.000Z`) + DAY_MS, Date.parse(input.built.end))
+      ).toISOString(),
+      actualAnswerCost: cumulativeActual,
+      estimatedAnswerCost: day.cumulativeEstimatedAnswerCostMicrodollars,
+      matchedAnswerCount: cumulativeActual === null ? null : matched,
+      builtHourCount: day.builtHourCount,
+      partial: day.partial,
+    };
+  });
+  const usageStart =
+    input.savingsStart && Math.max(Date.parse(input.built.start), Date.parse(input.savingsStart));
+  const routerCharges = charges.routers[router];
+  const origin = unavailable ? null : 0;
+  return {
+    router,
+    dataAvailableSince: input.savingsStart,
+    usageWindow:
+      period.builtHourCount > 0 && usageStart && usageStart < Date.parse(input.built.end)
+        ? { startDate: new Date(usageStart).toISOString(), endDate: input.built.end }
+        : null,
+    answerSpendMicrodollars: answerSpend,
+    classifierChargesMicrodollars: routerCharges.chargesMicrodollars,
+    unlabelledClassifierChargesMicrodollars: routerCharges.unlabelledChargesMicrodollars,
+    totalAutoSpendMicrodollars: answerSpend + routerCharges.chargesMicrodollars,
+    notEstimatedCostMicrodollars: answerSpend - (summary.actualAnswerCostMicrodollars ?? 0),
+    unattributedAnswerCostMicrodollars: sumCost(
+      input.answers.filter(answer => savingsRouter(answer.autoModel) === null)
+    ),
+    unattributedClassifierChargesMicrodollars: charges.unattributed.chargesMicrodollars,
+    baselines: [
+      {
+        kind: 'kilo-wide',
+        ...baselineModelKey(input.shown),
+        benchmarkVersion: input.baseline?.benchmarkVersion ?? null,
+        minimumBenchmarkAccuracy: input.baseline?.minAccuracy ?? null,
+        totals: {
+          actualAnswerCost: summary.actualAnswerCostMicrodollars,
+          estimatedAnswerCost: summary.estimatedAnswerCostMicrodollars,
+          estimatedSavings: summary.estimatedSavingsMicrodollars,
+        },
+        coverage: {
+          totalAnswerCount: tierAnswers.reduce((sum, answer) => sum + answer.answerCount, 0),
+          matchedAnswerCount: matched,
+          builtHourCount: period.builtHourCount,
+          expectedHourCount: period.expectedHourCount,
+        },
+        daily: [
+          {
+            day: null,
+            at: window.startDate,
+            actualAnswerCost: origin,
+            estimatedAnswerCost: origin,
+            matchedAnswerCount: origin,
+            builtHourCount: 0,
+            partial: false,
+          },
+          ...daily,
+        ],
+      },
+    ],
+    baselineUnavailableReason: input.baselineUnavailableReason,
+  };
 }
 
 /**
@@ -629,7 +813,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
         filters,
         'autoRoutingAnalytics.getSavingsBreakdown',
         `savings_breakdown_by_${splitBy}`,
-        splitBy
+        { split: splitBy }
       );
       if (read.empty) {
         return {
@@ -667,5 +851,76 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
         baselines: await baselinesOutput(ctx, routerBaselines, totals.cells),
         baselineUnavailableReason: baselines.status === 'ok' ? null : baselines.reason,
       };
+    }),
+  /**
+   * Period savings of one organization for one Auto tier (`SAVINGS_DESCRIPTION`), read org-wide
+   * and authorized as `getDailySavings`, over the exact hours of the window. The answers, coverage
+   * and classifier charges come from one statement, so they count the same verified hours. Usage
+   * filters are not accepted. The baseline model key is omitted unless `canSeeBaselineModel`
+   * admits the caller, and the tRPC route marks the response `private, no-store`.
+   */
+  getSavings: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(SavingsInputSchema)
+    .output(SavingsOutputSchema)
+    .query(async ({ input, ctx }): Promise<SavingsOutput> => {
+      const { router, organizationId, startDate, endDate } = input;
+      const read = await readSavings(
+        ctx,
+        { organizationId, startDate, endDate, viewAs: 'org-wide', personalScope: 'personal-only' },
+        'autoRoutingAnalytics.getSavings',
+        `savings_${router}`,
+        { classifierCharges: true, granularity: 'hour' }
+      ).catch(rephrasePartialHistoryRefusal);
+      if (read.empty) {
+        return {
+          router,
+          dataAvailableSince: read.dataAvailableSince,
+          usageWindow: null,
+          answerSpendMicrodollars: 0,
+          classifierChargesMicrodollars: 0,
+          unlabelledClassifierChargesMicrodollars: 0,
+          totalAutoSpendMicrodollars: 0,
+          notEstimatedCostMicrodollars: 0,
+          unattributedAnswerCostMicrodollars: 0,
+          unattributedClassifierChargesMicrodollars: 0,
+          baselines: [],
+          baselineUnavailableReason: null,
+        };
+      }
+      const { answers, coverage, classifierCharges, savingsStart, baselines, routerBaselines } =
+        read;
+      const {
+        estimate,
+        period,
+        classifierCharges: charges,
+      } = estimatePeriodSavings({
+        answers,
+        coverage,
+        classifierCharges,
+        baselines: routerBaselines,
+        dataAvailableSince: savingsStart,
+      });
+      const baseline = routerBaselines[router];
+      const [shown] = await baselinesOutput(
+        ctx,
+        router === 'efficient'
+          ? { efficient: baseline, frontier: null }
+          : { efficient: null, frontier: baseline },
+        []
+      );
+      return savingsOutput({
+        router,
+        window: { startDate, endDate },
+        built: read.built,
+        savingsStart,
+        answers,
+        estimate,
+        period,
+        charges,
+        baseline,
+        shown,
+        baselineUnavailableReason: baselines.status === 'ok' ? null : baselines.reason,
+      });
     }),
 });

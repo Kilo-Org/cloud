@@ -348,3 +348,103 @@ export const SavingsBreakdownOutputSchema = z
   })
   .describe(SAVINGS_BREAKDOWN_DESCRIPTION);
 export type SavingsBreakdownOutput = z.infer<typeof SavingsBreakdownOutputSchema>;
+
+/** How period savings are read and estimated, published with the output and in the MCP summary. */
+export const SAVINGS_DESCRIPTION =
+  'Period savings of one organization for one Auto tier, over a half-open window of whole UTC hours of at most 30 days. Answer spend is the billed cost of confirmed Auto answers whose saved alias belongs to the tier; `kilo-auto/balanced` counts as Efficient, while the Auto/manual summary reports Balanced as unknown, so these Auto figures can differ from the summary. Classifier charges are the billed cost of the Auto routing classifier on rows with the tier alias, with the part missing a task or subtask label; total Auto spend is answer spend plus classifier charges, each counted once. Answers and classifier charges without a savings alias belong to no tier and are reported once as unattributed, never split; those amounts are the same on each tier response for an organization and window, so count them once, never sum them across tiers. Only answer spend goes into the estimate, and the baseline estimates matched answers only. For a net figure, subtract `classifierChargesMicrodollars` from `estimatedSavings`; that subtracts all of the tier classifier charges, while the savings cover matched answers only. The baseline is Kilo-wide, read at request time from the previous 30 complete UTC days, so past windows can change daily; it estimates one benchmark case per answer. The daily series is cumulative: it starts at the window start, carries forward through built days without usage, and through days with no built hour, which are gaps with `builtHourCount` 0 and `partial` true. Days before data is available, or before the first built day, have null figures. Null means no estimate, never zero. When the tier has paid answers, labelled or not, and none of them could be estimated, because the baseline lookup failed or no answer matched a benchmark pair, actual and estimated cost and savings are null everywhere and that spend is counted once in `notEstimatedCostMicrodollars`; a tier with some matched answers keeps their totals, and a tier without paid answers has zero totals when the window has an estimated built day and null totals otherwise. Only hours built with the savings measures are read; other hours, including live ones, are not. Usage filters are not accepted, so classifier charges are never dropped by a served-model filter. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session.';
+
+const HOUR_MS = 60 * 60 * 1000;
+const MAX_SAVINGS_WINDOW_MS = 30 * 24 * HOUR_MS;
+
+const MAX_UTC_HOUR_LENGTH = 40;
+
+/**
+ * A whole UTC hour of at most 40 characters, read as `YYYY-MM-DDTHH:00:00.000Z`, so the response
+ * and the usage logs carry that form rather than the caller's text. The format is restated in
+ * the JSON Schema because the hour pattern replaces it there.
+ */
+const utcHourSchema = (description: string) =>
+  z.iso
+    .datetime()
+    .max(MAX_UTC_HOUR_LENGTH)
+    .regex(/T\d{2}:00:00(?:\.0+)?Z$/, 'Use a whole UTC hour')
+    .meta({ format: 'date-time' })
+    .describe(`${description}, a whole UTC hour of at most ${MAX_UTC_HOUR_LENGTH} characters.`)
+    .transform(value => new Date(value).toISOString());
+
+export const SavingsInputSchema = z
+  .object({
+    organizationId: UsageAnalyticsFiltersObjectSchema.shape.organizationId.unwrap(),
+    router: z.enum(AUTO_ROUTERS).describe('The Auto tier: Efficient (with Balanced) or Frontier.'),
+    startDate: utcHourSchema('Inclusive window start'),
+    endDate: utcHourSchema('Exclusive window end'),
+  })
+  .refine(
+    ({ startDate, endDate }) => {
+      const length = Date.parse(endDate) - Date.parse(startDate);
+      return length > 0 && length <= MAX_SAVINGS_WINDOW_MS;
+    },
+    { message: 'The window must be longer than 0 and at most 30 days', path: ['endDate'] }
+  );
+
+const SavingsPointSchema = z.object({
+  day: z.string().nullable().describe('UTC day, YYYY-MM-DD; null for the starting point.'),
+  at: z.iso.datetime().describe("The window start, or the end of the day's part of the window."),
+  actualAnswerCost: microdollars('Cumulative billed cost of the matched answers.'),
+  estimatedAnswerCost: microdollars('Cumulative baseline cost of the same answers.'),
+  matchedAnswerCount: z.number().nullable().describe('Cumulative matched answers.'),
+  builtHourCount: z.number().describe('Built hours of the day; 0 for a gap.'),
+  partial: z.boolean(),
+});
+
+const SavingsBaselineSchema = z.object({
+  kind: z
+    .enum(['kilo-wide', 'pool-default'])
+    .describe('`kilo-wide` is the only baseline returned; `pool-default` is reserved.'),
+  model: z.string().optional().describe('The baseline model, present only for Kilo admins.'),
+  benchmarkVersion: z.string().nullable(),
+  minimumBenchmarkAccuracy: z.number().nullable().describe('The benchmark accuracy bar.'),
+  totals: z.object({
+    actualAnswerCost: microdollars('Billed cost of the matched answers.'),
+    estimatedAnswerCost: microdollars('Baseline cost of the same answers.'),
+    estimatedSavings: microdollars('Estimated minus actual answer cost; negative is a loss.'),
+  }),
+  coverage: z.object({
+    totalAnswerCount: z.number(),
+    matchedAnswerCount: z.number(),
+    builtHourCount: z.number(),
+    expectedHourCount: z.number(),
+  }),
+  daily: z.array(SavingsPointSchema),
+});
+
+export const SavingsOutputSchema = z
+  .object({
+    router: z.enum(AUTO_ROUTERS),
+    dataAvailableSince: DailySavingsOutputSchema.shape.dataAvailableSince,
+    usageWindow: z
+      .object({ startDate: z.iso.datetime(), endDate: z.iso.datetime() })
+      .nullable()
+      .describe('The part of the window savings are read from; null when there is none.'),
+    answerSpendMicrodollars: z.number(),
+    classifierChargesMicrodollars: z.number(),
+    unlabelledClassifierChargesMicrodollars: z.number(),
+    totalAutoSpendMicrodollars: z.number().describe('Answer spend plus classifier charges.'),
+    notEstimatedCostMicrodollars: z
+      .number()
+      .describe('Answer spend of the tier without an estimate.'),
+    unattributedAnswerCostMicrodollars: z
+      .number()
+      .describe(
+        'Answer spend without a savings alias, in no tier. It is the same organization and window amount on each tier response: count it once, never sum it across tiers.'
+      ),
+    unattributedClassifierChargesMicrodollars: z
+      .number()
+      .describe(
+        'Classifier charges without a savings alias, in no tier. It is the same organization and window amount on each tier response: count it once, never sum it across tiers.'
+      ),
+    baselines: z.array(SavingsBaselineSchema),
+    baselineUnavailableReason: DailySavingsOutputSchema.shape.baselineUnavailableReason,
+  })
+  .describe(SAVINGS_DESCRIPTION);
+export type SavingsOutput = z.infer<typeof SavingsOutputSchema>;

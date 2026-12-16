@@ -97,3 +97,35 @@ describe.each([
     }
   );
 });
+
+describe('autoRoutingAnalytics.getSavings catalog', () => {
+  it('rejects the window bounds the server rejects: not a whole UTC hour or over 40 characters', () => {
+    const validator = new Validator(
+      catalog['autoRoutingAnalytics.getSavings'].inputSchema as Schema,
+      '2020-12',
+      false
+    );
+    const input = (startDate: string) => ({
+      organizationId,
+      router: 'efficient',
+      startDate,
+      endDate: '2026-11-21T00:00:00Z',
+    });
+
+    for (const accepted of [
+      '2026-11-20T10:00:00Z',
+      '2026-11-20T10:00:00.000Z',
+      '2026-11-20T10:00:00.0000000000000000000Z',
+    ]) {
+      expect(validator.validate(input(accepted)).valid).toBe(true);
+    }
+    for (const rejected of [
+      '2026-11-20T10:30:00.000Z',
+      '2026-11-20T10:00:01Z',
+      '2026-11-20T10:00:00.5Z',
+      '2026-11-20T10:00:00.00000000000000000000Z',
+    ]) {
+      expect(validator.validate(input(rejected)).valid).toBe(false);
+    }
+  });
+});

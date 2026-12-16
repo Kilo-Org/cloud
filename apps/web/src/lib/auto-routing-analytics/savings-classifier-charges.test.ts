@@ -195,7 +195,7 @@ describe('classifier charges in the savings read', () => {
 });
 
 describe('estimatePeriodSavings', () => {
-  test('derives each router unavailable flag from the baseline it estimates with', async () => {
+  test('marks a router unavailable only when none of its paid answers could be estimated', async () => {
     await answer(40_000, { autoAnswerCount: 2 });
     // A paid Efficient answer without a pair: Efficient's own lookup works, so it stays estimated.
     await answer(9_000, { subtaskType: SUBTASK_TYPE_CODES.bug_fixing });

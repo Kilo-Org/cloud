@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 import { TAXONOMY_ROUTE_KEYS } from '@kilocode/auto-routing-contracts';
 import { organization_memberships } from '@kilocode/db/schema';
 import type { StaffAdmission } from '@kilocode/web-shared/lib/admin/admin-guard';
-import { SUBTASK_TYPE_CODES } from '@kilocode/usage-contracts';
+import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory, requireStaffAuthority } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -14,8 +14,10 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { TRPCError } from '@trpc/server';
 import { getCachedSavingsBaselines } from '@/lib/auto-routing-analytics/savings-baseline-cache';
 import { readSavingsCoverage, savingsRead } from '@/lib/auto-routing-analytics/savings-row-source';
+import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import { resolveNumericIds } from '@/lib/usage-analytics/query';
+import { isSalesDemoScope } from '@/lib/usage-analytics/read';
 import type { SavingsBaseline } from '@/lib/usage-analytics/savings-baseline';
 import {
   insertRoutingUsageHourly,
@@ -25,6 +27,7 @@ import {
 import { autoRoutingAnalyticsRouter } from './auto-routing-analytics-router';
 import {
   DailySavingsInputSchema,
+  SavingsInputSchema,
   type SavingsBreakdownOutput,
 } from './auto-routing-analytics-schemas';
 
@@ -51,6 +54,13 @@ jest.mock('@/lib/usage-analytics/query', () => {
     '@/lib/usage-analytics/query'
   );
   return { ...actual, resolveNumericIds: jest.fn(actual.resolveNumericIds) };
+});
+// Only the router's own call is replaced; `authorizeAndPlan` keeps the real lookup.
+jest.mock('@/lib/usage-analytics/read', () => {
+  const actual: { isSalesDemoScope: typeof isSalesDemoScope } = jest.requireActual(
+    '@/lib/usage-analytics/read'
+  );
+  return { ...actual, isSalesDemoScope: jest.fn(actual.isSalesDemoScope) };
 });
 
 type TestUser = Awaited<ReturnType<typeof insertTestUser>>;
@@ -1058,5 +1068,573 @@ describe('DailySavingsInputSchema', () => {
     const window = (days: number) => ({ ...WINDOW, endDate: end(days).toISOString() });
     expect(DailySavingsInputSchema.safeParse(window(93)).success).toBe(true);
     expect(DailySavingsInputSchema.safeParse(window(94)).success).toBe(false);
+  });
+});
+
+describe('getSavings', () => {
+  const PERIOD = { startDate: '2026-12-05T00:00:00.000Z', endDate: '2026-12-08T00:00:00.000Z' };
+  let org: Awaited<ReturnType<typeof createTestOrganization>>;
+  let inOrg: number;
+
+  const savings = (input: Record<string, unknown> = {}, as: TestUser = user) =>
+    createCaller({ user: as }).getSavings({
+      organizationId: org.id,
+      router: 'efficient',
+      ...PERIOD,
+      ...input,
+    });
+  const orgAnswers = (overrides: Partial<RoutingUsageHourlyFixture>) =>
+    answers({ organizationNumericId: inOrg, ...overrides });
+  const classifier = (cost: number, overrides: Partial<RoutingUsageHourlyFixture> = {}) =>
+    insertRoutingUsageHourly({
+      hour: DAY_5_10,
+      organizationNumericId: inOrg,
+      userNumericId: user.user_numeric_id as number,
+      model: ROUTING_CLASSIFIER_MODEL,
+      autoModel: 'kilo-auto/efficient',
+      taskType: TASK_TYPE_CODES.implementation,
+      subtaskType: SUBTASK_TYPE_CODES.feature_development,
+      cost,
+      ...overrides,
+    });
+  /** A daily point: day, at, then cumulative actual, estimated and matched, built hours, partial. */
+  const point = (day: string | null, at: string, figures: (number | null)[], partial = false) => ({
+    day,
+    at,
+    actualAnswerCost: figures[0],
+    estimatedAnswerCost: figures[1],
+    matchedAnswerCount: figures[2],
+    builtHourCount: figures[3],
+    partial,
+  });
+  const admitStaff = () =>
+    jest.mocked(requireStaffAuthority).mockImplementation(async (ctx): Promise<StaffAdmission> => ({
+      user: ctx.user,
+      stepUp: { status: 'absent' },
+      decision: null,
+    }));
+
+  beforeEach(async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-08T00:30:00.000Z'));
+    await recordUsageHours(BUILT_UNTIL, PERIOD.endDate);
+    await recordRoutingHours(PERIOD.startDate, PERIOD.endDate, 2);
+    clearUsageCoverageCacheForTest();
+    org = await createTestOrganization('Period savings', user.id, 0);
+    inOrg = org.organization_numeric_id as number;
+    await orgAnswers({ autoAnswerCount: 2, autoAnswerCost: 40_000 });
+    await orgAnswers({ hour: '2026-12-07T10:00:00.000Z', autoAnswerCost: 20_000 });
+  });
+
+  test('sums the tier into a cumulative series that starts at zero and carries through a day without usage', async () => {
+    // Another organization's answers stay out.
+    await answers({ autoAnswerCount: 9, autoAnswerCost: 1 });
+
+    const result = await savings();
+
+    expect(result).toMatchObject({
+      router: 'efficient',
+      dataAvailableSince: '2026-12-04T00:00:00.000Z',
+      usageWindow: PERIOD,
+      answerSpendMicrodollars: 60_000,
+      classifierChargesMicrodollars: 0,
+      totalAutoSpendMicrodollars: 60_000,
+      notEstimatedCostMicrodollars: 0,
+      baselineUnavailableReason: null,
+    });
+    expect(result.baselines).toEqual([
+      {
+        kind: 'kilo-wide',
+        benchmarkVersion: 'v1',
+        minimumBenchmarkAccuracy: 0.7,
+        totals: {
+          actualAnswerCost: 60_000,
+          estimatedAnswerCost: 150_000,
+          estimatedSavings: 90_000,
+        },
+        coverage: {
+          totalAnswerCount: 3,
+          matchedAnswerCount: 3,
+          builtHourCount: 72,
+          expectedHourCount: 72,
+        },
+        daily: [
+          point(null, PERIOD.startDate, [0, 0, 0, 0]),
+          point('2026-12-05', '2026-12-06T00:00:00.000Z', [40_000, 100_000, 2, 24]),
+          point('2026-12-06', '2026-12-07T00:00:00.000Z', [40_000, 100_000, 2, 24]),
+          point('2026-12-07', PERIOD.endDate, [60_000, 150_000, 3, 24]),
+        ],
+      },
+    ]);
+  });
+
+  test('a day without a built hour is a gap, and the window keeps its exact hours', async () => {
+    await recordRoutingHours('2026-12-06T00:00:00.000Z', '2026-12-07T00:00:00.000Z', 1);
+    await orgAnswers({ hour: '2026-12-07T12:00:00.000Z', autoAnswerCost: 5_000 });
+
+    const gap = await savings();
+    const hours = await savings({ startDate: DAY_5_10, endDate: '2026-12-07T12:00:00.000Z' });
+
+    expect(gap.baselines[0]?.daily.slice(2)).toEqual([
+      point('2026-12-06', '2026-12-07T00:00:00.000Z', [40_000, 100_000, 2, 0], true),
+      point('2026-12-07', PERIOD.endDate, [65_000, 200_000, 4, 24]),
+    ]);
+    expect(gap.baselines[0]?.coverage).toMatchObject({ builtHourCount: 48, expectedHourCount: 72 });
+    expect(hours.usageWindow).toEqual({
+      startDate: DAY_5_10,
+      endDate: '2026-12-07T12:00:00.000Z',
+    });
+    expect(hours.answerSpendMicrodollars).toBe(60_000);
+    expect(hours.baselines[0]?.daily.at(-1)).toEqual(
+      point('2026-12-07', '2026-12-07T12:00:00.000Z', [60_000, 150_000, 3, 12])
+    );
+    // A leading day without a built hour is null and leaves the starting point at zero.
+    const leading = await savings({ startDate: '2026-12-04T00:00:00.000Z' });
+    expect(leading.baselines[0]?.daily.slice(0, 2)).toEqual([
+      point(null, '2026-12-04T00:00:00.000Z', [0, 0, 0, 0]),
+      point('2026-12-04', PERIOD.startDate, [null, null, null, 0], true),
+    ]);
+    // A window before data is available reads no hour.
+    await expect(
+      savings({ startDate: '2026-12-01T00:00:00.000Z', endDate: '2026-12-03T00:00:00.000Z' })
+    ).resolves.toMatchObject({ dataAvailableSince: '2026-12-04T00:00:00.000Z', usageWindow: null });
+  });
+
+  test('a window without a verified hour has no usage window and zero spend', async () => {
+    await recordRoutingHours(PERIOD.startDate, PERIOD.endDate, 1);
+    clearUsageCoverageCacheForTest();
+
+    const result = await savings();
+
+    expect(result).toMatchObject({
+      dataAvailableSince: '2026-12-04T00:00:00.000Z',
+      usageWindow: null,
+      answerSpendMicrodollars: 0,
+      classifierChargesMicrodollars: 0,
+      totalAutoSpendMicrodollars: 0,
+      notEstimatedCostMicrodollars: 0,
+    });
+    expect(result.baselines[0]?.coverage).toMatchObject({
+      builtHourCount: 0,
+      expectedHourCount: 72,
+    });
+    expect(result.baselines[0]?.totals).toEqual({
+      actualAnswerCost: null,
+      estimatedAnswerCost: null,
+      estimatedSavings: null,
+    });
+  });
+
+  test('a window ending after the built end dates its last point at the built end', async () => {
+    // Data is built through Dec 5 12:00.
+    await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour >= '2026-12-05T12:00:00Z'`);
+    clearUsageCoverageCacheForTest();
+
+    const result = await savings({ endDate: '2026-12-05T15:00:00.000Z' });
+
+    expect(result.usageWindow).toEqual({
+      startDate: PERIOD.startDate,
+      endDate: '2026-12-05T12:00:00.000Z',
+    });
+    expect(result.baselines[0]?.daily).toEqual([
+      point(null, PERIOD.startDate, [0, 0, 0, 0]),
+      point('2026-12-05', '2026-12-05T12:00:00.000Z', [40_000, 100_000, 2, 12]),
+    ]);
+  });
+
+  test('a tier without paid answers has zero totals with an estimated day and null totals without one', async () => {
+    const withDay = await savings({ router: 'frontier' });
+    const beforeData = await savings({
+      router: 'frontier',
+      startDate: '2026-12-01T00:00:00.000Z',
+      endDate: '2026-12-03T00:00:00.000Z',
+    });
+
+    expect(withDay.answerSpendMicrodollars).toBe(0);
+    expect(withDay.baselines[0]?.totals).toEqual({
+      actualAnswerCost: 0,
+      estimatedAnswerCost: 0,
+      estimatedSavings: 0,
+    });
+    expect(beforeData).toMatchObject({ answerSpendMicrodollars: 0, usageWindow: null });
+    expect(beforeData.baselines[0]?.totals).toEqual({
+      actualAnswerCost: null,
+      estimatedAnswerCost: null,
+      estimatedSavings: null,
+    });
+  });
+
+  test('an unavailable baseline leaves every comparison null and counts the spend once as not estimated', async () => {
+    jest
+      .mocked(getCachedSavingsBaselines)
+      .mockResolvedValue({ status: 'unavailable', reason: 'benchmark' });
+    await classifier(1_000);
+
+    const result = await savings();
+
+    expect(result).toMatchObject({
+      answerSpendMicrodollars: 60_000,
+      totalAutoSpendMicrodollars: 61_000,
+      notEstimatedCostMicrodollars: 60_000,
+      baselineUnavailableReason: 'benchmark',
+    });
+    const [baseline] = result.baselines;
+    expect(baseline).toMatchObject({
+      benchmarkVersion: null,
+      minimumBenchmarkAccuracy: null,
+      totals: {
+        actualAnswerCost: null,
+        estimatedAnswerCost: null,
+        estimatedSavings: null,
+      },
+      coverage: { totalAnswerCount: 3, matchedAnswerCount: 0 },
+    });
+    expect(baseline).not.toHaveProperty('model');
+    expect(baseline?.daily.map(p => [p.actualAnswerCost, p.matchedAnswerCount])).toEqual([
+      [null, null],
+      [null, null],
+      [null, null],
+      [null, null],
+    ]);
+  });
+
+  test('a tier whose paid answers could not be estimated has null estimates, with or without a lookup', async () => {
+    const frontierAnswer = { autoModel: 'kilo-auto/frontier', hour: '2026-12-06T10:00:00.000Z' };
+    await orgAnswers({ ...frontierAnswer, subtaskType: null, autoAnswerCost: 40_000 });
+    await classifier(30_000, { autoModel: 'kilo-auto/frontier' });
+    const nullEstimates = (result: Awaited<ReturnType<typeof savings>>) => {
+      expect(result.baselines[0]?.totals).toMatchObject({
+        estimatedAnswerCost: null,
+        estimatedSavings: null,
+      });
+      expect(result.baselines[0]?.daily.map(p => p.estimatedAnswerCost)).toEqual([
+        null,
+        null,
+        null,
+        null,
+      ]);
+    };
+
+    jest
+      .mocked(getCachedSavingsBaselines)
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'benchmark' });
+    const failed = await savings({ router: 'frontier' });
+    jest.mocked(getCachedSavingsBaselines).mockResolvedValue({
+      status: 'ok',
+      baselines: { efficient, frontier: { ...efficient, router: 'frontier' } },
+    });
+    await orgAnswers({ ...frontierAnswer, subtaskType: SUBTASK_TYPE_CODES.bug_fixing });
+    const unmatched = await savings({ router: 'frontier' });
+
+    expect(failed).toMatchObject({
+      answerSpendMicrodollars: 40_000,
+      notEstimatedCostMicrodollars: 40_000,
+      classifierChargesMicrodollars: 30_000,
+      totalAutoSpendMicrodollars: 70_000,
+    });
+    nullEstimates(failed);
+    nullEstimates(unmatched);
+    // The Efficient tier still has matched answers and keeps its totals.
+    expect((await savings()).baselines[0]?.totals.estimatedSavings).toBe(90_000);
+  });
+
+  test('attributes classifier charges by tier alias and reports charges and answers without one once', async () => {
+    await classifier(2_500);
+    await classifier(500, { taskType: null, subtaskType: null });
+    await classifier(700, { autoModel: undefined });
+    await classifier(900, { autoModel: 'kilo-auto/frontier' });
+    await orgAnswers({ autoModel: undefined, autoAnswerCost: 8_000 });
+
+    const efficientTier = await savings();
+    const frontierTier = await savings({ router: 'frontier' });
+
+    expect(efficientTier).toMatchObject({
+      answerSpendMicrodollars: 60_000,
+      classifierChargesMicrodollars: 3_000,
+      unlabelledClassifierChargesMicrodollars: 500,
+      totalAutoSpendMicrodollars: 63_000,
+      notEstimatedCostMicrodollars: 0,
+      unattributedAnswerCostMicrodollars: 8_000,
+      unattributedClassifierChargesMicrodollars: 700,
+    });
+    expect(efficientTier.baselines[0]?.totals).toMatchObject({ estimatedSavings: 90_000 });
+    expect(frontierTier).toMatchObject({
+      router: 'frontier',
+      answerSpendMicrodollars: 0,
+      classifierChargesMicrodollars: 900,
+      unlabelledClassifierChargesMicrodollars: 0,
+      totalAutoSpendMicrodollars: 900,
+      unattributedAnswerCostMicrodollars: 8_000,
+      unattributedClassifierChargesMicrodollars: 700,
+    });
+  });
+
+  test('reports the tier spend without a match as not estimated and answers without an alias as unattributed', async () => {
+    await orgAnswers({ subtaskType: SUBTASK_TYPE_CODES.bug_fixing, autoAnswerCost: 900 });
+    await orgAnswers({ autoModel: undefined, autoAnswerCost: 400 });
+    await orgAnswers({ autoModel: 'kilo-auto/frontier', autoAnswerCost: 300 });
+    jest.mocked(getCachedSavingsBaselines).mockResolvedValue({
+      status: 'ok',
+      baselines: { efficient, frontier: { ...efficient, router: 'frontier' } },
+    });
+
+    const result = await savings();
+    const frontierTier = await savings({ router: 'frontier' });
+
+    expect(result).toMatchObject({
+      answerSpendMicrodollars: 60_900,
+      notEstimatedCostMicrodollars: 900,
+      unattributedAnswerCostMicrodollars: 400,
+    });
+    expect(result.baselines[0]?.totals.actualAnswerCost).toBe(60_000);
+    expect(result.baselines[0]?.coverage).toMatchObject({
+      totalAnswerCount: 4,
+      matchedAnswerCount: 3,
+    });
+    expect(frontierTier).toMatchObject({
+      answerSpendMicrodollars: 300,
+      notEstimatedCostMicrodollars: 0,
+      unattributedAnswerCostMicrodollars: 400,
+    });
+    expect(frontierTier.baselines[0]?.coverage).toMatchObject({ matchedAnswerCount: 1 });
+  });
+
+  test('billing roles read it, only an admitted admin sees the baseline model, and others are refused', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const billing = await insertTestUser();
+    const member = await insertTestUser();
+    await db.insert(organization_memberships).values([
+      { organization_id: org.id, kilo_user_id: admin.id, role: 'owner' },
+      { organization_id: org.id, kilo_user_id: billing.id, role: 'billing_manager' },
+      { organization_id: org.id, kilo_user_id: member.id, role: 'member' },
+    ]);
+
+    const asBilling = await savings({}, billing);
+    admitStaff();
+    const asAdmin = await savings({}, admin);
+
+    expect(asBilling.baselines[0]).not.toHaveProperty('model');
+    expect(JSON.stringify(asBilling)).not.toContain('"model"');
+    expect(asAdmin.baselines[0]?.model).toBe('m');
+    // Frontier has no baseline, so even an admitted admin gets no model for it.
+    expect((await savings({ router: 'frontier' }, admin)).baselines[0]).not.toHaveProperty('model');
+    const { model: _model, ...adminBaseline } = asAdmin.baselines[0] ?? {};
+    expect(asBilling.baselines).toEqual([adminBaseline]);
+    for (const refused of [member, other]) {
+      await expect(savings({}, refused)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
+  });
+
+  test('an admin without step-up is refused the baseline model, like a billing manager', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const billing = await insertTestUser();
+    await db.insert(organization_memberships).values([
+      { organization_id: org.id, kilo_user_id: admin.id, role: 'owner' },
+      { organization_id: org.id, kilo_user_id: billing.id, role: 'billing_manager' },
+    ]);
+
+    // The staff admission refuses the admin, as it does without step-up.
+    const asAdmin = await savings({}, admin);
+    const asBilling = await savings({}, billing);
+
+    expect(requireStaffAuthority).toHaveBeenCalledWith(expect.objectContaining({ user: admin }), {
+      actionClass: 'platform_read',
+      target: { kind: 'none', id: null },
+    });
+    expect(asAdmin.baselines[0]).not.toHaveProperty('model');
+    expect(JSON.stringify(asAdmin)).not.toContain('"model"');
+    expect(asAdmin).toEqual(asBilling);
+  });
+
+  test('a sales demo organization reads as empty', async () => {
+    await db.execute(
+      sql`UPDATE organizations SET settings = jsonb_build_object('is_sales_demo', true) WHERE id = ${org.id}`
+    );
+    await classifier(1_000);
+
+    await expect(savings()).resolves.toMatchObject({
+      usageWindow: null,
+      answerSpendMicrodollars: 0,
+      classifierChargesMicrodollars: 0,
+      baselines: [],
+    });
+  });
+
+  test('a failed sales demo lookup for a window without readable hours returns the generic error', async () => {
+    const billing = await insertTestUser();
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: org.id, kilo_user_id: billing.id, role: 'billing_manager' });
+    const parameter = '3f2a9c1e-7b4d-4e8a-9f6b-2c1d0e9a8b7c';
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    // A window after the built end has no readable hour, so the plan is null.
+    const future = { startDate: '2026-12-10T00:00:00.000Z', endDate: '2026-12-11T00:00:00.000Z' };
+    const token = createCaller({
+      user: billing,
+      authViaToken: true,
+      userBearerFamily: 'uts' as const,
+      credential: 'human_bearer' as const,
+    });
+
+    for (const call of [
+      () => savings(future, billing),
+      () =>
+        token.getSavings({
+          organizationId: org.id,
+          router: 'efficient',
+          ...future,
+        }),
+    ]) {
+      jest
+        .mocked(isSalesDemoScope)
+        .mockRejectedValueOnce(
+          new Error(`Failed query: select bool_and(...) from organizations params: ${parameter}`)
+        );
+      const failure = await call().catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(TRPCError);
+      expect(failure).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Usage data temporarily unavailable',
+      });
+      expect(String((failure as TRPCError).message)).not.toMatch(/Failed query|3f2a9c1e/);
+    }
+    expect(isSalesDemoScope).toHaveBeenCalledWith([org.id]);
+    expect(JSON.stringify(error.mock.calls)).not.toMatch(/Failed query|3f2a9c1e/);
+    // Access is still checked first.
+    jest.mocked(isSalesDemoScope).mockRejectedValueOnce(new Error('Failed query'));
+    await expect(savings(future, other)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    // The refusal leaves the queued rejection unused; drop it so it cannot reach a later test.
+    jest.mocked(isSalesDemoScope).mockReset();
+  });
+
+  test('reads and echoes the window as whole UTC hours of at most 40 characters', async () => {
+    // 40 characters: a whole hour with a long zero fraction.
+    const start = '2026-12-05T00:00:00.0000000000000000000Z';
+    expect(start).toHaveLength(40);
+
+    const result = await savings({ startDate: start, endDate: '2026-12-08T00:00:00Z' });
+
+    expect(result.usageWindow).toEqual(PERIOD);
+    expect(result.baselines[0]?.daily[0]?.at).toBe(PERIOD.startDate);
+    expect(result.baselines[0]?.daily.at(-1)?.at).toBe(PERIOD.endDate);
+    const periods = jest
+      .mocked(console.log)
+      .mock.calls.map(([line]): unknown => (typeof line === 'string' ? JSON.parse(line) : null))
+      .flatMap(line =>
+        typeof line === 'object' &&
+        line !== null &&
+        'route' in line &&
+        line.route === 'autoRoutingAnalytics.getSavings' &&
+        'period' in line
+          ? [line.period]
+          : []
+      );
+    expect(periods.length).toBeGreaterThan(0);
+    expect(new Set(periods)).toEqual(new Set([`${PERIOD.startDate}/${PERIOD.endDate}`]));
+    await expect(savings({ startDate: `${start.slice(0, -1)}0Z` })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
+  test('a full 30-day window that does not start at midnight serializes under 16 KiB', async () => {
+    // Savings are read from 2026-12-04, so the window starts that day and data is built after it.
+    const window = { startDate: '2026-12-04T05:00:00.000Z', endDate: '2027-01-03T05:00:00.000Z' };
+    const builtUntil = '2027-01-04T00:00:00.000Z';
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-04T00:30:00.000Z'));
+    await recordUsageHours(PERIOD.endDate, builtUntil);
+    await recordRoutingHours(window.startDate, builtUntil, 2);
+    clearUsageCoverageCacheForTest();
+    for (let day = 0; day < 30; day++) {
+      const hour = new Date(Date.parse(window.startDate) + day * 24 * 60 * 60 * 1000);
+      await orgAnswers({ hour: hour.toISOString(), autoAnswerCost: 123_456_789 });
+    }
+    admitStaff();
+    const admin = await insertTestUser({ is_admin: true });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: org.id, kilo_user_id: admin.id, role: 'owner' });
+
+    const result = await savings(window, admin);
+
+    expect(result.baselines[0]?.model).toBe('m');
+    expect(result.baselines[0]?.daily).toHaveLength(32);
+    expect(result.baselines[0]?.daily.every(point => point.actualAnswerCost !== null)).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(16_384);
+  });
+
+  test('a start before usage history is refused with a way to recover that getSavings accepts', async () => {
+    await db.execute(
+      sql`UPDATE organizations SET created_at = '2026-11-01T00:00:00Z' WHERE id = ${org.id}`
+    );
+
+    for (const window of [
+      { startDate: '2026-11-25T00:00:00.000Z' },
+      { startDate: '2026-11-25T00:00:00.000Z', endDate: '2026-11-28T00:00:00.000Z' },
+    ]) {
+      const failure = await savings(window).catch((e: unknown) => e);
+      expect(failure).toMatchObject({ code: 'PRECONDITION_FAILED' });
+      const { message } = failure as TRPCError;
+      expect(message).not.toContain('allowPartialHistory');
+      expect(message).toContain(
+        'Choose a window that starts on or after 2026-12-01T00:00:00.000Z and ends after its start.'
+      );
+      // A retry that follows the advice passes input validation, even for a range wholly before coverage.
+      const coverageStart = /starts on or after (\S+) and ends after its start/.exec(message)?.[1];
+      expect(coverageStart).toBe('2026-12-01T00:00:00.000Z');
+      const retryStart = Date.parse(coverageStart ?? '');
+      const retry = {
+        organizationId: org.id,
+        router: 'efficient',
+        startDate: new Date(retryStart).toISOString(),
+        endDate: new Date(retryStart + 60 * 60 * 1000).toISOString(),
+      };
+      expect(SavingsInputSchema.safeParse(retry).success).toBe(true);
+    }
+  });
+});
+
+describe('SavingsInputSchema', () => {
+  test('takes whole UTC hours, more than 0 and at most 30 days apart', () => {
+    const input = (startDate: string, endDate: string) => ({
+      organizationId: '1E7C5D3A-4B2F-4C1D-9E8F-7A6B5C4D3E2F',
+      router: 'frontier',
+      startDate,
+      endDate,
+    });
+    const start = '2026-11-05T00:00:00.000Z';
+    expect(SavingsInputSchema.parse(input(start, '2026-12-05T00:00:00.000Z')).organizationId).toBe(
+      '1e7c5d3a-4b2f-4c1d-9e8f-7a6b5c4d3e2f'
+    );
+    for (const accepted of ['2026-11-05T00:00:00Z', '2026-11-05T00:00:00.0Z']) {
+      expect(SavingsInputSchema.safeParse(input(accepted, '2026-11-06T00:00:00Z')).success).toBe(
+        true
+      );
+    }
+    for (const rejected of [
+      input(start, '2026-12-05T01:00:00.000Z'),
+      input(start, start),
+      input('2026-11-05T00:30:00.000Z', '2026-11-06T00:00:00.000Z'),
+      input('2026-11-05T00:00:00.0001Z', '2026-11-06T00:00:00.000Z'),
+      input('2026-11-05T00:00:00.5Z', '2026-11-06T00:00:00.000Z'),
+      input(start, '2026-11-06T00:00:00.0001Z'),
+      { ...input(start, '2026-11-06T00:00:00.000Z'), router: 'balanced' },
+    ]) {
+      expect(SavingsInputSchema.safeParse(rejected).success).toBe(false);
+    }
+  });
+
+  test('reads at most 40 characters as YYYY-MM-DDTHH:00:00.000Z', () => {
+    const input = (startDate: string) => ({
+      organizationId: '1e7c5d3a-4b2f-4c1d-9e8f-7a6b5c4d3e2f',
+      router: 'efficient',
+      startDate,
+      endDate: '2026-11-21T00:00:00Z',
+    });
+    const forty = '2026-11-20T10:00:00.0000000000000000000Z';
+
+    expect(SavingsInputSchema.parse(input(forty))).toMatchObject({
+      startDate: '2026-11-20T10:00:00.000Z',
+      endDate: '2026-11-21T00:00:00.000Z',
+    });
+    expect(SavingsInputSchema.safeParse(input(`${forty.slice(0, -1)}0Z`)).success).toBe(false);
   });
 });

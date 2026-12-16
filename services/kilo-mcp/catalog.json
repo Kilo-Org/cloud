@@ -4604,6 +4604,73 @@
     ],
     "searchBlob": "autoRoutingAnalytics.getDailySavings Estimate daily and cumulative Auto routing savings per UTC day, subtask and router, with hour coverage per day, the baselines used and the billed cost that has no estimate. Input: startDate and endDate (at most 93 days apart), the scope fields (organizationId, organizationIds, personalScope, viewAs) and the usage dimension filters and their excluded* forms. Savings compare the billed cost of confirmed Auto answers with a baseline: the answer count times the average benchmark cost of the baseline model for the subtask and router, rounded to whole microdollars per answer, so totals can differ slightly from answers times the average cost. They are estimates, not billing. Negative savings and totals are kept. One current baseline, read from the previous 30 complete UTC days, applies to every day, so past days change when the baseline changes. The baseline is Kilo-wide: scope and filters narrow the answers and their billed cost, never the baseline. `kilo-auto/balanced` answers are estimated against the Efficient baseline, while the Auto/manual summary reports Balanced as unknown. Answers leave out classifier calls, BYOK, free usage, fallbacks and errors without output, so billed cost does not reconcile with Usage totals. Only hours built with the savings measures and compatible with the current general usage build are read; other hours, including live ones, are uncovered. A day with some uncovered hours is estimated over its covered hours and flagged `partial`, and a later rebuild can make a past day partial again. A day with no covered hour has null daily figures, never zero, while the cumulative figure carries over; it is null before data is available. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session; token callers, including MCP, and every other caller get the same figures without it. autoroutinganalytics getdailysavings startdate enddate organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
   },
+  "autoRoutingAnalytics.getSavings": {
+    "path": "autoRoutingAnalytics.getSavings",
+    "kind": "query",
+    "summary": "Report one organization's Auto routing spend and estimated savings for one Auto tier over a window: answer spend, classifier charges with their unlabelled part, total Auto spend, spend that has no estimate or no tier, and, for the Kilo-wide baseline, the period totals, coverage and a cumulative daily series. Input: organizationId, router (efficient or frontier), and startDate and endDate as whole UTC hours, more than 0 and at most 30 days apart. Period savings of one organization for one Auto tier, over a half-open window of whole UTC hours of at most 30 days. Answer spend is the billed cost of confirmed Auto answers whose saved alias belongs to the tier; `kilo-auto/balanced` counts as Efficient, while the Auto/manual summary reports Balanced as unknown, so these Auto figures can differ from the summary. Classifier charges are the billed cost of the Auto routing classifier on rows with the tier alias, with the part missing a task or subtask label; total Auto spend is answer spend plus classifier charges, each counted once. Answers and classifier charges without a savings alias belong to no tier and are reported once as unattributed, never split; those amounts are the same on each tier response for an organization and window, so count them once, never sum them across tiers. Only answer spend goes into the estimate, and the baseline estimates matched answers only. For a net figure, subtract `classifierChargesMicrodollars` from `estimatedSavings`; that subtracts all of the tier classifier charges, while the savings cover matched answers only. The baseline is Kilo-wide, read at request time from the previous 30 complete UTC days, so past windows can change daily; it estimates one benchmark case per answer. The daily series is cumulative: it starts at the window start, carries forward through built days without usage, and through days with no built hour, which are gaps with `builtHourCount` 0 and `partial` true. Days before data is available, or before the first built day, have null figures. Null means no estimate, never zero. When the tier has paid answers, labelled or not, and none of them could be estimated, because the baseline lookup failed or no answer matched a benchmark pair, actual and estimated cost and savings are null everywhere and that spend is counted once in `notEstimatedCostMicrodollars`; a tier with some matched answers keeps their totals, and a tier without paid answers has zero totals when the window has an estimated built day and null totals otherwise. Only hours built with the savings measures are read; other hours, including live ones, are not. Usage filters are not accepted, so classifier charges are never dropped by a served-model filter. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "router": {
+          "type": "string",
+          "enum": [
+            "efficient",
+            "frontier"
+          ],
+          "description": "The Auto tier: Efficient (with Balanced) or Frontier."
+        },
+        "startDate": {
+          "type": "string",
+          "maxLength": 40,
+          "allOf": [
+            {
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            {
+              "pattern": "T\\d{2}:00:00(?:\\.0+)?Z$"
+            }
+          ],
+          "format": "date-time",
+          "description": "Inclusive window start, a whole UTC hour of at most 40 characters."
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 40,
+          "allOf": [
+            {
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            {
+              "pattern": "T\\d{2}:00:00(?:\\.0+)?Z$"
+            }
+          ],
+          "format": "date-time",
+          "description": "Exclusive window end, a whole UTC hour of at most 40 characters."
+        }
+      },
+      "required": [
+        "organizationId",
+        "router",
+        "startDate",
+        "endDate"
+      ]
+    },
+    "tags": [
+      "autoroutinganalytics",
+      "getsavings",
+      "organizationid",
+      "router",
+      "startdate",
+      "enddate"
+    ],
+    "searchBlob": "autoRoutingAnalytics.getSavings Report one organization's Auto routing spend and estimated savings for one Auto tier over a window: answer spend, classifier charges with their unlabelled part, total Auto spend, spend that has no estimate or no tier, and, for the Kilo-wide baseline, the period totals, coverage and a cumulative daily series. Input: organizationId, router (efficient or frontier), and startDate and endDate as whole UTC hours, more than 0 and at most 30 days apart. Period savings of one organization for one Auto tier, over a half-open window of whole UTC hours of at most 30 days. Answer spend is the billed cost of confirmed Auto answers whose saved alias belongs to the tier; `kilo-auto/balanced` counts as Efficient, while the Auto/manual summary reports Balanced as unknown, so these Auto figures can differ from the summary. Classifier charges are the billed cost of the Auto routing classifier on rows with the tier alias, with the part missing a task or subtask label; total Auto spend is answer spend plus classifier charges, each counted once. Answers and classifier charges without a savings alias belong to no tier and are reported once as unattributed, never split; those amounts are the same on each tier response for an organization and window, so count them once, never sum them across tiers. Only answer spend goes into the estimate, and the baseline estimates matched answers only. For a net figure, subtract `classifierChargesMicrodollars` from `estimatedSavings`; that subtracts all of the tier classifier charges, while the savings cover matched answers only. The baseline is Kilo-wide, read at request time from the previous 30 complete UTC days, so past windows can change daily; it estimates one benchmark case per answer. The daily series is cumulative: it starts at the window start, carries forward through built days without usage, and through days with no built hour, which are gaps with `builtHourCount` 0 and `partial` true. Days before data is available, or before the first built day, have null figures. Null means no estimate, never zero. When the tier has paid answers, labelled or not, and none of them could be estimated, because the baseline lookup failed or no answer matched a benchmark pair, actual and estimated cost and savings are null everywhere and that spend is counted once in `notEstimatedCostMicrodollars`; a tier with some matched answers keeps their totals, and a tier without paid answers has zero totals when the window has an estimated built day and null totals otherwise. Only hours built with the savings measures are read; other hours, including live ones, are not. Usage filters are not accepted, so classifier charges are never dropped by a served-model filter. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session. autoroutinganalytics getsavings organizationid router startdate enddate organizationId router startDate endDate"
+  },
   "autoRoutingAnalytics.getSavingsBreakdown": {
     "path": "autoRoutingAnalytics.getSavingsBreakdown",
     "kind": "query",

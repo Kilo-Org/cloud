@@ -1,6 +1,26 @@
 # Non-secret GitHub Actions repository variables for Kilo-Org/cloud.
 
 vars:
+  AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID:
+    description: Security group ID used when baking BYOC release images.
+    production: sg-08982d88be617ec6f
+    targets:
+      - github:repo
+  AWS_BYOC_RELEASE_BAKE_SUBNET_ID:
+    description: Subnet ID used when baking BYOC release images.
+    production: subnet-01081354c59379bc2
+    targets:
+      - github:repo
+  AWS_BYOC_RELEASE_BUCKET:
+    description: S3 bucket for BYOC release image artifacts.
+    production: kilo-byoc-release-481448018896
+    targets:
+      - github:repo
+  AWS_BYOC_RELEASE_BUILDER_INSTANCE_PROFILE:
+    description: IAM instance profile name for the BYOC release image builder.
+    production: byoc-release-bootstrap-BuilderInstanceProfile-3iavA7JAXbWK
+    targets:
+      - github:repo
   AWS_GITHUB_EGRESS_BAKE_BUCKET:
     description: Staging S3 bucket used when baking the GitHub egress AMI.
     production: github-egress-ci-bootstrap-stagingbucket-wji43rxjyvyq

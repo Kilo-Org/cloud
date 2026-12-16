@@ -789,6 +789,10 @@ For the `worker:sts` production target, `STS_BROKER_CALLER_ENFORCE_WORKLOADS` is
 | `AUDIT_DO_JURISDICTION` | `worker:audit-relay` | — | `none` | Cloudflare Worker Wrangler non-secret variable `AUDIT_DO_JURISDICTION`. |
 | `AUDIT_ENVIRONMENT` | `worker:audit-relay-local` | — | `development` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
 | `AUDIT_ENVIRONMENT_AUDIT_RELAY` | `worker:audit-relay` (`AUDIT_ENVIRONMENT`) | — | `production` | Cloudflare Worker Wrangler non-secret variable `AUDIT_ENVIRONMENT`. |
+| `AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID` | `github:repo` | — | `sg-08982d88be617ec6f` | Security group ID used when baking BYOC release images. |
+| `AWS_BYOC_RELEASE_BAKE_SUBNET_ID` | `github:repo` | — | `subnet-01081354c59379bc2` | Subnet ID used when baking BYOC release images. |
+| `AWS_BYOC_RELEASE_BUCKET` | `github:repo` | — | `kilo-byoc-release-481448018896` | S3 bucket for BYOC release image artifacts. |
+| `AWS_BYOC_RELEASE_BUILDER_INSTANCE_PROFILE` | `github:repo` | — | `byoc-release-bootstrap-BuilderInstanceProfile-3iavA7JAXbWK` | IAM instance profile name for the BYOC release image builder. |
 | `AWS_GITHUB_EGRESS_BAKE_BUCKET` | `github:repo` | — | `github-egress-ci-bootstrap-stagingbucket-wji43rxjyvyq` | Staging S3 bucket used when baking the GitHub egress AMI. |
 | `AWS_GITHUB_EGRESS_BAKE_SG_ID` | `github:repo` | — | `sg-0cdde3eb79de0ecf4` | Security group ID used when baking the GitHub egress AMI. |
 | `AWS_GITHUB_EGRESS_BAKE_SUBNET_ID` | `github:repo` | — | `subnet-0955281e67b3cbc51` | Subnet ID used when baking the GitHub egress AMI. |

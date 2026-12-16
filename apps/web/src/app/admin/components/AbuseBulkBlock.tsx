@@ -350,7 +350,7 @@ export function AbuseBulkBlock() {
     <Tabs value={activeTab} onValueChange={setActiveTab}>
       <TabsList className="h-auto w-full justify-start gap-6 rounded-none border-b bg-transparent p-0">
         <TabsTrigger value="bulk-block" className={tabTriggerClass}>
-          Bulk Block
+          Block Users
         </TabsTrigger>
         <TabsTrigger value="recent" className={tabTriggerClass}>
           Recent Blocks

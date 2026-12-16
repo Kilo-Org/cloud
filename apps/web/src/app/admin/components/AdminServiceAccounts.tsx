@@ -12,8 +12,8 @@ import { Badge } from '@/components/ui/badge';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function formatUsd(microdollars: number): string {
-  return `$${(microdollars / 1_000_000).toFixed(2)}`;
+function formatUsd(usd: number): string {
+  return `$${usd.toFixed(2)}`;
 }
 
 function parseOptionalLimit(
@@ -54,7 +54,7 @@ export function AdminServiceAccounts() {
 
   const invalidate = () => {
     if (selectedOrgId) {
-      queryClient.invalidateQueries({ queryKey: listQueryOptions.queryKey });
+      void queryClient.invalidateQueries({ queryKey: listQueryOptions.queryKey });
     }
   };
 
@@ -99,6 +99,14 @@ export function AdminServiceAccounts() {
     }
     setOrgError(null);
     setFormError(null);
+    if (trimmed !== selectedOrgId) {
+      setShowCreate(false);
+      setName('');
+      setDescription('');
+      setDailyLimit('');
+      setMonthlyLimit('');
+      setConfirmDeleteId(null);
+    }
     setSelectedOrgId(trimmed);
   };
 
@@ -287,13 +295,13 @@ export function AdminServiceAccounts() {
                       )}
                       <div className="text-xs text-muted-foreground">
                         Bot ID: <code>{account.kiloUserId}</code> · Daily:{' '}
-                        {formatUsd(account.dailyUsageMicrodollars)} /{' '}
-                        {account.dailyLimitMicrodollars != null
-                          ? formatUsd(account.dailyLimitMicrodollars)
+                        {formatUsd(account.dailyUsageUsd)} /{' '}
+                        {account.dailyLimitUsd != null
+                          ? formatUsd(account.dailyLimitUsd)
                           : 'Unlimited'}{' '}
-                        · Monthly: {formatUsd(account.monthlyUsageMicrodollars)} /{' '}
-                        {account.monthlyLimitMicrodollars != null
-                          ? formatUsd(account.monthlyLimitMicrodollars)
+                        · Monthly: {formatUsd(account.monthlyUsageUsd)} /{' '}
+                        {account.monthlyLimitUsd != null
+                          ? formatUsd(account.monthlyLimitUsd)
                           : 'Unlimited'}
                       </div>
                     </div>

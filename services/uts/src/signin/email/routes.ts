@@ -157,9 +157,10 @@ export function codeEntryPage(
   recoveryDeadline?: Date
 ) {
   const address = maskedAddress(email);
-  const duration = recoveryDeadline === undefined
-    ? `for ${EMAIL_CHALLENGE_MINUTES} minutes`
-    : `in this browser until ${recoveryDeadline.toISOString().slice(11, 19)} UTC`;
+  const duration =
+    recoveryDeadline === undefined
+      ? `for ${EMAIL_CHALLENGE_MINUTES} minutes`
+      : `in this browser until ${recoveryDeadline.toISOString().slice(11, 19)} UTC`;
   const intro = withCode
     ? `We sent a sign-in link and a six-digit code to ${address}. Open the link, or enter the code here. Both work ${duration}.`
     : `We sent a sign-in link to ${address}. It works ${duration}.`;
@@ -284,7 +285,12 @@ export async function handleEmailRequest(
 
   if (pathname === UTS_EMAIL_START_PATH) {
     const returnTo = returnPathOf(form.get('return_to'));
-    const recovery = await readMailboxRecovery(request, form.getAll('mailbox_recovery'), hashKey, returnTo);
+    const recovery = await readMailboxRecovery(
+      request,
+      form.getAll('mailbox_recovery'),
+      hashKey,
+      returnTo
+    );
     if (recovery.kind === 'invalid' || (recovery.kind === 'bound' && methods.resolve === undefined))
       return restartRecovery(returnTo);
     const email = mailAddress(form.get('email'));
@@ -293,7 +299,11 @@ export async function handleEmailRequest(
     }
     const sso = methods.settings.sso;
     // The email route (the check step and the recovery form) has decided already: no lookup.
-    if (recovery.kind === 'ordinary' && sso.status === 'on' && form.get(EMAIL_ROUTE_FIELD) !== EMAIL_ROUTE) {
+    if (
+      recovery.kind === 'ordinary' &&
+      sso.status === 'on' &&
+      form.get(EMAIL_ROUTE_FIELD) !== EMAIL_ROUTE
+    ) {
       if (methods.ssoDispatchOf === undefined) return unavailablePage(true, returnTo);
       // The lookup tells how the domain takes SSO, so every lookup, hit or miss, counts in the
       // lookup window first: its own window, so the start it may lead to still has its own slot.
@@ -748,10 +758,14 @@ async function completeRedeemedEmail(
       const recovery = await openMailboxRecovery(methods.email.hashKey, proof.mailboxRecovery);
       if (!recovery) return restartRecovery(proof.returnTo);
       const local = await methods.store(store => store.localSignInOwner('email', proof.email));
-      if (local !== undefined && local !== recovery.accountId) return restartRecovery(proof.returnTo);
+      if (local !== undefined && local !== recovery.accountId)
+        return restartRecovery(proof.returnTo);
       const resolved = await resolve(
         { provider: recovery.provider, subject: recovery.subject },
-        { observedAt: recovery.observedAt, mailboxRecovery: { accountId: recovery.accountId, email: proof.email } }
+        {
+          observedAt: recovery.observedAt,
+          mailboxRecovery: { accountId: recovery.accountId, email: proof.email },
+        }
       );
       if (
         resolved.outcome === 'retry' ||
@@ -762,7 +776,12 @@ async function completeRedeemedEmail(
       if (resolved.outcome !== 'ready' || resolved.accountId !== recovery.accountId)
         return restartRecovery(proof.returnTo);
       const signedIn = await methods.store(store =>
-        store.finishResolvedEmail({ ...session, proof, method, expectedAccount: recovery.accountId })
+        store.finishResolvedEmail({
+          ...session,
+          proof,
+          method,
+          expectedAccount: recovery.accountId,
+        })
       );
       return signedIn.outcome === 'signed_in' ? signedIn : restartRecovery(proof.returnTo);
     }

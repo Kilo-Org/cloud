@@ -84,21 +84,32 @@ it('sends bound recovery beside the OAuth body and preserves Web’s explicit ac
   const accountId = 'original-account';
   const email = 'person+tag@example.com';
   const observedAt = new Date().toISOString();
-  const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-    Response.json({ outcome: 'ready', accountId, mailboxRecovery: true })
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ outcome: 'ready', accountId, mailboxRecovery: true }));
+  const resolve = signInResolver(
+    sts(issued('fixture-token', futureSeconds())),
+    config,
+    createExecutionContext()
   );
-  const resolve = signInResolver(sts(issued('fixture-token', futureSeconds())), config, createExecutionContext());
   expect(await resolve(input, { observedAt, mailboxRecovery: { accountId, email } })).toEqual({
-    outcome: 'ready', accountId, mailboxRecovery: true,
+    outcome: 'ready',
+    accountId,
+    mailboxRecovery: true,
   });
   const [, init] = request.mock.calls[0];
   const headers = new Headers(init?.headers);
-  expect(headers.get('x-uts-resolve-capabilities')).toBe('mailbox_unverified,bound_mailbox_recovery_v1');
+  expect(headers.get('x-uts-resolve-capabilities')).toBe(
+    'mailbox_unverified,bound_mailbox_recovery_v1'
+  );
   expect(headers.get('x-uts-provider-observed-at')).toBe(observedAt);
-  expect(JSON.parse(Buffer.from(headers.get('x-uts-mailbox-recovery') ?? '', 'base64url').toString('utf8'))).toEqual({ accountId, email });
+  expect(
+    JSON.parse(
+      Buffer.from(headers.get('x-uts-mailbox-recovery') ?? '', 'base64url').toString('utf8')
+    )
+  ).toEqual({ accountId, email });
   expect(JSON.parse(String(init?.body))).toEqual(input);
 });
-
 
 describe('lazy import failures', () => {
   it('logs a missing binding without calling Web', async () => {

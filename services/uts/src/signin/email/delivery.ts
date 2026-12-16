@@ -69,9 +69,7 @@ export async function sendSignInEmail(
       id: stored.id,
       delivered: sent === 'sent',
     })
-  ).catch(() =>
-    console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed' }))
-  );
+  ).catch(() => console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed' })));
   return sent;
 }
 
@@ -134,12 +132,11 @@ export function signInEmail(message: SignInEmail): Omit<EmailMessage, 'to'> {
   const until = `${message.expiresAt.toISOString().slice(11, 16)} UTC`;
   const lead = 'Open this link to sign in to Kilo:';
   const codeLead = 'Or enter this code on the sign-in page:';
-  const expiry =
-    message.recovery
-      ? `${message.code === null ? 'The link works' : 'The link and the code work'} only in the browser where you started, until ${message.expiresAt.toISOString().slice(11, 19)} UTC.`
-      : message.code === null
-        ? `The link works for 10 minutes, until ${until}.`
-        : `The link and the code work for 10 minutes, until ${until}.`;
+  const expiry = message.recovery
+    ? `${message.code === null ? 'The link works' : 'The link and the code work'} only in the browser where you started, until ${message.expiresAt.toISOString().slice(11, 19)} UTC.`
+    : message.code === null
+      ? `The link works for 10 minutes, until ${until}.`
+      : `The link and the code work for 10 minutes, until ${until}.`;
   const text = [lead, '', message.link, ''];
   const body: EmailBlock[] = [
     { kind: 'paragraph', text: lead },

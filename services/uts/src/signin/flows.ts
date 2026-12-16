@@ -1241,7 +1241,8 @@ export async function finishFlow(
               binderHash,
               returnTo: storedReturnTo,
             });
-            if (recovery === null) return withCleared(unavailablePage(true, pageBack(storedReturnTo)));
+            if (recovery === null)
+              return withCleared(unavailablePage(true, pageBack(storedReturnTo)));
             const response = emailRecoveryPage(
               'Enter the email address on your Kilo account. Then open the link or enter the code in this browser to finish signing in.',
               ssoReturnPath(storedReturnTo),

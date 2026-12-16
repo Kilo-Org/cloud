@@ -246,26 +246,50 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
     binderHash: sha256(flow.binder),
   };
   const start = {
-    environment, email, emailHash, sendLimitHash, codeHash, binderHash, returnTo,
-    clientIp: network.clientIp, turnstilePassed: true, recovery,
+    environment,
+    email,
+    emailHash,
+    sendLimitHash,
+    codeHash,
+    binderHash,
+    returnTo,
+    clientIp: network.clientIp,
+    turnstilePassed: true,
+    recovery,
   } as const;
-  const results = await Promise.all(links.map(link => store.startEmail({ ...start, linkHash: sha256(link) })));
+  const results = await Promise.all(
+    links.map(link => store.startEmail({ ...start, linkHash: sha256(link) }))
+  );
   expect(results.map(x => x.outcome).sort()).toEqual(['invalid_recovery', 'stored']);
   const winner = results.findIndex(x => x.outcome === 'stored');
   expect(results[winner]).toMatchObject({ expiresAt });
   const link = links[winner];
   const challenge = {
-    environment, network, sessionTokenHash: sha256(token()), redeemOnly: true,
+    environment,
+    network,
+    sessionTokenHash: sha256(token()),
+    redeemOnly: true,
   } as const;
   const code = {
-    ...challenge, emailHash, sendLimitHash, codeHash, unboundReturnTo: '/signin/done',
+    ...challenge,
+    emailHash,
+    sendLimitHash,
+    codeHash,
+    unboundReturnTo: '/signin/done',
   };
   const follow = { ...challenge, linkHash: sha256(link), otherBrowser: true };
-  expect(await store.verifyEmailCode({
-    ...code, binderHashes: [binderHash], codeHash: keyed('kilo-uts-email-code', `${email}:987654`),
-  })).toMatchObject({ outcome: 'invalid_code', entriesLeft: 4, bound: true });
+  expect(
+    await store.verifyEmailCode({
+      ...code,
+      binderHashes: [binderHash],
+      codeHash: keyed('kilo-uts-email-code', `${email}:987654`),
+    })
+  ).toMatchObject({ outcome: 'invalid_code', entriesLeft: 4, bound: true });
   expect(await store.verifyEmailCode({ ...code, binderHashes: [] })).toEqual({
-    outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false,
+    outcome: 'invalid_code',
+    entriesLeft: 0,
+    returnTo: null,
+    bound: false,
   });
   expect(await store.completeEmailLink({ ...follow, binderHash: null })).toEqual({
     outcome: 'invalid_link',
@@ -274,17 +298,28 @@ it('transfers one OAuth flow and returns proof only to the email-start browser',
     store.verifyEmailCode({ ...code, binderHashes: [binderHash] }),
     store.completeEmailLink({ ...follow, binderHash }),
   ]);
-  expect(redeemed.filter(x => x.outcome === 'redeemed_email')).toEqual([{
-    outcome: 'redeemed_email', email, returnTo, turnstilePassed: true,
-    mailboxRecovery: recovery.sealed,
-  }]);
+  expect(redeemed.filter(x => x.outcome === 'redeemed_email')).toEqual([
+    {
+      outcome: 'redeemed_email',
+      email,
+      returnTo,
+      turnstilePassed: true,
+      mailboxRecovery: recovery.sealed,
+    },
+  ]);
   const { flow: secondFlow } = await startFlow('linkedin');
   const second = {
     ...start,
-    recovery: { ...recovery, stateHash: sha256(secondFlow.state), binderHash: sha256(secondFlow.binder) },
+    recovery: {
+      ...recovery,
+      stateHash: sha256(secondFlow.state),
+      binderHash: sha256(secondFlow.binder),
+    },
   };
   await expect(store.startEmail({ ...second, linkHash: sha256(link) })).rejects.toThrow();
-  expect(await store.startEmail({ ...second, linkHash: sha256(token()) })).toMatchObject({ outcome: 'stored' });
+  expect(await store.startEmail({ ...second, linkHash: sha256(token()) })).toMatchObject({
+    outcome: 'stored',
+  });
 });
 
 describe('provider sign-in', () => {

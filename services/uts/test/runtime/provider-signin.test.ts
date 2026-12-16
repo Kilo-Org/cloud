@@ -3908,7 +3908,13 @@ describe('email routes', () => {
         completeEmailLink: async input =>
           input.binderHash === null || sealed === undefined
             ? { outcome: 'invalid_link' }
-            : { outcome: 'redeemed_email', returnTo: stored, email, turnstilePassed: true, mailboxRecovery: sealed },
+            : {
+                outcome: 'redeemed_email',
+                returnTo: stored,
+                email,
+                turnstilePassed: true,
+                mailboxRecovery: sealed,
+              },
         finishResolvedEmail: async input =>
           input.expectedAccount === session.accountId
             ? { outcome: 'signed_in', returnTo: input.proof.returnTo, signedIn: session }
@@ -3917,16 +3923,19 @@ describe('email routes', () => {
       mail
     );
 
-    const resolve = vi.fn<NonNullable<SignInMethods['resolve']>>()
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
       .mockResolvedValueOnce({ outcome: 'mailbox_unverified', accountId: session.accountId })
       .mockResolvedValueOnce(
-        answer === 'outage' ? { outcome: 'retry' }
-        : answer === 'missing' ? { outcome: 'missing' }
-        : {
-          outcome: 'ready',
-          accountId: answer === 'wrong_owner' ? 'different-account' : session.accountId,
-          ...(answer === 'old_web' ? {} : { mailboxRecovery: true }),
-        }
+        answer === 'outage'
+          ? { outcome: 'retry' }
+          : answer === 'missing'
+            ? { outcome: 'missing' }
+            : {
+                outcome: 'ready',
+                accountId: answer === 'wrong_owner' ? 'different-account' : session.accountId,
+                ...(answer === 'old_web' ? {} : { mailboxRecovery: true }),
+              }
       );
     const create = vi.fn<NonNullable<SignInMethods['create']>>();
     const methods = { ...harness.methods, resolve, create };
@@ -3959,7 +3968,9 @@ describe('email routes', () => {
     const returnTo = /name="return_to" value="([^"]+)"/.exec(recovery)?.[1] ?? '';
     expect(returnTo).toBe(deviceFlow.location);
     const selector = /name="mailbox_recovery" value="([^"]+)"/.exec(recovery)?.[1] ?? '';
-    const recoveryCookie = setCookies(callback).find(value => value.startsWith('__Host-uts_recovery_'));
+    const recoveryCookie = setCookies(callback).find(value =>
+      value.startsWith('__Host-uts_recovery_')
+    );
     expect(selector).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(recoveryCookie).toContain(`__Host-uts_recovery_${selector}=`);
     expect(recoveryCookie).toContain('; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax');
@@ -3980,7 +3991,9 @@ describe('email routes', () => {
     start.headers.set('Cookie', `${deviceCookies}; ${cookiePair(recoveryCookie ?? '')}`);
     const started = (await handleEmailRequest(start, startPath, methods)) ?? new Response();
     expect(started.status).toBe(200);
-    expect(setCookies(started)).toContain(`__Host-uts_recovery_${selector}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`);
+    expect(setCookies(started)).toContain(
+      `__Host-uts_recovery_${selector}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+    );
     const emailBinder = setCookies(started).find(value => !value.includes('Max-Age=0'));
     expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
     expect(stored).not.toMatch(/CCCC-?DDDD/i);
@@ -4008,7 +4021,10 @@ describe('email routes', () => {
     if (status !== 303) {
       expect(confirmed?.headers.get('Location')).toBeNull();
       if (status === 503) expect(confirmed?.headers.has('Retry-After')).toBe(true);
-      else expect(await confirmed?.text()).toContain('Start again with your original sign-in provider');
+      else
+        expect(await confirmed?.text()).toContain(
+          'Start again with your original sign-in provider'
+        );
       return;
     }
     const location = confirmed?.headers.get('Location') ?? '';

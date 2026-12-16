@@ -114,8 +114,7 @@ export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
  */
 export const UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
 export const UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED = 'mailbox_unverified';
-export const UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY =
-  'bound_mailbox_recovery_v1';
+export const UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY = 'bound_mailbox_recovery_v1';
 export const UTS_MAILBOX_RECOVERY_HEADER = 'x-uts-mailbox-recovery';
 export const UTS_PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
 export const UTS_PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';

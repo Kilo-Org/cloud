@@ -115,7 +115,13 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
   if (
     recovery &&
     (recovery.expiresAt.getTime() <= Date.now() ||
-      !(await consumeFlow(tx, recovery.stateHash, recovery.binderHash, recovery.provider, 'sign_in')))
+      !(await consumeFlow(
+        tx,
+        recovery.stateHash,
+        recovery.binderHash,
+        recovery.provider,
+        'sign_in'
+      )))
   )
     return { outcome: 'invalid_recovery' };
 

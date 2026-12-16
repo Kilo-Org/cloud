@@ -196,7 +196,6 @@ export type CompleteFlowResult =
       returnTo: string;
     };
 
-
 export type StartEmailInput = {
   environment: UtsEnvironment;
   email: string;

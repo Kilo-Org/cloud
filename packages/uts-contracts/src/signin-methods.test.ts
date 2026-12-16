@@ -151,10 +151,16 @@ it('keeps recovery out of the strict body and rejects ambiguous or oversized hea
   for (const header of ['', `${encoded}, ${encoded}`, 'a'.repeat(4097)])
     expect(UtsMailboxRecoveryHeaderSchema.safeParse(header).success).toBe(false);
   expect(UtsMailboxRecoveryClaimsSchema.parse(claims)).toEqual(claims);
-  expect(UtsMailboxRecoveryClaimsSchema.safeParse({ ...claims, subject: 'extra' }).success).toBe(false);
-  expect(UtsSignInResolveRequestSchema.safeParse({
-    provider: 'linkedin', subject: 'subject-1', mailboxRecovery: claims,
-  }).success).toBe(false);
+  expect(UtsMailboxRecoveryClaimsSchema.safeParse({ ...claims, subject: 'extra' }).success).toBe(
+    false
+  );
+  expect(
+    UtsSignInResolveRequestSchema.safeParse({
+      provider: 'linkedin',
+      subject: 'subject-1',
+      mailboxRecovery: claims,
+    }).success
+  ).toBe(false);
 });
 
 describe('googleEmailIsAuthoritative', () => {

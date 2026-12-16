@@ -198,8 +198,7 @@ async function enrollMailbox(
     .where(primaryMailboxIndex(email))
     .orderBy(users.id)
     .limit(2);
-  if (candidates.length === 0)
-    return recovery ? enrollmentRefused('recovery_mismatch') : missing;
+  if (candidates.length === 0) return recovery ? enrollmentRefused('recovery_mismatch') : missing;
   if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email)
     return enrollmentRefused('mailbox_ambiguous');
   if (recovery && candidates[0].id !== recovery.accountId)
@@ -308,10 +307,7 @@ async function enrollMailbox(
         .select({ owner: methods.kilo_user_id })
         .from(methods)
         .where(
-          and(
-            eq(methods.kilo_user_id, id),
-            exactProviderKey(recovery.provider, recovery.subject)
-          )
+          and(eq(methods.kilo_user_id, id), exactProviderKey(recovery.provider, recovery.subject))
         )
         .limit(1)
         .for('update');
@@ -335,34 +331,34 @@ async function enrollMailbox(
     // The caller retries after the hold, exactly as the WorkOS fence answers.
     if (enrollState?.handoff_hold) return retry;
     if (!recovery) {
-    const signInMethods = await tx.query.user_auth_provider.findMany({
-      where: eq(methods.kilo_user_id, id),
-      columns: {
-        provider: true,
-        email: true,
-        hosted_domain: true,
-        provider_account_id: true,
-        uts_import_proof: true,
-      },
-    });
-    // A method whose import observation is not a full proof of this mailbox
-    // (a receipt-only withdrawal, or a proof of a different address) does not
-    // verify the primary address, whatever its provider row claims. Legacy
-    // rows carry no observation and keep the provider-semantics rule.
-    const provenMethods = signInMethods.filter(method => {
-      if (method.uts_import_proof === null) return true;
-      const observation = utsAuthMethodObservationSchema.safeParse(method.uts_import_proof);
-      if (!observation.success) return true;
-      const proof = utsAuthMethodProofSchema.safeParse(method.uts_import_proof);
-      return (
-        proof.success &&
-        proof.data.providerAccountId === method.provider_account_id &&
-        proof.data.verifiedEmail !== null &&
-        getDeliveredEmailAddress(proof.data.verifiedEmail) === email
-      );
-    });
-    if (signInMethods.length > 0 && !hasVerifiedPrimaryAddress(email, provenMethods))
-      return enrollmentRefused('primary_unverified');
+      const signInMethods = await tx.query.user_auth_provider.findMany({
+        where: eq(methods.kilo_user_id, id),
+        columns: {
+          provider: true,
+          email: true,
+          hosted_domain: true,
+          provider_account_id: true,
+          uts_import_proof: true,
+        },
+      });
+      // A method whose import observation is not a full proof of this mailbox
+      // (a receipt-only withdrawal, or a proof of a different address) does not
+      // verify the primary address, whatever its provider row claims. Legacy
+      // rows carry no observation and keep the provider-semantics rule.
+      const provenMethods = signInMethods.filter(method => {
+        if (method.uts_import_proof === null) return true;
+        const observation = utsAuthMethodObservationSchema.safeParse(method.uts_import_proof);
+        if (!observation.success) return true;
+        const proof = utsAuthMethodProofSchema.safeParse(method.uts_import_proof);
+        return (
+          proof.success &&
+          proof.data.providerAccountId === method.provider_account_id &&
+          proof.data.verifiedEmail !== null &&
+          getDeliveredEmailAddress(proof.data.verifiedEmail) === email
+        );
+      });
+      if (signInMethods.length > 0 && !hasVerifiedPrimaryAddress(email, provenMethods))
+        return enrollmentRefused('primary_unverified');
     }
 
     const inserted = await tx
@@ -1143,16 +1139,20 @@ export async function POST(request: Request): Promise<Response> {
       return Response.json({ error: 'invalid_request' }, { status: 400, headers });
     let decoded: unknown;
     try {
-      decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(
-        Buffer.from(encoded.data, 'base64url')
-      ));
+      decoded = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(encoded.data, 'base64url'))
+      );
     } catch {
       return Response.json({ error: 'invalid_request' }, { status: 400, headers });
     }
     const claims = UtsMailboxRecoveryClaimsSchema.safeParse(decoded);
     if (!claims.success)
       return Response.json({ error: 'invalid_request' }, { status: 400, headers });
-    recovery = { accountId: claims.data.accountId, provider: provider.data, subject: input.subject };
+    recovery = {
+      accountId: claims.data.accountId,
+      provider: provider.data,
+      subject: input.subject,
+    };
     input = { provider: 'email', subject: claims.data.email };
   }
   try {

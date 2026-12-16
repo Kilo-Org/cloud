@@ -536,60 +536,75 @@ try {
         headers: { authorization: `Bearer ${mailFixtureKey}` },
       });
       assert.equal(outbox.status, 200);
-      const message = z.object({ link: z.url(), code: z.string().nullable() }).parse(await outbox.json());
+      const message = z
+        .object({ link: z.url(), code: z.string().nullable() })
+        .parse(await outbox.json());
       assert.equal(new URL(message.link).origin, uts);
       return message;
     }
-    await scenario('unsolicited email cannot enroll an unverified LinkedIn mailbox', async (page, context) => {
-      await page.goto(`${web}/users/sign_in?callbackPath=${encodeURIComponent(protectedPath)}`);
-      const { link } = await requestEmail(page, linkedin.email, 'Continue with email');
-      const [refusal] = await Promise.all([
-        page.waitForResponse(response => {
-          const url = new URL(response.url());
-          return (
-            url.origin === uts &&
-            url.pathname === '/signin/email/link' &&
-            response.request().method() === 'POST'
-          );
-        }),
-        page.goto(link, { waitUntil: 'commit' }),
-      ]);
-      assert.equal(refusal.status(), 409);
-      await noLink(context, linkedin, 1, 1);
-      const methods = await webDb.query(
-        `SELECT provider FROM user_auth_provider WHERE kilo_user_id = $1`,
-        [linkedinId]
-      );
-      assert.deepEqual(methods.rows, [{ provider: 'linkedin' }]);
-    });
-    for (const method of ['code', 'link']) {
-      await scenario(`bound LinkedIn recovery through ${method} signs in to the original account`, async (page, context) => {
-        const account = { ...linkedin, subject: randomUUID(), email: email(`linkedin-${method}`) };
-        const id = await seed(account);
-        assert.equal(await open(page, account), 409);
-        const notice = await page.getByRole('alert').innerText();
-        assert(notice.includes('in this browser'));
-        assert(!notice.includes(account.email));
-        assert.equal(await page.getByLabel('Email address').inputValue(), '');
-        const message = await requestEmail(page, account.email);
-        await openProtectedPage(page, context, id, async () => {
-          if (method === 'link') {
-            await page.goto(message.link, { waitUntil: 'commit' });
-          } else {
-            assert(message.code);
-            await page.getByLabel('Code', { exact: true }).fill(message.code);
-            await page.locator('#email-code-form').getByRole('button', { name: 'Sign in' }).click();
-          }
-        });
-        const methods = await webDb.query(
-          `SELECT provider, provider_account_id FROM user_auth_provider WHERE kilo_user_id = $1 ORDER BY provider`,
-          [id]
-        );
-        assert.deepEqual(methods.rows, [
-          { provider: 'email', provider_account_id: account.email },
-          { provider: 'linkedin', provider_account_id: account.subject },
+    await scenario(
+      'unsolicited email cannot enroll an unverified LinkedIn mailbox',
+      async (page, context) => {
+        await page.goto(`${web}/users/sign_in?callbackPath=${encodeURIComponent(protectedPath)}`);
+        const { link } = await requestEmail(page, linkedin.email, 'Continue with email');
+        const [refusal] = await Promise.all([
+          page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return (
+              url.origin === uts &&
+              url.pathname === '/signin/email/link' &&
+              response.request().method() === 'POST'
+            );
+          }),
+          page.goto(link, { waitUntil: 'commit' }),
         ]);
-      });
+        assert.equal(refusal.status(), 409);
+        await noLink(context, linkedin, 1, 1);
+        const methods = await webDb.query(
+          `SELECT provider FROM user_auth_provider WHERE kilo_user_id = $1`,
+          [linkedinId]
+        );
+        assert.deepEqual(methods.rows, [{ provider: 'linkedin' }]);
+      }
+    );
+    for (const method of ['code', 'link']) {
+      await scenario(
+        `bound LinkedIn recovery through ${method} signs in to the original account`,
+        async (page, context) => {
+          const account = {
+            ...linkedin,
+            subject: randomUUID(),
+            email: email(`linkedin-${method}`),
+          };
+          const id = await seed(account);
+          assert.equal(await open(page, account), 409);
+          const notice = await page.getByRole('alert').innerText();
+          assert(notice.includes('in this browser'));
+          assert(!notice.includes(account.email));
+          assert.equal(await page.getByLabel('Email address').inputValue(), '');
+          const message = await requestEmail(page, account.email);
+          await openProtectedPage(page, context, id, async () => {
+            if (method === 'link') {
+              await page.goto(message.link, { waitUntil: 'commit' });
+            } else {
+              assert(message.code);
+              await page.getByLabel('Code', { exact: true }).fill(message.code);
+              await page
+                .locator('#email-code-form')
+                .getByRole('button', { name: 'Sign in' })
+                .click();
+            }
+          });
+          const methods = await webDb.query(
+            `SELECT provider, provider_account_id FROM user_auth_provider WHERE kilo_user_id = $1 ORDER BY provider`,
+            [id]
+          );
+          assert.deepEqual(methods.rows, [
+            { provider: 'email', provider_account_id: account.email },
+            { provider: 'linkedin', provider_account_id: account.subject },
+          ]);
+        }
+      );
     }
     await scenario('a verified mailbox signs in to the original account', async (page, context) => {
       const account = { ...google, subject: randomUUID(), email: email('verified') };

@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { verifyBrokerCallerProof } from '@kilocode/sts-contracts';
+import { describe, expect, it, vi } from 'vitest';
 import {
   readKiloChatInternalApiSecret,
   readKiloChatSecret,
@@ -40,6 +41,40 @@ describe('readKiloChatSecret', () => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
     expect(await readKiloChatSecret({ STS: sts.binding }, name)).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { environment: 'development', caller: 'kilo-chat-local' },
+    { environment: 'production', caller: 'kilo-chat' },
+  ] as const)(
+    'uses the $environment broker identity when signing',
+    async ({ environment, caller }) => {
+      const key = 'kilo-chat-test-broker-key-that-is-long-enough-01234567890';
+      const getBundle: BundleBinding['getBundle'] = async (_request, proof) => {
+        const valid = await verifyBrokerCallerProof(key, 'getBundle', environment, caller, proof);
+        return valid
+          ? { ...okBundle({ NEXTAUTH_SECRET: 'bundle-value' }), environment, workload: caller }
+          : { status: 'denied', reason: 'identity_rejected' };
+      };
+
+      await expect(
+        readKiloChatSecret(
+          { STS: { getBundle }, WORKER_ENV: environment, STS_BROKER_CALLER_HMAC_KEY: key },
+          'NEXTAUTH_SECRET'
+        )
+      ).resolves.toBe('bundle-value');
+    }
+  );
+
+  it.each([undefined, ''])('reads the local broker unsigned with key %j', async key => {
+    const sts = stsBinding();
+    await expect(
+      readKiloChatSecret(
+        { STS: sts.binding, WORKER_ENV: 'development', STS_BROKER_CALLER_HMAC_KEY: key },
+        'NEXTAUTH_SECRET'
+      )
+    ).resolves.toBe('bundle-nexauth');
+    expect(sts.getBundle.mock.calls[0]).toHaveLength(1);
   });
 
   it('refuses a name the bundle does not serve', async () => {

@@ -29,12 +29,15 @@ export type KiloChatSecretsEnv = BrokerProofEnv &
     INTERNAL_API_SECRET?: LocalSecretBinding;
     KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
     STS?: BundleBinding;
+    WORKER_ENV?: string;
   };
 
 function kiloChatSecrets(env: KiloChatSecretsEnv) {
-  return workerSecretsFor(env.STS, {
-    brokerProof: brokerProofFromEnv(env, 'kilo-chat', 'production'),
-  });
+  const brokerProof =
+    env.WORKER_ENV === 'development'
+      ? brokerProofFromEnv(env, 'kilo-chat-local', 'development')
+      : brokerProofFromEnv(env, 'kilo-chat', 'production');
+  return workerSecretsFor(env.STS, { brokerProof });
 }
 
 /**

@@ -301,6 +301,7 @@ function installedSlice(
   mockDbExecute.mockImplementation(async query => {
     const { sql: text } = new PgDialect().sqlToQuery(query as SQL);
     if (/count\(\*\)/.test(text)) return { rows: [counts] };
+    if (text.includes('AS review_id')) return { rows: [] };
     if (/LIMIT/.test(text)) return { rows: slice.slice() };
     // The integration rows come from the query builder; a non-slice call is a
     // stub mistake and answers nothing.
